@@ -1533,6 +1533,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
   - The dust and the ring show where an avatar modifier area hides the local avatar.
+- **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step of the
+  walk, jog and run clips, from the clip times its footstep sounds play at, with unity-explorer's
+  least time between puffs for each gait (0.37, 0.31 and 0.25 s). Only the local player has it;
+  unity-explorer puffs at every visible avatar's steps. Other differences:
+  - The step does not name its foot: the scene puffs at the lower foot, by the pose the engine
+    wrote back on its last frame, where unity-explorer's step events name the foot.
+  - The puff is the jump's: one lifetime of 0.2 s and a soft dot, not a dust mesh.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

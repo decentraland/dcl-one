@@ -12,7 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { BurstEmitters, DUST, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
+import { BurstEmitters, DUST, FootDust, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -81,6 +81,7 @@ export function main() {
   initWalkSystem();
   dust.init(engine.PlayerEntity);
   ring.init(engine.PlayerEntity);
+  footDust.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -155,7 +156,10 @@ function initFrame() {
 const movementEvents = new MovementEventDetector();
 const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
-const vfx = new LocomotionVfx(dust, ring);
+const footDust = new FootDust();
+const vfx = new LocomotionVfx(dust, ring, footDust);
+// The clip whose footstep sound this tick plays, set by locomotionAnimation: the footstep's dust plays on it too.
+var footstep: string | undefined = undefined;
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
@@ -237,8 +241,8 @@ function selectAnimation(): MovementAnimation {
   const { params, jumpingOrFalling, newJump, locomotion } = animationTick;
 
   const events = movementEvents.update(movementTick(animationTick, isDoubleJump, playerPosition.y));
-  vfx.update(time, events);
 
+  footstep = undefined;
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
@@ -249,6 +253,7 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
+  vfx.update(time, events, footstep);
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(events.landing ? [pickRandom(LAND_SOUNDS)] : []),
@@ -261,6 +266,8 @@ function selectAnimation(): MovementAnimation {
 // states classify the gait alike.
 function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip): MovementAnimation {
   const steps = FOOTSTEPS[src];
+  const sounds = steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [];
+  if (sounds.length > 0) footstep = src;
   return {
     src,
     speed,
@@ -268,7 +275,7 @@ function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: Lo
     idle: src === LOCOMOTION.idle,
     transitionSeconds,
     playbackTime,
-    sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [],
+    sounds,
   };
 }
 

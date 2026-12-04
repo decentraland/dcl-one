@@ -1,18 +1,23 @@
-// The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, and a ring where an
-// air jump starts. The scene finds the events in its own movement model and draws them with the SDK's ParticleSystem,
-// from a fixed pool of emitters that cost nothing while they wait.
+// The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
+// air jump starts, and dust at the foot of each footstep. The scene finds the events in its own movement model and
+// draws them with the SDK's ParticleSystem, from a fixed pool of emitters that cost nothing while they wait.
 import {
-  engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState,
-  PBParticleSystem_SimulationSpace, Transform,
+  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode,
+  PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
+import { LOCOMOTION } from './character-animator'
 
 // m: a landing makes its sound and its dust only when its fall started more than this above it, so a step off a curb
 // stays quiet.
 export const LANDING_EFFECT_DROP = 0.5
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
+// s: the least time between two footstep puffs, by the gait of the clip that steps.
+export const STEP_INTERVAL: Record<string, number> = {
+  [LOCOMOTION.walk]: 0.37, [LOCOMOTION.jog]: 0.31, [LOCOMOTION.run]: 0.25,
+}
 
 // ---------------------------------------------------------------- events
 
@@ -144,10 +149,13 @@ export class BurstEmitters implements Emitter {
     }
   }
 
-  burst(now: number): boolean {
+  // `rotation`, when given, turns the emitter from its parent for this burst.
+  burst(now: number, rotation?: Quaternion.ReadonlyQuaternion): boolean {
     const i = this.pool.claim(now);
     if (i === undefined) return false;
-    ParticleSystem.getMutable(this.entities[i]).playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
+    const entity = this.entities[i];
+    if (rotation !== undefined) Transform.getMutable(entity).rotation = Quaternion.create(rotation.x, rotation.y, rotation.z, rotation.w);
+    ParticleSystem.getMutable(entity).playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
     return true;
   }
 }
@@ -188,17 +196,64 @@ export const DUST: BurstEffect = { particles: burst(5, 0.2, 2, 75, 0.15), rotati
 // AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot less than 0.96 s: 0.75 s
 // plus two ticks is about 0.82 s at 30 fps, and stays under 0.96 s for ticks up to 1/15 s. Longer ticks may drop a ring.
 export const RING: BurstEffect = { particles: burst(20, 0.75, 0.5, 90, 0.2), rotation: UP, poolSize: 3 };
+// A footstep's puff, the jump's. One emitter on each foot: steps alternate feet, so a foot's puffs come at least two
+// STEP_INTERVALs (0.5 s) apart, longer than a puff holds its slot for ticks up to 0.1 s; a puff that finds its foot's
+// emitter busy is dropped.
+export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 1 };
+
+// The footstep dust: an emitter on each foot, on an entity the engine attaches to the foot's bone. A step puffs at the
+// foot that takes it: the lower one, by the pose the engine writes back to the attached entities (the foot's position
+// and rotation from the player's, from its last frame). An emitter on a bone turns with it, so each burst turns its
+// emitter back up from the foot's rotation.
+export class FootDust implements Emitter {
+  // the attached entities, left and right
+  readonly feet: Entity[] = [];
+  readonly emitters = [new BurstEmitters(FOOT_DUST), new BurstEmitters(FOOT_DUST)];
+
+  init() {
+    [AvatarAnchorPointType.AAPT_LEFT_FOOT, AvatarAnchorPointType.AAPT_RIGHT_FOOT].forEach((anchorPointId, i) => {
+      const foot = engine.addEntity();
+      AvatarAttach.create(foot, { anchorPointId });
+      this.feet.push(foot);
+      this.emitters[i].init(foot);
+    });
+  }
+
+  tick(now: number) {
+    for (const emitter of this.emitters) emitter.tick(now);
+  }
+
+  burst(now: number): boolean {
+    const [left, right] = this.feet.map((foot) => Transform.getOrNull(foot));
+    // the left foot until the engine has written a pose back
+    const i = (right?.position.y ?? Infinity) < (left?.position.y ?? Infinity) ? 1 : 0;
+    const pose = i === 1 ? right : left;
+    return this.emitters[i].burst(now, pose ? upFrom(pose.rotation) : FOOT_DUST.rotation);
+  }
+}
+
+// The rotation from a bone turned by `bone` (from the player, whose rotation is a heading) that turns the emitter's
+// cone up: the inverse of the bone's, then UP.
+function upFrom(bone: Quaternion.ReadonlyQuaternion): Quaternion.MutableQuaternion {
+  return Quaternion.multiply(Quaternion.create(-bone.x, -bone.y, -bone.z, bone.w), FOOT_DUST.rotation);
+}
 
 export class LocomotionVfx {
   private lastJumpDust = -Infinity;
   private lastLandingDust = -Infinity;
+  private lastStepDust = -Infinity;
 
-  constructor(private readonly dust: Emitter, private readonly ring: Emitter) {}
+  constructor(private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: Emitter) {}
 
-  // A tick at `now` s with its events.
-  update(now: number, events: MovementEvents) {
+  // A tick at `now` s with its events. `footstep`: the clip whose footstep this tick plays, the event its sound plays on.
+  update(now: number, events: MovementEvents, footstep?: string) {
     this.dust.tick(now);
     this.ring.tick(now);
+    this.feet.tick(now);
+    const stepInterval = footstep === undefined ? undefined : STEP_INTERVAL[footstep];
+    if (stepInterval !== undefined && now - this.lastStepDust >= stepInterval && this.feet.burst(now)) {
+      this.lastStepDust = now;
+    }
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastJumpDust = now;
     }

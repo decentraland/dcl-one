@@ -67,15 +67,20 @@ the capsule along the facing (1.3m) and a ray down onto the tread past the face 
 
 ## Locomotion effects
 
-The scene draws the local player's jump and landing dust and the air jump's ring with the SDK's
-`ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own movement model:
+The scene draws the local player's jump, landing and footstep dust and the air jump's ring with the
+SDK's `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own movement model:
 
 - dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
   sound's event), each at most once every 0.25 s;
-- a ring where an air jump starts, on its press, as its clip starts.
+- a ring where an air jump starts, on its press, as its clip starts;
+- dust at the foot that takes each step of the walk, jog and run clips, on the footstep sound's
+  event, at most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has an
+  emitter on an entity attached to its bone (`AvatarAttach`), so the dust follows the foot and hides
+  with the avatar. The step's foot is the lower one in the pose the engine writes back to those
+  entities, and each burst turns its emitter up from the foot's rotation in that pose.
 
-Each effect has a fixed pool of emitters (dust 4, ring 3). The emitters are children of the
-player's entity at its feet, so the engine plays each burst where the avatar is on that frame, not
+Each effect has a fixed pool of emitters (dust 4, ring 3, one on each foot). The jump, landing and
+ring emitters are children of the player's entity at its feet, so the engine plays each burst where the avatar is on that frame, not
 where the scene last saw it. An emitter waits stopped, which costs the engine nothing; an event
 plays its one burst. Once the particles are gone it stops, and it stays stopped for two ticks so
 the engine sees the stop before the next play. An event that finds every emitter of its pool busy

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState, Transform } from '@dcl/sdk/ecs'
-import { Vector3 } from '@dcl/sdk/math'
+import { AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState, Transform } from '@dcl/sdk/ecs'
+import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
-  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, LocomotionVfx, MovementEventDetector, MovementEvents,
+  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FootDust, LocomotionVfx, MovementEventDetector, MovementEvents,
   MovementTick, movementTick, RING,
 } from '../src/locomotion-vfx'
+import { LOCOMOTION } from '../src/character-animator'
 import { DT, Player } from './player'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
@@ -85,7 +86,8 @@ class Recorder implements Emitter {
 test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; the ring every air jump', () => {
   const dust = new Recorder()
   const ring = new Recorder()
-  const vfx = new LocomotionVfx(dust, ring)
+  const feet = new Recorder()
+  const vfx = new LocomotionVfx(dust, ring, feet)
   vfx.update(1, { ...NONE, jump: true })
   vfx.update(1.1, { ...NONE, landing: true }) // a landing does not wait for the jump's puff
   vfx.update(1.2, { ...NONE, jump: true }) // too soon after the last jump puff
@@ -96,11 +98,14 @@ test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; 
   assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
   assert.deepEqual(ring.bursts, [1.3, 1.31])
   assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
+  assert.equal(ring.ticks, 7)
+  assert.equal(feet.ticks, 7)
+  assert.deepEqual(feet.bursts, [], 'no footstep')
 })
 
 test('a puff the pool drops does not hold the next one back', () => {
   const dust = new Recorder()
-  const vfx = new LocomotionVfx(dust, new Recorder())
+  const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder())
   dust.accepting = false
   vfx.update(1, { ...NONE, jump: true })
   dust.accepting = true
@@ -160,4 +165,75 @@ test('the emitters ride on the player: children of its entity at its feet, and a
   emitters.tick(5 + lifetime)
   assert.deepEqual(playing(), [])
   assert.equal(ParticleSystem.get(entity).playbackState, PBParticleSystem_PlaybackState.PS_STOPPED)
+})
+
+test("footstep dust puffs on the footstep's event, at most once a gait's interval: walk 0.37 s, jog 0.31 s, run 0.25 s", () => {
+  const feet = new Recorder()
+  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet)
+  vfx.update(1, NONE) // no footstep this tick
+  vfx.update(2, NONE, LOCOMOTION.walk)
+  vfx.update(2.36, NONE, LOCOMOTION.walk) // too soon for a walk
+  vfx.update(2.38, NONE, LOCOMOTION.walk)
+  vfx.update(2.68, NONE, LOCOMOTION.jog) // too soon for a jog
+  vfx.update(2.7, NONE, LOCOMOTION.jog)
+  vfx.update(2.94, NONE, LOCOMOTION.run) // too soon for a run
+  vfx.update(2.96, NONE, LOCOMOTION.run)
+  vfx.update(3.5, NONE, LOCOMOTION.idle) // a clip without footsteps
+  assert.deepEqual(feet.bursts, [2, 2.38, 2.7, 2.96])
+})
+
+// The pose the engine writes back to a foot's attached entity: from the player's position and rotation.
+function writeBack(foot: Entity, y: number, rotation: Quaternion.ReadonlyQuaternion) {
+  Transform.createOrReplace(foot, { position: Vector3.create(0.1, y, 0.2), rotation })
+}
+
+test("a footstep puffs at the lower foot's bone, from its emitter turned up whatever the foot's rotation", () => {
+  const footDust = new FootDust()
+  footDust.init()
+  const [left, right] = footDust.feet
+  assert.equal(AvatarAttach.get(left).anchorPointId, AvatarAnchorPointType.AAPT_LEFT_FOOT)
+  assert.equal(AvatarAttach.get(right).anchorPointId, AvatarAnchorPointType.AAPT_RIGHT_FOOT)
+  const emitterOf = (foot: Entity) => {
+    const children = [...engine.getEntitiesWith(Transform, ParticleSystem)].filter(([, t]) => t.parent === foot)
+    assert.equal(children.length, 1, 'one emitter on each foot')
+    return children[0][0]
+  }
+  const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
+  const throwsUp = (foot: Quaternion.ReadonlyQuaternion, emitter: Entity) => {
+    // the emitter's cone axis is its forward, turned by the foot's rotation and then its own
+    const axis = Vector3.rotate(Vector3.Forward(), Quaternion.multiply(foot, Transform.get(emitter).rotation))
+    assert.ok(Vector3.distance(axis, Vector3.Up()) < 1e-6, `throws along ${JSON.stringify(axis)}`)
+  }
+
+  const leftTurn = Quaternion.fromEulerDegrees(20, 70, -100)
+  const rightTurn = Quaternion.fromEulerDegrees(-35, 10, 80)
+  writeBack(left, 0.3, leftTurn)
+  writeBack(right, 0.1, rightTurn)
+  footDust.tick(1)
+  assert.ok(footDust.burst(1))
+  assert.ok(playing(emitterOf(right)) && !playing(emitterOf(left)), 'the right foot is lower')
+  throwsUp(rightTurn, emitterOf(right))
+
+  writeBack(left, 0.1, leftTurn)
+  writeBack(right, 0.3, rightTurn)
+  footDust.tick(1.5)
+  assert.ok(footDust.burst(1.5))
+  assert.ok(playing(emitterOf(left)), 'the left foot is lower')
+  throwsUp(leftTurn, emitterOf(left))
+})
+
+test("a foot's emitter plays one puff at a time: a step on a busy foot is dropped, the other foot's is free", () => {
+  const footDust = new FootDust()
+  footDust.init()
+  const [left, right] = footDust.feet
+  writeBack(left, 0.1, Quaternion.Identity())
+  writeBack(right, 0.3, Quaternion.Identity())
+  footDust.tick(1)
+  assert.ok(footDust.burst(1))
+  footDust.tick(1.1)
+  assert.equal(footDust.burst(1.1), false, 'the left foot is still puffing')
+  assert.equal(footDust.emitters[0].pool.dropped, 1)
+  writeBack(left, 0.3, Quaternion.Identity())
+  writeBack(right, 0.1, Quaternion.Identity())
+  assert.ok(footDust.burst(1.1))
 })
