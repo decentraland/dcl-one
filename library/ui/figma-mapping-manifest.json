@@ -7357,6 +7357,46 @@
       ]
     },
     {
+      "setId": "16447:59129",
+      "name": "Photo",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "state": {
+          "type": "VARIANT",
+          "default": "loading",
+          "options": [
+            "loading",
+            "default",
+            "hover"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "16447:59130",
+          "name": "state=loading",
+          "props": {
+            "state": "loading"
+          }
+        },
+        {
+          "id": "16447:59131",
+          "name": "state=default",
+          "props": {
+            "state": "default"
+          }
+        },
+        {
+          "id": "16447:59132",
+          "name": "state=hover",
+          "props": {
+            "state": "hover"
+          }
+        }
+      ]
+    },
+    {
       "setId": "16534:723",
       "name": "button-friend",
       "page": "",
