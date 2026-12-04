@@ -7,7 +7,7 @@
 // it, and its description on hover. The sidebar's Invites & Requests opens the user's invites, the
 // join requests their communities received and their own requests.
 
-import { Button, CountBadge, EmptyState, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
+import { Button, CommunityCard, CountBadge, EmptyState, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
 import { useEffect, useRef, useState } from 'react'
 import { Avatar, Chip, People, Search, SearchField } from '../../design'
 import { nameColor } from '@explorer-core/lib/identity'
@@ -34,24 +34,6 @@ function isMember(role: string): boolean {
   return role === 'owner' || role === 'moderator' || role === 'member'
 }
 
-function Globe(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.7" />
-      <path d="M3 12h18M12 3c2.5 2.5 2.5 15 0 18M12 3c-2.5 2.5-2.5 15 0 18" stroke="currentColor" strokeWidth="1.7" />
-    </svg>
-  )
-}
-
-function Lock(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
-      <rect x="5" y="11" width="14" height="9" rx="2" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  )
-}
-
 interface CardActions {
   onJoin: (id: string) => void
   onRequestToJoin: (id: string) => void
@@ -63,81 +45,60 @@ interface CardActions {
 // A member views; anyone invited accepts or rejects (asked first); anyone may join a public
 // community; a private one takes a request, which can be cancelled while it waits.
 function CardButton({ c, onOpen, onJoin, onRequestToJoin, onCancelRequest, onAcceptInvite, onRejectInvite }: CardActions & { c: Community; onOpen: () => void }): React.JSX.Element {
-  const act = (run: () => void) => (e: React.MouseEvent): void => {
-    e.stopPropagation()
-    run()
-  }
   const inviteId = !isMember(c.role) ? c.pendingInviteId : undefined
   if (inviteId != null) {
     return (
       <span className={styles.cardBtns}>
-        <Button appearance="hud" size="sm" className={styles.cardBtn} aria-label="Accept invite" onClick={act(() => onAcceptInvite(c.id, inviteId))}>Accept</Button>
-        <Button appearance="hud"
-          size="sm"
-          variant="secondary"
-          className={styles.cardBtn}
-          aria-label="Reject invite"
-          onClick={act(() => void confirmRejectInvite(c).then((yes) => yes && onRejectInvite(c.id, inviteId)))}
-        >
+        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Reject invite" onClick={() => void confirmRejectInvite(c).then((yes) => yes && onRejectInvite(c.id, inviteId))}>
           Reject
         </Button>
+        <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Accept invite" onClick={() => onAcceptInvite(c.id, inviteId)}>Accept</Button>
       </span>
     )
   }
   if (isMember(c.role)) {
-    return <Button appearance="hud" size="sm" variant="ghost" className={styles.cardBtn} onClick={act(onOpen)}>View</Button>
+    return <Button size="md" variant="secondaryLight" className={styles.cardBtn} onClick={onOpen}>View</Button>
   }
   if (c.privacy !== 'private') {
-    return <Button appearance="hud" size="sm" className={styles.cardBtn} onClick={act(() => onJoin(c.id))}>Join</Button>
+    return <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label={'Join community: ' + c.name} onClick={() => onJoin(c.id)}>Join</Button>
   }
   const requestId = c.pendingRequestId
   if (requestId != null) {
     return (
-      <Button appearance="hud" size="sm" variant="ghost" className={styles.cardBtn} aria-label="Cancel join request" onClick={act(() => onCancelRequest(c.id, requestId))}>
+      <Button size="md" variant="secondaryLight" className={styles.cardBtn} aria-label="Cancel join request" onClick={() => onCancelRequest(c.id, requestId)}>
         <SwapLabel idle="Request Sent" hover="Cancel Request" />
       </Button>
     )
   }
-  return <Button appearance="hud" size="sm" className={styles.cardBtn} onClick={act(() => onRequestToJoin(c.id))}>Request to Join</Button>
+  return <Button size="md" variant="tertiary" className={styles.cardBtn} onClick={() => onRequestToJoin(c.id)}>Request to Join</Button>
 }
 
-function CommunityCard({ c, live, onOpen, ...actions }: CardActions & { c: Community; live: boolean; onOpen: () => void }): React.JSX.Element {
-  const [failed, setFailed] = useState(false)
-  const showImg = c.thumbnail != null && c.thumbnail !== '' && !failed
-  const isPrivate = c.privacy === 'private'
+function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c: Community; live: boolean; onOpen: () => void }): React.JSX.Element {
   const friends = c.friends ?? []
   return (
-    // named by its whole text, as the e2e suite reads it (apps/bevy-explorer/e2e/specs/communities.test.ts)
-    <div className={styles.card} onClick={onOpen} role="button" tabIndex={0}>
-      <div className={styles.cover} data-community-cover style={{ background: showImg ? undefined : nameColor(c.id) }}>
-        {live && <span className={styles.live} role="img" aria-label="Live stream"><Mark name="dot" /> LIVE</span>}
-        {showImg ? (
-          <img className={styles.coverImg} src={c.thumbnail} alt="" onError={() => setFailed(true)} />
-        ) : (
-          <span className={styles.coverInitial}>{c.name.charAt(0).toUpperCase()}</span>
-        )}
-      </div>
-      <div className={styles.cardBody}>
-        <span className={styles.cardName} title={c.name}>{c.name}</span>
-        <div className={styles.ownerRow}>
-          <span className={styles.cardOwner}>{c.ownerName}</span>
-          {friends.length > 0 && (
-            <span className={styles.friends} aria-label={`Friends in this community: ${friends.map((f) => f.name).join(', ')}`}>
-              {friends.map((f) => (
-                <Tooltip appearance="hud" key={f.address} label={f.name} side="top" className={styles.friend}>
-                  <Avatar src={f.picture} name={f.name} color={nameColor(f.address)} size={20} />
-                </Tooltip>
-              ))}
-            </span>
-          )}
-        </div>
-        {c.description !== '' && <p className={styles.cardDesc}>{c.description}</p>}
-        <span className={styles.cardMeta}>
-          {isPrivate ? <Lock /> : <Globe />} {isPrivate ? 'Private' : 'Public'} · {c.membersCount} Members
+    <CommunityCard
+      name={c.name}
+      openLabel={`Open community: ${c.name}`}
+      openAction={onOpen}
+      image={c.thumbnail}
+      imageFallback={<span className={styles.coverInitial} style={{ background: nameColor(c.id) }} aria-hidden="true">{c.name.charAt(0).toUpperCase()}</span>}
+      privacy={c.privacy === 'private' ? 'private' : 'public'}
+      requestPending={c.pendingRequestId != null}
+      membersLabel={`${c.membersCount} Members`}
+      description={c.description}
+      ownerName={c.ownerName ? `by ${c.ownerName}` : undefined}
+      coverBadge={live && <span className={styles.live} role="img" aria-label="Live stream"><Mark name="dot" /> LIVE</span>}
+      ownerAdornment={friends.length > 0 && (
+        <span className={styles.friends} aria-label={`Friends in this community: ${friends.map((f) => f.name).join(', ')}`}>
+          {friends.map((f) => (
+            <Tooltip appearance="hud" key={f.address} label={f.name} side="top" className={styles.friend}>
+              <Avatar src={f.picture} name={f.name} color={nameColor(f.address)} size={20} />
+            </Tooltip>
+          ))}
         </span>
-        <CardButton c={c} onOpen={onOpen} {...actions} />
-      </div>
-    </div>
+      )}
+      actions={<CardButton c={c} onOpen={onOpen} {...actions} />}
+    />
   )
 }
 
@@ -231,7 +192,7 @@ function InvitesAndRequests({
   }
   const cards = (list: Community[]): React.JSX.Element => (
     <div className={styles.grid}>
-      {list.map((c) => <CommunityCard key={c.id} c={c} live={live(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
+      {list.map((c) => <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => onOpen(c.id)} {...actions} />)}
     </div>
   )
   return (
@@ -444,7 +405,9 @@ export function CommunitiesPage({
             {count !== '' && <span className={styles.count}>{count}</span>}
           </div>
           {!showingMine && browse.loading ? (
-            <div className={styles.loading}><Spinner variant="thin" /></div>
+            <div className={styles.grid}>
+              <CommunityCard loading loadingLabel="Loading communities" />
+            </div>
           ) : !showingMine && browse.failed === true ? null : gridList.length === 0 ? (
             // communities were read, so the Streaming filter hid them all
             sourceList.length > 0 ? (
@@ -458,7 +421,7 @@ export function CommunitiesPage({
             <>
               <div className={styles.grid}>
                 {gridList.map((c) => (
-                  <CommunityCard key={c.id} c={c} live={live(c)} onOpen={() => viewCommunity(c.id)} {...actions} />
+                  <BrowseCommunityCard key={c.id} c={c} live={live(c)} onOpen={() => viewCommunity(c.id)} {...actions} />
                 ))}
               </div>
               {!showingMine && browse.items.length < browse.total && <LoadMore count={browse.items.length} onVisible={loadMoreBrowse} />}

@@ -1,7 +1,7 @@
 //! Single-flight per entity over the renderer: followers of an in-flight
 //! render receive the leader's outcome, a bounded semaphore caps concurrent
-//! renderer processes, and a bounded negative memo remembers profiles the
-//! database did not hold.
+//! renderer processes, and bounded negative memos remember profiles the
+//! database did not hold and avatars the renderer could not draw complete.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,16 +28,23 @@ const NOT_FOUND_TTL: Duration = Duration::from_secs(300);
 /// cleaned up (its process was killed); far past any render's timeout.
 const STALE_WORKDIR_AGE: Duration = Duration::from_secs(60 * 60);
 const NOT_FOUND_MAX: usize = 65536;
+const UNDRAWABLE_MESSAGE: &str =
+    "the avatar renderer could not draw this avatar complete; not rendered again for a while";
+/// How long an avatar the renderer could not draw complete is not rendered again.
+const UNDRAWABLE_TTL: Duration = Duration::from_secs(300);
 
-/// Bounded negative memo for profiles the resolver reported missing.
+/// Bounded negative memo, for profiles the resolver reported missing and for avatars the
+/// renderer could not draw complete.
 struct MissMemo {
     map: Mutex<HashMap<String, Instant>>,
+    ttl: Duration,
 }
 
 impl MissMemo {
-    fn new() -> Self {
+    fn new(ttl: Duration) -> Self {
         Self {
             map: Mutex::new(HashMap::new()),
+            ttl,
         }
     }
 
@@ -46,13 +53,13 @@ impl MissMemo {
             .lock()
             .get(entity)
             .copied()
-            .is_some_and(|at| at.elapsed() < NOT_FOUND_TTL)
+            .is_some_and(|at| at.elapsed() < self.ttl)
     }
 
     fn record(&self, entity: &str) {
         let mut m = self.map.lock();
         if m.len() >= NOT_FOUND_MAX {
-            m.retain(|_, at| at.elapsed() < NOT_FOUND_TTL);
+            m.retain(|_, at| at.elapsed() < self.ttl);
         }
         if m.len() < NOT_FOUND_MAX {
             m.insert(entity.to_string(), Instant::now());
@@ -63,6 +70,8 @@ impl MissMemo {
 struct Inner {
     inflight: Mutex<HashMap<String, broadcast::Sender<RenderOutcome>>>,
     not_found: MissMemo,
+    /// Avatars whose last render exited non-zero without writing the pictures.
+    undrawable: MissMemo,
     limiter: Semaphore,
     cache: ImageCache,
     pool: PgPool,
@@ -94,7 +103,8 @@ impl RenderQueue {
         Self {
             inner: Arc::new(Inner {
                 inflight: Mutex::new(HashMap::new()),
-                not_found: MissMemo::new(),
+                not_found: MissMemo::new(NOT_FOUND_TTL),
+                undrawable: MissMemo::new(UNDRAWABLE_TTL),
                 limiter: Semaphore::new(max_concurrent.max(1)),
                 cache,
                 pool,
@@ -111,6 +121,9 @@ impl RenderQueue {
         }
         if let Some(cached) = self.cached(entity).await {
             return cached;
+        }
+        if self.inner.undrawable.hit(entity) {
+            return RenderOutcome::Failed(UNDRAWABLE_MESSAGE.into());
         }
 
         let (leader, mut rx, tx) = {
@@ -195,6 +208,13 @@ impl RenderQueue {
                     }
                     _ => RenderOutcome::Failed("rendered png unreadable".into()),
                 }
+            }
+            Err(e) if e.is_incomplete_avatar() => {
+                // the renderer said the avatar cannot be drawn complete, and it would not be
+                // on the next poll either, each one a cold render through the limiter
+                tracing::error!(entity = %entity, error = %e, "avatar render failed; not rendered again for a while");
+                self.inner.undrawable.record(entity);
+                RenderOutcome::Failed(e.to_string())
             }
             Err(RenderError::OutputMissing { .. }) => {
                 tracing::warn!(entity = %entity, "the avatar renderer produced no usable output");
@@ -344,7 +364,7 @@ mod tests {
 
     #[test]
     fn miss_memo_remembers_recent_misses_only() {
-        let memo = MissMemo::new();
+        let memo = MissMemo::new(NOT_FOUND_TTL);
         assert!(!memo.hit("a"));
         memo.record("a");
         assert!(memo.hit("a"));
@@ -353,5 +373,36 @@ mod tests {
             .lock()
             .insert("old".into(), Instant::now() - NOT_FOUND_TTL * 2);
         assert!(!memo.hit("old"));
+    }
+
+    #[test]
+    fn a_failed_render_is_not_repeated_within_the_ttl_and_is_after_it() {
+        let memo = MissMemo::new(UNDRAWABLE_TTL);
+        assert!(!memo.hit("broken"), "nothing failed yet: render");
+        memo.record("broken");
+        assert!(memo.hit("broken"), "within the TTL: do not render again");
+        assert!(!memo.hit("fine"), "another avatar is unaffected");
+        memo.map.lock().insert(
+            "broken".into(),
+            Instant::now() - UNDRAWABLE_TTL - Duration::from_secs(1),
+        );
+        assert!(!memo.hit("broken"), "after the TTL: render again");
+    }
+
+    #[test]
+    fn the_failure_memo_stays_bounded() {
+        let memo = MissMemo::new(UNDRAWABLE_TTL);
+        for i in 0..NOT_FOUND_MAX + 10 {
+            memo.record(&i.to_string());
+        }
+        assert_eq!(memo.map.lock().len(), NOT_FOUND_MAX);
+        memo.map
+            .lock()
+            .insert("0".into(), Instant::now() - UNDRAWABLE_TTL * 2);
+        memo.record("new");
+        assert!(
+            memo.hit("new") && !memo.hit("0"),
+            "the expired entry makes room and is gone"
+        );
     }
 }
