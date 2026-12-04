@@ -410,17 +410,23 @@ export function EditorPage() {
     setReloadTimedOut(false);
   }, [useBevy, rendererPending]);
 
-  // Say why a scene opened in Babylon while the setting asks for Bevy.
+  // Say why a scene opened in Babylon while the setting asks for Bevy. It stays until closed,
+  // since its timer stops while the editor frame has focus, and goes when the scene does.
   const openedPath = project?.path;
   useEffect(() => {
     if (!openedPath || !wantsBevy || supportsBevyRenderer !== false) return;
+    const id = `bevy-unsupported-sdk:${openedPath}`;
     dispatch(
       snackbarActions.pushSnackbar(
         createGenericNotification('info', t('editor.bevy_unsupported_sdk'), {
-          requestId: `bevy-unsupported-sdk:${openedPath}`,
+          requestId: id,
+          duration: 0,
         }),
       ),
     );
+    return () => {
+      dispatch(snackbarActions.removeSnackbar(id));
+    };
   }, [openedPath, wantsBevy, supportsBevyRenderer, dispatch]);
 
   // Clear the reload cover once the (re)loaded inspector reports its scene RPC ready. The
