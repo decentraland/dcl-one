@@ -2933,7 +2933,7 @@ impl Rolloff {
     /// Metres from which [`Rolloff::InverseDistance`] is silent.
     const MAX_DISTANCE: f32 = 50.0;
 
-    pub fn gain(self, distance: f32) -> f32 {
+    pub(crate) fn gain(self, distance: f32) -> f32 {
         match self {
             Rolloff::Quadratic => (1. - distance / 75.0).clamp(0., 1.).powi(2),
             Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
@@ -2947,6 +2947,8 @@ impl Rolloff {
     /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
     /// curve's end at 50 m in the same units (about -0.002 gain per metre): the gain reaches zero
     /// at 50 m still falling, so the sound ends there instead of lingering just above silence.
+    /// It is the incoming tangent of the last key, at time 1, of the reference client's rolloff
+    /// curve for avatar sounds, whose time is `d / 50` (the source's maximum distance, 50 m).
     fn fade(distance: f32) -> f32 {
         const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
             / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
@@ -3552,6 +3554,29 @@ mod tests {
             assert!(
                 (gain - expected).abs() < 1e-5,
                 "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// A movement sound plays at full volume within 1 m, fades as 1/d to 32 m, then smoothly to
+    /// silence at 50 m; 5.27 m is the default third-person camera's distance to the avatar's feet.
+    #[test]
+    fn a_movement_sound_fades_as_one_over_distance_to_silence_at_50_m() {
+        for (distance, expected) in [
+            (5.27, 1.0 / 5.27),
+            (0.5, 1.0),
+            (1.0, 1.0),
+            (25.0, 0.04),
+            (32.0, 0.031_25),
+            (40.0, 0.019_683_8),
+            (48.0, 0.003_980_1),
+            (50.0, 0.0),
+            (60.0, 0.0),
+        ] {
+            let gain = Rolloff::InverseDistance.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: gain {gain}, expected {expected}"
             );
         }
     }

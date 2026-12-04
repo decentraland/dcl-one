@@ -2665,28 +2665,11 @@ mod movement_sound_tests {
         }
     }
 
-    /// A movement sound plays at full volume within 1 m, fades as 1/d to 32 m, then smoothly to
-    /// silence at 50 m; 5.27 m is the default third-person camera's distance to the avatar's feet.
+    /// A movement sound fades on the avatar's movement curve, not the scene sounds' quadratic.
     #[test]
-    fn a_movement_sound_fades_as_one_over_distance_to_silence_at_50_m() {
+    fn a_movement_sound_fades_on_the_inverse_distance_curve() {
         let emitter = movement_sound_emitter(Handle::default());
-        for (distance, expected) in [
-            (5.27, 1.0 / 5.27),
-            (0.5, 1.0),
-            (1.0, 1.0),
-            (25.0, 0.04),
-            (32.0, 0.031_25),
-            (40.0, 0.019_683_8),
-            (48.0, 0.003_980_1),
-            (50.0, 0.0),
-            (60.0, 0.0),
-        ] {
-            let gain = emitter.rolloff.gain(distance);
-            assert!(
-                (gain - expected).abs() < 1e-6,
-                "{distance} m: gain {gain}, expected {expected}"
-            );
-        }
+        assert_eq!(emitter.rolloff, Rolloff::InverseDistance);
     }
 }
 
