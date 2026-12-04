@@ -63,7 +63,10 @@ async fn fixture() -> (Arc<CommsState>, Arc<Source>, tokio::task::JoinHandle<()>
                 }
                 let call = source.enumerate.fetch_add(1, Ordering::SeqCst);
                 let values = if source.empty.load(Ordering::SeqCst) { vec![] } else {
-                    source.rooms.lock().iter().map(|(name,sid,_)| json!({"name":name,"sid":if source.sid_changed.load(Ordering::SeqCst) && call%2 == 1 { "RM_recreated" } else { sid }})).collect::<Vec<_>>()
+                    source.rooms.lock().iter()
+                        .filter(|(name,_,_)| body.get("names").and_then(Value::as_array)
+                            .is_none_or(|names| names.iter().any(|value| value.as_str() == Some(name.as_str()))))
+                        .map(|(name,sid,_)| json!({"name":name,"sid":if source.sid_changed.load(Ordering::SeqCst) && call%2 == 1 { "RM_recreated" } else { sid }})).collect::<Vec<_>>()
                 };
                 Json(json!({"rooms":values})).into_response()
             } else {
@@ -76,7 +79,11 @@ async fn fixture() -> (Arc<CommsState>, Arc<Source>, tokio::task::JoinHandle<()>
                 }
                 if let Some(presence) = source.dirty_on_read.lock().as_ref() {
                     let room = source.dirty_room.lock().clone();
-                    presence.invalidate_room(room.as_deref().unwrap_or_else(|| body["room"].as_str().unwrap()));
+                    presence.apply_room_event(&crate::protocol::bus::room_events::RoomEvent {
+                        room: room.unwrap_or_else(|| body["room"].as_str().unwrap().to_owned()),
+                        kind: crate::protocol::bus::room_events::RoomEventKind::Joined as i32,
+                        ..Default::default()
+                    });
                 }
                 let values = source.rooms.lock().iter().find(|(name,_,_)| Some(name.as_str()) == body["room"].as_str())
                     .map(|(_,_,people)| people.iter().map(|(identity,sid)| json!({"identity":identity,"sid":sid,"state":"ACTIVE"})).collect::<Vec<_>>()).unwrap_or_default();
@@ -228,6 +235,39 @@ async fn real_worker_source_down_keeps_http_healthy_expires_then_recovers_and_cl
         0
     );
     jobs.shutdown(Duration::from_secs(1)).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn remote_room_event_invalidates_admission_without_a_topology() {
+    use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind};
+    let (state, source, server) = fixture().await;
+    assert!(state.presence.topology.get().is_none());
+    state.presence.recover_complete(&state).await.unwrap();
+    let scope = Scope::Lobby("foo.dcl.eth".into());
+    assert_eq!(state.presence.admission_count(&scope), Some(1));
+    let observed_at = state.presence.last_updated();
+    source.rooms.lock()[0]
+        .2
+        .push(("watch:second".into(), "PA_2".into()));
+    let event = RoomEvent {
+        room: "world-foo.dcl.eth".into(),
+        kind: RoomEventKind::Joined as i32,
+        ..Default::default()
+    };
+    state.presence.apply_room_event(&event);
+    state.presence.apply_room_event(&event);
+    assert!(state.presence.admission_count(&scope).is_none());
+    assert_eq!(state.presence.last_updated(), observed_at);
+    assert_eq!(state.presence.world_participant_count("foo.dcl.eth"), 1);
+    assert_eq!(
+        state
+            .presence
+            .admission_occupancy(&state, "foo.dcl.eth", false)
+            .await
+            .unwrap(),
+        2
+    );
     server.abort();
 }
 
@@ -578,8 +618,30 @@ impl crate::interfaces::SceneIdentity for Catalogue {
         &self,
         request: crate::rooms::RoomRequest<'_>,
     ) -> Result<crate::rooms::ResolvedRoom, crate::rooms::ResolveError> {
-        let crate::rooms::RoomRequest::NamedWorldScene { room } = request else {
-            panic!("named fixture only")
+        let room = match request {
+            crate::rooms::RoomRequest::NamedWorldScene { room } => room,
+            crate::rooms::RoomRequest::Adapter { realm, scene } => {
+                let name = format!("scene:main:{}", scene.as_str());
+                if matches!(realm, crate::world_identity::RealmId::Shared(name) if name == "main")
+                    && matches!(
+                        scene.as_str(),
+                        "GenesisScene" | "EmptyScene" | "MissingScene"
+                    )
+                {
+                    return Ok(crate::rooms::ResolvedRoom {
+                        realm: realm.clone(),
+                        scene_id: Some(scene.clone()),
+                        deployment: None,
+                        room: name,
+                    });
+                }
+                return Err(crate::rooms::ResolveError::UnresolvedRoom(name));
+            }
+            _ => {
+                return Err(crate::rooms::ResolveError::UnresolvedRoom(
+                    "fixture request".into(),
+                ));
+            }
         };
         let scene = match room {
             "scene-foo.dcl.eth-scenea" => "SceneA",
@@ -928,12 +990,14 @@ fn a_wallet_in_two_worlds_is_in_the_one_it_joined_last() {
             identity: "0xAaAa".into(),
             sid: format!("PA_{world}"),
             joined_at_ms,
+            world_admission_grant: None,
         }],
         observed: Observation::now(),
         generation: 0,
     };
     let publish = |rooms: Vec<RecoveredRoom>| {
         presence.state.lock().complete = Arc::new(Complete {
+            started: Some(Instant::now()),
             rooms,
             refused: vec![],
             observed: Some(Observation::now()),
@@ -1139,6 +1203,56 @@ async fn equal_join_timestamps_select_the_first_world_then_follow_the_remaining_
     server.abort();
 }
 
+#[test]
+fn a_scoped_read_uses_only_the_grants_it_observed() {
+    let presence = Presence::new();
+    let room = "world-foo.dcl.eth";
+    for identity in [
+        "retained", "replaced", "missing", "cleared", "rejoined", "undated",
+    ] {
+        presence.peer_joined(identity, "foo.dcl.eth", room, false);
+    }
+    let old = Uuid::new_v4();
+    let new = Uuid::new_v4();
+    let mut view = (*presence.complete()).clone();
+    for player in &mut view.rooms[0].participants {
+        player.world_admission_grant = Some(old);
+        player.joined_at_ms = 1000;
+    }
+    let mut fresh = view.rooms[0].clone();
+    fresh.participants.retain(|p| p.identity != "missing");
+    fresh.participants[1].world_admission_grant = Some(new);
+    fresh.participants[2].world_admission_grant = None;
+    fresh.participants[3].joined_at_ms = 2000;
+    fresh.participants[4].joined_at_ms = 0;
+    fresh.participants.reverse();
+    let members = ScopedMembers::from_rooms(&view, vec![fresh]);
+    let roster = AdmissionRoster {
+        view: Arc::new(view),
+        count: 5,
+        members: AdmissionMembers::Scoped(members),
+        started: Instant::now(),
+    };
+    assert_eq!(
+        roster.occupants().collect::<HashSet<_>>(),
+        HashSet::from([
+            (room, "retained"),
+            (room, "replaced"),
+            (room, "cleared"),
+            (room, "rejoined"),
+            (room, "undated")
+        ])
+    );
+    assert_eq!(
+        roster.redemptions().collect::<HashSet<_>>(),
+        HashSet::from([
+            (room, "retained", old, 1000),
+            (room, "replaced", new, 1000),
+            (room, "rejoined", old, 2000)
+        ])
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn aggregate_exact_100000_records_across_bounded_responses_publish_but_one_more_retains_old_view()
  {
@@ -1170,9 +1284,39 @@ async fn aggregate_exact_100000_records_across_bounded_responses_publish_but_one
         100_000
     );
     let observed = state.presence.last_updated();
-    source.rooms.lock()[0]
-        .2
-        .push(("i100000".into(), "p100000".into()));
+    // A scoped refresh can reuse 25,000 entries of the full 100,000-record view.
+    // Provider order has no meaning. A missing participant stays missing on the refreshed view.
+    let departed = {
+        let mut rooms = source.rooms.lock();
+        rooms[0].2.reverse();
+        rooms[0].2.pop().unwrap()
+    };
+    state.presence.invalidate_room(names[0]);
+    let roster = state
+        .presence
+        .admission_roster(&state, "foo.dcl.eth", false)
+        .await
+        .unwrap();
+    assert_eq!(roster.count, 24_999);
+    assert_eq!(roster.occupants().count(), 24_999);
+    assert!(
+        roster
+            .occupants()
+            .all(|(_, identity)| identity != departed.0)
+    );
+    {
+        let mut rooms = source.rooms.lock();
+        rooms[0].2.push(departed);
+        rooms[0].2.push(("i100000".into(), "p100000".into()));
+    }
+    state.presence.invalidate_room(names[0]);
+    assert!(matches!(
+        state
+            .presence
+            .admission_roster(&state, "foo.dcl.eth", false)
+            .await,
+        Err(RecoveryFailure::Budget)
+    ));
     assert!(matches!(
         state.presence.recover_complete(&state).await,
         Err(RecoveryFailure::Budget)
@@ -1262,6 +1406,36 @@ async fn aggregate_exact_16_mebibytes_publish_but_one_more_decoded_byte_retains_
     ));
     assert!(Arc::ptr_eq(&state.presence.complete(), &view));
     assert_eq!(state.presence.last_updated(), observed);
+    // A complete view just below the byte ceiling has room for scope metadata
+    // and pointers to its identities, but not for another copy of a room.
+    {
+        let mut rooms = source.rooms.lock();
+        for (_, sid) in rooms[0].2.iter_mut().take(2) {
+            sid.truncate(6);
+        }
+    }
+    state.presence.recover_complete(&state).await.unwrap();
+    state.presence.invalidate_room("world-budget0.dcl.eth");
+    let reread = state
+        .presence
+        .admission_roster(&state, "budget0.dcl.eth", false)
+        .await
+        .unwrap();
+    assert_eq!(reread.occupants().count(), 1024);
+    for number in 0..3 {
+        source.rooms.lock()[0].2.push((
+            format!("n{number}{}", "y".repeat(510)),
+            format!("new-{number}"),
+        ));
+    }
+    state.presence.invalidate_room("world-budget0.dcl.eth");
+    assert!(matches!(
+        state
+            .presence
+            .admission_roster(&state, "budget0.dcl.eth", false)
+            .await,
+        Err(RecoveryFailure::Budget)
+    ));
     server.abort();
 }
 
@@ -1467,7 +1641,16 @@ async fn webhook(app: &Router, id: &str, kind: &str, sid: &str) {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        axum::http::StatusCode::OK,
+        "{id}: {}",
+        String::from_utf8_lossy(&body)
+    );
 }
 
 async fn advance_until_pass(jobs: &[crate::jobs::Jobs], pass: u64) {

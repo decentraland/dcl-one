@@ -143,6 +143,7 @@ use sqlx::PgPool;
 use tower_http::trace::{DefaultOnFailure, TraceLayer};
 
 use crate::shared::cache::TtlMap;
+use crate::shared::fleet_share;
 pub use crate::storage::Denylist;
 use crate::storage::Storage;
 
@@ -344,11 +345,22 @@ impl Settings {
                 trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
             },
             partial_uploads: partial_deployments::Limits::from_config(config),
-            max_concurrent_uploads_per_source: config.content.max_concurrent_uploads_per_source,
-            max_in_flight_upload_bytes_per_source: config
-                .content
-                .max_in_flight_upload_bytes_per_source
-                .unwrap_or(config.content.max_upload_total_size as u64),
+            // One client address's limits across the node: this process's
+            // share among `FLEET_API_PROCESSES`, the bytes still fitting one
+            // maximum-size upload where the configured value does.
+            max_concurrent_uploads_per_source: u32::try_from(fleet_share::share_among(
+                u64::from(config.content.max_concurrent_uploads_per_source),
+                config.node.fleet_api_processes,
+            ))
+            .unwrap_or(config.content.max_concurrent_uploads_per_source),
+            max_in_flight_upload_bytes_per_source: fleet_share::share_among_at_least(
+                config
+                    .content
+                    .max_in_flight_upload_bytes_per_source
+                    .unwrap_or(config.content.max_upload_total_size as u64),
+                config.node.fleet_api_processes,
+                config.content.max_upload_total_size as u64,
+            ),
             multipart_upload_timeout: Duration::from_millis(
                 config.worlds.multipart_upload_timeout_ms.max(1),
             ),
@@ -465,7 +477,6 @@ pub struct SyncStatus {
     heartbeat_ms: AtomicI64,
     authority: AtomicBool,
     unsynced_copy: AtomicBool,
-    own_content_authority: AtomicBool,
     /// `SERVE_UNSYNCED_DEPLOY_TYPES`: what an unsynced copy still takes.
     copy_deploy_types: RwLock<Vec<String>>,
 }
@@ -478,7 +489,6 @@ impl Default for SyncStatus {
             heartbeat_ms: AtomicI64::new(-1),
             authority: AtomicBool::new(false),
             unsynced_copy: AtomicBool::new(false),
-            own_content_authority: AtomicBool::new(false),
             copy_deploy_types: RwLock::new(Vec::new()),
         }
     }
@@ -522,20 +532,6 @@ impl SyncStatus {
     /// ([`sync::worker::serve_unsynced`]): the forged state is not this node's.
     pub fn set_unsynced_copy(&self, copy: bool) {
         self.unsynced_copy.store(copy, Ordering::Relaxed);
-    }
-
-    /// True when this process serves unsynced with no `SYNC_SOURCE` (an
-    /// island or a journey node, [`sync::worker::serve_unsynced`]): no peer
-    /// feeds its content, so the entities its database holds are the whole
-    /// of it and a missing one is absent here. False in a sync leader, a
-    /// follower and an unsynced copy of a peer, which learn item coverage
-    /// from [`sync::item_coverage::item_history_coverage`] instead.
-    pub fn is_own_content_authority(&self) -> bool {
-        self.own_content_authority.load(Ordering::Relaxed)
-    }
-
-    pub fn set_own_content_authority(&self, own: bool) {
-        self.own_content_authority.store(own, Ordering::Relaxed);
     }
 
     /// The entity types an unsynced copy still takes deploys of
@@ -1035,6 +1031,49 @@ pub fn build_router(state: SharedState) -> Router {
 mod settings_tests {
     use super::Settings;
     use crate::config::Config;
+
+    #[test]
+    fn the_per_source_upload_limits_are_shared_among_the_api_processes() {
+        let settings = |extra: &[&str]| {
+            let args = [&["x", "--database-url", "postgres:///c"][..], extra].concat();
+            Settings::from_config(&Config::parse_for_tests(&args).unwrap())
+        };
+        let alone = settings(&[]);
+        let one_upload = alone.max_in_flight_upload_bytes_per_source;
+        assert_eq!(alone.max_concurrent_uploads_per_source, 4);
+
+        let of_three = settings(&["--fleet-api-processes", "3"]);
+        assert_eq!(of_three.max_concurrent_uploads_per_source, 2, "rounded up");
+        assert_eq!(
+            of_three.max_in_flight_upload_bytes_per_source, one_upload,
+            "the unset byte share is one maximum-size upload in every process"
+        );
+        let of_many = settings(&["--fleet-api-processes", "16"]);
+        assert_eq!(of_many.max_concurrent_uploads_per_source, 1);
+
+        // A byte budget at or below one maximum-size upload is not divided:
+        // four processes admit four times the configured value for an address.
+        let below = (one_upload / 2).to_string();
+        let undivided = settings(&[
+            "--fleet-api-processes",
+            "4",
+            "--max-in-flight-upload-bytes-per-source",
+            &below,
+        ]);
+        assert_eq!(
+            undivided.max_in_flight_upload_bytes_per_source,
+            one_upload / 2
+        );
+
+        let four_uploads = (4 * one_upload).to_string();
+        let raised = settings(&[
+            "--fleet-api-processes",
+            "2",
+            "--max-in-flight-upload-bytes-per-source",
+            &four_uploads,
+        ]);
+        assert_eq!(raised.max_in_flight_upload_bytes_per_source, 2 * one_upload);
+    }
 
     #[test]
     fn runtime_commit_hash_overrides_the_build_time_one() {

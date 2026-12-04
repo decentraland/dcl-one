@@ -101,13 +101,13 @@ struct Served {
 /// every pass or overlay change and periodically on every serving replica.
 pub struct Snapshot {
     inner: RwLock<Arc<Served>>,
-    reload: tokio::sync::Mutex<()>,
+    reload: tokio::sync::Mutex<Option<i64>>,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            reload: tokio::sync::Mutex::new(()),
+            reload: tokio::sync::Mutex::new(None),
             inner: RwLock::new(Arc::new(Served {
                 list: Arc::new(Denylist::default()),
                 wallets: HashSet::new(),
@@ -133,7 +133,11 @@ impl Snapshot {
     pub async fn reload(&self, pool: &PgPool) -> sqlx::Result<()> {
         // A periodic read started before an admin write must not finish after
         // that write's own reload and replace its newer snapshot.
-        let _reload = self.reload.lock().await;
+        let mut installed = self.reload.lock().await;
+        let revision = crate::shared::cache::projection_revision(pool, "explorer-denylist").await?;
+        if *installed == Some(revision) {
+            return Ok(());
+        }
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT DISTINCT ON (wallet) wallet, wallet_raw FROM (
                  SELECT wallet, wallet_raw, 0 AS pri FROM explore_api.denylist_users
@@ -154,6 +158,7 @@ impl Snapshot {
             list: Arc::new(Denylist { users }),
             wallets,
         });
+        *installed = Some(revision);
         Ok(())
     }
 }
@@ -193,7 +198,18 @@ pub async fn clear_local(pool: &PgPool, wallet: &str) -> sqlx::Result<()> {
 }
 
 /// The mirror becomes exactly `users`, in one transaction.
-pub async fn replace(pool: &PgPool, users: &[UserEntry]) -> sqlx::Result<()> {
+pub async fn replace(pool: &PgPool, users: &[UserEntry]) -> anyhow::Result<()> {
+    replace_fenced(pool, users, None).await
+}
+
+/// [`replace`], committed only while `fence` is the lease's latest claim: a
+/// list read before another process took the lease cannot replace that
+/// process's newer one and drop a wallet it just added.
+pub async fn replace_fenced(
+    pool: &PgPool,
+    users: &[UserEntry],
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
     let mut keys: Vec<String> = Vec::with_capacity(users.len());
     let mut raws: Vec<String> = Vec::with_capacity(users.len());
     for u in users {
@@ -218,7 +234,9 @@ pub async fn replace(pool: &PgPool, users: &[UserEntry]) -> sqlx::Result<()> {
         .bind(&keys)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
@@ -241,7 +259,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             "{}: upstream answered an empty denylist; refusing to prune the mirror",
             mirror::shown(url)
         );
-        replace(&state.pool, &doc.users)
+        replace_fenced(&state.pool, &doc.users, ctx.fence())
             .await
             .context("replacing explore_api.denylist_users")?;
         state

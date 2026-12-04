@@ -435,12 +435,20 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0098_shop_curation_strict",
             "0099_credits_publication_fee_line",
             "0101_shop_escrow_name_recorded_sends",
+            "0102_fleet_host_authority",
             "0103_livekit_webhook_sessions",
             "0104_display_cache_revisions",
             "0105_display_revision_changes",
             "0106_explore_place_ranking_highlighted_image",
             "0107_explore_place_ingestion_notices",
             "0108_livekit_webhook_retry",
+            "0109_content_item_history_replay_retired",
+            "0110_shop_broker_recorded_at",
+            "0111_shop_escrow_name_write_ahead",
+            "0112_shop_escrow_reclaim_retry",
+            "0113_world_admission_redemption",
+            "0115_job_projection_revisions",
+            "0116_rate_limit_buckets_unlogged",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

@@ -14,7 +14,7 @@ import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { useCollectionName, useCreatorNames } from "../components/PickerFilters";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
-import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
@@ -58,8 +58,8 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   useSeo({ title: seo?.title ?? (rawQuery ? seoSearchTitle(rawQuery) : SEO_TITLE) });
 
   const flags = useShopFlags();
-  const access = useMarketplaceAccess();
-  const marketplace = access === "on";
+  const marketplace = useMarketplace();
+  const marketplaceAccess = useMarketplaceAccess();
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
@@ -76,7 +76,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   const request = itemsPageRequest(key, page);
   // The public loader already knows the primary results. Keep them visible during hydration,
   // but on a cold navigation wait for the session before asking which listings to show.
-  const waitingForAccess = access === "pending" && isUnified && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
+  const waitingForAccess = marketplaceAccess === "pending" && isUnified && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
   const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated && !waitingForAccess, keepPrevious: true });
   const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated && !waitingForAccess });
   const grid = paginated
@@ -113,7 +113,12 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   useEffect(() => {
     if (settledCount !== null) setShownCount(settledCount);
   }, [settledCount]);
-  if (category === "names") return <Navigate to={NAMES_ROUTE} replace />;
+  // NAMEs: the resale browse for a visitor with the Marketplace (NAME resale is its), else the claim page; while the
+  // access is unread nothing is sent anywhere.
+  if (category === "names") {
+    if (marketplaceAccess === "pending") return null;
+    return <Navigate to={marketplaceAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
+  }
 
   const pickCategory = (key: string) => setFilters({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });
   const toggleRarity = (r: string) => setFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });

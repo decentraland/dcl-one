@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{Connection, PgConnection, PgPool, Row};
 
 use super::MarketplaceState;
 use super::casts::{self, OutOfRange};
@@ -42,6 +42,10 @@ const MAX_WALLET_ITEMS_BUFFER: usize = 512;
 pub const DEFAULT_BLOCK_WIDTH: usize = 128;
 /// Any constant; the same in every replica (the old job's key).
 const REBUILD_SESSION_LOCK_KEY: i64 = 8_421_312;
+/// Held by the swap's transaction. The session lock above is on another
+/// connection: when that one drops mid-rebuild a second rebuild starts, and
+/// only this lock keeps the two swaps apart.
+const SWAP_LOCK_KEY: i64 = 8_421_313;
 
 /// Acquisitions in compressed row form, one row per wallet: wallet `w` owns
 /// `[offsets[w], offsets[w + 1])`; `weights` carries the hoarder damping.
@@ -452,8 +456,20 @@ pub struct RebuildOutcome {
 
 /// One rebuild under the session advisory lock (replicas take turns): read
 /// the holdings of every published network, compute off the runtime, swap
-/// the table whole in one transaction with its meta row.
+/// the table whole in one transaction with its meta row. The swap takes its
+/// own transaction lock, so two never interleave.
 pub async fn rebuild(pool: &PgPool) -> anyhow::Result<RebuildOutcome> {
+    rebuild_fenced(pool, None).await
+}
+
+/// [`rebuild`] under the job's lease: the swap commits only while `fence` is
+/// the lease's latest claim, so a rebuild still computing after another
+/// process took the lease cannot replace that process's newer table with one
+/// built from older holdings.
+pub async fn rebuild_fenced(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<RebuildOutcome> {
     let now = Utc::now();
     let mut networks: Vec<String> = Vec::new();
     let mut folded: HashMap<ChainNet, i64> = HashMap::new();
@@ -463,8 +479,9 @@ pub async fn rebuild(pool: &PgPool) -> anyhow::Result<RebuildOutcome> {
             folded.insert(net, c.last_block);
         }
     }
-    rebuild_from(
+    rebuild_from_fenced(
         pool,
+        fence,
         &networks,
         folded.get(&ChainNet::Matic).copied(),
         folded.get(&ChainNet::Ethereum).copied(),
@@ -479,6 +496,17 @@ pub async fn rebuild_from(
     matic_block: Option<i64>,
     ethereum_block: Option<i64>,
 ) -> anyhow::Result<RebuildOutcome> {
+    rebuild_from_fenced(pool, None, networks, matic_block, ethereum_block).await
+}
+
+/// [`rebuild_from`] with the swap fenced as in [`rebuild_fenced`].
+pub async fn rebuild_from_fenced(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+    networks: &[String],
+    matic_block: Option<i64>,
+    ethereum_block: Option<i64>,
+) -> anyhow::Result<RebuildOutcome> {
     if networks.is_empty() {
         return Ok(RebuildOutcome {
             skipped: Some("no network's nft index is published".into()),
@@ -486,6 +514,9 @@ pub async fn rebuild_from(
         });
     }
     let mut guard = pool.acquire().await?;
+    // A cancelled lock acquisition can have reached PostgreSQL. Never return
+    // this session to the pool while a rebuild lock could still be held.
+    guard.close_on_drop();
     let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(REBUILD_SESSION_LOCK_KEY)
         .fetch_one(&mut *guard)
@@ -496,16 +527,12 @@ pub async fn rebuild_from(
             ..Default::default()
         });
     }
-    let outcome = rebuild_locked(pool, networks, matic_block, ethereum_block).await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(REBUILD_SESSION_LOCK_KEY)
-        .execute(&mut *guard)
-        .await;
-    outcome
+    rebuild_locked(&mut guard, fence, networks, matic_block, ethereum_block).await
 }
 
 async fn rebuild_locked(
-    pool: &PgPool,
+    conn: &mut PgConnection,
+    fence: Option<&crate::jobs::Fence>,
     networks: &[String],
     matic_block: Option<i64>,
     ethereum_block: Option<i64>,
@@ -514,7 +541,7 @@ async fn rebuild_locked(
         use futures::TryStreamExt;
         let started = std::time::Instant::now();
         let mut builder = MatrixBuilder::new();
-        let mut tx = pool.begin().await?;
+        let mut tx = conn.begin().await?;
         sqlx::query("SET LOCAL statement_timeout = '900s'")
             .execute(&mut *tx)
             .await?;
@@ -546,7 +573,7 @@ async fn rebuild_locked(
         builder
     };
     let candidates: std::collections::HashSet<ItemKey> = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?
         .iter()
         .map(|r| (r.get("network"), r.get("contract_address"), r.get("item_id")))
@@ -572,48 +599,51 @@ async fn rebuild_locked(
         Vec<i32>,
         Vec<i16>,
     );
-    let mut cols: Columns = Default::default();
-    let mut rank: HashMap<usize, i16> = HashMap::new();
-    for row in &neighbours {
-        let r = rank.entry(row.item).or_insert(0);
-        *r += 1;
-        let (a, b) = (&keys[row.item], &keys[row.neighbor]);
-        cols.0.push(a.0.clone());
-        cols.1.push(a.1.clone());
-        cols.2.push(a.2.clone());
-        cols.3.push(b.0.clone());
-        cols.4.push(b.1.clone());
-        cols.5.push(b.2.clone());
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "a similarity in (0, 1], stored as real"
-        )]
-        cols.6.push((row.sim.min(1.0)) as f32);
-        cols.7.push(casts::to_i32(row.support)?);
-        cols.8.push(*r);
-    }
-    let mut tx = pool.begin().await?;
+    let mut tx = conn.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '900s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SWAP_LOCK_KEY)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM shop.item_neighbors")
         .execute(&mut *tx)
         .await?;
-    for start in (0..cols.0.len()).step_by(5_000) {
-        let end = (start + 5_000).min(cols.0.len());
+    let mut rank: HashMap<usize, i16> = HashMap::new();
+    for chunk in neighbours.chunks(5000) {
+        let mut cols: Columns = Default::default();
+        for row in chunk {
+            let r = rank.entry(row.item).or_insert(0);
+            *r += 1;
+            let (a, b) = (&keys[row.item], &keys[row.neighbor]);
+            cols.0.push(a.0.clone());
+            cols.1.push(a.1.clone());
+            cols.2.push(a.2.clone());
+            cols.3.push(b.0.clone());
+            cols.4.push(b.1.clone());
+            cols.5.push(b.2.clone());
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a similarity in (0, 1], stored as real"
+            )]
+            cols.6.push((row.sim.min(1.0)) as f32);
+            cols.7.push(casts::to_i32(row.support)?);
+            cols.8.push(*r);
+        }
         sqlx::query(
             "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, neighbor_contract_address, neighbor_item_id, sim, support, rank) \
              SELECT a, b, c::numeric, d, e, f::numeric, g, h, i FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::real[], $8::int[], $9::smallint[]) AS u(a, b, c, d, e, f, g, h, i)",
         )
-        .bind(&cols.0[start..end])
-        .bind(&cols.1[start..end])
-        .bind(&cols.2[start..end])
-        .bind(&cols.3[start..end])
-        .bind(&cols.4[start..end])
-        .bind(&cols.5[start..end])
-        .bind(&cols.6[start..end])
-        .bind(&cols.7[start..end])
-        .bind(&cols.8[start..end])
+        .bind(&cols.0[..])
+        .bind(&cols.1[..])
+        .bind(&cols.2[..])
+        .bind(&cols.3[..])
+        .bind(&cols.4[..])
+        .bind(&cols.5[..])
+        .bind(&cols.6[..])
+        .bind(&cols.7[..])
+        .bind(&cols.8[..])
         .execute(&mut *tx)
         .await?;
     }
@@ -631,6 +661,7 @@ async fn rebuild_locked(
     .bind(ethereum_block)
     .execute(&mut *tx)
     .await?;
+    super::mirrors::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
     Ok(RebuildOutcome {
         skipped: None,
@@ -661,7 +692,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     jobs.spawn_periodic_leased("item-neighbours", cfg, move |ctx| {
         let pool = pool.clone();
         async move {
-            let outcome = rebuild(&pool).await?;
+            let outcome = rebuild_fenced(&pool, ctx.fence()).await?;
             ctx.progress(match &outcome.skipped {
                 Some(why) => format!("skipped: {why}"),
                 None => format!(
@@ -1003,6 +1034,121 @@ mod tests {
         );
         assert_eq!(m.items, vec![0, 1, 1]);
         assert!((m.weights[0] - damp(2)).abs() < 1e-6 && (m.weights[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn a_single_connection_can_rebuild_and_cancellation_releases_its_lock() {
+        let Some(db) = crate::test_db::OwnDatabase::create("neighbor_guard").await else {
+            return;
+        };
+        let worker = db.another_pool(1).await;
+        let run = || {
+            let pool = worker.clone();
+            tokio::spawn(async move { rebuild_from(&pool, &["matic".into()], Some(1), None).await })
+        };
+        let wait = Duration::from_secs(10);
+        assert!(
+            tokio::time::timeout(wait, run())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .skipped
+                .is_none()
+        );
+        let mut blocker = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SWAP_LOCK_KEY)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let task = run();
+        tokio::time::timeout(wait, async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND database =
+                     (SELECT oid FROM pg_database WHERE datname = current_database()) AND objid::bigint = $1 AND NOT granted)"
+                ).bind(SWAP_LOCK_KEY).fetch_one(&db.pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        blocker.rollback().await.unwrap();
+        tokio::time::timeout(wait, async {
+            let mut fresh = db.pool.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(REBUILD_SESSION_LOCK_KEY)
+                .execute(&mut *fresh)
+                .await
+                .unwrap();
+            fresh.commit().await.unwrap();
+        })
+        .await
+        .expect("aborting a rebuild must release its session lock");
+        worker.close().await;
+        db.drop().await;
+    }
+
+    /// A rebuild still computing after another process took the lease read
+    /// older holdings than the table that process swapped in.
+    #[tokio::test]
+    async fn a_rebuild_that_lost_its_lease_swaps_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.item_neighbors_meta (id, built_at, algorithm, wallets, items, rows_written, source_folded_block_matic) \
+             VALUES (1, timezone('UTC', now()), 'newer', 9, 9, 1, 500)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, neighbor_contract_address, neighbor_item_id, sim, support, rank) \
+             VALUES ('matic', '0xaa', 1, 'matic', '0xbb', 2, 0.5, 3, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let kept = async || -> (String, Option<i64>, i64) {
+            let (algorithm, block): (String, Option<i64>) = sqlx::query_as(
+                "SELECT algorithm, source_folded_block_matic FROM shop.item_neighbors_meta WHERE id = 1",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.item_neighbors")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            (algorithm, block, rows)
+        };
+
+        let fence = crate::market::mirrors::tests::superseded_fence(&pool, "item-neighbours").await;
+        let refused = super::rebuild_from_fenced(
+            &pool,
+            Some(&fence),
+            &["matic".to_string()],
+            Some(100),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("was taken again"),
+            "{refused:#}"
+        );
+        assert_eq!(kept().await, ("newer".to_string(), Some(500), 1));
+
+        // The holder's rebuild swaps: no holdings here, so an empty table.
+        let out = super::rebuild_from(&pool, &["matic".to_string()], Some(600), None)
+            .await
+            .unwrap();
+        assert_eq!(out.skipped, None);
+        assert_eq!(kept().await, (ALGORITHM.to_string(), Some(600), 0));
+        pool.close().await;
     }
 
     /// Not a contract: `CATALYST_NEIGHBOURS_BENCH_DATABASE_URL` names a

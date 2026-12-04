@@ -15,6 +15,8 @@ use crate::{
 
 #[path = "serve_adapters.rs"]
 mod adapters;
+#[path = "serve_authority.rs"]
+mod authority;
 #[path = "serve_health.rs"]
 mod health;
 #[path = "serve_lifecycle.rs"]
@@ -100,6 +102,7 @@ mod webhook_startup_tests {
         drop(listener);
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "not-a-postgres-url"),
+            ("SERVE_STANDALONE", "true"),
             ("SERVE_METRICS_BIND", bind.as_str()),
             ("LIVEKIT_API_KEY", "APItest"),
             ("LIVEKIT_API_SECRET", "test-secret"),
@@ -208,6 +211,7 @@ mod metrics_tests {
 }
 
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
+    config.validate_serve_messaging()?;
     config.node.init_tracing();
     install_metrics(&config.node.serve_metrics_bind)?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
@@ -282,15 +286,32 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ))
     .context("building the HTTP client")?;
 
+    // Before any limiter that reads the process-wide count is built. The
+    // content and worlds settings read the count from `config` instead.
+    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
+    if config.node.fleet_api_processes > 1 {
+        tracing::info!(
+            processes = config.node.fleet_api_processes,
+            "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
+        );
+    }
+
     // Fleet-wide jobs run in one process at a time through leases in the
-    // database; an API replica (FLEET_JOBS_ENABLED=false) stands them down.
+    // database. An API replica can opt into the durable Comms cleanup leases.
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
     if !config.node.fleet_jobs_enabled {
-        tracing::info!("FLEET_JOBS_ENABLED=false: fleet jobs stand down in this process");
+        tracing::info!(
+            comms_cleanup_standby = config.node.comms_cleanup_standby,
+            "general fleet jobs stand down on this API replica"
+        );
     }
-    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool)?);
+    let mut jobs = crate::settings::jobs_from_config(&config, &pool)?;
+    if config.node.comms_cleanup_standby {
+        jobs = jobs.with_standby_jobs(comms::gatekeeper::CLEANUP_JOBS);
+    }
+    let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
@@ -700,6 +721,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .with_denylist(content.denylist.clone())
     .with_forwarder(content_forwarder);
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
+    // Locally published entities are handed to the asset-bundle function
+    // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
+    crate::abgen::start(
+        &config,
+        &pool,
+        &jobs,
+        worlds.names.clone(),
+        content.denylist.clone(),
+    )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.
     {
@@ -1165,6 +1195,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     } else {
         presence_badge_store
     };
+    // One referral state: comms credits `/ws` logins to it, social serves it.
+    let referral = Arc::new(communities::referral::Referral::new(
+        pool.clone(),
+        http_client.clone(),
+        referral_settings(&config),
+    ));
+    // `client-login` sits behind the social writes switch; so does this credit.
+    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
+        referral.clone()
+    } else {
+        Arc::new(comms::interfaces::NoLoginRecorder)
+    };
     let comms_stage = comms_states(
         &config,
         &pool,
@@ -1180,6 +1222,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
         eip1654.clone(),
         content.denylist.clone(),
+        logins,
         primary,
         &jobs,
     )
@@ -1265,6 +1308,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &explore,
         explorer_api.onboarding.clone(),
         analytics,
+        referral,
     )?;
     social
         .rpc
@@ -1330,7 +1374,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .communities
         .set_explorer_flags(explorer_api.flags.clone());
     social.communities.load_flags().await?;
-    if let Err(error) = social.communities.refresh_flags(&explorer_api).await {
+    if let Err(error) = social
+        .communities
+        .refresh_flags_at_start(&explorer_api)
+        .await
+    {
         tracing::warn!(%error,"initial DAPPS flags refresh failed; retaining the stored document");
     }
     social
@@ -1353,6 +1401,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    // The Registry's world manifest of a world held here comes from the worlds core.
+    explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -1393,6 +1443,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         }
     });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
+    authority::spawn(
+        &jobs,
+        &pool,
+        &comms_stage.gatekeeper,
+        stage5.scene_host.clone(),
+    );
     social.media.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
@@ -1631,6 +1687,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 http_client.clone(),
             )),
             ops_admin,
+            abgen_status: crate::abgen::status_router(&config, &pool),
             snapshot_gen,
         },
     );

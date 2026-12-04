@@ -98,13 +98,8 @@ pub async fn registry(index: &ChainIndex, url: &str) -> Result<Vec<Provider>, St
     )]
     let page_size = THE_GRAPH_PAGE_SIZE as usize;
     let bound = MAX_PAGES * page_size;
+    let mut id_from = String::new();
     for _ in 0..=MAX_PAGES {
-        let id_from = providers
-            .iter()
-            .map(|p| p.id.as_str())
-            .max()
-            .unwrap_or_default()
-            .to_string();
         let data = graph_query(
             index,
             url,
@@ -131,6 +126,12 @@ pub async fn registry(index: &ChainIndex, url: &str) -> Result<Vec<Provider>, St
             }
             return Ok(providers);
         }
+        let next = providers[id_from_count..]
+            .iter()
+            .map(|p| p.id.as_str())
+            .max()
+            .ok_or("registry full page has no provider id")?;
+        id_from = next.to_owned();
     }
     Err(format!("registry longer than {MAX_PAGES} pages"))
 }

@@ -41,6 +41,9 @@ mod capture_replay;
 #[path = "cast_tests.rs"]
 mod cast;
 
+#[path = "scene_rooms_tests.rs"]
+mod scene_rooms;
+
 #[path = "toolkit_moderation_tests.rs"]
 mod toolkit_moderation;
 
@@ -571,6 +574,42 @@ async fn ungated_routes_are_untouched_by_the_fail_closed_gate() {
 }
 
 #[tokio::test]
+async fn scene_bans_with_equal_timestamps_page_by_address() {
+    let Some(pool) = scratch().await else { return };
+    let moderation = super::Moderation::with_social(
+        pool.clone(),
+        Arc::new(crate::interfaces::test_support::StubDirectory::default()),
+    );
+    let scene = tag();
+    sqlx::query(
+        "INSERT INTO social.scene_bans(place_id, banned_address, banned_by, banned_at)
+         SELECT $1, '0x' || lpad(to_hex(i), 40, '0'), 'moderator',
+                timestamp '2026-01-01' + (i % 3) * interval '1 second'
+         FROM generate_series(1, 20) AS i ORDER BY i DESC",
+    )
+    .bind(&scene)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut expected: Vec<u32> = (1..=20).collect();
+    expected.sort_by_key(|&i| (std::cmp::Reverse(i % 3), i));
+    for (page_index, expected_page) in expected.chunks(5).enumerate() {
+        let (addresses, total) = moderation
+            .list_scene_ban_addresses(&scene, 5, i64::try_from(page_index * 5).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(total, 20);
+        assert_eq!(
+            addresses,
+            expected_page
+                .iter()
+                .map(|i| format!("0x{i:040x}"))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
 async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
     let Some(pool) = scratch().await else { return };
     let m = super::Moderation::with_social(
@@ -580,7 +619,7 @@ async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
     let world_name = format!("{}.eth", tag());
     let resolved_scene_id = format!("bafkrei{}", tag());
     let (user, moderator) = (wallet(), wallet());
-    m.scene_ban(&resolved_scene_id, &user, &moderator, &[], "Scene")
+    m.scene_ban(&resolved_scene_id, &user, &moderator, &[], "Scene", None)
         .await
         .unwrap();
     assert!(
@@ -621,7 +660,7 @@ async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
         "an empty page past the start keeps the exact total"
     );
     assert_eq!(
-        m.scene_unban(&resolved_scene_id, &user, "Scene")
+        m.scene_unban(&resolved_scene_id, &user, "Scene", None)
             .await
             .unwrap(),
         1
@@ -1325,7 +1364,7 @@ async fn the_scene_adapter_mints_for_a_clean_wallet_and_refuses_platform_and_sce
 
     state
         .moderation
-        .scene_ban(&scene_id, &me, &wallet(), &[], "Scene")
+        .scene_ban(&scene_id, &me, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
     let err = handlers::get_scene_adapter(
@@ -1918,7 +1957,7 @@ async fn world_ban_status_uses_requested_parcel_and_completed_ban_result() {
     );
     state
         .moderation
-        .scene_ban("bafkreiworldscene", &user, &wallet(), &[], "Scene")
+        .scene_ban("bafkreiworldscene", &user, &wallet(), &[], "Scene", None)
         .await
         .unwrap();
     assert_eq!(
@@ -3545,7 +3584,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
 async fn world_mint_refuses_at_capacity() {
     use crate::rooms::ResolvedRoom;
     use crate::world_identity::{RealmId, WorldName};
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     sqlx::query("INSERT INTO worlds.worlds(name) VALUES('alice.dcl.eth') ON CONFLICT DO NOTHING")

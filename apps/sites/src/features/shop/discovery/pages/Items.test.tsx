@@ -392,6 +392,12 @@ describe("the collectibles grid", () => {
   it("the NAMEs category goes to the NAMEs page", async () => {
     items("/shop/items?category=names");
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names"));
+    expect(screen.getByTestId("where")).not.toHaveTextContent("section=resale");
+  });
+
+  it("the NAMEs category opens the NAME resale browse for a visitor with the Marketplace", async () => {
+    items("/shop/items?category=names", { marketplace: true });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
   });
 
   it("add to cart keeps the listing, not a price", async () => {

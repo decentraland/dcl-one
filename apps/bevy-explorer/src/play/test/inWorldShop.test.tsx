@@ -1,15 +1,19 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { ShopManaMark } from '@dcl/one-ui'
 import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
+import { useShownPrice } from '@dcl/one-ui/apps/shop/ShopItems'
+import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Wearable } from '@explorer-core/engine/protocol'
-import { fakeProfileState } from '@hud/test/harness'
+import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
+import { fakeProfileState, fakeSession } from '@hud/test/harness'
+import { SessionProvider } from '@hud/features/session/SessionContext'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -438,6 +442,72 @@ describe('in-world shop', () => {
     await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
   })
 
+  // The Ethereum item at the Golden Armor's address and ID, which the catalogue lists first.
+  const ETHEREUM_URN = 'urn:decentraland:ethereum:collections-v1:twin_collection:twin_armor'
+  const ethereumTwin = (): Record<string, unknown> => catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETHEREUM_URN })
+  const namedOutfit = (network?: string) => ({
+    id: 'o1',
+    name: 'Neon Night',
+    thumbnailHash: '',
+    items: [{ contractAddress: CONTRACT, itemId: '1', ...(network ? { network } : {}) }],
+    gradientFrom: '#ff0000',
+    gradientTo: '#0000ff'
+  })
+
+  it('dresses the avatar in the item an outfit names on its network, not the other network’s at its address', async () => {
+    // The Polygon twin listed first: a lookup by contract and ID alone would take it.
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  for (const [order, first, second, worn] of [
+    ['the Ethereum one first', 'ETHEREUM', 'MATIC', ETHEREUM_URN],
+    ['the Polygon one first', 'MATIC', 'ETHEREUM', ARMOR_URN]
+  ] as const) {
+    it(`dresses the avatar in one of two named twins in one slot (${order})`, async () => {
+      const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: first }, { contractAddress: CONTRACT, itemId: '1', network: second }] }
+      serve({ outfits: [twins], byIds: [catalogueRow(), ethereumTwin()] })
+      const { props } = renderShop()
+      await openTab('All')
+      await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+      await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, worn]))
+    })
+  }
+
+  it('dresses the avatar in both named twins when they sit in two slots', async () => {
+    const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: 'ETHEREUM' }, { contractAddress: CONTRACT, itemId: '1', network: 'MATIC' }] }
+    const hat = { ...ethereumTwin(), data: { wearable: { category: 'hat', bodyShapes: [], isSmart: false } } }
+    serve({ outfits: [twins], byIds: [catalogueRow(), hat] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN, ARMOR_URN]))
+  })
+
+  it('dresses the avatar in none of an Ethereum item the catalogue sends without a URN, never in its Polygon twin', async () => {
+    const { urn: _, ...bare } = ethereumTwin()
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), bare] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  it('dresses the avatar in none of an outfit item saved without a network when both networks have one', async () => {
+    serve({ outfits: [namedOutfit()], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ETHEREUM_URN])
+  })
+
   it('lists the wearables on sale a page at a time, with their credits price and creator', async () => {
     const f = serve({ listings: [[listingRow()]], total: 120 })
     renderShop()
@@ -461,7 +531,7 @@ describe('in-world shop', () => {
     expect(within(await cardOf()).getByText('12.5')).toBeInTheDocument()
   })
 
-  it('tags a discounted credits price while creator sales are on', async () => {
+  it('tags a discounted credits price and strikes the price before it, on the card and in its panel, while creator sales are on', async () => {
     serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500 })]], flags: { 'dapps-shop-creator-sales': true } })
     renderShop()
     await openTab('Wearables')
@@ -470,6 +540,121 @@ describe('in-world shop', () => {
     const card = await cardOf()
     expect(within(card).getByText('-20%')).toBeInTheDocument()
     expect(within(card).getByText('400')).toBeInTheDocument()
+    // The price before the sale, struck through and read as such.
+    expect(within(card).getByText('500').tagName).toBe('S')
+    expect(within(card).getByText('500')).toHaveTextContent('Was 500')
+    // Read as one price: the sale's, then the one before it.
+    expect(within(card).getByText('400')).toHaveTextContent(/^400 Was 500$/)
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+    expect(within(panel).getByText('-20%')).toBeInTheDocument()
+    expect(within(panel).getByText('400')).toBeInTheDocument()
+    expect(within(panel).getByText('500').tagName).toBe('S')
+  })
+
+  it('shows a sale that has already ended at the price before it, alone, on the card and in its panel', async () => {
+    const ended = Math.floor(Date.now() / 1000) - 60
+    serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500, saleEndsAt: ended })]], flags: { 'dapps-shop-creator-sales': true } })
+    renderShop()
+    await openTab('Wearables')
+    const card = await cardOf()
+    // The item costs its price before the sale again, not the sale's.
+    expect(within(card).getByText('500')).toBeInTheDocument()
+    expect(within(card).queryByText('400')).toBeNull()
+    expect(within(card).queryByText('-20%')).toBeNull()
+    expect(card.querySelector('s')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+    expect(within(panel).queryByText('-20%')).toBeNull()
+    expect(panel.querySelector('s')).toBeNull()
+    expect(within(panel).getByText('500')).toBeInTheDocument()
+  })
+
+  it('takes a sale\'s tag and struck price off the card and the open panel as the sale ends, back at the price before it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const ends = Math.floor(Date.now() / 1000) + 120
+      serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500, saleEndsAt: ends })]], flags: { 'dapps-shop-creator-sales': true } })
+      renderShop()
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await user.click(screen.getByRole('tab', { name: 'Wearables' }))
+      await screen.findByText('-20%', {}, { timeout: 5000 })
+      const card = await cardOf()
+      await user.click(screen.getByRole('button', { name: 'Golden Armor' }))
+      const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+      expect(within(panel).getByText('-20%')).toBeInTheDocument()
+      expect(within(card).getByText('500').tagName).toBe('S')
+      await act(() => vi.advanceTimersByTimeAsync(121_000))
+      expect(screen.queryByText('-20%')).toBeNull()
+      expect(card.querySelector('s')).toBeNull()
+      expect(panel.querySelector('s')).toBeNull()
+      expect(within(panel).getByText('500')).toBeInTheDocument()
+      expect(within(card).getByText('500')).toBeInTheDocument()
+      expect(within(card).queryByText('400')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('judges a sale read again by its new end, not by the time the card was first drawn', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const sale = (credits: number, endsIn: number): CatalogItem =>
+        ({ id: 'trade-1', tradeId: 'trade-1', listingType: 'primary', name: 'Golden Armor', creator: CREATOR, contractAddress: CONTRACT, itemId: '1', category: 'wearable', rarity: 'epic', network: 'MATIC', chainId: 137, thumbnail: '', priceCredits: credits, compareAtCredits: 500, saleEndsAt: Date.now() + endsIn, available: 35, onSale: true }) as CatalogItem
+      const { result, rerender } = renderHook(({ item }) => useShownPrice(item), { initialProps: { item: sale(400, 20 * 60_000) } })
+      expect(result.current.tag).toBe('-20%')
+      act(() => vi.advanceTimersByTime(10 * 60_000))
+      // Read again ten minutes later: a deeper cut with ten seconds left.
+      rerender({ item: sale(350, 10_000) })
+      expect(result.current.tag).toBe('-30%')
+      act(() => vi.advanceTimersByTime(11_000))
+      expect(result.current.tag).toBeUndefined()
+      expect(result.current.price).toMatchObject({ kind: 'credits', credits: 500, compareAt: null })
+      // An end that is no time (a malformed feed) shows no sale, and draws once.
+      let renders = 0
+      const malformed = renderHook(() => {
+        renders++
+        return useShownPrice({ ...sale(400, 60_000), saleEndsAt: Number.NaN })
+      })
+      expect(malformed.result.current.tag).toBeUndefined()
+      act(() => vi.advanceTimersByTime(1_000))
+      expect(renders).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a sale ending more than 24.8 days out until its end, past setTimeout\'s longest wait', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const DAY = 24 * 3600_000
+      const item = { id: 'trade-1', tradeId: 'trade-1', listingType: 'primary', name: 'Golden Armor', creator: CREATOR, contractAddress: CONTRACT, itemId: '1', category: 'wearable', rarity: 'epic', network: 'MATIC', chainId: 137, thumbnail: '', priceCredits: 400, compareAtCredits: 500, saleEndsAt: Date.now() + 30 * DAY, available: 35, onSale: true } as CatalogItem
+      const { result } = renderHook(() => useShownPrice(item))
+      // The first wait is capped at 2^31-1 ms (about 24.8 days); it wakes, finds the sale still on, and waits again.
+      act(() => vi.advanceTimersByTime(25 * DAY))
+      expect(result.current.tag).toBe('-20%')
+      // Its end, and the 50 ms the wake allows past it.
+      act(() => vi.advanceTimersByTime(5 * DAY + 100))
+      expect(result.current.tag).toBeUndefined()
+      expect(result.current.price).toMatchObject({ kind: 'credits', credits: 500, compareAt: null })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows neither a sale tag nor a struck price off sale', async () => {
+    serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500 })]] })
+    renderShop()
+    await openTab('Wearables')
+    const card = await cardOf()
+    // Creator sales off: the listing's price before the sale is its price.
+    expect(within(card).getByText('500')).toBeInTheDocument()
+    expect(within(card).queryByText(/^-\d+%$/)).toBeNull()
+    expect(card.querySelector('s')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+    expect(within(panel).queryByText(/^-\d+%$/)).toBeNull()
+    expect(panel.querySelector('s')).toBeNull()
   })
 
   it('narrows by category, rarity and price', async () => {
@@ -509,6 +694,47 @@ describe('in-world shop', () => {
     expect(await screen.findByText('Results for ‘armor’ (1)')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Exit search' }))
     await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
+  })
+
+  it('tracks one filter and search for the same criteria across reopen and tab changes', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
+    const { props, rerender } = renderShop()
+    await findCard()
+    const setOpen = (open: boolean): void => rerender({ shop: { ...props.shop, open } })
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Applied Filter', expect.objectContaining({ result_count: 1 })))
+    setOpen(false)
+    setOpen(true)
+    await findCard()
+
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await screen.findByText('Results for ‘armor’ (1)')
+    setOpen(false)
+    setOpen(true)
+    await screen.findByText('Results for ‘armor’ (1)')
+    await openTab('Emotes')
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').at(-1)?.searchParams.get('category')).toBe('emote'))
+    await screen.findByText('Results for ‘armor’ (1)')
+    expect(track.mock.calls.filter(([name]) => name === 'Shop Searched' || name === 'Shop Applied Filter').map(([name]) => name))
+      .toEqual(['Shop Applied Filter', 'Shop Searched'])
+  })
+
+  it('does not track the default filter reset when leaving and returning to Wearables', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    const f = serve({ listings: [[listingRow()]] })
+    renderShop()
+    await findCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Applied Filter', expect.objectContaining({ result_count: 1 })))
+
+    await openTab('All')
+    await openTab('Wearables')
+    await findCard()
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)?.searchParams.get('sortBy')).toBe('newest'))
+    expect(track.mock.calls.filter(([name]) => name === 'Shop Applied Filter')).toHaveLength(1)
   })
 
   it('offers to explore every wearable when a narrowed list is empty', async () => {
@@ -813,6 +1039,72 @@ describe('in-world shop', () => {
     serve({})
     const { props } = renderShop({ noEngine: true })
     expect(props.stage).not.toHaveBeenCalled()
+  })
+
+  it('opens as a modal over the lobby: its own close, and no menu bar', async () => {
+    serve({})
+    const toggle = vi.fn()
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true
+    }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SessionProvider value={fakeSession()}>
+          <InWorldShop {...props} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Shop' })
+    expect(within(dialog).getByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('navigation').filter((n) => n.getAttribute('aria-label') !== 'Pages')).toHaveLength(0)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(toggle).toHaveBeenCalledOnce()
+  })
+
+  it('keeps its backdrop whole in the modal until the engine has drawn the avatar, then opens the avatar\'s window', () => {
+    serve({})
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle: vi.fn() },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true,
+      previewReady: false
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const session = fakeSession()
+    const view = (ready: boolean): React.JSX.Element => (
+      <QueryClientProvider client={client}>
+        <SessionProvider value={session}>
+          <InWorldShop {...props} previewReady={ready} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const { container, rerender } = render(view(false))
+    const backdrop = (): Element => container.ownerDocument.querySelector('[role="dialog"][aria-label="Shop"] [aria-hidden="true"][class*="backdrop"]')!
+    expect(backdrop().className).not.toMatch(/cutout/)
+    rerender(view(true))
+    expect(backdrop().className).toMatch(/cutout/)
   })
 
   it('opens from the menu, right after Places', () => {

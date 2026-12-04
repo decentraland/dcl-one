@@ -652,6 +652,24 @@ CREATE TABLE social.world_secret_attempts (
 -- The expiry sweep.
 CREATE INDEX world_secret_attempts_window_idx ON social.world_secret_attempts (window_start);
 
+-- Comms charges each original player token to its World lobby or to the
+-- aggregate of the World's scenes. LiveKit identities are unique within a room.
+CREATE TABLE social.world_admission_reservations (
+    world_name text NOT NULL,
+    scenes boolean NOT NULL,
+    room text NOT NULL,
+    identity text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    grant_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    source_key bytea NOT NULL DEFAULT ''::bytea,
+    redeemed_at timestamp with time zone,
+    PRIMARY KEY (world_name, scenes, room, identity)
+);
+CREATE INDEX world_admission_reservations_scope_idx ON social.world_admission_reservations (world_name, scenes, expires_at);
+CREATE UNIQUE INDEX world_admission_reservations_grant_idx ON social.world_admission_reservations (grant_id);
+CREATE INDEX world_admission_reservations_expiry_idx ON social.world_admission_reservations (expires_at);
+
 -- Keep the latest edit cutoff even after successful enforcement: refreshed tokens can reconnect.
 CREATE TABLE social.world_access_rechecks (
     world_name text PRIMARY KEY,
@@ -2172,3 +2190,58 @@ BEGIN
         WHERE world_name = $1 AND subject = $2 AND window_start = $3;
     END IF;
 END $admission$;
+
+
+-- Comms owns incarnation-bound presenter authority and repair progress. A claim
+-- coordinates workers; LiveKit's room-name API cannot fence delayed requests.
+CREATE TABLE social.room_metadata_projection (
+    room_name text PRIMARY KEY,
+    room_sid text NOT NULL CHECK (length(room_sid) BETWEEN 1 AND 128),
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    claim_id uuid,
+    claim_until timestamptz,
+    verified_at timestamptz,
+    CHECK ((claim_id IS NULL) = (claim_until IS NULL))
+);
+CREATE INDEX room_metadata_projection_due_idx
+    ON social.room_metadata_projection(next_attempt_at, room_name);
+
+CREATE TABLE social.room_presenters (
+    room_name text NOT NULL REFERENCES social.room_metadata_projection(room_name) ON DELETE CASCADE,
+    room_sid text NOT NULL,
+    identity text NOT NULL,
+    position bigserial NOT NULL,
+    enabled boolean NOT NULL DEFAULT false,
+    manual_revision bigint NOT NULL DEFAULT 0,
+    manual_event_id text,
+    suppressed_sid text,
+    observed_suppressed_sid text,
+    participant_sid text,
+    PRIMARY KEY (room_name, room_sid, identity)
+);
+CREATE INDEX room_presenters_authority_idx
+    ON social.room_presenters(room_name, room_sid, lower(identity)) WHERE enabled;
+
+-- Logical World lobby moderation survives physical room recreation. Only
+-- authorized scene operations or World removal register a projection scope.
+CREATE TABLE social.world_lobby_metadata (
+    room_name text PRIMARY KEY,
+    initialized boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    removal_cutoff timestamp without time zone
+);
+CREATE INDEX world_lobby_metadata_due_idx
+    ON social.world_lobby_metadata(next_attempt_at, room_name);
+
+CREATE TABLE social.world_lobby_members (
+    room_name text NOT NULL REFERENCES social.world_lobby_metadata(room_name) ON DELETE CASCADE,
+    field text NOT NULL CHECK (field IN ('sceneAdmins', 'bannedAddresses')),
+    address text NOT NULL,
+    enabled boolean NOT NULL,
+    explicit_at timestamp without time zone,
+    PRIMARY KEY (room_name, field, address)
+);

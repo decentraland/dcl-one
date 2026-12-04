@@ -38,5 +38,6 @@ export default function LandCard({ result, position }: { result: NftResult; posi
   const location = d.kind === "parcel" ? landBadge(result) : d.kind === "estate" ? `${d.size.toLocaleString("en-US")} LAND` : undefined;
   return <ShopLandCard name={nft.name} href={landHref(result)} linkLabel={`${nft.name}, ${landBadge(result)}`} linkComponent={ChromeLink}
     image={nft.image ? nodeMapImage(nft.image) : undefined} position={position} network={network}
-    sale={onSale ? cardManaText(onSale.price) : undefined} rent={rental ? cardManaText(maxPriceOfPeriods(rental)) : undefined} location={location} />;
+    sale={onSale ? cardManaText(onSale.price) : undefined} rent={rental ? cardManaText(maxPriceOfPeriods(rental)) : undefined} location={location}
+    kind={d.kind === "estate" ? "estate" : "parcel"} />;
 }

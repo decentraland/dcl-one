@@ -90,6 +90,7 @@ mod ethereum_bid_refold;
 pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
+pub mod feed_warmer;
 mod historical;
 pub mod items;
 pub mod lambdas_catalog;
@@ -120,6 +121,7 @@ mod rates;
 pub mod readers;
 pub mod rentals;
 pub mod royalty_notices;
+mod category_jobs;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
@@ -200,6 +202,16 @@ pub struct Upstreams {
     pub trades_sync_pages_per_run: usize,
     /// `TRADES_SERVE_PARTIAL` (development only; every posture pins it off).
     pub trades_serve_partial: bool,
+    /// `COUPONS_SYNC_UPSTREAM_URL`: the marketplace API whose discounted
+    /// listings carry the creator coupons to import (`coupons::sync`).
+    pub coupons_sync_upstream_url: Option<String>,
+    /// `COUPONS_SYNC_INTERVAL_SECS` (900): pause between two import ticks.
+    pub coupons_sync_interval_secs: u64,
+    /// `COUPONS_SYNC_PAGES_PER_RUN` (10): upstream pages one tick reads; 0 = unbounded.
+    pub coupons_sync_pages_per_run: usize,
+    /// `COUPONS_SYNC_VALIDATIONS_PER_RUN` (50): coupons one tick asks their
+    /// manager about; 0 = unbounded.
+    pub coupons_sync_validations_per_run: usize,
     /// `PROFILE_CDN_BASE_URL`: when set, avatar snapshots point at
     /// `<base>/entities/<id>/{face,body}.png` as the old lambdas did;
     /// unset, at this node's `profile-images/entities/<id>/{face,body}.png`.
@@ -251,6 +263,12 @@ pub struct Settings {
     /// `TRADES_SERVE_PARTIAL` (development only): the trade reads skip the
     /// pass gate ([`trades::ready`]) while an upstream is configured.
     pub trades_serve_partial: bool,
+    /// The coupon import (`coupons::sync`): its upstream, unset for no job,
+    /// its interval and its per-tick budgets (0 = unbounded).
+    pub coupons_sync_upstream_url: Option<String>,
+    pub coupons_sync_interval: Duration,
+    pub coupons_sync_pages_per_run: usize,
+    pub coupons_sync_validations_per_run: usize,
     pub request_timeout: Option<Duration>,
     /// `DATA_WRITES_ENABLED`: whether this node accepts the data plane's
     /// local writes (signed trades, lists and picks, cancellations,
@@ -286,6 +304,7 @@ pub struct MarketSettings {
     /// The Transak card on-ramp's credentials (`TRANSAK_*`); `None` answers 503.
     pub transak: Option<transak::TransakSettings>,
     pub catalog_cache_ttl: Duration,
+    pub feed_warmer_enabled: bool,
     /// `MARKETPLACE_BASE_URL`: the site links the trade notification events point at.
     pub marketplace_base_url: String,
     /// The chain indexes (`nft`, `trade_events`), the neighbours job and the
@@ -325,6 +344,7 @@ impl std::fmt::Debug for MarketSettings {
             .field("wert", &self.wert.is_some())
             .field("transak", &self.transak.is_some())
             .field("catalog_cache_ttl", &self.catalog_cache_ttl)
+            .field("feed_warmer_enabled", &self.feed_warmer_enabled)
             .field("marketplace_base_url", &self.marketplace_base_url)
             .field("indexes", &self.indexes)
             .field("tips", &self.tips)
@@ -345,6 +365,7 @@ impl Default for MarketSettings {
             wert: None,
             transak: None,
             catalog_cache_ttl: Duration::from_secs(30),
+            feed_warmer_enabled: true,
             marketplace_base_url: "https://decentraland.org/marketplace".to_string(),
             indexes: chain_walk::IndexSettings::default(),
             tips: tips::TipSettings::default(),
@@ -369,6 +390,7 @@ impl MarketSettings {
         trade_rpc_urls: Option<&str>,
         admin_token: Option<String>,
         catalog_cache_ttl_secs: u64,
+        feed_warmer_enabled: Option<bool>,
         marketplace_base_url: &str,
         self_hosts: &[String],
     ) -> anyhow::Result<Self> {
@@ -394,6 +416,7 @@ impl MarketSettings {
             wert: None,
             transak: None,
             catalog_cache_ttl: Duration::from_secs(catalog_cache_ttl_secs),
+            feed_warmer_enabled: feed_warmer_enabled.unwrap_or(catalog_cache_ttl_secs > 0),
             marketplace_base_url: marketplace_base_url.trim_end_matches('/').to_string(),
             indexes: chain_walk::IndexSettings::default(),
             tips: tips::TipSettings::default(),
@@ -517,6 +540,15 @@ impl Settings {
             trades_sync_interval: Duration::from_secs(upstreams.trades_sync_interval_secs.max(60)),
             trades_sync_pages_per_run: upstreams.trades_sync_pages_per_run,
             trades_serve_partial: upstreams.trades_serve_partial,
+            coupons_sync_upstream_url: checked(
+                "COUPONS_SYNC_UPSTREAM_URL",
+                &upstreams.coupons_sync_upstream_url,
+            )?,
+            coupons_sync_interval: Duration::from_secs(
+                upstreams.coupons_sync_interval_secs.max(60),
+            ),
+            coupons_sync_pages_per_run: upstreams.coupons_sync_pages_per_run,
+            coupons_sync_validations_per_run: upstreams.coupons_sync_validations_per_run,
             request_timeout: content.request_timeout,
             data_writes_enabled: config.writes.data_writes_enabled,
             market: MarketSettings::default(),
@@ -624,6 +656,10 @@ impl Settings {
             trades_sync_interval: Duration::from_secs(900),
             trades_sync_pages_per_run: trades::MAX_PAGES_PER_RUN,
             trades_serve_partial: false,
+            coupons_sync_upstream_url: None,
+            coupons_sync_interval: Duration::from_secs(900),
+            coupons_sync_pages_per_run: 10,
+            coupons_sync_validations_per_run: 50,
             request_timeout: None,
             data_writes_enabled: false,
             market: MarketSettings::default(),
@@ -972,8 +1008,10 @@ impl MarketplaceState {
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
         catalog::spawn_picks_reload(self, jobs);
+        feed_warmer::spawn(self, jobs);
         features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
+        crate::coupons::sync::spawn_job(self, jobs);
         federation::spawn_job(self, jobs);
         tips::spawn_job(self, jobs);
         sale_notices::spawn(self, jobs);

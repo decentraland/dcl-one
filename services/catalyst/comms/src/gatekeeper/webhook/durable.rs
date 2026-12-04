@@ -413,11 +413,16 @@ pub(in crate::gatekeeper) async fn claim(
     pool: &PgPool,
     id: &str,
 ) -> Result<Option<Receipt>, ApiError> {
-    let claim = Uuid::new_v4();
     let mut tx = begin(pool).await?;
+    let receipt = claim_on(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
+async fn claim_on(tx: &mut sqlx::PgConnection, id: &str) -> Result<Option<Receipt>, ApiError> {
+    let claim = Uuid::new_v4();
     let row:Option<(Value,Option<Value>,bool,bool,i16,i16)>=sqlx::query_as("UPDATE social.livekit_webhook_events SET claim=$2,claimed_until=clock_timestamp()+interval '60 seconds',attempts=CASE WHEN completed THEN attempts WHEN attempts<2147483647 THEN attempts+1 ELSE attempts END WHERE event_id=$1 AND (completed OR (retry_at<=clock_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp()))) RETURNING payload,session,superseded,completed,required_receivers,accepted_receivers")
         .bind(id).bind(claim).fetch_optional(&mut *tx).await?;
-    tx.commit().await?;
     row.map(
         |(event, session, superseded, completed, required, accepted)| {
             Ok(Receipt {
@@ -622,12 +627,21 @@ pub(in crate::gatekeeper) async fn finish_effect(
     Ok(())
 }
 
-pub(in crate::gatekeeper) async fn due(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+/// Lock one due receipt and claim it in the same transaction. Its delivery
+/// window starts only when this worker is ready to process it.
+pub(in crate::gatekeeper) async fn claim_due(pool: &PgPool) -> Result<Option<Receipt>, ApiError> {
     let mut tx = begin(pool).await?;
-    let ids=sqlx::query_scalar("SELECT event_id FROM social.livekit_webhook_events WHERE NOT completed AND retry_at<=clock_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp()) ORDER BY retry_at,event_id LIMIT 8")
-        .fetch_all(&mut *tx).await?;
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT event_id FROM social.livekit_webhook_events WHERE NOT completed
+         AND retry_at<=clock_timestamp() AND (claimed_until IS NULL OR claimed_until<clock_timestamp())
+         ORDER BY retry_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED",
+    ).fetch_optional(&mut *tx).await?;
+    let receipt = match id {
+        Some(id) => claim_on(&mut tx, &id).await?,
+        None => None,
+    };
     tx.commit().await?;
-    Ok(ids)
+    Ok(receipt)
 }
 
 /// Finished events retain the original authenticated deduplication window.
@@ -636,8 +650,10 @@ pub(in crate::gatekeeper) async fn compact(pool: &PgPool) -> Result<(i64, i64), 
     let mut tx = begin(pool).await?;
     let released:(i64,i64)=sqlx::query_as("WITH due AS(SELECT event_id FROM social.livekit_webhook_events WHERE completed AND retain_until<extract(epoch FROM clock_timestamp())::bigint ORDER BY retain_until,event_id LIMIT 256 FOR UPDATE SKIP LOCKED),deleted AS(DELETE FROM social.livekit_webhook_events e USING due WHERE e.event_id=due.event_id RETURNING storage_bytes) SELECT count(*)::bigint,COALESCE(sum(storage_bytes),0)::bigint FROM deleted")
         .fetch_one(&mut *tx).await?;
-    sqlx::query("UPDATE social.livekit_webhook_budget SET events=events-$1,payload_bytes=payload_bytes-$2 WHERE singleton")
-        .bind(released.0).bind(released.1).execute(&mut *tx).await?;
+    if released.0 > 0 {
+        sqlx::query("UPDATE social.livekit_webhook_budget SET events=events-$1,payload_bytes=payload_bytes-$2 WHERE singleton")
+            .bind(released.0).bind(released.1).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(released)
 }
@@ -1830,6 +1846,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idle_compaction_leaves_the_admission_budget_row_untouched() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let inserted: String = sqlx::query_scalar(
+            "INSERT INTO social.livekit_webhook_budget(singleton) VALUES(true) RETURNING ctid::text",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(compact(&pool).await.unwrap(), (0, 0));
+        let retained: String = sqlx::query_scalar(
+            "SELECT ctid::text FROM social.livekit_webhook_budget WHERE singleton",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(inserted, retained);
+    }
+
+    #[tokio::test]
     async fn compaction_is_bounded_and_releases_only_expired_completed_reservations() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -2251,10 +2285,11 @@ mod tests {
         drop(first);
         let restarted = lobby_state(replica(&pool).await).with_room_event_store(store);
         compact(&restarted.pool).await.unwrap();
-        assert_eq!(due(&restarted.pool).await.unwrap(), ["handoff"]);
+        let claimed = claim_due(&restarted.pool).await.unwrap().unwrap();
+        assert_eq!(claimed.event.id, "handoff");
         // This is the recovery worker's production path: no new JWT or provider
         // redelivery, using an independent one-connection replica after expiry.
-        super::super::process_event(&restarted, "handoff")
+        super::super::process_receipt(&restarted, &claimed)
             .await
             .unwrap();
         let after:Value=sqlx::query_scalar("SELECT payload FROM social.livekit_webhook_effects WHERE event_id='handoff' AND effect='room_event'").fetch_one(&pool).await.unwrap();
