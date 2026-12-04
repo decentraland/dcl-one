@@ -177,8 +177,8 @@ function selectAnimation(): MovementAnimation {
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   animation.sounds = avatarSounds.update({
-    time, pose, locomotion, played: activeAnimationState, gait, moveBlend: animationParameters.moveBlend, jumpingOrFalling,
-    newJump, height: playerPosition.y,
+    time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait,
+    moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
   });
   return animation;
 }

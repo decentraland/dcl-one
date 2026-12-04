@@ -45,6 +45,7 @@ export type SoundTick = {
   time: number;
   pose: Pose; // the base layer's pose of this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
+  start: number | undefined; // s, the playback time this tick publishes for its clip, when it starts the clip part way
   played: PlayedClip | undefined; // the engine's last report of the clip it plays
   gait: Gait; // the gait the keys ask for
   moveBlend: number; // the movement blend of this tick
@@ -85,9 +86,9 @@ export class AvatarSounds {
   }
 
   // The step of a foot that landed since the last tick: the played clip crossed one of its marks. A clip that starts
-  // part way, at its `playbackTime`, counts its marks from there.
+  // part way, at the `start` the tick publishes, counts its marks from there.
   private footstep(t: SoundTick, marks: number[]): string[] {
-    const { locomotion: { src, playbackTime: start = 0 }, played } = t;
+    const { locomotion: { src }, start = 0, played } = t;
     if (played === undefined || played.src !== src) {
       this.trackedSrc = src;
       this.trackedTime = start;
