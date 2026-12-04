@@ -148,6 +148,8 @@ def main():
             'AB_CDN_CACHE_DIR': '/data/ab-cdn', 'BVIMPOSTERS_STORE_ROOT': '/data/imposters',
             # A worker serves this node: a picture nothing else has is queued and waited for.
             'PROFILE_IMAGES_RENDER_ENABLED': 'true',
+            # One `serve` and no broker: it refuses to start without NATS_URL unless told so.
+            'SERVE_STANDALONE': 'true',
         }
         docker('run', '-d', '--name', api, *hardened, '--tmpfs', '/tmp:rw,size=64m', '-p', '127.0.0.1::5210',
                *[item for key, value in serve_env.items() for item in ('-e', f'{key}={value}')],

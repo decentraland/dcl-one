@@ -85,7 +85,7 @@ jobs:
           df -h /
       # ARM64: the renderer is the image's, and the benchmark builds in the catalyst CI shell, which
       # has the toolchain, protoc and clang that the steps below install on AMD64.
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: ./.github/actions/install-nix
         if: env.ARCH == 'arm64'
       - name: Build the image's avatar renderer
         if: env.ARCH == 'arm64'
