@@ -72,9 +72,7 @@ const STOPPED_TICKS = 2;
 type Slot = { state: 'armed' | 'playing' | 'stopped'; until: number; stoppedTicks: number };
 
 export class BurstPool {
-  readonly slots: Slot[];
-  // events that found every slot busy
-  dropped = 0;
+  private readonly slots: Slot[];
 
   constructor(size: number, private readonly lifetime: number) {
     this.slots = Array.from({ length: size }, () => ({ state: 'armed', until: 0, stoppedTicks: 0 }));
@@ -97,13 +95,10 @@ export class BurstPool {
     return stop;
   }
 
-  // An armed slot to play a burst at `now`, or undefined (counted in `dropped`) when none is.
+  // An armed slot to play a burst at `now`, or undefined when none is: the burst is dropped.
   claim(now: number): number | undefined {
     const i = this.slots.findIndex((slot) => slot.state === 'armed');
-    if (i < 0) {
-      this.dropped += 1;
-      return undefined;
-    }
+    if (i < 0) return undefined;
     this.slots[i] = { state: 'playing', until: now + this.lifetime, stoppedTicks: 0 };
     return i;
   }
@@ -134,7 +129,7 @@ export type BurstEffect = {
 // scene wrote would be the player's position from its last report, a frame or more behind a moving avatar. The
 // particles stay where they were thrown (world space).
 export class BurstEmitters implements Emitter {
-  readonly pool: BurstPool;
+  private readonly pool: BurstPool;
   private readonly entities: Entity[] = [];
 
   constructor(private readonly effect: BurstEffect) {
@@ -263,9 +258,9 @@ export class FootDust implements FeetEmitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
   // the walk's and the jog's, left and right
-  readonly emitters = [new BurstEmitters(FOOT_DUST), new BurstEmitters(FOOT_DUST)];
+  private readonly emitters = [new BurstEmitters(FOOT_DUST), new BurstEmitters(FOOT_DUST)];
   // the run's, left and right
-  readonly runEmitters = [new BurstEmitters(RUN_DUST), new BurstEmitters(RUN_DUST)];
+  private readonly runEmitters = [new BurstEmitters(RUN_DUST), new BurstEmitters(RUN_DUST)];
 
   init() {
     [AvatarAnchorPointType.AAPT_LEFT_FOOT, AvatarAnchorPointType.AAPT_RIGHT_FOOT].forEach((anchorPointId, i) => {

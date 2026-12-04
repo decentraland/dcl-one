@@ -184,7 +184,6 @@ test('a pool slot plays until its particles are gone, stops for two ticks, and i
   assert.equal(pool.claim(0.25), undefined, 'stopped on the last tick: the engine may read both ticks at once')
   assert.deepEqual(pool.tick(0.3), [])
   assert.equal(pool.claim(0.3), 0)
-  assert.equal(pool.dropped, 3)
 })
 
 test('the pool plays as many bursts at once as it has slots and drops the rest', () => {
@@ -192,7 +191,6 @@ test('the pool plays as many bursts at once as it has slots and drops the rest',
   pool.tick(0)
   const claimed = Array.from({ length: DUST.poolSize + 2 }, () => pool.claim(0))
   assert.deepEqual(claimed, [...Array.from({ length: DUST.poolSize }, (_, i) => i), undefined, undefined])
-  assert.equal(pool.dropped, 2)
 })
 
 // The highest and lowest particle counts of a burst effect: its bursts that always play, and all of them.
@@ -541,7 +539,6 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
   assert.equal(puffing(left).length, 2)
   footDust.tick(1.15)
   assert.equal(footDust.burst(1.15, false, 'left'), false, "both of the left foot's emitters are still puffing")
-  assert.equal(footDust.emitters[0].pool.dropped, 1)
   assert.ok(footDust.burst(1.15, false, 'right'))
   assert.equal(puffing(right).length, 1)
 })
@@ -575,7 +572,6 @@ test("a running step's puff has a lump more always, 3 to 6, from the run's own t
   assert.ok(footDust.burst(1.1, true, 'left'), "the left foot again, on the run's second emitter")
   footDust.tick(1.15)
   assert.equal(footDust.burst(1.15, true, 'left'), false, "both of the run's emitters on the left foot are still puffing")
-  assert.equal(footDust.runEmitters[0].pool.dropped, 1)
   assert.ok(footDust.burst(1.15, false, 'left'), "a walking step's emitters are its own")
   assert.deepEqual(puffing(left).map(lumps).sort(), [[2, 5], [3, 6], [3, 6]])
   for (const t of [1.4, 1.45, 1.5]) footDust.tick(t)
