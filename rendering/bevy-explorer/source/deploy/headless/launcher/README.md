@@ -64,4 +64,4 @@ sudo apt install libasound2 libudev1 libgl1 libx11-6 libxext6
 
 On Ubuntu 24.04 and later the ALSA package is `libasound2t64`. Both Linux engines are built on
 Ubuntu 22.04 and need glibc 2.35. A `linux-arm64` package is published only for builds whose
-ARM64 lane passed.
+ARM64 lane passed; a release without it exits with code `78` on that platform.
