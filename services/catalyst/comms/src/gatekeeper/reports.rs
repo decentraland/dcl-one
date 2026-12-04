@@ -536,8 +536,12 @@ struct PresignBody {
 /// the mount). The report row itself comes at filing. The slots spend the
 /// address's slot budget before the transaction opens, so the spend never
 /// waits for a second connection while this request holds one and the
-/// reporter's lock; a presign the wallet's quotas refuse gives that spend
-/// back once its transaction is closed. The node's bound, with the address's
+/// reporter's lock; a presign the wallet's quotas refuse, or one whose
+/// transaction does not open, gives that spend back once no transaction is
+/// open. Until then a wallet over its quota holds those slots of its
+/// address's budget while it waits for the reporter's lock, so another
+/// wallet behind the same address can be refused meanwhile: stricter for
+/// that moment, never a way past either limit. The node's bound, with the address's
 /// share of it, is the last gate: a presign it refuses keeps the address's
 /// spend, so no address makes the node sum its window without limit. Each
 /// slot keeps the address's key for that share.
@@ -587,7 +591,13 @@ async fn presign(
         "evidence files",
     )
     .await?;
-    let mut tx = state.comms.pool.begin().await?;
+    let mut tx = match state.comms.pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            slot_spend.refund(&state.comms.pool).await;
+            return Err(error.into());
+        }
+    };
     if let Err(refused) = check_wallet_quotas(&mut tx, &reporter, slots.len()).await {
         drop(tx.rollback().await);
         slot_spend.refund(&state.comms.pool).await;
@@ -1682,6 +1692,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_presign_the_wallet_quota_refuses_gives_the_address_its_slots_back() {
+        let Some((app, dir)) = app().await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let address = "203.0.113.77";
+        let per_wallet = usize::try_from(PENDING_SLOTS_PER_REPORTER).unwrap() / MAX_FILES;
+        let wallet = random_key();
+        for _ in 0..per_wallet {
+            let (status, value) = presign_full(&app, &wallet, address).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+        // Kept, these refusals would spend the whole of the address's budget.
+        for _ in 0..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
+            let (status, value) = presign_full(&app, &wallet, address).await;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{value}");
+            assert!(value.to_string().contains("unsubmitted"), "{value}");
+        }
+        for _ in per_wallet..SOURCE_SLOTS_PER_DAY as usize / MAX_FILES {
+            let (status, value) = presign_full(&app, &random_key(), address).await;
+            assert_eq!(status, StatusCode::OK, "{value}");
+        }
+        let (status, _) = presign_full(&app, &random_key(), address).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn fresh_sources_at_capacity_keep_an_exhausted_sources_daily_limit() {
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
@@ -2023,6 +2061,7 @@ mod tests {
     #[tokio::test]
     async fn two_processes_share_one_evidence_budget_per_address() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
         let source = format!("{}:203.0.113.9", Uuid::new_v4().simple());
