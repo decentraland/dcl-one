@@ -1231,24 +1231,31 @@ pub async fn create_access(
     grantee: &str,
     owner: &str,
 ) -> Result<(), ListsError> {
-    let owner = owner.to_lowercase();
-    if get_list(pool, list_id, Some(&owner), None, false)
-        .await?
-        .is_none()
-    {
+    if !is_uuid(list_id) || is_default_list(list_id) {
         return Err(ListsError::ListNotFound(list_id.to_string()));
     }
-    sqlx::query(
-        "WITH locked AS MATERIALIZED (SELECT id FROM shop.lists WHERE id=$1::uuid FOR UPDATE),
-             granted AS (INSERT INTO shop.list_acl (list_id, permission, grantee) SELECT id,$2,$3 FROM locked ON CONFLICT DO NOTHING RETURNING list_id) \
-         UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id IN (SELECT list_id FROM granted)",
+    // Validate ownership on the row that serializes grant changes. A missing
+    // locked row means the target disappeared; an existing grant is a success.
+    let owned: bool = sqlx::query_scalar(
+        "WITH locked AS MATERIALIZED (
+             SELECT id FROM shop.lists WHERE id=$1::uuid AND user_address=$4 FOR UPDATE
+         ), granted AS (
+             INSERT INTO shop.list_acl (list_id, permission, grantee)
+             SELECT id,$2,$3 FROM locked ON CONFLICT DO NOTHING RETURNING list_id
+         ), touched AS (
+             UPDATE shop.lists SET updated_at=timezone('UTC',now()) WHERE id IN (SELECT list_id FROM granted)
+         ) SELECT EXISTS (SELECT FROM locked)",
     )
     .bind(list_id)
     .bind(permission.as_str())
     .bind(grantee.to_lowercase())
-    .execute(pool)
+    .bind(owner.to_lowercase())
+    .fetch_one(pool)
     .await
     .map_err(ApiError::from)?;
+    if !owned {
+        return Err(ListsError::ListNotFound(list_id.to_string()));
+    }
     Ok(())
 }
 
@@ -1834,6 +1841,64 @@ pub async fn get_item_pick_stats(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn create_access_validates_the_locked_owner_and_rejects_a_concurrent_deletion() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let owner = "0x00000000000000000000000000000000000000aa";
+        let grantee = "0x00000000000000000000000000000000000000bb";
+        let list: String = sqlx::query_scalar(
+            "INSERT INTO shop.lists(name,user_address) VALUES('Grant race',$1) RETURNING id::text",
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            create_access(&pool, &list, Permission::View, owner, grantee).await,
+            Err(ListsError::ListNotFound(_))
+        ));
+        for _ in 0..2 {
+            create_access(
+                &pool,
+                &list,
+                Permission::View,
+                grantee,
+                &owner.to_uppercase(),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM shop.list_acl WHERE list_id=$1::uuid"
+            )
+            .bind(&list)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        let mut deleting = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "DELETE FROM shop.lists WHERE id=$1::uuid RETURNING pg_backend_pid()",
+        )
+        .bind(&list)
+        .fetch_one(&mut *deleting)
+        .await
+        .unwrap();
+        let (other, id) = (pool.clone(), list.clone());
+        let grant = tokio::spawn(async move {
+            create_access(&other, &id, Permission::Edit, grantee, owner).await
+        });
+        assert!(crate::shared::test_wait::until(async || {
+            sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))").bind(pid).fetch_one(&pool).await.unwrap()
+        }).await);
+        deleting.commit().await.unwrap();
+        assert!(matches!(grant.await.unwrap(),Err(ListsError::ListNotFound(id)) if id==list));
+    }
 
     #[tokio::test]
     async fn favorite_deletes_wait_for_list_before_locking_pick() {
