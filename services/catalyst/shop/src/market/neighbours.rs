@@ -42,6 +42,10 @@ const MAX_WALLET_ITEMS_BUFFER: usize = 512;
 pub const DEFAULT_BLOCK_WIDTH: usize = 128;
 /// Any constant; the same in every replica (the old job's key).
 const REBUILD_SESSION_LOCK_KEY: i64 = 8_421_312;
+/// Held by the swap's transaction. The session lock above is on another
+/// connection: when that one drops mid-rebuild a second rebuild starts, and
+/// only this lock keeps the two swaps apart.
+const SWAP_LOCK_KEY: i64 = 8_421_313;
 
 /// Acquisitions in compressed row form, one row per wallet: wallet `w` owns
 /// `[offsets[w], offsets[w + 1])`; `weights` carries the hoarder damping.
@@ -452,8 +456,20 @@ pub struct RebuildOutcome {
 
 /// One rebuild under the session advisory lock (replicas take turns): read
 /// the holdings of every published network, compute off the runtime, swap
-/// the table whole in one transaction with its meta row.
+/// the table whole in one transaction with its meta row. The swap takes its
+/// own transaction lock, so two never interleave.
 pub async fn rebuild(pool: &PgPool) -> anyhow::Result<RebuildOutcome> {
+    rebuild_fenced(pool, None).await
+}
+
+/// [`rebuild`] under the job's lease: the swap commits only while `fence` is
+/// the lease's latest claim, so a rebuild still computing after another
+/// process took the lease cannot replace that process's newer table with one
+/// built from older holdings.
+pub async fn rebuild_fenced(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<RebuildOutcome> {
     let now = Utc::now();
     let mut networks: Vec<String> = Vec::new();
     let mut folded: HashMap<ChainNet, i64> = HashMap::new();
@@ -463,8 +479,9 @@ pub async fn rebuild(pool: &PgPool) -> anyhow::Result<RebuildOutcome> {
             folded.insert(net, c.last_block);
         }
     }
-    rebuild_from(
+    rebuild_from_fenced(
         pool,
+        fence,
         &networks,
         folded.get(&ChainNet::Matic).copied(),
         folded.get(&ChainNet::Ethereum).copied(),
@@ -475,6 +492,17 @@ pub async fn rebuild(pool: &PgPool) -> anyhow::Result<RebuildOutcome> {
 /// [`rebuild`] over the given networks (the tests pass them directly).
 pub async fn rebuild_from(
     pool: &PgPool,
+    networks: &[String],
+    matic_block: Option<i64>,
+    ethereum_block: Option<i64>,
+) -> anyhow::Result<RebuildOutcome> {
+    rebuild_from_fenced(pool, None, networks, matic_block, ethereum_block).await
+}
+
+/// [`rebuild_from`] with the swap fenced as in [`rebuild_fenced`].
+pub async fn rebuild_from_fenced(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
     networks: &[String],
     matic_block: Option<i64>,
     ethereum_block: Option<i64>,
@@ -496,7 +524,7 @@ pub async fn rebuild_from(
             ..Default::default()
         });
     }
-    let outcome = rebuild_locked(pool, networks, matic_block, ethereum_block).await;
+    let outcome = rebuild_locked(pool, fence, networks, matic_block, ethereum_block).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(REBUILD_SESSION_LOCK_KEY)
         .execute(&mut *guard)
@@ -506,6 +534,7 @@ pub async fn rebuild_from(
 
 async fn rebuild_locked(
     pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
     networks: &[String],
     matic_block: Option<i64>,
     ethereum_block: Option<i64>,
@@ -596,6 +625,10 @@ async fn rebuild_locked(
     sqlx::query("SET LOCAL statement_timeout = '900s'")
         .execute(&mut *tx)
         .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SWAP_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM shop.item_neighbors")
         .execute(&mut *tx)
         .await?;
@@ -631,6 +664,7 @@ async fn rebuild_locked(
     .bind(ethereum_block)
     .execute(&mut *tx)
     .await?;
+    super::mirrors::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
     Ok(RebuildOutcome {
         skipped: None,
@@ -661,7 +695,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     jobs.spawn_periodic_leased("item-neighbours", cfg, move |ctx| {
         let pool = pool.clone();
         async move {
-            let outcome = rebuild(&pool).await?;
+            let outcome = rebuild_fenced(&pool, ctx.fence()).await?;
             ctx.progress(match &outcome.skipped {
                 Some(why) => format!("skipped: {why}"),
                 None => format!(
@@ -686,17 +720,23 @@ pub async fn status(pool: &PgPool) -> Value {
     }
 }
 
-/// A scored neighbour of the request's seeds: its wire id, the summed
-/// similarity and the seed that contributed most.
+/// A scored neighbour of the request's seeds: its network and wire id, the
+/// summed similarity and the seed that contributed most (its network and
+/// wire id). The two networks' contracts can share an address, so a
+/// neighbour is its network and wire id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scored {
+    pub network: String,
     pub id: String,
     pub score: f64,
+    pub seed_network: String,
     pub seed: String,
 }
 
 /// The neighbours of `seeds` (wire `contract-itemId` ids on their network),
-/// minus `exclude`, strongest first, at most `limit`. Empty when no build
+/// minus `exclude`, strongest first, at most `limit`. An `exclude` entry is
+/// a `network:contract-itemId` key, leaving out that network's item, or a
+/// bare `contract-itemId`, leaving out both networks'. Empty when no build
 /// exists.
 pub async fn neighbours_of(
     pool: &PgPool,
@@ -709,17 +749,29 @@ pub async fn neighbours_of(
         .cloned()
         .map(|(n, c, i)| (n, c, i, 1.0))
         .collect();
-    weighted_neighbours_of(pool, &weighted, exclude, limit).await
+    weighted_neighbours_of(pool, &weighted, exclude, None, limit).await
 }
 
 /// [`neighbours_of`] with a weight per seed (how much that signal is worth:
 /// what the avatar wears outranks a holding): a neighbour scores the sum of
 /// its similarities times its seeds' weights, and its seed is the one that
 /// contributed most.
+///
+/// With an `owner`, every item that wallet holds is left out too, read in
+/// the same statement (so on the caller's snapshot) before the limit: all
+/// its holdings, not only those its seeds were drawn from. The held items
+/// are distinct catalogue keys, at most the catalogue's size, and the test
+/// is a `NOT IN` the planner hashes once. It runs on the scored candidates
+/// (each neighbour once, after grouping, which a `MATERIALIZED` CTE keeps
+/// from being pushed down to every edge), so a wallet of thousands costs a
+/// hash probe per candidate, not a scan of its holdings. Every key column
+/// is non-null (a Polygon token's `item_id IS NOT NULL`, an Ethereum
+/// token's catalogue item), as `NOT IN` needs.
 pub async fn weighted_neighbours_of<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     seeds: &[(String, String, String, f64)],
     exclude: &[String],
+    owner: Option<&str>,
     limit: i64,
 ) -> Result<Vec<Scored>, sqlx::Error> {
     if seeds.is_empty() {
@@ -735,31 +787,59 @@ pub async fn weighted_neighbours_of<'e>(
         items.push(i.clone());
         weights.push(*w);
     }
-    let rows = sqlx::query(
-        "WITH seed AS (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $6::float8[]) AS s(network, contract_address, item_id, weight)) \
-         SELECT nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text AS id, sum(nb.sim * s.weight)::float8 AS score, \
-                (array_agg(nb.contract_address || '-' || nb.item_id::text ORDER BY nb.sim * s.weight DESC))[1] AS seed \
-         FROM seed s JOIN shop.item_neighbors nb \
-           ON nb.network = s.network AND nb.contract_address = s.contract_address AND nb.item_id = s.item_id::numeric \
-         WHERE NOT (nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
-         GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT $5",
-    )
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH seed AS (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $6::float8[]) AS s(network, contract_address, item_id, weight)), \
+              held AS (SELECT DISTINCT network, contract_address, item_id FROM ({held}) h), \
+              scored AS MATERIALIZED ( \
+                SELECT nb.neighbor_network AS network, nb.neighbor_contract_address AS contract_address, nb.neighbor_item_id AS item_id, \
+                       sum(nb.sim * s.weight)::float8 AS score, \
+                       (array_agg(nb.network ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed_network, \
+                       (array_agg(nb.contract_address || '-' || nb.item_id::text ORDER BY nb.sim * s.weight DESC, nb.network, nb.contract_address, nb.item_id))[1] AS seed \
+                FROM seed s JOIN shop.item_neighbors nb \
+                  ON nb.network = s.network AND nb.contract_address = s.contract_address AND nb.item_id = s.item_id::numeric \
+                WHERE NOT (nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
+                  AND NOT (nb.neighbor_network || ':' || nb.neighbor_contract_address || '-' || nb.neighbor_item_id::text) = ANY($4) \
+                GROUP BY 1, 2, 3) \
+         SELECT network, contract_address || '-' || item_id::text AS id, score, seed_network, seed FROM scored \
+         WHERE (network, contract_address, item_id) NOT IN (SELECT network, contract_address, item_id FROM held) \
+         ORDER BY score DESC, id, network LIMIT $5",
+        held = held_rows("$7"),
+    )))
     .bind(&nets)
     .bind(&contracts)
     .bind(&items)
     .bind(exclude)
     .bind(limit)
     .bind(&weights)
+    .bind(owner.map(str::to_ascii_lowercase))
     .fetch_all(executor)
     .await?;
     Ok(rows
         .iter()
         .map(|r| Scored {
+            network: r.get("network"),
             id: r.get("id"),
             score: r.get("score"),
+            seed_network: r.get("seed_network"),
             seed: r.get("seed"),
         })
         .collect())
+}
+
+/// The items the wallet in parameter `owner` (a bind like `$1`) holds, one
+/// row per held token: a Polygon v2 token names its item ID, and an Ethereum
+/// v1 token names its item through its collection's URN and wearable ID.
+/// Columns: `network`, `contract_address`, `item_id`, `transferred_at`.
+fn held_rows(owner: &str) -> String {
+    format!(
+        "SELECT n.network, n.contract_address, n.item_id, n.transferred_at FROM shop.nft n \
+         WHERE n.owner = {owner} AND n.network = 'matic' AND n.item_id IS NOT NULL \
+         UNION ALL \
+         SELECT i.network, i.contract_address, i.item_id, n.transferred_at FROM shop.nft n \
+         JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address \
+         JOIN shop.items i ON i.urn = c.urn || ':' || n.wearable_id \
+         WHERE n.owner = {owner} AND n.network = 'ethereum' AND n.wearable_id IS NOT NULL"
+    )
 }
 
 /// A wallet's held items (the seeds its holdings give), most recently
@@ -769,19 +849,14 @@ pub async fn held_items<'e>(
     wallet: &str,
     limit: i64,
 ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT network, contract_address, item_id FROM ( \
              SELECT DISTINCT ON (network, contract_address, item_id) network, contract_address, item_id::text AS item_id, transferred_at FROM ( \
-                 SELECT n.network, n.contract_address, n.item_id, n.transferred_at FROM shop.nft n \
-                 WHERE n.owner = $1 AND n.network = 'matic' AND n.item_id IS NOT NULL \
-               UNION ALL \
-                 SELECT i.network, i.contract_address, i.item_id, n.transferred_at FROM shop.nft n \
-                 JOIN shop.collections c ON c.network = n.network AND c.contract_address = n.contract_address \
-                 JOIN shop.items i ON i.urn = c.urn || ':' || n.wearable_id \
-                 WHERE n.owner = $1 AND n.network = 'ethereum' AND n.wearable_id IS NOT NULL \
+                 {held} \
              ) h ORDER BY network, contract_address, item_id, transferred_at DESC \
          ) d ORDER BY transferred_at DESC LIMIT $2",
-    )
+        held = held_rows("$1"),
+    )))
     .bind(wallet.to_ascii_lowercase())
     .bind(limit)
     .fetch_all(executor)
@@ -962,6 +1037,66 @@ mod tests {
         );
         assert_eq!(m.items, vec![0, 1, 1]);
         assert!((m.weights[0] - damp(2)).abs() < 1e-6 && (m.weights[2] - 1.0).abs() < 1e-6);
+    }
+
+    /// A rebuild still computing after another process took the lease read
+    /// older holdings than the table that process swapped in.
+    #[tokio::test]
+    async fn a_rebuild_that_lost_its_lease_swaps_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.item_neighbors_meta (id, built_at, algorithm, wallets, items, rows_written, source_folded_block_matic) \
+             VALUES (1, timezone('UTC', now()), 'newer', 9, 9, 1, 500)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, neighbor_contract_address, neighbor_item_id, sim, support, rank) \
+             VALUES ('matic', '0xaa', 1, 'matic', '0xbb', 2, 0.5, 3, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let kept = async || -> (String, Option<i64>, i64) {
+            let (algorithm, block): (String, Option<i64>) = sqlx::query_as(
+                "SELECT algorithm, source_folded_block_matic FROM shop.item_neighbors_meta WHERE id = 1",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.item_neighbors")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            (algorithm, block, rows)
+        };
+
+        let fence = crate::market::mirrors::tests::superseded_fence(&pool, "item-neighbours").await;
+        let refused = super::rebuild_from_fenced(
+            &pool,
+            Some(&fence),
+            &["matic".to_string()],
+            Some(100),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("was taken again"),
+            "{refused:#}"
+        );
+        assert_eq!(kept().await, ("newer".to_string(), Some(500), 1));
+
+        // The holder's rebuild swaps: no holdings here, so an empty table.
+        let out = super::rebuild_from(&pool, &["matic".to_string()], Some(600), None)
+            .await
+            .unwrap();
+        assert_eq!(out.skipped, None);
+        assert_eq!(kept().await, (ALGORITHM.to_string(), Some(600), 0));
+        pool.close().await;
     }
 
     /// Not a contract: `CATALYST_NEIGHBOURS_BENCH_DATABASE_URL` names a

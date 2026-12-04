@@ -3,6 +3,7 @@ use common::{
     debug_panic,
     inputs::SystemAction,
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
+    runtime_analytics::RuntimeAnalytics,
     structs::MicState,
 };
 use dcl_component::proto_components::kernel::apis::{
@@ -46,6 +47,7 @@ pub struct LivekitPlugin;
 
 impl Plugin for LivekitPlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         #[cfg(not(target_arch = "wasm32"))]
         app.init_resource::<PlayerUpdateTasks>();
         #[cfg(target_arch = "wasm32")]
@@ -249,8 +251,8 @@ fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn build_kira_audio_manager(mut commands: Commands, audio_settings: Option<Res<AudioSettings>>) {
-    let (scene, voice) = audio_settings
-        .map(|s| (s.scene(), s.voice_chat()))
+    let (streaming, voice) = audio_settings
+        .map(|s| (s.streaming(), s.voice_chat()))
         .unwrap_or((1.0, 1.0));
     let mut manager = match AudioManager::new(AudioManagerSettings::<DefaultBackend>::default()) {
         Ok(manager) => manager,
@@ -258,14 +260,14 @@ fn build_kira_audio_manager(mut commands: Commands, audio_settings: Option<Res<A
             debug_panic!("Failed to livekit build AudioManager due to '{err}'.");
         }
     };
-    let scene_track = manager.add_sub_track(TrackBuilder::new().volume(scene as f64));
+    let streaming_track = manager.add_sub_track(TrackBuilder::new().volume(streaming as f64));
     let voice_track = manager.add_sub_track(TrackBuilder::new().volume(voice as f64));
-    match (scene_track, voice_track) {
-        (Ok(scene_track), Ok(voice_track)) => {
+    match (streaming_track, voice_track) {
+        (Ok(streaming_track), Ok(voice_track)) => {
             debug!("Livekit AudioManager built.");
             commands.insert_resource(LivekitAudioManager {
                 manager,
-                scene_track,
+                streaming_track,
                 voice_track,
             });
         }
@@ -281,8 +283,8 @@ fn respond_to_audio_settings_change(
     audio_settings: Res<AudioSettings>,
 ) {
     livekit_audio_manager
-        .scene_track
-        .set_volume(audio_settings.scene() as f64, Tween::default());
+        .streaming_track
+        .set_volume(audio_settings.streaming() as f64, Tween::default());
     livekit_audio_manager
         .voice_track
         .set_volume(audio_settings.voice_chat() as f64, Tween::default());
@@ -338,6 +340,7 @@ fn handle_input(
     mut press: Local<Option<MicKeyPress>>,
     call_mic: Option<Res<CallMic>>,
     mut voice_inputs: Option<ResMut<VoiceInputs>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let now = time.elapsed_secs_f64();
     let call_mic_open = match (&call_mic, &voice_inputs) {
@@ -376,6 +379,9 @@ fn handle_input(
             MicKeyPress::Refused
         }
         None => {
+            if mic_state.available && !mic_state.enabled && !release_pending {
+                analytics.write(RuntimeAnalytics::NearbyVoicePtt);
+            }
             mic_state.enabled = true;
             MicKeyPress::Nearby
         }
@@ -508,6 +514,7 @@ mod mic_key_tests {
             .init_resource::<MicState>()
             .init_resource::<CallMic>()
             .init_resource::<VoiceInputs>()
+            .add_event::<RuntimeAnalytics>()
             .add_systems(Update, handle_input);
         app
     }

@@ -392,9 +392,16 @@ async fn indexed_owners(
     // published while the request waited for a connection is judged by the
     // clock of the snapshot that sees it.
     let now = Utc::now();
-    owned_items::check(&mut tx, catalogue, &ChainNet::ALL, Rule::Fresh, true, now)
-        .await
-        .map_err(readers::index_source_error)?;
+    owned_items::check(
+        &mut tx,
+        catalogue,
+        &ChainNet::ALL,
+        Rule::Fresh,
+        owned_items::Naming::Items(state),
+        now,
+    )
+    .await
+    .map_err(readers::index_source_error)?;
     for net in ChainNet::ALL {
         let published = super::orders::listing_rows_published_on(
             &mut tx,
@@ -469,13 +476,13 @@ pub async fn get_top_owners(
         Some("asc") => true,
         _ => return ApiError::bad_request("orderDirection must be asc or desc").into_response(),
     };
-    let first = super::casts::saturating_i64(
+    let first = super::casts::f64_to_i64(
         p.get_number("first", None)
             .filter(|n| !n.is_nan())
             .unwrap_or(20.0),
     )
     .clamp(1, 100);
-    let skip = super::casts::saturating_i64(p.get_number("skip", None).unwrap_or_default()).max(0);
+    let skip = super::casts::f64_to_i64(p.get_number("skip", None).unwrap_or_default()).max(0);
     if let Err(response) = readers::check_window(first, skip) {
         return response;
     }

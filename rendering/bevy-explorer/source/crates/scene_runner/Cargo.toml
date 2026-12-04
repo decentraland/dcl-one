@@ -43,7 +43,6 @@ clap = { workspace = true }
 bimap = { workspace = true }
 nalgebra = { version = "0.34.1", features = ["convert-glam029"] }
 futures-lite = { workspace = true }
-once_cell = { workspace = true }
 rapier3d-f64 = { workspace = true }
 urlencoding = { workspace = true }
 itertools = { workspace = true }
@@ -62,6 +61,7 @@ spin_sleep = "1.1.1"
 image = { workspace = true }
 unicode-segmentation = "1"
 emojis = { workspace = true }
+getrandom = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dcl_deno_ipc = { workspace = true }
@@ -69,3 +69,7 @@ dcl_deno_ipc = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dcl_wasm = { workspace = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+test_logging = { workspace = true }
+sha2 = { workspace = true }

@@ -14,15 +14,16 @@ use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, marker::PhantomData, rc::Rc, sync::Arc};
 use strum::IntoEnumIterator;
 use system_bridge::{
-    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, BlockUpdateData, BlockedUserData,
-    BlockingStatusData, ChatMessage, ChatReactionData, CommunityMemberConnectivityData,
-    CommunityVoiceUpdate, ConnectivitySnapshot, DmHistoryEntryData, DmUserStateData,
-    FriendConnectivityEvent, FriendData, FriendRequestData, FriendStatusData,
-    FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest, ItemPurchaseState,
-    ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData, PermanentPermissionItem,
-    PermissionRequestEvent, PhotoModeState, PlatformBanNotice, PortableInfo, ProfileChangedEvent,
-    ProximityEvent, ReactionData, SatelliteView, SceneLoadingUi, SetAvatarData, SetAvatarResult,
-    SetItemPurchaseState, SetPermanentPermission, SetSinglePermission, SystemApi,
+    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
+    BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
+    CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
+    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
+    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
+    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
+    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
+    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
+    SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState, SetPermanentPermission,
+    SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest, SystemApi,
     TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
     WorldAccessEvent, WorldAccessVerdict,
 };
@@ -705,6 +706,20 @@ pub fn op_set_chat_bubble_text(
         .unwrap();
 }
 
+/// Puts the engine's nametag on one of the system scene's avatars (an `AvatarShape` entity, as the
+/// scene numbers it), or takes it away. A `SystemApi`, so only the system scene can ask.
+pub fn op_set_avatar_shape_nametag(
+    state: Rc<RefCell<impl State>>,
+    entity: u32,
+    nametag: Option<AvatarShapeNametag>,
+) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetAvatarShapeNametag { entity, nametag })
+        .unwrap();
+}
+
 pub async fn op_get_chat_reaction_stream(state: Rc<RefCell<impl State>>) -> u32 {
     let (sx, rx) = RpcStreamSender::channel();
     let rid = open_stream(&mut *state.borrow_mut(), rx);
@@ -731,6 +746,7 @@ pub fn op_send_chat_reaction(
     message_id: String,
     emoji: String,
     remove: bool,
+    participation: i32,
 ) {
     state
         .borrow_mut()
@@ -740,6 +756,11 @@ pub fn op_send_chat_reaction(
             message_id,
             emoji,
             remove,
+            participated: match participation {
+                1 => Some(true),
+                -1 => Some(false),
+                _ => None,
+            },
         })
         .unwrap();
 }
@@ -970,6 +991,37 @@ pub fn op_set_item_purchase_state(
         .unwrap();
 }
 
+pub async fn op_get_shop_request_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetShopRequestStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_shop_request_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<ShopRequest>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_set_shop_request_refused(state: Rc<RefCell<impl State>>, id: u32, reason: ShopRefusal) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetShopRequestRefused(SetShopRequestRefused {
+            id,
+            reason,
+        }))
+        .unwrap();
+}
+
 pub async fn op_get_portables_stream(state: Rc<RefCell<impl State>>) -> u32 {
     let (sx, rx) = RpcStreamSender::channel();
     let rid = open_stream(&mut *state.borrow_mut(), rx);
@@ -1047,6 +1099,39 @@ pub async fn op_read_platform_ban_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<PlatformBanNotice>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<impl State>>,
+) -> Result<PlatformBanNotice, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::CheckPlatformBan(sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_scene_ban_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetSceneBanStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_scene_ban_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<SceneBanNotice>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
 }
 

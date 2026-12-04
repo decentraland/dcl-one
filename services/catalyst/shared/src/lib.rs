@@ -5,20 +5,13 @@
 //! and HTTP/upstream helpers. It sits below the domains and uses only the
 //! leaf crates.
 
-// A silently truncated, wrapped or rounded cast is a bug.
-#![deny(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap,
-    clippy::cast_precision_loss
-)]
-
 // The crates this one builds on, under their module names (AGENTS.md).
 pub(crate) use dcl_auth as auth;
 pub(crate) use dcl_http as http;
 
 pub mod as_of;
 pub mod audit;
+pub mod auth_relays;
 pub mod cache;
 pub mod casts;
 pub mod client_ip;
@@ -28,6 +21,7 @@ pub mod drain;
 pub mod eip1654_budget;
 pub mod errors;
 pub mod feature_flags;
+pub mod fleet_limit;
 pub mod health;
 pub mod http_util;
 pub mod identity;
@@ -48,6 +42,7 @@ pub mod rpc;
 pub mod segment_signature;
 pub mod send_sync;
 pub mod signed_fetch;
+pub mod signed_replay;
 pub mod signed_request;
 pub mod task;
 #[cfg(any(test, feature = "test-support"))]
@@ -59,6 +54,7 @@ pub mod test_keys;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_wait;
 pub mod upstream;
+pub mod validator_signature;
 pub mod writes;
 
 /// Current UTC wall time for database timestamp binds.

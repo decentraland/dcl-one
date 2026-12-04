@@ -27,7 +27,7 @@ pnpm run test:visual        # tier 1.5 — visual regression (headless, no engin
 The bridge scene is type-checked by `sdk-commands build`, not bare `tsc` — its tsconfig trips
 TypeScript's deprecation errors under the installed compiler.
 
-`test:visual` reuses whatever is already serving `:5173` (and `pnpm run dev` reuses `:8100`), so in a
+`test:visual` reuses whatever is already serving `:5173` (and `pnpm run dev` reuses `:8100` and `:8101`), so in a
 worktree make sure those aren't another checkout's servers, or run your own on other ports
 (`E2E_URL=http://localhost:5174`).
 
@@ -51,7 +51,15 @@ and scoped access messages. Runtime verification reads `/connectivity_state`, us
 `Exit Application`, and status `Multiplayer status`. The engine's Connectivity debug section exposes the
 same safe snapshot and Retry action. Preview, held-world and terminal access failures must
 never become an offline alert. A reachable network with a failed or disconnected room shows its
-room status. An initial `connecting` room stays quiet during ordinary scene crossings.
+room status. An initial `connecting` room stays quiet during ordinary scene crossings; one the
+engine reports `not_connected` (still connecting after 30 s) shows as "not connected", and so does
+the avatar connection (`pulse`, "Avatars"), without blocking. `?mockconnectivity=not-connected`
+shows both in the mock HUD.
+The same popup carries the loading's failures (`library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`):
+Connection Error after the loading screen has gone 2 minutes without moving forward, with
+`Exit Application` and, on the web, `Continue` back to the lobby; and Session Ended when the
+engine reports `sessionEnded`, with `Exit Application` only, which stays once shown.
+`?mockconnectivity=session-ended` opens Session Ended in the mock HUD.
 
 | Tier | Command | What it proves | Engine? | Deterministic? |
 |------|---------|----------------|---------|----------------|
@@ -96,6 +104,21 @@ baseline needs the frozen clock. Its contract is tier-1, in `library/ui/apps/hud
 `events.test.tsx` (the reads sent, the loading, error, empty and loaded states, the day
 navigation, the reminder, the detail, share and jump), `eventsStore.test.ts` and
 `eventFormat.test.ts`; the bridge's requests are in `src/test/bridgeEvents.test.ts`.
+
+Not yet baselined: the Backpack's failed wearables page (`features/backpack/BackpackPage.tsx`:
+`Couldn't load your wearables` with Retry, while a page that loaded empty says the category has no
+items). `?mock=1&mockWearables=error` fails every page and `mockWearables=once` only the first, so
+Retry then loads the grid. Its contract is tier-1: `backpackStates.test.tsx` and
+`wearables.test.tsx` in `library/ui/apps/hud/test/hosted`; the bridge's answer is in
+`src/test/bridgeCatalog.test.ts`.
+
+Not yet baselined: the Credits balance (`features/credits`: the lobby's Credits button, which changes the `lobby`
+baseline in `?mock=1`, and the amount in the navigation bar's Shop panel). Its contract is tier-1:
+`library/ui/apps/hud/test/credits.test.tsx` and `shopPanel.test.tsx`.
+
+Not yet baselined: the loading's Connection Error and Session Ended (`features/error/LoadingFailure.tsx`,
+on the shared `ErrorPopup`; `?mockconnectivity=session-ended` opens Session Ended in `?mock=1`, and
+Connection Error needs its 2 minutes). Their contract is tier-1, in `library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`.
 
 Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.tsx`, opened over the
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
@@ -236,6 +259,17 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       the avatar on its podium, with nothing of the lobby stage or the world in between and nothing
       of the preview outside the modal; closing hands the live stage back. Jump In loads the world
       (the hold is released) and a failed trip returns to the lobby.
+- [ ] **Passport avatar** (`bridge-scene/src/domains/passportPreview.tsx`,
+      `library/ui/apps/hud/features/profile/PassportAvatar.tsx`): a passport, yours or another
+      player's, shows a spinner in its left column, then the live avatar fading in and waving once,
+      on the panel's own background with no edge where the column meets the rest of the panel, at
+      any window size. A left drag turns it with the rotate cursor in the pointer's place and it
+      coasts to a stop; the wheel and
+      a right drag do nothing. Badges hides it; back on another tab it faces front and does not wave
+      again. A click on an equipped emote's tile plays that emote. Nothing under the passport shows
+      in the column or takes its clicks: open it over the world's chat, the Backpack, the Shop, the
+      lobby and another passport (the Photos tab's people), and close it: what was under it draws
+      again. With no engine (`?mock=1`) the column shows the profile's picture at once.
 - [ ] **Minimap Camera style** (`bridge-scene/src/domains/minimap.tsx`, map region): picking Camera in
       Minimap settings, expanding the minimap in that style and entering a World each show the map
       square black until the engine reports `minimapReady`, then the top-down view, with nothing of
@@ -264,6 +298,13 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       nametag, as the design's NAMEs frames draw it. Switching between a catalogue page and NAMEs eases
       the camera from one framing to the other; resizing the window midway neither snaps nor restarts
       it. Closing the Shop gives the Backpack its own framing back. Mock has no engine, so nothing moves.
+- [ ] **Shop NAMEs nametag** (`avatarPreview.tsx`, the engine's `SetAvatarShapeNametag` and nametag
+      shader): on the Shop's NAMEs pages the Explorer's own nametag stands over the avatar's head
+      and what it wears, at the design's size: the typed NAME (claimed, its badge), or the silver
+      "YourName" while nothing is typed; on RESALE NAME the player's own name. Put on a tall hat:
+      the tag rises over it. Turn the avatar, zoom and resize the window: the tag stays over the
+      head, the same size on screen. Leaving NAMEs, or closing the Shop, takes it away. It never
+      shows in the world view. Mock has no engine, so there is no tag.
 - [ ] **Full-screen view entrance** (`features/menu/MainMenuShell`): opening Map, Backpack or any other
       menu page from the world darkens the world to black, then reveals the page, in 0.2 s; the
       Backpack's engine-drawn avatar appears only after the black frame. Switching between menu pages
@@ -326,15 +367,33 @@ from HUD-side key matching. The rules:
   messages (dispatcher in `useEngineSession`); add a `case` there. Cancel/close behaviour
   for leaf UI (a lightbox, an open dropdown) = register on the **cancel-layer stack**
   (`library/explorer-core/lib/cancelLayers.ts`) while open — the dispatcher peels popup → layer → panels, one
-  per press, keyboard and gamepad alike.
+  per press, keyboard and gamepad alike. One exception, owned by the session: the cancel key on
+  a focused slider (stated in `library/ui/apps/hud/lib/bindingLabels.ts`). Do not add another.
 - **The only DOM key handling allowed is inside a focused text field** (chat, map search),
   where the engine deliberately resolves nothing (`UiText`). There: match with
   `isCancelKey`, and `stopPropagation()` anything you consumed so the blur rule doesn't
-  also fire on the same press.
+  also fire on the same press. The blur rule's one addition is the slider exception above.
+- **One exception: moving the focus inside an open menu** (`role="menu"`, the shared
+  `ContextMenu` and its `Submenu`, `AnchoredMenu` and the chat's `useAnchoredMenu`). Up and Down,
+  Home and End move between rows, Right opens a row's list or page and Left closes it, Space and
+  Enter toggle a switch row, and Tab closes the menu from its button. These are focus moves inside
+  a widget, not hotkeys: they match layout-independent `event.key` names (never a letter, so no
+  AZERTY case), resolve no action (nothing the system-action stream also delivers, so no double
+  fire), and every key the menu takes stops propagating, its keyup included, so the web engine page
+  forwards neither half to the canvas (`boot.js`). Escape is still the engine's Cancel on the
+  cancel-layer stack. On native, the engine reads every key itself and CEF also forwards it to
+  the page (`crates/cef_offscreen/src/keyboard.rs` and `src/core/browser_process/browsers/keyboard.rs`), so propagation withholds nothing there: an arrow in a
+  menu the HUD does not declare as `ui` focus (the chat's) also reaches the camera bindings, as an
+  arrow in the HUD's other arrow-key widgets (`lib/arrowKeys.ts`: the lobby's profile menu, radio
+  groups) already does; it still resolves no HUD action twice. Menu code adds no
+  other key, and a host with cancel layers never handles Escape in the DOM.
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
-  `text` focus) and the engine page's key forwarding (`isTextField` in
-  `../deploy/web/engine/boot.js`). A checkbox (every switch) or a radio is not one: Escape and
-  movement still reach the engine from it, and Space and Enter press it. Change both together;
+  `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
+  forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
+  its keys like one, so its arrows, Home, End and Page keys never move the avatar; it types
+  nothing, so its cancel key closes the top layer on the first press (the exception above).
+  A checkbox (every switch) or a radio is not one: Escape and movement still reach the engine
+  from it, and Space and Enter press it. Change both together;
   `src/test/bootKeyForwarding.test.ts` fails when they disagree.
 - **A new panel/popup/overlay must be visible to `uiFocus`** — panels via the session's
   `anyPanelOpen`, dialogs via the popup stack (`openPopup`), full-screen input freezes via
@@ -349,6 +408,25 @@ from HUD-side key matching. The rules:
   engine-side reservation and gamepad scrolling all key off that.
 - Key **labels** come from `bindingLabels` (`keyHintFor`/`labelForInput`), never hardcoded
   letters — they follow the user's rebinds and keyboard layout.
+
+## Scene ban
+
+A scene or world that refuses the signed-in player as banned leaves its parcel empty and turns
+nearby voice off. The engine says which ban refuses the scene the player stands in
+(`bridge-scene/src/domains/sceneBan.ts`); a platform ban is not one and keeps its own notice.
+Expectations:
+
+- **Stream**: the engine's `sceneBan` message (`getSceneBanStream`), sent on subscribe and on every
+  change, with `scope` `scene`, `world` or null. The bridge sends the last one again on `hello`.
+- **Minimap**: the header shows an image named `Banned from this scene` (or `world`) while the
+  scope is set, beside the `Scene restrictions` image when the scene also turns something off. Its
+  tooltip is the notice below. A scene that only turns nearby voice off shows no ban mark.
+- **Notice**: once the world shows, a toast says why for 10 s, whether or not the minimap is
+  shown: each time the mark appears, not again while it stands (scenes loading nearby raise the
+  loader). An admission, a move to another scene or a sign-out takes the mark and the notice
+  down.
+- Tests: `library/ui/apps/hud/test/hosted/sceneBan.test.tsx`,
+  `library/ui/apps/hud/test/hosted/minimap.render.test.tsx`, `src/test/bridgeSceneBan.test.ts`.
 
 ## Portables
 
@@ -451,22 +529,36 @@ back as `analyticsSession`). Expectations:
   {error}. `Guest Wallet Creation` wraps the
   thirdweb guest step (`features/auth/guestWalletEvent.ts`). A stored sign-in with a day or less
   left is forgotten at startup (`getStoredLogin`), so the player gets the first screen and the auth
-  site asks for a new sign-in; a run already going keeps its sign-in until it expires.
+  site asks for a new sign-in; a run already going keeps its sign-in until it expires. Verify that
+  fresh and cached sign-ins take their respective Unity analytics paths once per welcome answer,
+  and that Explorer OTP events carry no email, verification code or authentication proof. A code
+  Thirdweb accepts counts as verified when wallet signing falls back to the browser. The browser
+  continues the same login request, and login success waits for engine acceptance.
 - **Welcome / lobby**: WELCOME or AVATAR_NAMING, AUTH_DEPLOY_SUCCESS; click LETS_GO (JUMP IN on the
   name screen); LOBBY, PLACES_PICKER; clicks JUMP_IN {kind, place_id|event_id}, CUSTOMIZE,
-  NOTIFICATIONS, CLOSE (`LobbyHome.tsx`). The lobby's own events, named as the Unity explorer
+  NOTIFICATIONS, SHOP, CLOSE (`LobbyHome.tsx`). The lobby's own events, named as the Unity explorer
   reports them so both clients' lobby data reads alike (`features/lobby/lobbyAnalytics.ts`):
   `lobby_opened` and `lobby_closed` {source,
-  is_startup, duration_sec}; `place_card_clicked` and `place_jumped_in` {place_id, place_name,
-  place_coords, highlighted, from_section}; `event_card_clicked` and `event_jumped_in` {event_id,
+  is_startup, duration_sec}; `event_card_clicked` and `event_jumped_in` {event_id,
   event_name, event_coords, highlighted, from_section}; `jump_to_friend_clicked` {receiver_id,
-  friend_position}; `places_section_opened`, `events_section_opened`.
+  friend_position}; `places_section_opened`, `events_section_opened`. The SHOP click counts both the
+  external store and the in-world Shop. `shop_section_opened` with `source=lobby` counts only
+  the in-world panel opening from the lobby.
+- **Places analytics** covers the lobby rails and the full and compact Places browser.
+  `place_card_clicked` and `place_jumped_in` carry `place_id`, `place_name`, `place_coords`,
+  `highlighted`, `source`, `from_section` and `is_startup`. The lobby's recent visits rail uses
+  `from_section='recent'`, and the compact Places Recent pill uses `from_section='places_recent'`.
+  The full Places page uses `source='explore'`.
 - **Loading**: the engine's, not the page's. LOADING_START {position, realm, when}, LOADING_END
   {position, status} and LOADING_TIMEOUT after 90 s follow its own loading screen
   (`crates/analytics/src/loading.rs`), the one `sceneLoading` mirrors here.
-- **Social**: Friend Request, Friend Accept, Unfriend, Block User on the action.
+- **Social**: Friend Request, Friend Accept, Unfriend, Block User on the action. The corresponding
+  snake-case friend and block events report confirmed operations once per local request and omit
+  the target wallet.
 - **Nearby voice**: `nearby_voice_user_mute` {wallet_id, is_muted} on the profile menu's Hush or
   Hear; not for the mutes read from the saved list, nor for a Hush or Hear the list already has.
+- **Ban notifications**: clicking a ban warning in the panel or toast opens Support and emits
+  `open_support` once. Rechecking an active ban or reading a restored-access notice emits none.
 - **In world**: the engine's First Move In World (an `analytics` message over the bridge, which
   relays the engine's own Segment events by name; a metre walked since logging in), once per page load, with the terms accepted (the welcome
   flow's answer, or the engine's persisted config), posts `bevy-shell:in-world` {login_type,
@@ -531,9 +623,39 @@ the gates and parses the item; the HUD draws nothing of its own. Expectations:
 - **The confirmation is the shell's** purchase dialog, over the HUD frame; there is no HUD page,
   popup or screenshot for this domain.
 - Tests: `library/ui/apps/hud/test/hosted/itemPurchase.test.tsx` (the session contract and the
-  answers above); `src/test/bridgeItemPurchase.test.ts` (the relay and what `hello` settles); `apps/ui3/src/play/test/scenePurchase.test.ts` (what the shell is asked and how
+  answers above); `src/test/bridgeItemPurchase.test.ts` (the relay and what `hello` settles); `apps/bevy-explorer/src/play/test/scenePurchase.test.ts` (what the shell is asked and how
   its operation's states map to the outcome); the engine's gates and request lifecycle in
   `crates/restricted_actions/src/item_purchase.rs`.
+
+## Scene-opened Shop
+
+A scene's request to open the Shop on a section (`openExplorerUi` with `EU_SHOP` or
+`EU_SHOP_NAMES`; bridge `domains/shopRequest.ts`, the session's `shopRequest` case). The engine
+applies the gates. Expectations:
+
+- **The Shop is a reported menu page.** `uiFocus`'s `menu` is `'Shop'` while it is open, opened by
+  a scene or by hand: the engine answers `OPENED`, `WAS_ALREADY_OPEN` and the `opened` / `closed`
+  events from it, as for the pages a key toggles.
+- **Decided on the next render, with nothing awaited.** The session keeps the request as received
+  and decides it in a layout effect, so the decision sees every panel opened before it, one a key
+  press opened in the same tick included, and no later event comes between. It opens the Shop
+  outright (`showShop`), never as a toggle: `unavailable` where the host has no in-world Shop
+  (`IN_WORLD_SHOP`; this host) or the scene editor holds the HUD, `busy` where a panel key would be
+  dropped (not in the world, input locked, a popup, photo mode, a text field holding the focus) or
+  a panel is up. A request never closes a panel. A repeated request id is decided once. The engine
+  waits two seconds, so the decision takes no read or timer.
+- **The section travels with the Shop's state** (`session.shop.request`) and is cleared when the
+  Shop closes. The Shop takes it while rendering, so its first frame is that section (`overview`
+  is its home, `names` its Names section), and the player moves freely afterwards.
+- **An engine that predates the stream is told no page is open** while the Shop is
+  (`menuTheEngineKnows` in `domains/shopRequest.ts`, which the uiFocus relay calls): it would fail
+  on the page name.
+- **Mock:** `?mock=1&mockshop=names` (or `=overview`) raises a request three seconds in. The Shop
+  opens on the section where the host has the in-world Shop; this host refuses it.
+- Tests: `library/ui/apps/hud/test/hosted/shopRequest.test.tsx` (the session contract);
+  `src/test/bridgeShopRequest.test.ts` (the relay and the `uiFocus` guard);
+  `apps/bevy-explorer/src/play/test/inWorldShopNames.test.tsx` (the Shop opening on the section); the
+  engine's gates and verdicts in `crates/restricted_actions/src/explorer_ui.rs`.
 
 ## Preview texture optimization
 
@@ -558,6 +680,19 @@ preview socket; the engine relays it (`textureOptimization`, from `getTextureOpt
   through the session),
   `src/test/bridgeTextureOptimization.test.ts` (the relay).
 
+## Rewards
+
+A reward's two notifications, on every host. Expectations:
+
+- **`reward_in_progress`** opens the reward popup as it arrives (`features/rewards/RewardPopup.tsx`); its row
+  and its toast lead nowhere else.
+- **`reward_assignment`** (the reward reached the account): its row in the notifications panel, by click or
+  Enter, and its toast open the Backpack on Wearables (`notifications/summary.ts` `rewardTarget`). The toast
+  does not open the notifications panel. The Backpack is opened through `features/backpack/backpackOpener.ts`,
+  which the app sets once and the gift-received popup's GO TO BACKPACK uses too.
+- Tests: `library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx`, `notifications.toast.test.tsx`,
+  `rewardPopup*.test.tsx`. `?mock=1` delivers one of each a few seconds after the notifications are first read.
+
 ## Gallery (camera reel)
 
 The Gallery page and the passport's Photos tab (`library/ui/apps/hud/features/gallery`, bridge `domains/gallery.ts`).
@@ -579,7 +714,10 @@ Expectations:
   Link, Download, Delete, in that order (`reelActions.ts`, `useOwnReelActions.ts`). The passport offers
   it only on your own passport, and making a photo private there drops it at once (back in place if
   the write fails). It is portaled with `--ui-scale`, opens below-right of the ⋮ and flips or clamps
-  at the screen edges: check it visually near the edges. On native, Download needs the engine's CEF
+  at the screen edges: check it visually near the edges. From the keyboard (Enter or Space on the ⋮,
+  or a screen reader's press), the focus moves to Set as Public; Up, Down, Home and End move between
+  rows, Space toggles Set as Public, Cancel gives the focus back to the ⋮ and Tab closes the menu and
+  moves on from it (§7). A pointer click leaves no focus. On native, Download needs the engine's CEF
   download handler (`crates/cef_offscreen`): it saves to `Downloads` under the home folder and
   reports how each save ended, and the toast waits for that report. That toast shows the folder,
   which opens in the file manager on a click (once per toast); web has no such link. Share on X on native asks the
@@ -589,6 +727,50 @@ Expectations:
   `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions),
   `profile.passport.test.tsx` (passport photos) and `reelGrid.test.tsx` (rows, virtualization, menu
   placement); here, `src/test/bridgeGallery.test.ts` (the bridge's requests and replies).
+
+## Chat menus
+
+The conversation options (⋮ in the chat's title bar: Notification Ping, Auto-Translate, the
+conversation's own rows) and the community title menu (`features/chat/ConversationMenu.tsx`), on the
+shared `ContextMenu`. The ⋮ stays in the Tab order while the chat is idle: its title bar is
+transparent, and focusing it makes the chat active. From the keyboard or a screen reader's press the
+focus moves to the first row; Up, Down, Home and End move between rows, Right turns to the
+Notification Ping page and Left back, Space toggles Auto-Translate, Cancel gives the focus back to
+the ⋮ and Tab closes the menu and moves on from it (§7). A pointer click leaves no focus, and a press
+inside a menu never focuses the chat input. Tests: `library/ui/test/hud-menus.browser.build.test.ts`
+(real browser) and `library/ui/apps/hud/test/hosted/communityChat.render.test.tsx`.
+
+## Credits
+
+The account's Credits, where the host can read the balance as the signed-in account (`@hud-host`'s `credits`: the
+Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a fixed 1250). Expectations:
+
+- **Where the balance shows:** the navigation bar's Shop panel, beside BUY CREDITS, and the lobby's top bar, as
+  a button before Notifications (`features/credits/useCredits.ts`). Whole Credits with no thousands separator.
+  Nothing shows for a guest, for nobody, on a failed read, or until the first answer.
+- **When it is read:** as its surface shows (the panel opening, the lobby mounting), and again when the host says
+  it may have changed: on `/play`, a purchase in the in-world Shop succeeding (once for each, and not for a NAME's
+  rehearsal), a pack order's Credits being granted (`bevy-shell:credits`), and the page becoming visible again
+  (Credits bought on the site's page in another tab). One read at a time: changes while one is on its way come to
+  one more read after it. An amount already shown stays while it is read again and when that read answers none (the
+  host's answer for a read that failed too), and goes with the account it was read for; a change of phase alone
+  reads nothing.
+- **What the read costs the shell:** the lobby reads at every start, so before the Shop's code is loaded the shell
+  answers `shop.balance` without it (`apps/bevy-explorer/src/play/shell/shop/balance.ts`: no purchase code, dialog or wallet),
+  and nobody and a guest get their answer with nothing loaded at all (`shell/mount.ts`). Once the Shop is loaded it
+  answers, with the same read.
+- **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
+  buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
+  site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
+  The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
+- **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
+  (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
+  order. BUY on a pack answers only `ARM_MS` (500 ms) after the packs appear (`design/ArmedButton`). While waiting it
+  links to the payment page; CLOSE takes the panel away and stops nothing.
+- Tests: `library/ui/apps/hud/test/credits.test.tsx`, `creditsTopUpPanel.test.tsx`, `shopPanel.test.tsx`; the `/play`
+  side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts` and
+  `shellMount.test.ts`. Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the
+  same; the panel is drawn by the `/play` shell, so it has no visual baseline.
 
 ## Map
 
@@ -637,12 +819,13 @@ Expectations:
 
 Tipping a place's creator in MANA, where the host can sign a tip (`@hud-host`'s `donations`: the Sites `/play`
 web shell; null here, so this HUD shows no Donate). The shared HUD names a place and nothing else
-(`features/donate/useDonate.ts`); the shell resolves the creator, draws the panel and signs (`apps/ui3/src/play/shell/donate`,
+(`features/donate/useDonate.ts`); the shell resolves the creator, draws the panel and signs (`apps/bevy-explorer/src/play/shell/donate`,
 [ADR](../../../../docs/adr/2026-11-12-play-shell-signs-tips.md)). Expectations:
 
 - **Where it shows:** the minimap's header for the scene the player stands in (the session's
   `minimap.donatePlace`: a Genesis City parcel or a World, none in a preview or a local realm), and the
-  map's place panel. Only when the host says the session may tip and the place has a creator; hidden while
+  map's place panel (a World by its name, any other place by the parcel it is based at, none for a parcel
+  with no place). Only when the host says the session may tip and the place has a creator; hidden while
   the first answer is pending. Whether the session may tip is asked once per sign-in. The minimap's place
   changes with the scene, not with each parcel crossed (none on a parcel with no scene), and its last answer
   stays while the next scene is asked about; on the map a newly picked place hides it until answered.
@@ -659,8 +842,9 @@ web shell; null here, so this HUD shows no Donate). The shared HUD names a place
   the shell only logs that outcome, and the tip itself stays sent.
 - Tests: `library/ui/apps/hud/test/donate.test.tsx` (gating, open, emote, notification),
   `library/ui/apps/hud/test/hosted/donateSend.test.tsx` (SEND TIP's wait),
+  `library/ui/apps/hud/test/hosted/map.page.test.tsx` (the map's place panel, a World and a city place),
   `library/explorer-core/test/donatePlace.test.ts`, `library/explorer-core/test/donateTip.test.ts` (the forward's
-  retries and stops); the shell's side in `apps/ui3/src/play/test/donateShell.test.ts`
+  retries and stops); the shell's side in `apps/bevy-explorer/src/play/test/donateShell.test.ts`
   and `donateGuard.test.ts`. No visual baseline: the panel is drawn by the `/play` shell, not by `?mock=1`.
 
 ## Gifting
@@ -668,7 +852,7 @@ web shell; null here, so this HUD shows no Donate). The shared HUD names a place
 Sending an owned wearable or emote to another player, where the host can sign the transfer (`@hud-host`'s
 `gifting`: the Sites `/play` web shell; null here outside `?mock=1`, whose fake host sends nothing). The shared HUD
 draws the picker and names a token and a recipient (`features/gifting`); the shell checks both, asks the player to
-confirm them in its own overlay, draws the transfer and signs (`apps/ui3/src/play/shell/gift`, [ADR](../../../../docs/adr/2026-11-16-play-shell-signs-gifts.md)).
+confirm them in its own overlay, draws the transfer and signs (`apps/bevy-explorer/src/play/shell/gift`, [ADR](../../../../docs/adr/2026-11-16-play-shell-signs-gifts.md)).
 Expectations:
 
 - **Where it shows:** the profile card of chat names, nametags and the friend row (after View Profile), the
@@ -682,8 +866,35 @@ Expectations:
 - **The shell's SEND GIFT waits:** on its confirm step (`GiftTransferPanel`) it answers only `ARM_MS` (500 ms) after
   it appears (`design/ArmedButton`), so a second click of the picker's SEND GIFT sends nothing
   (`test/hosted/giftTransferPanel.test.tsx`).
-- **A `transfer_received` notification** opens the gift-received popup (`features/gifting/GiftReceivedPopup.tsx`),
-  on every host: the item comes from the notification's token URI.
+- **A `transfer_received` notification** shows the gift toast as it arrives (`features/gifting/GiftToast.tsx`), on
+  every host, and opens nothing else, so it never covers the world: a pill at the top centre reading
+  "<sender> sent you something! It's on its way to your Backpack." with the sender's name in bold in their name
+  colour, or their short address until their profile is known. It takes its turn in the new-notification toasts'
+  queue (`features/notifications/NotificationToast.tsx`), 5 s like the others, and keeps their accessible name
+  ("Gift received. …").
+  The toast and the gift's row in the notifications panel open the gift-received popup
+  (`features/gifting/GiftReceivedPopup.tsx`), whose item comes from the notification's token URI. It takes its turn
+  with the reward popups (`features/notifications/arrivalPopups.ts`), and a gift on screen or waiting is not opened
+  again (`test/hosted/giftReceived.session.test.tsx`).
+  The toast and the panel row show unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
+  unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
+  `features/notifications/summary.ts`).
+- **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
+  carries its block's time and is stored minutes later, after newer ones may have arrived
+  (`src/test/bridgeNotifications.test.ts`). The server returns the newest 50, so with 50 or more newer unread ones
+  in that window a late-stored one shows only when the panel fetches the list.
+- **A backlog opens no popup:** when the list fetch at world entry failed, the first poll's unread notifications may
+  be from before the session. The bridge marks that message `backlog`, and the HUD toasts them and opens no reward
+  popup, as on a first load.
+- **Analytics** (`features/gifting/giftTracking.ts`): the host tells of each transfer by its token (`gifting.onTransfer`:
+  `started` as the player confirms it in the shell and again for each TRY AGAIN they confirm, then `sent`, `failed`, or
+  `cancelled` when the shell's dialog was closed before the wallet signed), and the HUD reports one event for each:
+  `sent_gift`, `successful_gift`, `failed_gift`, `canceled_gift`, with `item` (the item's urn, not the token's), `sender`,
+  `receiver` and `item_type` (`wearable` or `emote`, the picker's tab). The picker says what the gift is as it hands the
+  token over; a transfer of a token it did not hand over reports nothing. Closing on the confirm step reports nothing.
+- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent, once
+  as the gift toast shows and once as the gift-received popup shows.
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
-  `src/test/bridgeGifting.test.ts`; the shell's side in `apps/ui3/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
+  `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.

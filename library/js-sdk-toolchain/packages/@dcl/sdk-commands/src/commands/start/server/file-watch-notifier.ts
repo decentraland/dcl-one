@@ -10,10 +10,7 @@ import type { PreviewComponents } from '../types'
 import { sceneUpdateClients } from './routes'
 import type { ProjectUnion } from '../../../logic/project-validations'
 import { b64HashingFunction } from '../../../logic/project-files'
-import {
-  WsSceneMessage,
-  UpdateModelType
-} from '../../../generated/decentraland/sdk/development/local_development.gen'
+import { WsSceneMessage, UpdateModelType } from '../../../generated/decentraland/sdk/development/local_development.gen'
 import { debounce } from '../../../logic/debounce'
 
 /**
@@ -42,8 +39,13 @@ export async function wireFileWatcherToWebSockets(
     })
     .on(
       'all',
-      debounce(async (_, file) => {
-        updateScene(sceneId, file)
+      debounce(async (event: string, file: string) => {
+        // `all` also fires for `unlink`. A deleted model already got UMT_REMOVE from the listener
+        // above, and a UMT_CHANGE for it would bring it back on the explorer. Any other deletion
+        // still sends updateScene: it is the only protobuf message that reports it.
+        if (!isRemovedModel(event, file)) {
+          updateScene(sceneId, file)
+        }
         // Legacy JSON protocol: still the only one Bevy and Godot explorers understand.
         // Remove once both consume the protobuf WsSceneMessage.
         __LEGACY__updateScene(projectRoot, sceneUpdateClients, projectKind)
@@ -61,6 +63,11 @@ export function dclIgnored(root: string, ig: Ignore) {
     const name = relative.split(path.sep).join('/')
     return ig.ignores(stats?.isDirectory() ? name + '/' : name)
   }
+}
+
+/** A watcher event for a deleted model, which the `unlink` listener reports as UMT_REMOVE. */
+function isRemovedModel(event: string, file: string) {
+  return event === 'unlink' && isGLTFModel(file)
 }
 
 function isGLTFModel(file: string) {

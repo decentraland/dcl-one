@@ -163,6 +163,10 @@ pub(super) async fn catalogue_pass(
     .bind(&error)
     .execute(&mut *tx)
     .await?;
+    // An index read before another process took the lease is older than the
+    // one that process stored: committed, it would unlist a world listed
+    // since, and the next walk would retire that world's scenes.
+    ctx.check_fence(&mut tx).await?;
     tx.commit().await?;
     tracing::info!(
         listed = outcome.listed,
@@ -245,7 +249,14 @@ pub(super) async fn stored_error(pool: &PgPool, name: &str) -> Result<Option<Str
     Ok(stored.flatten())
 }
 
-pub(super) async fn mark_world(pool: &PgPool, name: &str, error: Option<&str>) -> Result<()> {
+/// A world's record of the pass; a pass that lost its lease writes none.
+pub(super) async fn mark_world(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+    name: &str,
+    error: Option<&str>,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"UPDATE worlds.remote_worlds
            SET mirrored_at = CASE WHEN $2::text IS NULL THEN timezone('UTC', now()) ELSE mirrored_at END,
@@ -254,16 +265,22 @@ pub(super) async fn mark_world(pool: &PgPool, name: &str, error: Option<&str>) -
     )
     .bind(name)
     .bind(error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    crate::jobs::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// Retires what the mirror wrote for worlds a complete catalogue pass no
 /// longer lists: their mirrored scenes, their world row when nothing local
 /// remains, and the catalogue row. Local scenes are never touched; blobs
-/// stay in the store (content-addressed, possibly shared).
-pub(super) async fn retire_unlisted(pool: &PgPool) -> Result<u64> {
+/// stay in the store (content-addressed, possibly shared). Committed only
+/// while `fence` is the lease's latest claim.
+pub(super) async fn retire_unlisted(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<u64> {
     let mut tx = pool.begin().await?;
     let candidates: Vec<String> = sqlx::query_scalar(
         "SELECT world_name FROM worlds.remote_worlds WHERE unlisted_at IS NOT NULL",
@@ -309,6 +326,7 @@ pub(super) async fn retire_unlisted(pool: &PgPool) -> Result<u64> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    crate::jobs::check_fence(fence, &mut tx).await?;
     tx.commit().await?;
     if worlds > 0 {
         tracing::info!(

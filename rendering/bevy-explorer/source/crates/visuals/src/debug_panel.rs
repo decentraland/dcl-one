@@ -11,16 +11,18 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::structs::{
     AppConfig, FogSetting, LandscapeDistance, LensFlare, PrimaryCamera, SceneLoadDistance,
-    SessionGraphics, StageLight, TimeOfDay,
+    StageLight, TimeOfDay, MIN_HOST_RENDER_SCALE,
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use serde_json::json;
 
 use crate::{
+    grass::ParcelGrass,
+    landscape_textures::{self, LandscapeTextures},
+    landscape_trees::{Tree, TreeWind},
     lens_flare::{LensFlareSettings, DAY_FLARE},
-    shell_texturing::{Ground, ParcelGrass},
     sky_envmap::{SkyAmbient, SkyEnvmapSettings},
-    trees::Tree,
+    terrain::Ground,
     upscale::{Compositor, SceneTarget},
     CloudCover, FogDensity, ShadowBiasOverride, SUN_SHADOW_BIAS,
 };
@@ -88,7 +90,7 @@ impl Plugin for VisualsDebugPanelPlugin {
                 "Render scale (this session)",
                 "scale",
                 "/session_graphics render_scale {value}",
-                SessionGraphics::MIN_RENDER_SCALE as f64,
+                MIN_HOST_RENDER_SCALE as f64,
                 1.0,
                 0.05,
             )],
@@ -161,11 +163,14 @@ impl Plugin for VisualsDebugPanelPlugin {
                 ("Landscape distance (m)", "landscapeDistance"),
                 ("Loaded trees", "treeCount"),
                 ("Grass parcels", "grassParcels"),
+                ("Grass tufts", "grassTufts"),
+                ("Ground and cliff textures", "groundTextures"),
             ],
             actions: &[],
             inputs: &[
                 toggle("Ground", "ground", "/landscape ground {value}"),
                 toggle("Trees", "trees", "/landscape trees {value}"),
+                toggle("Tree wind", "treeWind", "/tree_wind {value}"),
                 toggle("Parcel grass", "grass", "/landscape grass {value}"),
             ],
         })
@@ -374,10 +379,10 @@ fn landscape_command(
     mut cmd: ConsoleCommand<LandscapeCommand>,
     preview: Option<Res<common::structs::PreviewMode>>,
     mut layers: ResMut<LandscapeLayers>,
-    load: Res<SceneLoadDistance>,
-    landscape: Res<LandscapeDistance>,
-    trees: Query<(), With<Tree>>,
-    grass: Query<(), With<ParcelGrass>>,
+    (load, landscape): (Res<SceneLoadDistance>, Res<LandscapeDistance>),
+    textures: Res<LandscapeTextures>,
+    (trees, wind): (Query<(), With<Tree>>, Res<TreeWind>),
+    grass: Query<&ParcelGrass>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
     if let (Some(layer), Some(value)) = (args.layer.as_deref(), args.visible) {
@@ -391,8 +396,10 @@ fn landscape_command(
             _ => layers.grass = value,
         }
     }
+    let ground_textures = landscape_textures::load_state(&textures);
     cmd.reply_ok(json!({"ground":layers.ground, "trees":layers.trees, "grass":layers.grass,
-        "treeCount":trees.iter().len(), "grassParcels":grass.iter().len(), "loadDistance":load.load, "landscapeDistance":landscape.0}).to_string());
+        "treeCount":trees.iter().len(), "grassParcels":grass.iter().len(), "grassTufts":grass.iter().map(|grass| grass.tufts).sum::<u32>(),
+        "loadDistance":load.load, "landscapeDistance":landscape.0, "treeWind":wind.0, "groundTextures":ground_textures}).to_string());
 }
 
 type LandscapeObjects = Or<(With<Ground>, With<Tree>, With<ParcelGrass>)>;
