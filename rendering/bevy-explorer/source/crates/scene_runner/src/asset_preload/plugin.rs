@@ -102,6 +102,7 @@ fn asset_load_on_insert(
     ipfas: IpfsAssetServer,
     timestamp: Res<MonotonicTimestamp<PbAssetLoadLoadingState>>,
     no_render_app: Option<Res<NoRenderApp>>,
+    audio_assets: Option<Res<Assets<bevy_kira_audio::AudioSource>>>,
 ) {
     let asset_server = ipfas.asset_server();
     let entity = trigger.target();
@@ -133,11 +134,14 @@ fn asset_load_on_insert(
         // GltfContainer sharing the file.
         // Audio is held as well: kira's loaders take no settings, so a scene `AudioSource` of
         // the file shares the held clip, and avatar movement sounds find it through
-        // `PreloadedAudio`. An app without a render app (the headless server) registers no
-        // kira assets and plays no sound, so it loads the file untyped and drops it once loaded.
+        // `PreloadedAudio`. Audio is held only where the app plays sound (it has a render app)
+        // and kira's `AudioSource` is registered: loading that type unregistered panics. Any
+        // other app (the headless server, a test app without kira) loads the file untyped and
+        // drops it once loaded.
         let lower_file_path = file_path.to_lowercase();
         let is_gltf = lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf");
         let is_audio = no_render_app.is_none()
+            && audio_assets.is_some()
             && AUDIO_EXTENSIONS
                 .iter()
                 .any(|ext| lower_file_path.ends_with(ext));

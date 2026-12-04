@@ -5,7 +5,7 @@ use bevy::asset::io::{
     AssetSource, AssetSourceId,
 };
 use bevy_kira_audio::prelude::WavLoader;
-use dcl_component::SceneEntityId;
+use dcl_component::{DclReader, SceneEntityId};
 use dcl_types::SceneId;
 use ipfs::{ContentMap, IpfsIo, IpfsResource};
 
@@ -63,6 +63,16 @@ fn app_with_asset_load_of_step(step: Option<Vec<u8>>) -> (App, Entity) {
 /// An app with kira's audio assets whose scene content lists one step sound, before any
 /// `AssetLoad`. The reader serves `step` as the file's bytes, or nothing when `None`.
 fn app_with_scene_listing_step(step: Option<Vec<u8>>) -> App {
+    let mut app = app_without_kira_listing_step(step);
+    app.init_asset::<bevy_kira_audio::AudioSource>()
+        .register_asset_loader(WavLoader);
+    app
+}
+
+/// An app whose scene content lists one step sound, before any `AssetLoad`, with no kira asset
+/// type or loader registered. The reader serves `step` as the file's bytes, or nothing when
+/// `None`.
+fn app_without_kira_listing_step(step: Option<Vec<u8>>) -> App {
     let files = Dir::default();
     if let Some(step) = step {
         files.insert_asset(&step_path(), step);
@@ -78,8 +88,6 @@ fn app_with_scene_listing_step(step: Option<Vec<u8>>) -> App {
     );
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Gltf>()
-        .init_asset::<bevy_kira_audio::AudioSource>()
-        .register_asset_loader(WavLoader)
         .init_resource::<MonotonicTimestamp<PbAssetLoadLoadingState>>()
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
@@ -168,6 +176,42 @@ fn update_until_reported(app: &mut App) {
     app.update();
 }
 
+/// The load states reported to the scene of the `AssetLoad` on `asset_load`, in order.
+fn reported_states(app: &App, asset_load: Entity) -> Vec<PbAssetLoadLoadingState> {
+    let container = app.world().get::<ContainerEntity>(asset_load).unwrap();
+    let context = app
+        .world()
+        .get::<RendererSceneContext>(container.root)
+        .unwrap();
+    context
+        .crdt_store
+        .go
+        .get(&SceneComponentId::ASSET_LOAD_LOADING_STATE)
+        .and_then(|state| state.0.get(&container.container_id))
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| DclReader::new(&entry.data).read().unwrap())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether the step sound's load was reported finished.
+fn step_reported_finished(app: &App, asset_load: Entity) -> bool {
+    reported_states(app, asset_load).iter().any(|state| {
+        state.asset == STEP_FILE && state.current_state == LoadingState::Finished as i32
+    })
+}
+
+/// Whether anything still holds the step file, under any asset type.
+fn anything_holds_step(app: &App) -> bool {
+    app.world()
+        .resource::<AssetServer>()
+        .get_handle_untyped(step_path())
+        .is_some()
+}
+
 fn held_step(app: &App) -> Option<Handle<bevy_kira_audio::AudioSource>> {
     app.world()
         .resource::<AssetServer>()
@@ -236,9 +280,13 @@ fn an_app_without_a_render_app_loads_an_asset_loaded_audio_file_and_does_not_hol
     let mut app = app_with_scene_listing_step(Some(silent_wav()));
     // kira's assets are registered, so only `NoRenderApp` marks this app as the headless server
     app.insert_resource(NoRenderApp);
-    spawn_asset_load_of_step(&mut app);
+    let asset_load = spawn_asset_load_of_step(&mut app);
     update_until_reported(&mut app);
 
+    assert!(
+        step_reported_finished(&app, asset_load),
+        "the step sound's load is reported finished"
+    );
     let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
     assert_eq!(
         preloaded.iter(app.world()).count(),
@@ -248,5 +296,28 @@ fn an_app_without_a_render_app_loads_an_asset_loaded_audio_file_and_does_not_hol
     assert!(
         held_step(&app).is_none(),
         "the step sound is dropped once loaded"
+    );
+}
+
+#[test]
+fn an_app_without_kira_loads_an_asset_loaded_audio_file_untyped_and_does_not_hold_it() {
+    // no `NoRenderApp` either: only the missing kira asset type tells this app plays no sound
+    let mut app = app_without_kira_listing_step(Some(silent_wav()));
+    let asset_load = spawn_asset_load_of_step(&mut app);
+    update_until_reported(&mut app);
+
+    assert!(
+        step_reported_finished(&app, asset_load),
+        "the step sound's load is reported finished"
+    );
+    let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
+    assert_eq!(
+        preloaded.iter(app.world()).count(),
+        0,
+        "an app without kira keeps no `PreloadedAudio`"
+    );
+    assert!(
+        !anything_holds_step(&app),
+        "the step file is dropped once loaded"
     );
 }
