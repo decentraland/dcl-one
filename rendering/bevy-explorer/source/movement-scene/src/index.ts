@@ -13,6 +13,8 @@ import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { BurstEmitters, DUST, FootDust, GliderWind, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
+import { GliderRibbons, RING_TEXTURE } from './locomotion-vfx'; // vfx-ab
+import { AbEmitter, AbWind, initVfxAb } from './vfx-ab'; // vfx-ab
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -81,8 +83,11 @@ export function main() {
   initWalkSystem();
   dust.init(engine.PlayerEntity);
   ring.init(engine.PlayerEntity);
+  ringTexture.init(engine.PlayerEntity); // vfx-ab
   footDust.init();
   gliderWind.init();
+  ribbons.init(); // vfx-ab
+  initVfxAb(); // vfx-ab
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -159,7 +164,9 @@ const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
 const gliderWind = new GliderWind();
-const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
+const ringTexture = new BurstEmitters(RING_TEXTURE); // vfx-ab
+const ribbons = new GliderRibbons(); // vfx-ab
+const vfx = new LocomotionVfx(dust, new AbEmitter(ring, ringTexture), footDust, new AbWind(gliderWind, ribbons)); // vfx-ab
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;

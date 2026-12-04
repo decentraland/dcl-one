@@ -120,6 +120,11 @@ Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the
   they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs the engine
   nothing.
 
+While they are on trial, `src/vfx-ab.ts` switches between them: key 1 switches the ring between the
+points and the texture, key 2 the wind between the points and the ribbons, and each switch logs
+`vfx-ab ring=... wind=...` to the scene log. The points play until a key switches. The switch and
+every line that names `vfx-ab` are removed before merge.
+
 ## Publication
 
 The scene ships with the engine, like the HUD's bridge scene
