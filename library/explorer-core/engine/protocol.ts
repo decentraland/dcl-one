@@ -909,6 +909,10 @@ export interface Emote {
   description?: string
   thumbnail?: string
   rarity?: string
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base
+   *  emotes have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string

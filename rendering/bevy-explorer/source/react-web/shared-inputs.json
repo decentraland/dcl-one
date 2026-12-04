@@ -3982,6 +3982,10 @@
         {
           "name": "categoryIcons.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "emoteOrder.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -5931,6 +5935,10 @@
           "kind": "regular"
         },
         {
+          "name": "backpackReopen.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "backpackRules.test.tsx",
           "kind": "regular"
         },
@@ -6056,6 +6064,10 @@
         },
         {
           "name": "emailSession.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "emoteOrder.test.ts",
           "kind": "regular"
         },
         {
@@ -11596,7 +11608,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "5eedb96ff6a1df25ca8f28bd6738e22dc090641ab0f1a698bf19e7cc628ed82d"
+      "sha256": "c3d76609553fa20a5ba189a9029a493485a2f5248f2c54ec344dc32be8953e0f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -11632,7 +11644,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "9f592928096b6b2fcda8a266336c909d28e5f3d98d00d601ccce5db44fc19915"
+      "sha256": "01e71a509637cc48ee2fa2fb73b4082946a3d7608b5cf2d014b0ccbef7b3533b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -12422,7 +12434,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "ae40fb95b3366cf36ef306d267bd048e683c9c5460363def31efd778dc63508a"
+      "sha256": "902eed61e61018fbaa1c2c452242756bc3dc0eed716d26b816a362bdce784782"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -14866,11 +14878,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "4579091dbf85a9d399d7b051516a37d189dc82a7db6816c2205ef0201add361f"
+      "sha256": "10eb711262a757c2e64d6f0e7253bb67513c12a5eff04b39ca35cc34206add49"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "af45157e5ae86d2c04c57c3e50b3e3da4ddde5a5e1b6f8b0f965ad0c6b161daf"
+      "sha256": "eb05291b624747fa82191f58e9b9202c7fb609d11c58a40ab7a4acaa6d7f5c8c"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -14883,6 +14895,10 @@
     {
       "path": "library/ui/apps/hud/features/backpack/categoryIcons.tsx",
       "sha256": "b1c085db8d94e45a761a24d4b339a0776473d181fe6e465ff44468b7e06127cf"
+    },
+    {
+      "path": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "sha256": "b0bbb651f1c4e277aa3f3886fc5e098199f3ffd928392947295b3f7bb358cd19"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
@@ -16417,6 +16433,10 @@
       "sha256": "ab5d3fd2702caf482bc24a942e79a8ba73ead0b35cb9b3b4adc4d46220a5cc7e"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "sha256": "f742b1bff9f28b5fad0ad16190a369b2c81655501995a53dad5bea41940798ab"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
       "sha256": "3980e842ce09f20ca8fe6242b711943d14d06e426a9c9626b2d84407d34124a2"
     },
@@ -16543,6 +16563,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/emailSession.test.tsx",
       "sha256": "dbf7297c7173a608570e9d98ed0813750c2895b413620832686ed864cf9850da"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/emoteOrder.test.ts",
+      "sha256": "317aee91bdab4b000816c1dc1655a891630677716ab6c8f2dd27184c7b814605"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
@@ -26994,6 +27018,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/ui/apps/hud/features/engine/AvatarDragSurface.tsx",
       "kind": "native:runtime"
     },
@@ -50678,6 +50717,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
       "to": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "kind": "native:runtime"
@@ -52400,6 +52484,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/emailSession.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/emoteOrder.test.ts",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/emoteOrder.test.ts",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/emoteOrder.test.ts",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
       "kind": "test:runtime"
     },
     {
@@ -78274,6 +78373,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/backpack/emoteOrder.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/chat/Chat.tsx",
       "kind": "type"
     },
@@ -79634,6 +79738,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
       "kind": "type"
     },
@@ -79790,6 +79899,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/emailSession.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/emoteOrder.test.ts",
       "kind": "type"
     },
     {
