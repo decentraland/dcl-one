@@ -1550,6 +1550,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
+  variant lists the tips for new players and for players on their third launch or later. The HUD
+  asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`
+  variant); keys match in any case, and keys this client has no tip for are left out. When an audience's list has none left, the HUD shows its
+  own list for that audience, which mirrors the flag's value; unity-explorer
+  falls back to its older tips there, filtered by `alfa-loading-screen-tips` or
+  `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
+  ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
+  a loading screen that opens before then shows the built-in tips.
 
 ## Deliberate choices that look like mistakes
 

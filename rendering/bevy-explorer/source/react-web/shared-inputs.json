@@ -6119,6 +6119,10 @@
           "kind": "regular"
         },
         {
+          "name": "loadingTips.session.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "lobby.test.tsx",
           "kind": "regular"
         },
@@ -13053,7 +13057,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "3b150ed70d8adc1c656cd3540a41f03b67233e7096a4eaf3f7cb0bb6bc50d833"
+      "sha256": "76ac6998104b3215ec369d899851d99a4a70dc96969a844facec540e6b3fbafa"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15845,7 +15849,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
-      "sha256": "d93ab941591da47c4376859c7b5b61a71b373b8c02e4b2d40c5a39c41bdf897c"
+      "sha256": "3fd4b4175d9bbf7ae880b85deefeeb264e78b2779f72ecc2be778fd060650d74"
     },
     {
       "path": "library/ui/apps/hud/features/session/SessionContext.tsx",
@@ -15857,7 +15861,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/loadingTips.ts",
-      "sha256": "f8d5105c71aa324c9b1218ec14d7d1167ffe86eaeb2a4f88028aaad8b6d6a750"
+      "sha256": "3b29a666539716b1c97dddfec4eb50477cb78479f955e7eb3e1c377203ebf0a3"
     },
     {
       "path": "library/ui/apps/hud/features/session/profileStore.ts",
@@ -15869,7 +15873,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "dfb1d9508c869ebb47adc0a751efb68820b5cecf0e0213c33760a3796ee9dff7"
+      "sha256": "db3432a37c184dae989908eaa66996144ac811ae4235b505f1e0105d0d2c5858"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -16249,7 +16253,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "3cad2f5ea83c943ee96d3f5b0005ae42af1930882f04ca28d04121c49c7ab834"
+      "sha256": "108a7ab6638af3aa75fce50dbdda63c4380344b7558f3d4350a1e45d6d1dfc76"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -16552,6 +16556,10 @@
       "sha256": "9c9c8d13617e16bee76194f5fc26462bdcb8826ba18b5244fa5a7423c97890ea"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
+      "sha256": "0d4891da5b0cec4a277f62ce49cb8f2f1f92ba6c6f4c6562f67f820c13a5bdce"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
       "sha256": "f84e3d2a29c5312b915a5cefdd749c317b424a3b8fb1f20a8370ef4db3a55aa4"
     },
@@ -16785,7 +16793,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",
-      "sha256": "8cb6c176babd039480e2526c7b5265425a40af05b9759799b383569365e27f3e"
+      "sha256": "a571169bb1830959bd0b6bdb197c3598bab4e79acad764235c05f2398c9c733d"
     },
     {
       "path": "library/ui/apps/hud/test/lobbyRail.test.ts",
@@ -44289,6 +44297,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/features/session/profileStore.ts",
       "kind": "native:runtime"
     },
@@ -52804,6 +52827,36 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
+      "to": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
+      "to": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
+      "to": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -78605,6 +78658,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/loadingTips.session.test.tsx",
       "kind": "type"
     },
     {

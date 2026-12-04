@@ -48,12 +48,15 @@ use crate::{
 /// `alfa-global-portable-experiences` lists the global portable experiences that run at startup,
 /// the quests' among them (`restricted_actions::flagged_portables`).
 /// `alfa-stop-on-duplicate-identity` turns on the HUD's Session Ended dialog (`comms::connectivity`).
+/// `alfa-audience-loading-screen-tips` lists the loading screen's tips for new and returning
+/// players (the HUD reads it, `library/ui/apps/hud/features/session/loadingTips.ts`).
 pub const FLAGS: &[&str] = &[
     "bevy-test",
     "alfa-official-wallets",
     "bevy-variants-endpoint",
     "alfa-global-portable-experiences",
     "alfa-stop-on-duplicate-identity",
+    "alfa-audience-loading-screen-tips",
 ];
 
 /// The application's prefix on every key of the file.
