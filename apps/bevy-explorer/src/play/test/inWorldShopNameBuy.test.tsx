@@ -132,6 +132,8 @@ async function claimName(name = 'Carolo'): Promise<void> {
 }
 
 const buyNameCalls = () => shell.request.mock.calls.filter(([m]) => m === 'shop.buyName')
+/** The claim the latest live NAME request sent. */
+const sentClaim = (): string | undefined => (buyNameCalls().at(-1)?.[1] as { claim?: string } | undefined)?.claim
 /** On a catalogue tab: a preview would take the page to Names. */
 async function awayFromNames(): Promise<void> {
   await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
@@ -296,7 +298,7 @@ describe('CLAIM NAME in the web shell', () => {
       // The shell shows Choose your payment method; the HUD leaves the web alone until the buyer picks Credits there.
       expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
       await waitFor(() => expect(shell.handlers.has(SHOP_EVENT)).toBe(true))
-      nameEvent({ mode: 'live', state: 'cancelled', next: 'credits' })
+      nameEvent({ mode: 'live', state: 'cancelled', next: 'credits', claim: sentClaim() })
     }
     expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
   })
@@ -332,8 +334,9 @@ describe('CLAIM NAME in the web shell', () => {
     const shop = renderShop()
     await claimName()
     await waitFor(() => expect(nameRequests()).toHaveLength(1))
+    const asked = sentClaim()
     shop.switchBuyer('0x' + '9'.repeat(40))
-    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits' })
+    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits', claim: asked })
     await settle()
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
   })
@@ -365,7 +368,7 @@ describe('CLAIM NAME in the web shell', () => {
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
   })
 
-  it('starts nothing else when the Ethereum MANA review gives no definite answer (a timeout), and says so', async () => {
+  it('starts nothing else when the Ethereum MANA review gives no definite answer (a timeout), yet a later pick there still counts', async () => {
     serve()
     answerShell(undefined, { ethereumMana: 'selector', refuseLive: true })
     renderShop()
@@ -373,38 +376,38 @@ describe('CLAIM NAME in the web shell', () => {
     expect(await screen.findByText(/couldn’t open this NAME’s checkout/)).toBeVisible()
     await settle()
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+    // The review the shell kept showing: its Credits pick, with this claim, continues once.
+    nameEvent({ operation: 'late', mode: 'live', state: 'cancelled', next: 'credits', claim: sentClaim() })
+    expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
   })
 
-  it('binds a Credits pick to the review that opened: other events, a busy second claim and an early pick', async () => {
+  it('binds a Credits pick to its CLAIM NAME: other claims and buyers, and a busy second claim, leave it waiting', async () => {
     serve()
     answerShell(undefined, { ethereumMana: 'selector', busyAfter: 1 })
     renderShop()
     await claimName()
     await waitFor(() => expect(buyNameCalls()).toHaveLength(1))
+    const asked = sentClaim()
     await settle()
-    // An older review of the same NAME and buyer, and another buyer's: the open review stays the claim.
-    nameEvent({ operation: 'older', mode: 'live', state: 'cancelled', next: 'credits' })
-    nameEvent({ operation: 'n1', buyer: '0x' + '9'.repeat(40), mode: 'live', state: 'cancelled', next: 'credits' })
-    // A second CLAIM NAME while it is open: busy, and the claim is kept.
+    nameEvent({ operation: 'older', mode: 'live', state: 'cancelled', next: 'credits', claim: '0b6f2d9e-3c1a-4f7e-9a2b-5c8d1e4f6a7b' })
+    nameEvent({ buyer: '0x' + '9'.repeat(40), mode: 'live', state: 'cancelled', next: 'credits', claim: asked })
+    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits' })
+    // A second CLAIM NAME while the review is open: busy, and the first claim still waits.
     await userEvent.click(claim())
     await waitFor(() => expect(buyNameCalls()).toHaveLength(2))
     await settle()
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
-    nameEvent({ operation: 'n1', mode: 'live', state: 'cancelled', next: 'credits' })
+    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits', claim: asked })
     expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
   })
 
-  it('keeps a Credits pick that arrives before its review’s opening answer, and acts on it once the answer comes', async () => {
+  it('takes a Credits pick that arrives before the review’s opening answer', async () => {
     serve()
-    let answer!: (reply: unknown) => void
-    answerShell(undefined, { ethereumMana: 'selector', liveReply: () => new Promise(resolve => { answer = resolve }) })
+    answerShell(undefined, { ethereumMana: 'selector', liveReply: () => new Promise(() => {}) })
     renderShop()
     await claimName()
-    await waitFor(() => expect(answer).toBeTypeOf('function'))
-    nameEvent({ operation: 'n1', mode: 'live', state: 'cancelled', next: 'credits' })
-    await settle()
-    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
-    await act(async () => answer({ v: 1, operation: 'n1', buyer: BUYER, state: 'reviewing', items: [], name: 'Carolo', mode: 'live' }))
+    await waitFor(() => expect(sentClaim()).toBeTypeOf('string'))
+    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits', claim: sentClaim() })
     expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
   })
 

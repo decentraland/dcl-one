@@ -220,10 +220,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const nameClaimSession = useRef({ buyer: journalBuyer })
   if (nameClaimSession.current.buyer !== journalBuyer) nameClaimSession.current = { buyer: journalBuyer }
   useEffect(() => () => { nameClaimSession.current = { ...nameClaimSession.current } }, [shop.open])
-  // The claim whose mainnet review the shell opened (its operation): a Credits pick there continues only for that review,
-  // its buyer, and that claim still on screen. A review still opening keeps the picks that came early, by operation.
-  const nameSelector = useRef<{ name: string; session: typeof nameClaimSession.current; operation: string } | null>(null)
-  const nameOpenings = useRef(new Set<{ name: string; session: typeof nameClaimSession.current; early: string[] }>())
+  // Each CLAIM NAME that asked the shell for a mainnet review, by the ID it sent: a Credits pick there, however late (its
+  // answer timed out, or not yet in), continues once for that claim, its buyer, while its claim session is on screen.
+  const nameClaims = useRef(new Map<string, { name: string; session: typeof nameClaimSession.current }>())
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
   }, [loginAddress, queryClient])
@@ -323,17 +322,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     observed: observedNames,
     // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
     // buyer, while that claim is still the one on screen (no account change, the Shop not reopened).
-    onCreditsName: (name, buyer, operation) => {
-      const ours = (claim: { name: string; session: typeof nameClaimSession.current }): boolean =>
-        claim.name === name.toLowerCase() && claim.session === nameClaimSession.current && claim.session.buyer === buyer
-      const opened = nameSelector.current
-      if (opened && opened.operation === operation && ours(opened)) {
-        nameSelector.current = null
-        void buyNameWithCredits(name, undefined, opened.session)
-        return
-      }
-      // Anything else leaves the open review alone; one still opening decides by its operation once it answers.
-      for (const opening of nameOpenings.current) if (ours(opening)) opening.early.push(operation)
+    onCreditsName: (name, buyer, claim) => {
+      const asked = claim === undefined ? undefined : nameClaims.current.get(claim)
+      if (!claim || !asked || asked.name !== name.toLowerCase() || asked.session !== nameClaimSession.current || asked.session.buyer !== buyer) return
+      nameClaims.current.delete(claim)
+      void buyNameWithCredits(name, undefined, asked.session)
     }
   })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
@@ -701,7 +694,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
       ]
     })
-    if (choice === 'check') void purchase.buyName(name, 'live', input, earlier)
+    if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
     else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
   }
   const claimName = (input: PressedWith): void => {
@@ -715,31 +708,23 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       // goes to its own choice (the web, or checking the earlier request).
       const retrying = session.buyer != null && observedNames.retryFor(session.buyer, name) !== undefined
       if (capabilities?.nameEthereumMana && !retrying) {
-        const pending = { name: name.toLowerCase(), session, early: [] as string[] }
-        nameOpenings.current.add(pending)
-        let operation: string | undefined
+        // Claims of an earlier sign-in or Shop opening can no longer continue.
+        for (const [id, asked] of nameClaims.current) if (asked.session !== nameClaimSession.current) nameClaims.current.delete(id)
+        const claim = crypto.randomUUID()
+        nameClaims.current.set(claim, { name: name.toLowerCase(), session })
         let answeredFor: string | null | undefined
-        const opening = await purchase.buyName(name, 'live', input, undefined, (answer) => { operation = answer.operation; answeredFor = answer.buyer })
-        nameOpenings.current.delete(pending)
-        // Busy: the review already open stays the one a Credits pick belongs to.
-        if (opening === 'busy') return
-        if (opening === 'opened') {
-          if (operation === undefined || nameClaimSession.current !== session) return
-          nameSelector.current = { name: pending.name, session, operation }
-          if (pending.early.includes(operation)) {
-            nameSelector.current = null
-            await buyNameWithCredits(name, input, session)
-          }
-          return
-        }
-        // Credits for the buyer who asked, and no one else (the shell's sign-in can change before this page's).
-        if (opening === 'credits' && (answeredFor !== session.buyer || nameClaimSession.current !== session)) return
+        const opening = await purchase.buyName(name, 'live', input, { claim, onAnswer: (answer) => { answeredFor = answer.buyer } })
+        // Opened: its Credits pick, if any, arrives with the claim. No answer (a timeout, or no definite one): the review
+        // may still be open in the shell, so nothing else starts; a pick there still finds this claim.
+        if (opening === 'opened') return
         if (opening === 'unavailable') {
-          // No answer (or no definite one): the review may still be open in the shell, so nothing else starts. CLAIM NAME
-          // again asks the shell, which says whether it is (busy) or opens a new one.
           showToast('We couldn’t open this NAME’s checkout. Try again in a moment.')
           return
         }
+        nameClaims.current.delete(claim)
+        // Busy: another review is open. Credits: only for the buyer who asked (the shell's sign-in can change before this
+        // page's), while this claim is still on screen.
+        if (opening === 'busy' || answeredFor !== session.buyer || nameClaimSession.current !== session) return
       }
       await buyNameWithCredits(name, input, session)
     })()

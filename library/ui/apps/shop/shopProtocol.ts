@@ -153,6 +153,8 @@ export type ShopBuyNameRequest = {
   mode: 'live'
   /** An existing live operation to reopen by its ID (the HUD's check of an ended checkout it allowed on the web). */
   operation?: string
+  /** The HUD's ID for this CLAIM NAME: a Credits pick in the review it opens carries it back, however late. */
+  claim?: string
 })
 
 /**
@@ -221,6 +223,8 @@ export interface ShopNameOperation extends ShopOperationBase {
    * buys a NAME with Credits.
    */
   next?: 'assignName' | 'previewName' | 'credits'
+  /** With `next: 'credits'`: the HUD's claim (shop.buyName's `claim`) whose review ended for Credits. */
+  claim?: string
   cart?: undefined
 }
 
@@ -297,15 +301,16 @@ const UUID_V4ISH = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 export function parseBuyNameRequest(params: unknown): ShopBuyNameRequest {
   const p = object(params)
   if (!p) throw new Error('bad shop.buyName request')
-  const extra = Object.keys(p).filter((k) => !['v', 'name', 'method', 'mode', 'input', 'operation'].includes(k))
+  const extra = Object.keys(p).filter((k) => !['v', 'name', 'method', 'mode', 'input', 'operation', 'claim'].includes(k))
   if (extra.length > 0) throw new Error(`unexpected shop.buyName fields: ${extra.join(', ')}`)
   if (p.v !== SHOP_PROTOCOL) throw new Error('unsupported shop protocol version')
   if (typeof p.name !== 'string' || !NAME.test(p.name)) throw new Error('bad shop.buyName name')
   if (p.input !== undefined && p.input !== 'pointer' && p.input !== 'keyboard') throw new Error('bad shop.buyName input')
   const base = { v: SHOP_PROTOCOL as typeof SHOP_PROTOCOL, name: p.name, ...(p.input ? { input: p.input as ShopBuyNameRequest['input'] } : {}) }
   if (p.operation !== undefined && (p.method !== 'mana' || typeof p.operation !== 'string' || !UUID_V4ISH.test(p.operation))) throw new Error('bad shop.buyName operation')
+  if (p.claim !== undefined && (p.method !== 'mana' || p.operation !== undefined || typeof p.claim !== 'string' || !UUID_V4ISH.test(p.claim))) throw new Error('bad shop.buyName claim')
   if (p.method === 'credits' && p.mode === 'simulation') return { ...base, method: 'credits', mode: 'simulation' }
-  if (p.method === 'mana' && p.mode === 'live') return { ...base, method: 'mana', mode: 'live', ...(p.operation !== undefined ? { operation: p.operation as string } : {}) }
+  if (p.method === 'mana' && p.mode === 'live') return { ...base, method: 'mana', mode: 'live', ...(p.operation !== undefined ? { operation: p.operation as string } : {}), ...(p.claim !== undefined ? { claim: p.claim as string } : {}) }
   throw new Error('unsupported shop.buyName method or mode')
 }
 
@@ -377,6 +382,8 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
   if (hold !== undefined && (hold !== 'label' || typeof name !== 'string' || mode !== 'live' || state !== 'pending' || !buyer)) return null
   const retry = message.retry
   if (retry !== undefined && (retry !== 'web' || hold !== 'label')) return null
+  const claim = message.claim
+  if (claim !== undefined && (next !== 'credits' || typeof claim !== 'string' || !UUID_V4ISH.test(claim))) return null
   const succeeded = state === 'succeeded'
   if (name === undefined) {
     if (mode !== undefined) return null
@@ -392,5 +399,5 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
   if (mode === 'simulation' && typeof txHash === 'string') return null
   if (next !== undefined && !(succeeded && ((mode === 'live' && next === 'assignName') || (mode === 'simulation' && next === 'previewName'))) &&
       !(mode === 'live' && state === 'cancelled' && next === 'credits')) return null
-  return { ...base, items: [], name, mode, ...(hold ? { hold } : {}), ...(retry ? { retry } : {}), ...(next ? { next: next as ShopNameOperation['next'] } : {}) }
+  return { ...base, items: [], name, mode, ...(hold ? { hold } : {}), ...(retry ? { retry } : {}), ...(claim ? { claim } : {}), ...(next ? { next: next as ShopNameOperation['next'] } : {}) }
 }

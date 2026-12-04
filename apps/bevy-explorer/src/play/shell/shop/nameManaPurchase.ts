@@ -40,11 +40,6 @@ export function productionNameManaBuild() {
 
 class NameReviewError extends Error {}
 
-/**
- * A new review shows its choice within this, or never: the HUD stops waiting for the answer at 30 s (BUY_TIMEOUT_MS in
- * purchaseQuery) and couldn't follow a choice it never heard of.
- */
-export const NAME_REVIEW_DEADLINE_MS = 25_000
 /** The optional Credits price and balance get this long; past it, Credits are shown unavailable and MANA still pays. */
 export const NAME_CREDITS_READ_MS = 5_000
 /** `read`, or null once `ms` passed first. */
@@ -455,11 +450,9 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         }
         // A new checkout, on whichever network the wallet is: Ethereum MANA is offered only where it pays the NAME, and
         // otherwise the buyer goes straight to Credits, without waiting for the Credits quote.
-        if (late()) return retire()
         if (balance < NAME_PRICE_WEI) return toCredits()
         const credits = await creditsRead
         if (!active()) return
-        if (late()) return retire()
         const price = credits?.price ?? null, have = credits?.balance ?? null
         ctx.slot.show(op, {
           step: 'method', items: [nameItem(price ?? 0)],
@@ -492,20 +485,15 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         await confirm()
       }
       const nameItem = (credits: number): ShellPurchaseItem => ({ kind: 'name', name, creator: '', rarity: '', credits })
-      // Too late for the HUD to hear of it: the review is retired before it offers anything.
-      const started = ctx.now()
-      const late = () => !answered && ctx.now() - started > NAME_REVIEW_DEADLINE_MS
-      function retire(): never {
-        close()
-        throw new Error('This NAME’s review took too long. Try again.')
-      }
       // Credits, picked here or the only way that pays: the HUD buys it as it does a NAME with Credits (its simulation, or
-      // the web Shop). Before this request has answered, it hears so in the answer; after, as one event.
+      // the web Shop). Before this request has answered, it hears so in the answer; after, as one event. Both carry the
+      // HUD's claim, so a pick it hears late (its wait for the answer over) still finds the CLAIM NAME it belongs to.
       let toCreditsNow = false, answered = false
+      const claim = req.operation === undefined ? req.claim : undefined
       function toCredits() {
         if (!active()) return
         op.state = 'cancelled'
-        if (answered) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits' })
+        if (answered) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits', ...(claim ? { claim } : {}) })
         else toCreditsNow = true
         close()
       }
@@ -586,7 +574,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         }
         await review()
         answered = true
-        return { v: 1 as const, buyer, name, mode: 'live' as const, operation: id, items: [] as [], state: op.state, ...(toCreditsNow ? { next: 'credits' as const } : {}) }
+        return { v: 1 as const, buyer, name, mode: 'live' as const, operation: id, items: [] as [], state: op.state, ...(toCreditsNow ? { next: 'credits' as const, ...(claim ? { claim } : {}) } : {}) }
       } catch (e) {
         if (ctx.slot.holds(op)) close()
         throw e

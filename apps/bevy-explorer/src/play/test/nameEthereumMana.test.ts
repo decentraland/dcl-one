@@ -7,7 +7,7 @@ import { landNetwork } from '@shop/land/contracts'
 import { NAME_PRICE_WEI, nameTokenIdOf } from '@shop/names/name'
 import { nameManaCalls } from '@shop/names/mana'
 import { createDialogSlot, type ShellShopUi } from '../shell/shop/purchase'
-import { createLiveNamePurchase, NAME_CREDITS_READ_MS, NAME_REVIEW_DEADLINE_MS } from '../shell/shop/nameManaPurchase'
+import { createLiveNamePurchase, NAME_CREDITS_READ_MS } from '../shell/shop/nameManaPurchase'
 import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
 import { nameManaJournal, nameSnapshot, nameState, NameSenderUnavailable, type NameRecord } from '../shell/shop/nameManaJournal'
 import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
@@ -1549,21 +1549,23 @@ describe('mainnet NAME registration', () => {
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
   })
 
-  it('retires a new review that runs past the HUD’s deadline, offering nothing, and is busy while it reads', async ({ onTestFinished }) => {
-    vi.useFakeTimers()
-    onTestFinished(() => { vi.useRealTimers() })
-    const { ctx, slot, terms } = setup('direct')
-    terms.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve({ balance: NAME_PRICE_WEI, allowance: 0n }), NAME_REVIEW_DEADLINE_MS + 1_000)))
-    const rail = createLiveNamePurchase(ctx, terms, async () => null)
-    const slow = rail.buy(request)
-    const outcome = slow.then(() => 'answered', () => 'retired')
-    await vi.advanceTimersByTimeAsync(1_000)
-    // CLAIM NAME again while it reads: busy.
-    await expect(rail.buy(request)).rejects.toThrow()
-    await vi.advanceTimersByTimeAsync(NAME_REVIEW_DEADLINE_MS)
-    expect(await outcome).toBe('retired')
-    expect(slot.open()).toBe(false)
-    expect(vi.mocked(ctx.post).mock.calls.filter(([e]) => (e as { next?: string }).next === 'credits')).toHaveLength(0)
+  it('carries the HUD’s claim back with a Credits answer or pick, and parses it only there', async () => {
+    const claim = '6a1f0c3e-2b7d-4c5e-8f80-91a2b3c4d5e6'
+    const under = setup('direct')
+    under.terms.mockResolvedValue({ balance: 0n, allowance: 0n })
+    await expect(under.rail.buy({ ...request, claim })).resolves.toMatchObject({ next: 'credits', claim })
+    const funded = setup('direct')
+    const opened = await funded.rail.buy({ ...request, claim })
+    expect(opened).not.toHaveProperty('claim')
+    funded.slot.shown()!.handlers.onPay!('credits')
+    expect(funded.ctx.post).toHaveBeenCalledWith(expect.objectContaining({ next: 'credits', claim, operation: opened.operation }))
+    const event = { v: 1, type: SHOP_EVENT, buyer, name: request.name, mode: 'live', operation: opened.operation, items: [], state: 'cancelled', next: 'credits', claim }
+    expect(parseOperationEvent(event)).toMatchObject({ claim })
+    expect(parseOperationEvent({ ...event, next: undefined, state: 'pending' })).toBeNull()
+    expect(parseOperationEvent({ ...event, claim: 'n1' })).toBeNull()
+    expect(parseBuyNameRequest({ ...request, claim })).toMatchObject({ claim })
+    expect(() => parseBuyNameRequest({ ...request, claim, operation: opened.operation })).toThrow()
+    expect(() => parseBuyNameRequest({ v: 1, name: 'MiXed', method: 'credits', mode: 'simulation', claim })).toThrow()
   })
 
   it('shows the selector with Credits unavailable when the Credits read stalls, and a late quote reopens nothing', async ({ onTestFinished }) => {
