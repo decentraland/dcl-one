@@ -950,21 +950,21 @@ impl CommsState {
                 .with_error_backoff(Duration::from_secs(600)),
             move |ctx| {
                 let state = state.clone();
-                async move {
-                    tokio::select! {
-                        _ = ctx.cancel.cancelled() => Ok(()),
-                        result = moderation::maintenance::drain_removed_places(&state) => result,
-                    }
-                }
+                async move { moderation::maintenance::drain_removed_places(&state, &ctx.cancel).await }
             },
         );
         let state = self.clone();
         jobs.spawn_periodic_leased(
             "comms-room-maintenance",
             PeriodicCfg::every(Duration::from_secs(60)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { revocation::sweep(&state).await }
+                async move {
+                    if ctx.cancel.is_cancelled() {
+                        return Ok(());
+                    }
+                    revocation::sweep(&state).await
+                }
             },
         );
         let pool = self.pool.clone();

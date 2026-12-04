@@ -6,6 +6,7 @@ use crate::gatekeeper::streaming::notifications::{
 use crate::gatekeeper::{CommsState, SharedState, admission::scene, errors::ApiError, streaming};
 use crate::interfaces::StreamingNotificationKind;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 use crate::interfaces::StreamingNotification;
@@ -16,10 +17,23 @@ use crate::{Address, world_identity::Parcel};
 #[cfg(test)]
 use chrono::NaiveDateTime;
 
+#[cfg(test)]
 async fn cleanup(
     state: &SharedState,
     feed: &RemovedPlaces,
     event: &RemovedPlace,
+) -> Result<(), ApiError> {
+    cleanup_until(state, feed, event, &CancellationToken::new()).await
+}
+
+/// One removal's cleanup. Once `cancel` fires (the lease was lost, or the
+/// process is stopping) it sends no further notice: the removal stays pending
+/// at its saved checkpoint for the process that holds the lease.
+async fn cleanup_until(
+    state: &SharedState,
+    feed: &RemovedPlaces,
+    event: &RemovedPlace,
+    cancel: &CancellationToken,
 ) -> Result<(), ApiError> {
     let mut tx = state.pool.begin().await?;
     // Serialize safety cleanup for this event.
@@ -183,6 +197,9 @@ async fn cleanup(
     }
     let key = format!("place-removed-{}", event.event_id);
     for (index, recipient) in event.recipients.iter().enumerate().skip(cursor) {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         let index = i32::try_from(index)
             .map_err(|_| ApiError::internal("place notification cursor out of range"))?;
         let notice = notification(
@@ -488,10 +505,23 @@ pub(crate) async fn refresh(state: &CommsState) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub async fn drain_removed_places(state: &SharedState) -> anyhow::Result<()> {
+/// On lease loss, leave unfinished removals due at their committed checkpoints.
+pub async fn drain_removed_places(
+    state: &SharedState,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     let feed = RemovedPlaces::new(state.pool.clone());
     for event in feed.pending().await? {
-        if let Err(error) = cleanup(state, &feed, &event).await {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        if let Err(error) = cleanup_until(state, &feed, &event, cancel).await {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             tracing::warn!(event_id = %event.event_id, place_id = %event.place_id, error = %error.message, "place cleanup retained for retry");
             feed.retry(event.event_id).await?;
         }
@@ -798,6 +828,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cancelled_pass_cleans_no_removal_and_leaves_it_due() {
+        // A database of its own: the pass takes every pending removal.
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (state, _, event) = setup(pool.clone()).await;
+        let state = Arc::new(state);
+        let pending = || async {
+            sqlx::query_as::<_, (bool, i32)>(
+                "SELECT cleaned_at IS NOT NULL, attempts FROM explore.place_removal_pending WHERE event_id=$1",
+            )
+            .bind(event.event_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        drain_removed_places(&state, &cancel).await.unwrap();
+        assert_eq!(
+            pending().await,
+            Some((false, 0)),
+            "the removal waits, with no retry delay, for the process that holds the lease"
+        );
+
+        drain_removed_places(&state, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_ne!(pending().await, Some((false, 0)), "a live pass takes it");
+    }
+
+    #[tokio::test]
     async fn failed_revocation_sweep_does_not_block_cleanup_or_independent_metadata_inventory() {
         use axum::{Json, Router, extract::State, response::IntoResponse, routing::post};
         use std::sync::atomic::AtomicUsize;
@@ -822,7 +884,9 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let state = Arc::new(state);
         assert!(crate::gatekeeper::revocation::sweep(&state).await.is_err());
-        drain_removed_places(&state).await.unwrap();
+        drain_removed_places(&state, &CancellationToken::new())
+            .await
+            .unwrap();
         refresh(&state).await.unwrap();
         server.abort();
         assert_eq!(

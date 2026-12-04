@@ -48,7 +48,7 @@ export function SearchBar({
     <Root
       className={[hud ? styles.hud : styles.root, className].filter(Boolean).join(' ')}
       data-appearance={appearance === 'pill' ? appearance : undefined}
-      data-leading={appearance === 'pill' && leading != null ? '' : undefined}
+      data-leading={!hud && leading != null ? '' : undefined}
       data-variant={hud ? variant : undefined}
       data-size={hud ? fieldSize : undefined}
     >
