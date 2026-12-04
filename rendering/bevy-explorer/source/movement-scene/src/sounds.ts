@@ -49,7 +49,8 @@ export type SoundTick = {
   played: PlayedClip | undefined; // the engine's last report of the clip it plays
   gait: Gait; // the gait the animation plays: the keys', or that of a move the engine makes (AnimationTick.gait)
   moveBlend: number; // the movement blend of this tick
-  jumpingOrFalling: boolean; // a jump rises or the avatar is off the ground
+  // not IsGrounded: a jump rises, or the avatar is off the ground other than stuck on a steep face
+  jumpingOrFalling: boolean;
   newJump: boolean; // a jump launched on this tick
   height: number; // m, the player's
 };

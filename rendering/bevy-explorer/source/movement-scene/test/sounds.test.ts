@@ -5,6 +5,7 @@ import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-pa
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
+import { noSlope } from '../src/slope'
 import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
 import { DT, Player } from './player'
 
@@ -25,7 +26,7 @@ const DOUBLE_JUMP = 'avatar_double_jump.mp3'
 
 const model = (o: Partial<ModelState> = {}): ModelState => ({
   gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
+  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
 })
 
 // `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.

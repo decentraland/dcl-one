@@ -2,8 +2,9 @@ import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, en
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
-import { glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
+import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, recordSlideReply, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
+import { slope } from './slope';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
 import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, VEC3_DOWN, VEC3_ZERO } from './constants';
 import { settings } from './settings';
@@ -158,15 +159,18 @@ function selectAnimation(): MovementAnimation {
   const engineMoveSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
   const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationParameters.update({
     gait, horizontalSpeed: moveSpeed, engineMoveSpeed,
-    verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
+    verticalSpeed: animationVerticalSpeed(velocity.y), grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
+    slope,
   }, tickTime, activeAnimationState, stepTime);
 
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
+    : pose.scene === 'fall'
+      ? fallAnimation(animationParameters.fallClip(pose.state, pose.entered, params, activeAnimationState, stepTime), pose.speed)
     : { src: pose.clip!, speed: pose.speed, loop: pose.loop, idle: true, transitionSeconds: pose.blend, sounds: [] };
   if (pose.entered) {
     animation.transitionSeconds = pose.blend;
@@ -179,6 +183,11 @@ function selectAnimation(): MovementAnimation {
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
   });
   return animation;
+}
+
+// A fall state's loop or the slide (animation-parameters.ts), at the state's speed.
+function fallAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip, stateSpeed: number): MovementAnimation {
+  return { src, speed: speed * stateSpeed, loop: true, idle: true, transitionSeconds, playbackTime, sounds: [] };
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump
@@ -260,5 +269,6 @@ function applyMovement() {
     Vector3.copyFrom(VEC3_ZERO, velocity);
   }
   recordGroundForNextTick();
+  recordSlideReply(velocity);
   writeMovement();
 }

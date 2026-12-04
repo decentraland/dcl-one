@@ -3,6 +3,7 @@
 import { ModelState } from '../src/animation-parameters'
 import { beginTick } from '../src/clock'
 import { initParameters } from '../src/parameters'
+import { noSlope, Slope } from '../src/slope'
 import { GlideProp, initialVState, vadvance, VState } from '../src/vertical'
 
 export const DT = 1 / 60
@@ -19,17 +20,18 @@ export class Player {
     beginTick(DT, DT)
   }
 
-  // One tick that covers `frames` frames, each a step of the model. The launch flags tell of this tick's launches.
-  tick(onGround: boolean, frames = 1) {
+  // One tick that covers `frames` frames, each a step of the model, on `slope` (none unless given). The launch flags
+  // tell of this tick's launches.
+  tick(onGround: boolean, frames = 1, slope: Slope = noSlope()) {
     this.s.launched = false
     this.s.airLaunched = false
-    vadvance(this.s, this.held, false, onGround, false, frames * DT)
+    vadvance(this.s, this.held, false, onGround, false, frames * DT, slope)
     if (this.s.launched || this.s.airLaunched) this.jumpStartHeight = this.s.y
     if (this.s.vy <= 0 || this.s.prop === GlideProp.GLIDING) this.jumpStartHeight = undefined
   }
 
-  ticks(n: number, onGround: boolean) {
-    for (let i = 0; i < n; i++) this.tick(onGround)
+  ticks(n: number, onGround: boolean, slope?: Slope) {
+    for (let i = 0; i < n; i++) this.tick(onGround, 1, slope)
   }
 
   press() {
@@ -54,6 +56,7 @@ export class Player {
       jumpStartHeight: this.jumpStartHeight,
       glideProp: this.s.prop,
       stunned: this.s.t0 < this.s.stunEndT - 1e-6,
+      slope: noSlope(),
       ...o,
     }
   }
