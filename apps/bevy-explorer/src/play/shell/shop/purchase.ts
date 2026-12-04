@@ -1845,17 +1845,25 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   }
 
   /** Refresh refused terms only for the sign-in that confirmed the original quote. */
-  const requote = async (op: Operation, req: ShopBuyRequest, refused: SplitQuote | undefined, current: () => boolean, shown?: Quote): Promise<void> => {
+  const requote = async (
+    op: Operation,
+    req: ShopBuyRequest,
+    { current, refused, shown, onStale }: { current: () => boolean; refused?: SplitQuote; shown?: Quote; onStale?: () => void }
+  ): Promise<void> => {
     if (!canRestart(op)) return
+    const abandon = (): void => {
+      if (onStale && canRestart(op)) onStale()
+      else close(op, 'cancelled')
+    }
     if (!current()) {
-      close(op, 'cancelled')
+      abandon()
       return
     }
 
     const fresh = await claimOperation(req, op.buyer).catch(() => null)
     if (!slot.holds(op) || isTerminal(op.state) || !current()) {
       fresh?.release?.()
-      close(op, 'cancelled')
+      abandon()
       return
     }
     if (!fresh?.release) {
@@ -2372,7 +2380,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         // Nothing of the checkout was handed off. A balance that fell short shows the terms again at that balance; a split's
         // parts follow the balance, so its terms are read anew (a fresh quote), never shown at the old ones, and say why.
         if (outcome.topUp != null) {
-          if (quote.split) await requote(op, req, quote.split, () => op.buyer === quote.buyer && current())
+          if (quote.split) await requote(op, req, { refused: quote.split, current: () => op.buyer === quote.buyer && current() })
           else present(op, req, { ...quote, balance: outcome.topUp })
         } else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
         else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)
@@ -2656,11 +2664,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       const who = signedIn()
       return !!who && who.buyer === quote.buyer && loginKey(who.login) === quote.login && deps.wallet?.kind(quote.buyer) === quote.kind && !quote.stale
     }
+    const signInChanged = (): void => fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
     // Only paying by both follows its rollout: a cart paid one way runs whatever it says, as it always did.
     const rollout = (): boolean => method !== 'split' || seesCartSplit({ flag: svc.manaInWorld(), split: svc.creditsManaSplit(), cart: svc.creditsManaCartSplit(), wallet: quote.kind })
     const wallet = deps.wallet?.provider(quote.buyer)
     if (!wallet || !current()) {
-      fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
+      signInChanged()
       return
     }
     // The rollout is read again for every step that could spend: turned off since the terms were shown, nothing starts.
@@ -2688,7 +2697,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     }
     if (op.state !== 'reviewing' || !slot.holds(op)) return
     if (!current()) {
-      fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
+      signInChanged()
       return
     }
     if (!ledger.writable()) {
@@ -2726,7 +2735,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         return fail(op, "We couldn't start this purchase. Nothing was charged.", again)
       }
       if (op.state !== 'reviewing' || !slot.holds(op)) return
-      if (!current()) return fail(op, quote.stale ?? 'Your sign-in changed meanwhile. Open the item again to buy it.')
+      if (!current()) return signInChanged()
       if (!rollout()) return fail(op, CART_SPLIT_OFF)
       // The plan, in the order it runs: the first part is the operation the dialog opened with, each later one its own.
       type Planned = { kind: 'split'; part: QuotePart } | { kind: 'credits'; part: QuotePart } | { kind: 'mana'; sale: ManaQuotePart }
@@ -2967,9 +2976,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         // fresh operation: this one is its plan's part for good, and never a part of another.
         if (outcome.authUnknown) fail(op, AUTH_UNKNOWN)
         else if (outcome.topUp != null) {
-          const stillCurrent = () => op.buyer === quote.buyer && current()
-          if (method === 'split') await requote(op, req, mixed!.split?.terms, stillCurrent)
-          else await requote(op, req, undefined, stillCurrent, { ...quote, balance: outcome.topUp })
+          await requote(op, req, {
+            current: () => op.buyer === quote.buyer && current(),
+            refused: mixed?.split?.terms,
+            shown: method === 'split' ? undefined : { ...quote, balance: outcome.topUp },
+            onStale: signInChanged
+          })
         }
         else if (outcome.switchTo != null) failSwitching(op, outcome.message, outcome.switchTo, wallet, () => restart(op, req, 'failed'))
         else fail(op, outcome.message, outcome.retry === 'cancelled' ? again : outcome.retry === 'failed' ? () => restart(op, req, 'failed') : undefined)

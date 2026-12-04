@@ -622,6 +622,11 @@ pub async fn op_read_platform_ban_stream(
 }
 
 #[wasm_bindgen]
+pub async fn op_check_platform_ban(state: &WorkerContext) -> Result<JsValue, WasmError> {
+    serde_result!(dcl_js::system_api::op_check_platform_ban(state.rc()).await)
+}
+
+#[wasm_bindgen]
 pub async fn op_get_scene_ban_stream(state: &WorkerContext) -> u32 {
     dcl_js::system_api::op_get_scene_ban_stream(state.rc()).await
 }
