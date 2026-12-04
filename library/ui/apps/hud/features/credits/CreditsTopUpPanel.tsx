@@ -6,23 +6,23 @@
 import { Button, Spinner, Tag } from '@dcl/one-ui'
 import { ArmedButton, Modal, ModalActions, ModalTitle } from '../../design'
 import coin from '../../assets/sidebar-shop/credits.svg?no-inline'
-import pack40 from '../../assets/credits/pack-40.webp'
-import pack100 from '../../assets/credits/pack-100.webp'
-import pack260 from '../../assets/credits/pack-260.webp'
-import pack540 from '../../assets/credits/pack-540.webp'
+import packStack1 from '../../assets/credits/pack-stack1.webp'
+import packStack2 from '../../assets/credits/pack-stack2.webp'
+import packStack3 from '../../assets/credits/pack-stack3.webp'
+import packChest from '../../assets/credits/pack-chest.webp'
 import { wholeCredits } from './useCredits'
 import { packPrice, type CreditsTopUpHandlers, type CreditsTopUpView, type TopUpPack } from './topUpTypes'
 import styles from './CreditsTopUpPanel.module.css'
 
 const TITLE = 'Choose your Credits Pack'
-/** The design's pack pictures (Figma credits-pack-image), smallest pack first. */
-const PACK_ART = [pack40, pack100, pack260, pack540]
+/** The packs' pictures, smallest pack first, growing with the pack as the web Shop's Buy Credits page draws them. */
+const PACK_ART = [packStack1, packStack2, packStack3, packChest]
 /** A pack card's width and the space between cards (Figma credits-card, size md), and the modal's padding and border. */
 const CARD = 176
 const GAP = 16
 const MODAL_INSET = 58
 
-/** Each pack's picture: the catalogue's own, else the design's for its place among the packs by size. */
+/** Each pack's picture: the catalogue's own, else the one for its place among the packs by size. */
 function packArt(packs: readonly TopUpPack[]): Map<string, string> {
   const bySize = [...packs].sort((a, b) => a.credits - b.credits)
   return new Map(packs.map((p) => [p.id, p.artUrl ?? PACK_ART[Math.min(bySize.indexOf(p), PACK_ART.length - 1)]!]))
@@ -89,7 +89,7 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
       const art = packArt(view.packs)
       const across = Math.min(4, view.packs.length)
       return (
-        <Modal ariaLabel={TITLE} width={across * CARD + (across - 1) * GAP + MODAL_INSET}>
+        <Modal ariaLabel={TITLE} className={styles.packsModal} width={across * CARD + (across - 1) * GAP + MODAL_INSET}>
           <ModalTitle title={TITLE} onClose={handlers.onClose} />
           <Balance credits={view.balance} />
           <ul className={styles.packs}>

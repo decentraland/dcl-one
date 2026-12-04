@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { ShopManaMark } from '@dcl/one-ui'
 import { tryOnUrn, webShopUrl } from '@dcl/one-ui/apps/shop/itemLinks'
+import { useShownPrice } from '@dcl/one-ui/apps/shop/ShopItems'
+import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
@@ -582,6 +584,25 @@ describe('in-world shop', () => {
       expect(card.querySelector('s')).toBeNull()
       expect(panel.querySelector('s')).toBeNull()
       expect(within(panel).getByText('400')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('judges a sale read again by its new end, not by the time the card was first drawn', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const sale = (credits: number, endsIn: number): CatalogItem =>
+        ({ id: 'trade-1', tradeId: 'trade-1', listingType: 'primary', name: 'Golden Armor', creator: CREATOR, contractAddress: CONTRACT, itemId: '1', category: 'wearable', rarity: 'epic', network: 'MATIC', chainId: 137, thumbnail: '', priceCredits: credits, compareAtCredits: 500, saleEndsAt: Date.now() + endsIn, available: 35, onSale: true }) as CatalogItem
+      const { result, rerender } = renderHook(({ item }) => useShownPrice(item), { initialProps: { item: sale(400, 20 * 60_000) } })
+      expect(result.current.tag).toBe('-20%')
+      act(() => vi.advanceTimersByTime(10 * 60_000))
+      // Read again ten minutes later: a deeper cut with ten seconds left.
+      rerender({ item: sale(350, 10_000) })
+      expect(result.current.tag).toBe('-30%')
+      act(() => vi.advanceTimersByTime(11_000))
+      expect(result.current.tag).toBeUndefined()
+      expect(result.current.price).toMatchObject({ kind: 'credits', credits: 350, compareAt: null })
     } finally {
       vi.useRealTimers()
     }

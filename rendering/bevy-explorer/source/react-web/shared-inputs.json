@@ -2239,19 +2239,19 @@
       "path": "library/ui/apps/hud/assets/credits",
       "entries": [
         {
-          "name": "pack-100.webp",
+          "name": "pack-chest.webp",
           "kind": "regular"
         },
         {
-          "name": "pack-260.webp",
+          "name": "pack-stack1.webp",
           "kind": "regular"
         },
         {
-          "name": "pack-40.webp",
+          "name": "pack-stack2.webp",
           "kind": "regular"
         },
         {
-          "name": "pack-540.webp",
+          "name": "pack-stack3.webp",
           "kind": "regular"
         }
       ]
@@ -13570,20 +13570,20 @@
       "sha256": "75eed1719d84c13204a9adf1d1555401427fdf7b1fa7c9274565fae4b7261ff2"
     },
     {
-      "path": "library/ui/apps/hud/assets/credits/pack-100.webp",
-      "sha256": "e019305a86040b7265c4dbbe2d18198e1888acf0f24a1584b3b65f61ae32e717"
+      "path": "library/ui/apps/hud/assets/credits/pack-chest.webp",
+      "sha256": "1518ed9edb8f5ea4d2347397f259927bd8e223c7357814fb813a17c5d3c1ca7f"
     },
     {
-      "path": "library/ui/apps/hud/assets/credits/pack-260.webp",
-      "sha256": "b57823810837f1e4a1822fd7d3ff7c2cc37dc312c665648fd9fd6cc446dd326e"
+      "path": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
+      "sha256": "77edac0ed908846afa470f82ef8b400a2a71237869531c3db35f74abd941fccf"
     },
     {
-      "path": "library/ui/apps/hud/assets/credits/pack-40.webp",
-      "sha256": "58e034dc80f0e682fde43814ec014641bf3482afd32fc915bcb1a575f0769076"
+      "path": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
+      "sha256": "780327bd78bd875e982b58db25de7e4e0dfda9044a3212cc9c0fbfa94281e9d9"
     },
     {
-      "path": "library/ui/apps/hud/assets/credits/pack-540.webp",
-      "sha256": "a633fd539f0222ba7e1ae23e1d3264a89f071d6a3da3e1924b8fa81ffdfd7a59"
+      "path": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
+      "sha256": "81436981f3d7f3f0fb8b9478e69f21ca4eab44d58e2a5a608693c82c691b0e7b"
     },
     {
       "path": "library/ui/apps/hud/assets/donate/tip.png",
@@ -15119,11 +15119,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.module.css",
-      "sha256": "88c3aea90cef3b7f8105ca2bc9810030440786879f35429e3e610c2a390f185f"
+      "sha256": "544e69fa81e2568846407a50a936537a87c44a7f1c4ad4e54e6f7600fae33dd9"
     },
     {
       "path": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "sha256": "f3f5ed19575213b5fc2aaee41944eadae9e92a2034c30ba9ce6855ba402e7d96"
+      "sha256": "965e0362f2e2991792e33452847380c96532d6ce88feb945cfa6750fc45d8e35"
     },
     {
       "path": "library/ui/apps/hud/features/credits/topUpTypes.ts",
@@ -16359,7 +16359,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/creditsTopUpPanel.test.tsx",
-      "sha256": "4f9d0cd19af2d1dba2ab7217a9c6f48e0847f081da2c7585f24fe97adc975dca"
+      "sha256": "87baa599c1e30e825b93406f9eaefd1c6f91cab989f16ce0f23aa9477fc5f70c"
     },
     {
       "path": "library/ui/apps/hud/test/design.ported.test.tsx",
@@ -30258,62 +30258,62 @@
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-100.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-chest.webp",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-100.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-chest.webp",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-100.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-chest.webp",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-260.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-260.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-260.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-40.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-40.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-40.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-540.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-540.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
-      "to": "library/ui/apps/hud/assets/credits/pack-540.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
       "kind": "test:runtime"
     },
     {
@@ -83648,62 +83648,62 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-100.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-chest.webp",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-100.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-chest.webp",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-100.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-chest.webp",
       "kind": "test:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-260.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-260.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-260.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack1.webp",
       "kind": "test:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-40.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-40.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-40.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack2.webp",
       "kind": "test:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-540.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
       "kind": "native:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-540.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
       "kind": "production:asset"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/credits/pack-540.webp",
+      "to": "library/ui/apps/hud/assets/credits/pack-stack3.webp",
       "kind": "test:asset"
     },
     {

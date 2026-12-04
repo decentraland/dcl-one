@@ -1,11 +1,11 @@
 // The page's cards and item panel: the public ShopCard and the Shop UI (./ui) fed from the HUD — the creator's profile, the item's
 // entity (description, hides), its price as the web Shop's card rule sets it and its category glyph.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer } from 'react'
 import { cardPrice, type CardPrice } from '@shop/discovery/cardPrice'
 import { catalogNetwork, type CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { MAX_SUPPLY } from '@shop/discovery/lib/rarity'
-import { isSaleActive, saleDiscountPct, saleTimeLeft } from '@shop/discovery/lib/sale'
+import { isSaleActive, saleDiscountPct } from '@shop/discovery/lib/sale'
 import { parseManaWei } from '@shop/model/money'
 import { SIGNED_OUT } from '@shop/model/settlement'
 import { MaskIcon, ShopCard as CatalogueCard } from '@dcl/one-ui'
@@ -28,21 +28,30 @@ function manaNetwork(item: CatalogItem): 'ethereum' | 'polygon' {
 /**
  * An item's price as its card and panel show it, and its sale's tag ("-20%"). A creator's sale shows its price before it,
  * struck through, and its tag only while it runs: one that has ended (or a resale) shows the price alone, as the web Shop's
- * card does. A sale that ends while shown is redrawn without them.
+ * card does. It is judged by the clock at each render, and a sale still running is redrawn at its end, whichever end the
+ * latest read of the item gave.
  */
-function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: string } {
+export function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: string } {
   const price = cardPrice(item, SIGNED_OUT)
-  const [now, setNow] = useState(() => Date.now())
-  const left = saleTimeLeft(item.saleEndsAt, now)
-  useEffect(() => {
-    if (!Number.isFinite(left) || left <= 0) return
-    // setTimeout runs at once past 2^31-1 ms (24.8 days): a later end is looked at again then.
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(left + 50, 2_147_000_000))
-    return () => clearTimeout(timer)
-  }, [left])
-  if (price.kind !== 'credits' || price.compareAt == null) return { price }
+  const [tick, redraw] = useReducer((n: number) => n + 1, 0)
   const resale = item.tokenId != null || item.listingType === 'secondary'
-  if (resale || !isSaleActive({ priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt }, now)) return { price: { ...price, compareAt: null } }
+  const sale = price.kind === 'credits' && price.compareAt != null && !resale ? { priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt } : null
+  const live = sale != null && isSaleActive(sale, Date.now())
+  const end = item.saleEndsAt
+  useEffect(() => {
+    if (!live || end == null) return
+    const left = end - Date.now()
+    // Ended between the render and now: drawn again without it.
+    if (!(left > 0)) {
+      redraw()
+      return
+    }
+    // setTimeout runs at once past 2^31-1 ms (24.8 days): a later end is looked at again then (`tick`).
+    const timer = setTimeout(redraw, Math.min(left + 50, 2_147_000_000))
+    return () => clearTimeout(timer)
+  }, [live, end, tick])
+  if (price.kind !== 'credits' || price.compareAt == null) return { price }
+  if (!live) return { price: { ...price, compareAt: null } }
   return { price, tag: `-${saleDiscountPct(price.compareAt, price.credits)}%` }
 }
 

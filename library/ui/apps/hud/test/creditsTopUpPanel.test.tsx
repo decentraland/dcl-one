@@ -30,7 +30,7 @@ describe('the Buy Credits panel', () => {
     expect([...packs[1]!.querySelectorAll('img')].at(-1)?.getAttribute('src')).toBe('https://img.test/pack10.webp')
   })
 
-  it('draws a pack the catalogue has no picture for with the design\'s, by its place among the packs by size', () => {
+  it('draws a pack the catalogue has no picture for by its place among the packs by size, the chest for the largest', () => {
     const packs: TopUpPack[] = [
       { id: 'c', usd: 25, credits: 260 },
       { id: 'a', usd: 5, credits: 40 },
@@ -40,7 +40,7 @@ describe('the Buy Credits panel', () => {
     ]
     show({ step: 'packs', packs, balance: 0 })
     const art = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src') ?? '')
-    expect(art.map((src) => src.match(/pack-(\d+)/)?.[1])).toEqual(['260', '40', '540', '100', '540'])
+    expect(art.map((src) => src.match(/pack-(stack\d|chest)/)?.[1])).toEqual(['stack3', 'stack1', 'chest', 'stack2', 'chest'])
   })
 
   it('leaves the balance out when it could not be read', () => {
