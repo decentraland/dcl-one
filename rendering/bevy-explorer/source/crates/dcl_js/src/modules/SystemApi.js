@@ -304,6 +304,14 @@ module.exports.getOfficialWallets = async function() {
     return await Deno.core.ops.op_get_official_wallets()
 }
 
+// [{ name: string, on: boolean, variant: { name: string, enabled: boolean,
+//    payload: { type: string, value: string } | null } | null }]: the named feature flags, in
+// the order asked, after the `ff` overrides. A name the client doesn't read is off with no
+// variant. Resolves once the engine has read its feature flags.
+module.exports.getFeatureFlags = async function(names) {
+    return await Deno.core.ops.op_get_feature_flags(names)
+}
+
 // {
 //   terms: boolean, // the terms aren't accepted on this install; the world is held until they are
 //   newProfile: boolean, // the account has no profile; its new one deploys with the next setAvatar

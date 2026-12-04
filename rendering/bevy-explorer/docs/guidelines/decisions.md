@@ -38,9 +38,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   line never covers a mesh's emission, so a glowing mesh glows to its edge.
 - **A hovered avatar glows through the shared highlight pass.** Unity's colour, opacity, width
   and 0.1 s fade, through the pass scene entities use, so the glow shows through what stands in
-  front and ignores the camera dither and the ghost reveal. Kept differences: every opaque or
-  alpha-tested mesh under the player glows, an emote's props included, where Unity lists the
-  wearables only; an avatar shown with `ShowOnlyWearables` glows like any other.
+  front and ignores the camera dither and the ghost reveal. The avatar's opaque and alpha-tested
+  meshes glow, except those of a wearable with `outlineCompatible: false`; as in Unity, an
+  emote's props do not. Kept difference: an avatar shown with `ShowOnlyWearables` glows like any
+  other.
+- **An emote's props fade with the avatar's body.** A prop is drawn with scene materials that
+  carry its avatar's camera dither, so it fades under the same switch as the body (each mesh's
+  dither centres on that mesh's own origin): a remote player's or a scene-placed avatar's prop
+  fades when the camera comes close, and the player's own prop, like the player's own body,
+  never does. A scene-placed avatar's prop is clipped by its scene as the body is. Unity fades
+  the wearables only and leaves a prop opaque. As in Unity, a prop takes no toon shading, no
+  outline and no hover glow. The stop that keeps the avatar's hover glow off a prop also keeps
+  off a scene's own pointer-hover highlight, so a scene-placed `AvatarShape` the scene highlights
+  glows without its prop.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
   and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
