@@ -76,6 +76,19 @@ export const GROUNDED_HEIGHT = 0.05; // distance from surface at which player is
 // Steepest walkable slope in degrees (can jump, will not slide). The half degree absorbs single-precision normals, so
 // 46 degrees is walkable and 47 is not.
 export const GROUNDED_ANGLE = 46.5;
+// On a steeper face the avatar slides down at an acceleration of g along it (src/slope.ts). A face SLIDE_ANGLE (degrees)
+// or steeper sets the slide pose's target.
+export const SLIDE_ANGLE = 80;
+// On a steep face, an avatar that moves at most STUCK_SPEED (m/s) over a tick is stuck there, which counts as ground. A
+// stuck avatar presses down the face at STUCK_PRESS_SPEED, so it slides again once the faces no longer hold it. The press
+// clears the threshold with room for a frame shorter than the tick the scene measures the move over.
+export const STUCK_SPEED = 0.19;
+export const STUCK_PRESS_SPEED = 0.3;
+// A slide that leaves a steep face and reaches one again within SLIDE_CARRY_TIME (s) carries its speed onto it. It is the
+// coyote time, over which a lost contact still counts as the ground for a jump, so a bump or a seam in the face, or a tick
+// the casts miss it, keeps the slide whole. Past it the avatar is falling: the air move does not keep the horizontal speed
+// that collide-and-slide gave the slide, so the next face starts from the fall speed alone.
+export const SLIDE_CARRY_TIME = JUMP_COYOTE_TIME;
 // On the ground the gait speed scales by 1 - SLOPE_SPEED_FACTOR * angle / SLOPE_SPEED_MAX_ANGLE. The angle is the
 // slope along the move: positive uphill, clamped to +-SLOPE_SPEED_MAX_ANGLE.
 export const SLOPE_SPEED_FACTOR = 0.35;

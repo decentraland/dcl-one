@@ -1,6 +1,6 @@
 import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
-import { grounded, initGroundRaycast, recordGroundForNextTick, steepContactAngle } from './ground';
+import { grounded, initGroundRaycast, recordGroundForNextTick, steepAngle } from './ground';
 import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
 import { glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
@@ -229,7 +229,7 @@ function selectAnimation(): MovementAnimation {
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
-    steepAngle: steepContactAngle, moved: Vector3.distance(playerPosition, prevPlayerPosition),
+    steepAngle, moved: Vector3.distance(playerPosition, prevPlayerPosition),
   }, tickTime, activeAnimationState, stepTime);
 
   if (jumpingOrFalling) {

@@ -32,7 +32,8 @@ imports, by esbuild, a development dependency pinned to the version the SDK's `s
 builds the scene with. The SDK's runtime entry (`@dcl/sdk`) and the engine's `~system/*` modules
 exist only inside the engine, so the bundle replaces them with empty modules. A test reaches the
 scene's logic through its exported functions: the vertical model's state and step
-(`src/vertical.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
+(`src/vertical.ts`), the steep face the ground casts find and the slope state (`src/ground.ts`,
+`src/slope.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
 reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
 animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), and the
 animator's parameters as the scene derives them from the movement model, with the jump, glide,
@@ -59,7 +60,19 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   edge it walks off;
 - step up: the avatar climbs a riser from 0.05m to 0.45m high. A move at 5.5m/s or faster climbs
   ahead of the riser and reaches the tread with the face; a slower one climbs once it touches the
-  face, over 0.1s.
+  face, over 0.1s;
+- steep face: off walkable ground, on a face steeper than 46.5 degrees, the avatar slides down
+  at g along the face, less a scene's steady force up (`src/slope.ts`). The reply sends the
+  vertical speed that collide-and-slide turns into the slide; a push loses its vertical speed on
+  the face, as on the ground, unless it launches the avatar off it. Each tick takes the speed the
+  avatar moved at. A slide that leaves a face and reaches one again within 0.14s, before the
+  ground, a jump or the glider, keeps its speed. Sliding, it is in the air for the jump, and the
+  glider stays closed.
+  Faces that hold it still (moving at most 0.19m/s) leave it stuck, which counts as ground: no
+  fall speed builds up, a press jumps from the ground, and the reply presses down the face at
+  0.3m/s so the avatar slides again once they let it go. The edge of a step or a ledge is no
+  steep face, except the corner of a ledge over a drop deeper than the ground ray's 3.6m,
+  touched more than about 85.5 degrees from the vertical.
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.
