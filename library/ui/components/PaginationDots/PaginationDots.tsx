@@ -9,9 +9,10 @@ export type PaginationDotsProps = {
   onSelect: (page: number) => void
   /**
    * `default` is Figma's `pagination-dots`: 14px dots and a 40px pill for the current page. `plain` is
-   * decentraland.org's carousels and rails: 8px dots, the current one white.
+   * decentraland.org's carousels and rails: 8px dots, the current one white. `lobby` is the Explorer
+   * Lobby's: the default dots 10px apart, so each target is 24px square, with a brighter hover fill and a 200ms ease-out.
    */
-  appearance?: 'default' | 'plain'
+  appearance?: 'default' | 'plain' | 'lobby'
   /**
    * `compact` (default) keeps the design's 8px between dots, so a plain dot's target is 16px wide. `wide` puts 24px
    * between dots, so every target is at least 24px square, the WCAG 2.5.8 minimum.

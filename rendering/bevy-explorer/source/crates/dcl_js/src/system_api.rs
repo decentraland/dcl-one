@@ -17,15 +17,15 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AutoGraphicsNotice, AvatarModifierState,
     AvatarShapeNametag, BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage,
     ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
-    SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState, SetPermanentPermission,
-    SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest, SystemApi,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
+    SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
+    ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
+    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -430,6 +430,21 @@ pub async fn op_get_official_wallets(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetOfficialWallets(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_feature_flags(
+    state: Rc<RefCell<impl State>>,
+    names: Vec<String>,
+) -> Result<Vec<FeatureFlag>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetFeatureFlags(names, sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))

@@ -10,7 +10,7 @@ use bevy::{
     pbr::{wireframe::Wireframe, NotShadowCaster, NotShadowReceiver},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::mesh::VertexAttributeValues,
+    render::{mesh::VertexAttributeValues, render_asset::RenderAssetUsages},
 };
 use bevy_console::ConsoleCommand;
 use rapier3d_f64::{
@@ -2087,6 +2087,7 @@ fn render_debug_colliders<T: ColliderType>(
     mut debug_materials: Local<Option<(Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
     mut gltf_resolver: GltfMeshResolver,
     scenes: Query<&RendererSceneContext>,
+    mut skinned_copies: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
 ) {
     gltf_resolver.begin_frame();
 
@@ -2095,6 +2096,9 @@ fn render_debug_colliders<T: ColliderType>(
             if let Ok(mut commands) = commands.get_entity(debug_ent) {
                 commands.despawn();
             };
+        }
+        if debug.0 == 0 {
+            skinned_copies.clear();
         }
         return;
     }
@@ -2172,7 +2176,23 @@ fn render_debug_colliders<T: ColliderType>(
                 })),
                 MeshColliderShape::Plane => meshes.add(Rectangle::default().mesh()),
                 MeshColliderShape::Sphere => meshes.add(Sphere::default().mesh().uv(36, 18)),
-                MeshColliderShape::Shape(_, h_mesh) => h_mesh.clone(),
+                // bevy crashes drawing a mesh with joints and weights but no skin, so a skinned
+                // mesh's collider draws a copy without them, shared by its instances
+                MeshColliderShape::Shape(_, h_mesh) => {
+                    if let Some(copy) = skinned_copies.get(&h_mesh.id()) {
+                        copy.clone()
+                    } else if let Some(copy) = meshes
+                        .get(h_mesh)
+                        .filter(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some())
+                        .map(skinned_debug_copy)
+                    {
+                        let copy = meshes.add(copy);
+                        skinned_copies.insert(h_mesh.id(), copy.clone());
+                        copy
+                    } else {
+                        h_mesh.clone()
+                    }
+                }
                 MeshColliderShape::GltfShape { gltf_src, name } => {
                     let Ok(scene) = scenes.get(container.root) else {
                         continue;
@@ -2211,6 +2231,33 @@ fn render_debug_colliders<T: ColliderType>(
             debug_entities.insert(collider_ent, debug_ent);
         }
     }
+}
+
+/// A copy of a skinned mesh without its joints and weights, for the collider debug view.
+fn skinned_debug_copy(mesh_data: &Mesh) -> Mesh {
+    let mut new_mesh = Mesh::new(
+        mesh_data.primitive_topology(),
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    if let Some(indices) = mesh_data.indices().cloned() {
+        new_mesh.insert_indices(indices);
+    }
+    for (attribute, data) in mesh_data.attributes() {
+        let attribute = match attribute.id {
+            id if id == Mesh::ATTRIBUTE_JOINT_INDEX.id => continue,
+            id if id == Mesh::ATTRIBUTE_JOINT_WEIGHT.id => continue,
+            id if id == Mesh::ATTRIBUTE_POSITION.id => Mesh::ATTRIBUTE_POSITION,
+            id if id == Mesh::ATTRIBUTE_NORMAL.id => Mesh::ATTRIBUTE_NORMAL,
+            id if id == Mesh::ATTRIBUTE_UV_0.id => Mesh::ATTRIBUTE_UV_0,
+            id if id == Mesh::ATTRIBUTE_UV_1.id => Mesh::ATTRIBUTE_UV_1,
+            id if id == Mesh::ATTRIBUTE_TANGENT.id => Mesh::ATTRIBUTE_TANGENT,
+            id if id == Mesh::ATTRIBUTE_COLOR.id => Mesh::ATTRIBUTE_COLOR,
+            _ => continue,
+        };
+
+        new_mesh.insert_attribute(attribute, data.clone());
+    }
+    new_mesh
 }
 
 /// Whether a collider waits for its glTF to be revealed: a new one on a node of a model still

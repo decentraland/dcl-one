@@ -12,6 +12,7 @@ guessing. The first standard defined here is styling.
   - [Files and imports](#files-and-imports)
   - [Design tokens](#design-tokens)
   - [Global CSS boundary](#global-css-boundary)
+  - [Rendering in every host](#rendering-in-every-host)
   - [Variants and state](#variants-and-state)
   - [Runtime values](#runtime-values)
   - [Composition](#composition)
@@ -88,7 +89,7 @@ Use shared design tokens through CSS custom properties, for example
 context and theme rather than hardcoding values or copying them from another
 surface. CSS Modules scope class names, not custom properties: ensure the
 required token scope is available wherever the component renders, including
-portals.
+portals. A custom property the host does not define makes the declaration invalid at computed-value time unless `var()` gives a fallback, and the property then takes its inherited or initial value, not a lower-priority rule's.
 
 ### Global CSS boundary
 
@@ -111,6 +112,15 @@ Component selectors belong in modules. Avoid:
 
 When a legacy global class has to keep working, keep it deliberately, write
 down which consumer depends on it, and verify that consumer after the change.
+
+### Rendering in every host
+
+A shared component renders in each host that consumes it, and the hosts differ by component: Sites, the web Shop, the Explorer HUD (in `react-web` and in the `/play` host) and the gallery. [`docs/ui-components.md`](ui-components.md) lists each component's consumers. Each host loads its own reset, layers and tokens, so a component that looks right on the page under test can still break in another host:
+
+- **Cascade layers.** Shared CSS declares `@layer dcl.reset, dcl.foundations, dcl.components;`. For normal declarations, a rule outside any layer beats all three, so an unintended unlayered rule in a host's stylesheet, such as a reset or a page class, overrides the component there; `!important` declarations reverse that order. Move the rule into the right layer instead of raising the component's specificity.
+- **SVG ids.** `url(#id)` references in `fill`, `clip-path` and `mask` resolve to the first element with that id in the document. With a fixed id, a second copy of the component, hidden ones included, can use the wrong definition or draw nothing. Make ids unique per instance with `useId()`, as `DclLogo` does.
+- **SVG size in flex.** An inline SVG sized only with `width` and `height` attributes can shrink to nothing in a flex container. Set its CSS `width` and `height`, and `flex-shrink: 0` where it must keep its size.
+- **Narrow widths.** The gallery build check (`library/ui/gallery/scripts/check-build.mjs`) opens the runtime component pages and the HUD Showcase at 1280px and 375px, and each foundations page once. It fails when a page overflows the viewport by more than 1px, a picture paints more than 1px outside its slot (4px for an absolutely or fixed positioned picture), or two lines of in-flow text overlap by more than 20% of the smaller one. It does not measure other paint outside a box, such as a focus ring or a shadow (see [Verification](#verification)).
 
 ### Variants and state
 
@@ -206,6 +216,7 @@ migration. Do not rewrite unrelated components or tokens in the same change.
   portals and server-rendered layouts where applicable.
 - Compare visual behavior before and after a change; unit tests alone do not
   prove visual parity.
+- For a change to shared CSS or a shared component, look at it in each consuming host and at a narrow width. The gallery's layout check does not measure paint outside the component's box (focus rings, shadows); where no targeted test covers it, check it in the browser.
 - `make check` and CI run `tooling/ui_standards.py` on changed files. It flags
   new CSS-in-JS imports (including an Emotion `@jsxImportSource` pragma), and a
   new plain `.css` file with the same name as a component next to it. An app's
@@ -241,6 +252,7 @@ A review of a change to web UI, by a person or an agent, checks each point and r
 - Shared components are imported from `@dcl/one-ui`. Consumers may also import public stylesheets, host-specific in-world Shop and HUD modules, and the file/specifier pairs in `SHARED_IMPORT_KEPT` in `tooling/ui_standards.py`. The Shop web preview entry has four allowed importers: ItemPreview, AvatarStage, LivePromo and the AvatarStage test. No consumer, including the HUD, may import its internal modules or stylesheets. The guard excludes imports within `library/ui`.
 - A component more than one surface needs, missing from both the shared library and the Figma library, has a linked issue that asks design for it. App-specific UI in `library/ui/apps/<app>/` needs none.
 - Colours, spacing, radii and type sizes come from `--dcl-*` tokens where one has the value.
+- A change to shared CSS or a shared component ([Rendering in every host](#rendering-in-every-host)) adds no unlayered host rule that overrides a shared component unintentionally, no fixed SVG id, no inline SVG that is a flex item and must keep its size without CSS `width`, `height` and `flex-shrink: 0`, and no token missing from a consuming host without a `var()` fallback. The PR shows the component in each consuming host it changes.
 
 ## App-specific UI
 

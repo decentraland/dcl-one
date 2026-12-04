@@ -738,6 +738,22 @@ pub struct CursorObservation {
     pub events_past_fold: bool,
 }
 
+/// [`cursor_observed`]'s statement. Whether an event lies past the fold is
+/// the log's newest block, one backward probe of `authz_event_pkey`, compared
+/// with the fold once. A correlated `EXISTS (... block_number > fold)` was
+/// planned as a scan expecting an early match, and on a caught-up log it read
+/// every event to find none: 16,928 buffers per call over 498,111 events on
+/// the deployed host, against 8. An empty log has no event past any fold,
+/// and a cursor never folded compares from -1, as before.
+pub(crate) fn cursor_observed_sql() -> String {
+    format!(
+        "SELECT {CURSOR_COLUMNS}, timezone('UTC', now()) AS observed_at, \
+                COALESCE((SELECT max(e.block_number) FROM land_authz.authz_event e) \
+                         > COALESCE(index_cursor.folded_block, -1), false) AS events_past_fold \
+         FROM land_authz.index_cursor WHERE network = $1"
+    )
+}
+
 pub async fn cursor_observed<'e, E>(
     executor: E,
     network: &str,
@@ -745,12 +761,10 @@ pub async fn cursor_observed<'e, E>(
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {CURSOR_COLUMNS}, timezone('UTC', now()) AS observed_at, \
-                EXISTS (SELECT 1 FROM land_authz.authz_event e \
-                        WHERE e.block_number > COALESCE(index_cursor.folded_block, -1)) AS events_past_fold \
-         FROM land_authz.index_cursor WHERE network = $1"
-    ))).bind(network).fetch_optional(executor).await
+    sqlx::query_as(sqlx::AssertSqlSafe(cursor_observed_sql()))
+        .bind(network)
+        .fetch_optional(executor)
+        .await
 }
 
 /// A read of the local index at one snapshot: a `REPEATABLE READ, READ

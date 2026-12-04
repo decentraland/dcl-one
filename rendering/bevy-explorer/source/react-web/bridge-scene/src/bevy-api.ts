@@ -36,6 +36,7 @@ import type {
   LobbyStage,
   MapPinInfo,
   WorldAccessVerdict,
+  FeatureFlag,
   PermanentPermissionItem,
   PermissionRequestEvent,
   PhotoModeState,
@@ -310,6 +311,9 @@ export type BevyApiInterface = {
   getServiceUrls: () => Promise<Record<string, string>>
   /** The official wallets the nametags mark (lowercase `0x` addresses). Older engines lack it. */
   getOfficialWallets?: () => Promise<string[]>
+  /** The named feature flags after the `ff` overrides, in the order asked; a name the engine
+   *  doesn't read is off. Resolves once the engine has read its flags. Older engines lack it. */
+  getFeatureFlags?: (names: string[]) => Promise<FeatureFlag[]>
   getRealmProvider: () => Promise<string>
   getPreviousLogin: () => Promise<{ userId: string | null }>
   loginPrevious: () => Promise<{ success: boolean; error: string }>
