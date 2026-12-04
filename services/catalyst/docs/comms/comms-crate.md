@@ -782,7 +782,8 @@ with two replicas and the right to create pods in the scenes namespace only.
   `--require-pulse-grant` must be live before the controller. The supervisor always asks
   for a credits delegation and the controller always mints it with the `Assignment` line; no
   switch turns that off. So the controller must not be deployed before credits-server #654
-  and an engine whose delegation parser accepts the line are live; both refuse it today. The scenes namespace's admission
+  and an engine whose delegation parser accepts the line (#3462) are live; both refuse it
+  today. The scenes namespace's admission
   policy, RBAC and network policies are deploy prerequisites: without them the credentials
   endpoint's image and annotation checks prove nothing. Confining the scene host with Landlock and
   seccomp is not merged yet and is required before hosting arbitrary creators' scenes.
