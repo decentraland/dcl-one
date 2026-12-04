@@ -1155,6 +1155,34 @@ test('a marketplace draft worn among urns is requested, the urns are not', async
   assert.ok(!requested.includes(SHIRT) && !requested.includes(HAT));
 });
 
+// an emote urn the catalyst describes as an emote, for the emote-item tests
+const DANCE = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000003:0';
+const emoteFetch = async (url) => {
+  if (/\/lambdas\/profiles\//.test(String(url))) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
+  if (String(url).endsWith('/content/entities/active')) return { ok: true, json: async () => [
+    { type: 'wearable', pointers: [HAT], metadata: { data: { category: 'hat', representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'] }] } } },
+    { type: 'emote', pointers: [DANCE], metadata: { emoteDataADR74: { category: 'dance', loop: false, representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'] }] } } },
+  ] };
+  return null;
+};
+async function emoteSent(query) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${query}`, emoteFetch, {});
+  await page.boot();
+  return page.commands.filter((command) => command.op === 'emote').at(-1);
+}
+
+test("a marketplace page's single emote urn is the previewed item", async () => {
+  const sent = await emoteSent(`&urn=${DANCE}&profile=default1`);
+  assert.equal(sent.urn, DANCE);
+  assert.equal(sent.item, true);
+});
+
+test('an emote urn among several urns is a piece of an outfit, not the previewed item', async () => {
+  const sent = await emoteSent(`&urn=${DANCE}&urn=${HAT}&profile=default1`);
+  assert.equal(sent.urn, DANCE);
+  assert.equal(sent.item, false);
+});
+
 test('a profile mode shows the profile as it is: nothing requested', async () => {
   assert.deepEqual((await requestedFor('&mode=profile&profile=default1')).requested, []);
 });

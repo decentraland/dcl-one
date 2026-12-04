@@ -645,8 +645,10 @@ pub struct LoadGate {
     item_framed: bool,
     /// the previewed item's urn when its model failed to load: `error` in place of `load`
     item_failed: Option<String>,
-    /// the emote that is the previewed item, and its urn once its model failed to load
-    item_emote: Option<String>,
+    /// the emote the host asked for, whether it is the previewed item, and its urn once its model
+    /// failed to load (an `error` only for the previewed item; another is skipped)
+    watched_emote: Option<String>,
+    emote_is_item: bool,
     emote_failed: Option<String>,
     /// the outfit's own items (`Outfit::requested`)
     requested: Vec<String>,
@@ -714,7 +716,7 @@ impl Plugin for HostPlugin {
                 apply_commands,
                 crate::spring_bones::apply_spring_bone_params,
                 orbit_input,
-                watch_item_emote,
+                watch_emote,
                 fit_to_bounds,
                 fit_item,
                 track_item_scale,
@@ -819,7 +821,8 @@ fn apply_commands(
                 gate.armed = true;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
-                gate.item_emote = None;
+                gate.watched_emote = None;
+                gate.emote_is_item = false;
                 gate.emote_failed = None;
                 gate.item_failed = None;
                 let next = |current: Option<&PbAvatarShape>| PbAvatarShape {
@@ -1063,7 +1066,8 @@ fn apply_commands(
                 }
             }
             Command::Emote { urn, r#loop, item } => {
-                gate.item_emote = item.then(|| urn.clone());
+                gate.watched_emote = Some(urn.clone());
+                gate.emote_is_item = item;
                 gate.emote_failed = None;
                 for mut control in controls.iter_mut() {
                     control.paused = false;
@@ -2090,20 +2094,23 @@ fn send_load(mut gate: ResMut<LoadGate>) {
         return;
     }
     gate.armed = false;
-    let failed = gate
-        .item_failed
-        .take()
-        .map(|urn| format!("the requested item's model could not be loaded: {urn}"))
-        .or_else(|| {
-            gate.emote_failed
-                .take()
-                .map(|urn| format!("the requested emote's model could not be loaded: {urn}"))
-        });
-    if let Some(message) = failed {
+    if let Some(message) = failure_message(&mut gate) {
         emit(&Event::Error { message });
     } else if !gate.avatar_failed {
         emit(&Event::Load);
     }
+}
+
+/// The `error` that replaces `load`: the previewed item's model failed, a wearable's or its
+/// emote's. A failed emote that is not the previewed item is skipped.
+fn failure_message(gate: &mut LoadGate) -> Option<String> {
+    let emote = gate.emote_failed.take().filter(|_| gate.emote_is_item);
+    gate.item_failed
+        .take()
+        .map(|urn| format!("the requested item's model could not be loaded: {urn}"))
+        .or_else(|| {
+            emote.map(|urn| format!("the requested emote's model could not be loaded: {urn}"))
+        })
 }
 
 /// Whether `urn` is among an avatar's failed files (`AvatarLoadFailures::sorted`: bodies, models
@@ -2118,9 +2125,10 @@ fn model_failed(failures: &[Vec<String>; 3], urn: &str) -> bool {
         .any(|failed| failed.eq_ignore_ascii_case(&normal) || failed.eq_ignore_ascii_case(urn))
 }
 
-/// Watches the emote that is the previewed item while the avatar waits for it: once its model has
-/// failed to load it never starts, and the avatar is framed without it and `error` sent.
-fn watch_item_emote(
+/// Watches the emote the host asked for while the avatar waits for it: once its model has failed
+/// to load it never starts, and the avatar is framed without it, with `error` when it is the
+/// previewed item and `load` otherwise.
+fn watch_emote(
     mut gate: ResMut<LoadGate>,
     mut emotes: collectibles::CollectibleManager<Emote>,
     asset_server: Res<AssetServer>,
@@ -2129,7 +2137,7 @@ fn watch_item_emote(
     if !gate.armed || gate.emote_failed.is_some() {
         return;
     }
-    let Some(urn) = gate.item_emote.clone() else {
+    let Some(urn) = gate.watched_emote.clone() else {
         return;
     };
     let Ok(shape) = avatars.single() else {
@@ -2790,5 +2798,29 @@ mod tests {
         assert!(!retry_ended_without_build(&mut built, &gate, false));
         built.building = false;
         assert!(!retry_ended_without_build(&mut built, &gate, false));
+    }
+
+    #[test]
+    fn a_failed_emote_is_an_error_only_when_it_is_the_previewed_item() {
+        let mut gate = LoadGate {
+            emote_failed: Some("urn:example".to_owned()),
+            ..default()
+        };
+        // a piece of an outfit: skipped, and `load` follows
+        assert_eq!(failure_message(&mut gate), None);
+        assert_eq!(gate.emote_failed, None);
+        gate.emote_failed = Some("urn:example".to_owned());
+        gate.emote_is_item = true;
+        assert_eq!(
+            failure_message(&mut gate).as_deref(),
+            Some("the requested emote's model could not be loaded: urn:example")
+        );
+        // a failed item wearable comes first
+        gate.item_failed = Some("urn:hat".to_owned());
+        gate.emote_failed = Some("urn:example".to_owned());
+        assert_eq!(
+            failure_message(&mut gate).as_deref(),
+            Some("the requested item's model could not be loaded: urn:hat")
+        );
     }
 }
