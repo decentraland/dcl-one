@@ -26,12 +26,24 @@ describe('CloseButton', () => {
     })
   })
 
-  describe.each(['solid', 'filled', 'plain'] as const)('when the variant is %s', (variant) => {
-    it('draws one glyph and records the variant', () => {
+  describe.each([
+    ['solid', '17'],
+    ['filled', '32'],
+    ['plain', '24'],
+    ['subtle', '16'],
+    ['subtle-sm', '10'],
+    ['filled-sm', '16'],
+    ['rounded-lg', '26'],
+    ['rounded-md', '22'],
+    ['rounded-sm', '18'],
+    ['rounded-xs', '12']
+  ] as const)('when the variant is %s', (variant, iconWidth) => {
+    it('draws one glyph of the configured width and records the variant', () => {
       render(<CloseButton variant={variant} />)
       const button = screen.getByRole('button', { name: 'Close' })
       expect(button).toHaveAttribute('data-variant', variant)
       expect(button.querySelectorAll('svg')).toHaveLength(1)
+      expect(button.querySelector('svg')).toHaveAttribute('width', iconWidth)
     })
   })
 

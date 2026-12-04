@@ -894,6 +894,7 @@ export const feedbackEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <ConnectionStatus status="online" />
             <ConnectionStatus status="away" />
+            <ConnectionStatus status="offline" />
           </div>
         )
       }

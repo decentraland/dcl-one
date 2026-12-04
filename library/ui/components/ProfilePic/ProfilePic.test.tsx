@@ -99,7 +99,8 @@ describe('ProfilePic', () => {
 describe('ConnectionStatus', () => {
   it.each([
     ['online', 'Online'],
-    ['away', 'Away']
+    ['away', 'Away'],
+    ['offline', 'Offline']
   ] as const)('names the %s dot', (status, name) => {
     render(<ConnectionStatus status={status} />)
     expect(screen.getByRole('img', { name })).toHaveAttribute('data-status', status)

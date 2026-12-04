@@ -146,11 +146,11 @@ describe('CommunityCard', () => {
       expect(declaration(restRule('.description'), 'transition')).toMatch(/^height 200ms,\s*opacity 200ms$/)
     })
 
-    it('keeps the card the same height: the cover gives up exactly the room the description takes', () => {
-      expect(declaration(restRule('.card'), '--reveal')).toBe('19.286cqw')
+    it('should keep the card the same height as the cover gives room to the description', () => {
+      expect(declaration(restRule('.card'), '--reveal')).toBe('16.071cqw')
       expect(declaration(restRule('.description'), 'height')).toBe('0')
       const rest = declaration(restRule('.media'), 'height') ?? ''
-      expect(rest).toBe('92.857cqw')
+      expect(rest).toBe('71.429cqw')
       for (const body of revealRules(css, '.media')) {
         expect(declaration(body, 'height')).toBe(`calc(${rest} - var(--reveal))`)
       }

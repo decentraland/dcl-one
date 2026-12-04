@@ -163,7 +163,7 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
     },
     {
       id: 'details',
-      title: 'Hint, description, counter and suffix',
+      title: 'Hint, description, counter, prefix and suffix',
       render: () => (
         <div className={layout.stack}>
           <div className={layout.field}>
@@ -177,6 +177,9 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
           </div>
           <div className={layout.field}>
             <Input label="Price" defaultValue="12" suffix="MANA" />
+          </div>
+          <div className={layout.field}>
+            <Input label="Handle" prefixText="@" defaultValue="Ada" />
           </div>
         </div>
       )
