@@ -1118,6 +1118,13 @@ pub fn seed_of(contract: &str, answers: &[Answer], read_block: u64) -> Option<Se
 /// anything here: the hash is the walk's. An endpoint that no longer holds
 /// that block canonical, or does not serve its state, refuses the read, and
 /// the collection waits for the next gate. Returns the reads written.
+///
+/// The gate takes no part in the walk's ownership and needs none. The token
+/// is the walk's as stored, not this process's generation, so a process whose
+/// walk another one took passes the same check. What it writes is fixed by
+/// the block hash it read under that token, not by anything it remembers: the
+/// reads are the same whichever process makes them, and a proven row is never
+/// replaced.
 pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
     let walk: Option<(i64, i64, i64, Option<String>)> = sqlx::query_as(

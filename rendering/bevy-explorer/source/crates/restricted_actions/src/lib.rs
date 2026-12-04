@@ -35,11 +35,12 @@ use common::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
+    runtime_analytics::LoadingEvent,
     sets::SceneSets,
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
         PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
-        ReturnedToWorld, SceneMeta, StartupScene, StartupScenes, ZOrder,
+        SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -90,7 +91,7 @@ pub struct RestrictedActionsPlugin;
 impl Plugin for RestrictedActionsPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<RpcCallEvent>();
-        app.add_event::<ReturnedToWorld>();
+        app.add_event::<LoadingEvent>();
         app.add_systems(
             Update,
             (
