@@ -12,6 +12,7 @@ import type { QueryStatus } from '../../features/events/eventsStore'
 import { eventAt } from './eventFixtures'
 import { fetchCrowd, fetchLandingPlace, fetchRecents, fetchWhereabouts, type FriendWhere, type LobbyPlace } from '@explorer-core/features/lobby/lobbyApi'
 import { checkRealm } from '@explorer-core/lib/realmCheck'
+import { clearPlacesCache } from '@explorer-core/features/places/placesApi'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import * as analytics from '@explorer-core/lib/analytics'
 import { receiveProfile, resetProfileStore, setProfileRequester } from '../../features/session/profileStore'
@@ -95,7 +96,7 @@ describe('lobby controls', () => {
     vi.mocked(shopInWorld).mockReturnValue(true)
     render(lobby(session))
     fireEvent.click(screen.getByRole('button', { name: 'Shop' }))
-    expect(session.shop.toggle).toHaveBeenCalledOnce()
+    expect(session.shop.toggle).toHaveBeenCalledExactlyOnceWith('lobby')
     expect(openWebShop).toHaveBeenCalledOnce()
   })
 
@@ -204,6 +205,32 @@ describe('lobby controls', () => {
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 3, y: 4 })
     expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining({ place_id: 'p', from_section: 'recent' }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('distinguishes the compact Places Recent pill from the lobby recent rail', async () => {
+    const track = vi.spyOn(analytics, 'track')
+    const place = {
+      id: 'public', title: 'Public Plaza', description: '', image: 'https://example.invalid/plaza.png',
+      positions: ['3,4'], base_position: '3,4', owner: null, contact_name: 'Creator'
+    }
+    const session = { ...fakeSession(), phase: 'lobby' as const }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true, total: 1, data: [place] })))
+    clearPlacesCache()
+    try {
+      render(lobbyWithPopups(session))
+      fireEvent.click(screen.getByRole('button', { name: 'Places' }))
+      const browser = within(await screen.findByRole('dialog', { name: 'Places' }))
+      fireEvent.click(browser.getByRole('tab', { name: 'Recent' }))
+      fireEvent.click(await browser.findByRole('button', { name: /Public Plaza/ }))
+      const detail = within(await screen.findByRole('dialog', { name: 'Public Plaza' }))
+      fireEvent.click(detail.getByRole('button', { name: 'Jump in to Public Plaza' }))
+
+      const origin = { place_id: 'public', source: 'lobby', from_section: 'places_recent', is_startup: true }
+      expect(track).toHaveBeenCalledWith('place_card_clicked', expect.objectContaining(origin))
+      expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining(origin))
+    } finally {
+      clearPlacesCache()
+    }
   })
 
   it('keeps the detail open and reports no jump when the pick is refused (a sign-in finishing)', async () => {
@@ -392,6 +419,22 @@ describe('lobby widgets', () => {
     await waitFor(() => expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 4, y: 5 }))
   })
 
+  it('reports the lobby jump without a parcel when only a friend’s World is known', async () => {
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address: '0xf1', name: 'Mojito', status: 'online' }]
+    vi.mocked(fetchWhereabouts).mockResolvedValue(new Map([['0xf1', { kind: 'world', world: 'mojito.dcl.eth', parcel: null }]]))
+    const from = analytics.pending().length
+    render(lobby(session))
+    fireEvent.click(await screen.findByRole('button', { name: 'Join Mojito' }))
+
+    await waitFor(() => expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'world', realm: 'mojito.dcl.eth' }))
+    const jumps = analytics.pending().slice(from).filter((event) => event.event === 'jump_to_friend_clicked')
+    expect(jumps.map((event) => event.properties)).toEqual([
+      { source: 'lobby', is_startup: true, receiver_id: '0xf1', session_id: analytics.sessionId() }
+    ])
+  })
+
   it('lists live and upcoming events and marks one interested', async () => {
     const session = fakeSession()
     const soon = new Date(Date.now() + 40 * 60_000)
@@ -485,6 +528,7 @@ describe('lobby widgets', () => {
   })
 
   it('opens one section at a time from the top bar, and closes it', () => {
+    const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
     render(lobbyWithPopups(session))
     const bar = within(screen.getByRole('navigation', { name: 'Lobby' }))
@@ -493,10 +537,12 @@ describe('lobby widgets', () => {
     expect(session.map.toggle).not.toHaveBeenCalled()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Close Map' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getByRole('dialog', { name: 'Events' })).toBeInTheDocument()
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(1)
   })
 
   it('hands over to the full page when it opens under the modal', () => {

@@ -260,15 +260,11 @@ pub async fn invalidate(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<
 /// Every walked collection from its creation; the network's rows replaced.
 async fn rebuild(conn: &mut PgConnection, net: ChainNet, upto: i64) -> anyhow::Result<Projected> {
     let folded = replay(conn, net, None, upto).await?;
-    sqlx::query("DELETE FROM shop.items WHERE network = $1")
-        .bind(net.db_name())
-        .execute(&mut *conn)
-        .await?;
     sqlx::query("DELETE FROM shop.collections WHERE network = $1")
         .bind(net.db_name())
         .execute(&mut *conn)
         .await?;
-    write(conn, net, &folded.rows).await?;
+    write(conn, net, &folded.rows, None).await?;
     Ok(Projected {
         rebuilt: true,
         collections: folded.rows.len(),
@@ -508,12 +504,7 @@ async fn advance(
         .iter()
         .map(|(c, _)| c.contract_address.as_str())
         .collect();
-    sqlx::query("DELETE FROM shop.items WHERE network = $1 AND contract_address = ANY($2)")
-        .bind(net.db_name())
-        .bind(&contracts)
-        .execute(&mut *conn)
-        .await?;
-    write(conn, net, &written).await?;
+    write(conn, net, &written, Some(&contracts)).await?;
     Ok(out)
 }
 
@@ -650,13 +641,17 @@ fn item_record(contract: &str, i: &ItemRow) -> Value {
     })
 }
 
-/// Writes `rows`: each collection upserted, its items inserted (the caller
-/// deleted the ones they replace).
+/// Replace the items of the given contracts, or the whole network on rebuild.
+/// Retained keys use UPDATE so readers tracking item type see only real changes.
 pub(super) async fn write(
     conn: &mut PgConnection,
     net: ChainNet,
     rows: &[(CollectionRow, Vec<ItemRow>)],
+    contracts: Option<&[&str]>,
 ) -> anyhow::Result<()> {
+    if rows.is_empty() && contracts.is_some() {
+        return Ok(());
+    }
     let chain_id = net.chain_id_i32();
     let mirrored_at = now_utc();
     let collections: Vec<Value> = rows.iter().map(|(c, _)| collection_record(c)).collect();
@@ -691,38 +686,49 @@ pub(super) async fn write(
         .execute(&mut *conn)
         .await?;
     }
+    // Free removed keys and reassigned URNs before any chunk is upserted.
+    // The URN is unique even across chunks; the item ID alone cannot prove
+    // that an older row can be retained during takeover or replay.
+    let mut addresses = Vec::new();
+    let mut ids = Vec::new();
+    let mut urns = Vec::new();
+    for (collection, items) in rows {
+        for item in items {
+            addresses.push(collection.contract_address.as_str());
+            ids.push(item.item_id.to_string());
+            urns.push(item.urn.as_str());
+        }
+    }
+    let prune = if contracts.is_some() {
+        concat!(
+            include_str!("collections_projection_prune_items.sql"),
+            " AND i.contract_address=ANY($5::text[])"
+        )
+    } else {
+        include_str!("collections_projection_prune_items.sql")
+    };
+    let prune = sqlx::query(prune)
+        .bind(net.db_name())
+        .bind(addresses)
+        .bind(ids)
+        .bind(urns);
+    let prune = match contracts {
+        Some(contracts) => prune.bind(contracts),
+        None => prune,
+    };
+    prune.execute(&mut *conn).await?;
     let items: Vec<Value> = rows
         .iter()
         .flat_map(|(c, items)| items.iter().map(|i| item_record(&c.contract_address, i)))
         .collect();
     for chunk in items.chunks(ROWS_PER_STATEMENT) {
-        sqlx::query(
-            "INSERT INTO shop.items \
-                 (network, contract_address, item_id, chain_id, item_type, urn, creator, beneficiary, rarity, \
-                  total_supply, max_supply, available, price, image, name, description, category, body_shapes, \
-                  is_smart, emote_loop, emote_has_sound, emote_has_geometry, emote_outcome_type, \
-                  search_is_store_minter, search_is_collection_approved, created_at, updated_at, reviewed_at, \
-                  sold_at, first_listed_at, mirrored_at, search_text, minters, minter_allowances, content_hash) \
-             SELECT $1, r.contract_address, r.item_id::numeric, $2, r.item_type, r.urn, r.creator, r.beneficiary, \
-                    r.rarity, r.total_supply::numeric, r.max_supply::numeric, r.available::numeric, r.price::numeric, \
-                    r.image, r.name, r.description, r.category, r.body_shapes, r.is_smart, r.emote_loop, \
-                    r.emote_has_sound, r.emote_has_geometry, r.emote_outcome_type, r.search_is_store_minter, \
-                    r.search_is_collection_approved, r.created_at, r.updated_at, r.reviewed_at, r.sold_at, \
-                    r.first_listed_at, $3, r.search_text, r.minters, r.minter_allowances::numeric[], r.content_hash \
-             FROM jsonb_to_recordset($4) AS r(contract_address text, item_id text, item_type text, urn text, \
-                  creator text, beneficiary text, rarity text, total_supply text, max_supply text, available text, \
-                  price text, image text, name text, description text, category text, body_shapes text[], \
-                  is_smart boolean, emote_loop boolean, emote_has_sound boolean, emote_has_geometry boolean, \
-                  emote_outcome_type text, search_is_store_minter boolean, search_is_collection_approved boolean, \
-                  created_at bigint, updated_at bigint, reviewed_at bigint, sold_at bigint, first_listed_at bigint, \
-                  search_text text, minters text[], minter_allowances text[], content_hash text)",
-        )
-        .bind(net.db_name())
-        .bind(chain_id)
-        .bind(mirrored_at)
-        .bind(Value::Array(chunk.to_vec()))
-        .execute(&mut *conn)
-        .await?;
+        sqlx::query(include_str!("collections_projection_upsert_items.sql"))
+            .bind(net.db_name())
+            .bind(chain_id)
+            .bind(mirrored_at)
+            .bind(Value::Array(chunk.to_vec()))
+            .execute(&mut *conn)
+            .await?;
     }
     Ok(())
 }

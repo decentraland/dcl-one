@@ -133,7 +133,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
-- Credits are the main payment option; logged-in web3 wallets also see MANA.
+- Credits are the main payment option, and a card shows only its Credits price; logged-in web3 wallets can also
+  pay in MANA, offered on the item page and at checkout.
 - LAND and every secondary sale are MANA-only.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
 
