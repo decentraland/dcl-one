@@ -24,8 +24,7 @@ const GALLERY_LAYOUT: ReelGridLayout = {
   paddingTop: 30,
   paddingBottom: 30,
   paddingLeft: 30,
-  monthSpacing: 20,
-  optionButtonHeight: 41
+  monthSpacing: 20
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
 

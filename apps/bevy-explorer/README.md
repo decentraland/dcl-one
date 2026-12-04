@@ -268,6 +268,56 @@ Web: port 8080, UID/GID 101; serves the app at `/` (a gateway must keep engine, 
 movement-scene and service-worker paths same-origin). Headless: UID/GID 1000, writable `/data` and `/tmp`; supply realm,
 scene, admission and deployment settings explicitly (no Catalyst or LiveKit included).
 
+## Profile picture parity
+
+`profile-image-parity.py` compares the pictures `avatar_render` writes with the ones production's profile
+image service wrote for the same profile entity. It is a check to run by hand after a change to the
+renderer's cameras, pose or sampling: it needs a GPU for the renderer and the network for production's
+pictures, so CI does not run it. It uses the Python standard library only.
+
+```sh
+python3 profile-image-parity.py --out /tmp/parity --avatar-render dist/avatar_render \
+    --address 0x... --address 0x... --max-scale-error 0.02 --max-offset 3
+```
+
+For each wallet it fetches the active profile entity from `--catalyst` (default
+`https://peer.decentraland.org`) and takes `avatars[0].avatar` of the raw content entity, as production does.
+It fetches `face.png` and `body.png` of that entity id from `--reference` (default
+`https://profile-images.decentraland.org`), writes the payload and runs the binary at 1x and at 4x per side
+(the 4x pictures are the fit's source, so scaling does not blur the silhouette; `--no-large` skips them and
+fits from the 1x pictures). Production's pictures are kept under `--out/reference` by entity id. `--profiles` takes a file
+of addresses, one per line, or a JSON list of `{"entity", "avatar"}` objects. Without `--avatar-render` it
+compares existing folders: `--prod`, `--bevy` and `--bevy-4x` hold `<label>_face.png` and `<label>_body.png`
+(`--bevy-4x` defaults to `--out/bevy-4x` only when `--bevy` is not given, so 1x pictures are never fitted
+against another run's 4x pictures). A label from a `--profiles` file is used in file names: letters, digits,
+`.`, `_` and `-`, not starting with a dot. The reader takes 8-bit PNGs; a grey or RGB picture with a
+transparent colour (`tRNS`) is refused, since both renderers write RGBA.
+The renderer takes its engine cache from `DCL_PROFILE_DIR`.
+All profiles go to one renderer process (a start costs several seconds), and the renderer stops every entry
+when one avatar fails to load, so a single broken profile leaves the whole batch without pictures. The command
+then exits 2 and prints which profile the renderer's log names; remove that profile and run again.
+
+Measured for each shot, in `result.json`, with a sheet per profile (production, renderer, silhouette overlap
+as red, cyan and white; face above body):
+
+- **fit**: the uniform scale and shift that map the renderer's silhouette (alpha above 0.5) onto production's
+  with the largest overlap, and the overlap before and after. The offset is where the picture's centre lands, in
+  picture pixels (`centre_dx`, `centre_dy`), so a centred render that is 1% small reads as scale 0.99 and no
+  offset; the raw transform, anchored at the top-left corner, is `dx`, `dy` in `result.json`. Scale 1 and offset 0
+  mean the framing is production's. The search is coarse to fine and takes a few seconds per picture. Where
+  several placements overlap almost equally (a flat maximum, common on face shots) the reported scale can vary
+  by about 0.01 and the offset by a pixel. `--close PX` closes gaps first, for wireframe avatars.
+- **edges**: pixels with 0 < alpha < 255 per edge pixel, and the colour of those pixels divided by the opaque
+  pixels beside them: about the alpha when RGB is premultiplied, 1 when straight. A picture without edge pixels
+  has no edge figure (`null` in `result.json`); with `--max-edge-delta` that counts as a failure, not a pass.
+
+Brightness and colour are not compared, because the renderer's pictures are lit as the Backpack preview, not as
+production's. Exit codes: 0 when everything was measured and no tolerance given on the command line is exceeded
+(`--max-scale-error`, `--max-offset` on the centre offset, `--min-overlap-before`, `--min-overlap-after`,
+`--max-edge-delta`, `--expect-encoding`); 1 when one is exceeded; 2 when something stopped a measurement: a
+usage error, a failed fetch or render, or a picture that is missing, malformed or the wrong size.
+`--ignore p1/face` measures a picture without gating it. Its tests run with the rest of `tooling/tests`.
+
 ## Headless scene metrics
 
 The native scene runtime samples counters and memory after completed updates, at
