@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
-import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_PRESS_SPEED, STUCK_REST_TIME } from '../src/constants'
+import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_ASK_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
 import { GroundHit, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
-import { nextSlope, noSlope, Slope } from '../src/slope'
+import { alongFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
 import { DT, Player } from './player'
 
@@ -64,44 +64,40 @@ test('walkable ground, an overhang, a face out of reach and the edge of a step o
   assert.equal(steepContactAngle(capsule(85), undefined), 0, 'the edge of a ledge, the centre further out')
 })
 
-test('the avatar is stuck on a steep face it stays on without moving, and the slide pose is for faces from 80 degrees', () => {
+test('the avatar is stuck on a steep face where a frame that asked it along the face did not move it, and the slide pose is for faces from 80 degrees', () => {
   const s = noSlope()
   const n = Vector3.create(0, Math.cos(rad(85)), -Math.sin(rad(85)))
-  nextSlope(s, 85, 0, n)
-  assert.deepEqual(s, { angle: 85, normal: n, entered: true, rest: 1 / 60, stuck: false, slidePose: true }, 'the tick it reaches the face')
+  nextSlope(s, 85, 0, n, 1)
+  assert.deepEqual(s, { angle: 85, normal: n, entered: true, stuck: true, slidePose: true }, 'a fall the face stops as it reaches it')
   nextSlope(s, 85, 0.1)
-  assert.deepEqual(s, { angle: 85, normal: face(85), entered: false, rest: 2 / 60, stuck: true, slidePose: true }, 'facing +x unless given')
-  nextSlope(s, 85, STUCK_PRESS_SPEED)
+  assert.deepEqual(s, { angle: 85, normal: face(85), entered: false, stuck: true, slidePose: true }, 'facing +x unless given')
+  nextSlope(s, 85, STUCK_PRESS_SPEED, undefined, STUCK_PRESS_SPEED)
   assert.equal(s.stuck, false, 'the press down the face moves it fast enough to slide again')
-  nextSlope(s, 85, 0)
-  nextSlope(s, 85, STUCK_PRESS_SPEED * 0.75)
-  assert.equal(s.stuck, false, 'also over a frame a quarter shorter than the tick the scene measures the move over')
-  // the top of a jump up the face: the move that stops after the rise is no stuck, the next one that stays is
-  nextSlope(s, 85, 1, undefined, 1)
-  nextSlope(s, 85, 0)
-  assert.equal(s.stuck, false, 'the tick after a rise')
-  nextSlope(s, 85, 0)
-  assert.equal(s.stuck, true, 'the second tick that does not rise')
+  nextSlope(s, 85, 0, undefined, STUCK_PRESS_SPEED)
+  assert.equal(s.stuck, true, 'the faces hold the press')
+  // the top of a jump against the face, or the start of a slide: the avatar moves at the little the frame asks
+  nextSlope(s, 85, 0.1, undefined, 0.1)
+  assert.equal(s.stuck, false, 'a frame that moves the avatar at what it asks')
+  nextSlope(s, 85, 0.05, undefined, 0.1)
+  assert.equal(s.stuck, true, 'a frame that moves it at half of what it asks')
+  nextSlope(s, 85, 0, undefined, STUCK_ASK_SPEED * 0.9)
+  assert.equal(s.stuck, false, 'a frame that asks for next to nothing')
   nextSlope(s, 79, 5)
-  assert.deepEqual(s, { angle: 79, normal: face(79), entered: false, rest: 3 / 60, stuck: false, slidePose: false })
+  assert.deepEqual(s, { angle: 79, normal: face(79), entered: false, stuck: false, slidePose: false })
   nextSlope(s, 0, 0)
-  assert.deepEqual(s, { angle: 0, normal: Vector3.Zero(), entered: false, rest: 0, stuck: false, slidePose: false })
+  assert.deepEqual(s, { angle: 0, normal: Vector3.Zero(), entered: false, stuck: false, slidePose: false })
 })
 
-test('after a rise up a steep face, the avatar is stuck once it has rested there for a time, over two ticks or more', () => {
-  for (const fps of [10, 30, 60, 90, 120, 144, 240]) {
-    const dt = 1 / fps
-    const ticks = Math.max(2, Math.ceil(STUCK_REST_TIME * fps - 1e-9))
-    const s = noSlope()
-    nextSlope(s, 85, 5, undefined, 0, dt)
-    nextSlope(s, 85, 1, undefined, 1, dt)
-    for (let i = 1; i < ticks; i++) {
-      nextSlope(s, 85, 0, undefined, 0, dt)
-      assert.equal(s.stuck, false, `${fps} fps: tick ${i} after the rise`)
-    }
-    nextSlope(s, 85, 0, undefined, 0, dt)
-    assert.equal(s.stuck, true, `${fps} fps: tick ${ticks} after the rise`)
-  }
+test('a frame asks the avatar along a steep face at what collide-and-slide leaves of its velocity', () => {
+  const n = face(60)
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+  const press = Vector3.create(STUCK_PRESS_SPEED * Math.cos(rad(60)), -STUCK_PRESS_SPEED * Math.sin(rad(60)), 0)
+  assert.ok(near(alongFace(press, n), STUCK_PRESS_SPEED), 'the press down the face')
+  // a jog into the face while a jump rises: the climb collide-and-slide turns it into
+  const into = Vector3.create(-8, 2, 0)
+  const climb = Vector3.subtract(into, Vector3.scale(n, Vector3.dot(into, n)))
+  assert.ok(near(alongFace(into, n), Vector3.length(climb)), `${alongFace(into, n)}`)
+  assert.ok(near(alongFace(Vector3.create(1, 1, 0), n), Math.SQRT2), 'away from the face, all of it')
 })
 
 // The avatar off the ground, from rest, ticked as the scene ticks it `fps` times a second: each tick the scene takes

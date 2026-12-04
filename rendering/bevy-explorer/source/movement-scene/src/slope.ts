@@ -3,54 +3,54 @@
 // time to pass, and the glider does not open. Faces that hold it still (a groove, a corner) leave it stuck, which
 // counts as ground.
 import { Vector3 } from '@dcl/sdk/math';
-import { playerPosition, prevPlayerPosition, tickTime } from '.';
-import { SLIDE_ANGLE, STUCK_REST_TIME, STUCK_RISE_SPEED, STUCK_SPEED, VEC3_ZERO } from './constants';
-import { steepAngle, steepNormal } from './ground';
+import { prevActualVelocity, prevRequestedVelocity } from '.';
+import { SLIDE_ANGLE, STUCK_ASK_SPEED, STUCK_HELD, STUCK_SPEED, VEC3_ZERO } from './constants';
+import { steepNormal } from './ground';
 
 export type Slope = {
   angle: number; // from the vertical (degrees), of the steep face the avatar rests on; 0: none
   normal: Vector3.MutableVector3; // that face's unit normal; zero: none
   entered: boolean; // the first tick on a steep face
-  // time (s) on a steep face without a rise: the ticks since the avatar reached the face or last moved up it faster
-  // than STUCK_RISE_SPEED; 0: off a face, or rising
-  rest: number;
-  // having rested on a steep face over two ticks or more and STUCK_REST_TIME or longer, and moved at most STUCK_SPEED
-  // over the last tick
+  // held by the faces: over the last frame the avatar moved at most STUCK_SPEED, and at most STUCK_HELD of what that
+  // frame asked of it along the face
   stuck: boolean;
   slidePose: boolean; // the slide pose's target: on a face SLIDE_ANGLE or steeper, stuck or not
 };
 
 export function noSlope(): Slope {
-  return { angle: 0, normal: Vector3.Zero(), entered: false, rest: 0, stuck: false, slidePose: false };
+  return { angle: 0, normal: Vector3.Zero(), entered: false, stuck: false, slidePose: false };
 }
 
 // The slope after a tick that finds the avatar on a face of `angle` (0: none) with the unit normal `normal` (by default
-// the face of that angle that faces +x), having moved at `speed` (m/s) over the last tick, `rise` (m/s) of it up, the
-// tick `dt` (s) long (by default a frame at 60 fps).
-export function nextSlope(s: Slope, angle: number, speed: number, normal?: Vector3, rise = 0, dt = 1 / 60) {
+// the face of that angle that faces +x), the last frame having moved it at `speed` (m/s) where it asked it along the
+// face at `asked` (m/s, alongFace; by default a slide under way).
+export function nextSlope(s: Slope, angle: number, speed: number, normal?: Vector3, asked = Infinity) {
   const was = s.angle > 0;
-  const rested = s.rest;
   s.angle = angle;
   const a = angle * Math.PI / 180;
   if (angle === 0) Vector3.copyFrom(VEC3_ZERO, s.normal);
   else if (normal !== undefined) Vector3.copyFrom(normal, s.normal);
   else Vector3.copyFromFloats(Math.sin(a), Math.cos(a), 0, s.normal);
   s.entered = angle > 0 && !was;
-  s.rest = angle > 0 && rise <= STUCK_RISE_SPEED ? rested + dt : 0;
-  // A time, not a count of ticks (STUCK_REST_TIME): the top of a jump against the face holds the avatar there until the
-  // slide gathers speed, over more ticks the higher the frame rate. The tick before must rest as well, since at a low
-  // frame rate one tick can hold the whole top, the rise and the fall back.
-  s.stuck = rested > 0 && s.rest >= STUCK_REST_TIME && speed <= STUCK_SPEED;
+  s.stuck = angle > 0 && asked >= STUCK_ASK_SPEED && speed <= Math.min(STUCK_SPEED, STUCK_HELD * asked);
   s.slidePose = angle >= SLIDE_ANGLE;
+}
+
+// The speed a velocity `v` moves the avatar at against a face of unit normal `n`, as collide-and-slide moves it: all of
+// it along the face or away from it, off the part into the face.
+export function alongFace(v: Vector3, n: Vector3): number {
+  const into = Math.min(0, v.x * n.x + v.y * n.y + v.z * n.z);
+  return Math.hypot(v.x - into * n.x, v.y - into * n.y, v.z - into * n.z);
 }
 
 // This tick's slope, for the vertical model, the horizontal reply and the animation.
 export const slope: Slope = noSlope();
 
-// `onFace`: the avatar may rest on a steep face this tick (it is not on the ground, climbing a step or pushed up).
-export function updateSlope(onFace: boolean) {
-  const moved = Vector3.distance(playerPosition, prevPlayerPosition);
-  const rise = playerPosition.y - prevPlayerPosition.y;
-  nextSlope(slope, onFace ? steepAngle : 0, tickTime > 0 ? moved / tickTime : Infinity, steepNormal,
-    tickTime > 0 ? rise / tickTime : 0, tickTime);
+// `angle`: of the steep face the avatar rests on this tick (ground.ts, steepAngle and steepNormal; 0: none, or the
+// avatar is on the ground, climbing a step or pushed up). The move is the engine's report of the last frame, the
+// velocity it applied and the one the avatar moved at: the position the scene is sent changes only once the avatar has
+// moved 0.01 m from the last one sent, so a slow slide reads there as no move on most ticks.
+export function updateSlope(angle: number) {
+  nextSlope(slope, angle, Vector3.length(prevActualVelocity), steepNormal,
+    angle > 0 ? alongFace(prevRequestedVelocity, steepNormal) : 0);
 }

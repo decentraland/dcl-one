@@ -79,20 +79,15 @@ export const GROUNDED_ANGLE = 46.5;
 // On a steeper face the avatar slides down at an acceleration of g along it (src/slope.ts). A face SLIDE_ANGLE (degrees)
 // or steeper sets the slide pose's target.
 export const SLIDE_ANGLE = 80;
-// On a steep face, an avatar that moves at most STUCK_SPEED (m/s) over a tick is stuck there, which counts as ground. A
-// stuck avatar presses down the face at STUCK_PRESS_SPEED, so it slides again once the faces no longer hold it. The press
-// clears the threshold with room for a frame shorter than the tick the scene measures the move over.
+// On a steep face, an avatar that the faces hold is stuck there, which counts as ground: over the last frame it moved
+// at most STUCK_SPEED (m/s), and at most STUCK_HELD of the speed that frame asked of it along the face, if that was at
+// least STUCK_ASK_SPEED (m/s). The top of a jump against a face, or the start of a slide, asks for little, and the
+// avatar moves at what it asks, so it is no stuck. A slide the faces hold asks a frame's gravity, g times the frame,
+// each frame (src/vertical.ts, slideResync): 0.033 m/s at 300 fps, over STUCK_ASK_SPEED. A stuck avatar presses down
+// the face at STUCK_PRESS_SPEED, so it stays stuck while the faces hold it and slides again once they no longer do.
 export const STUCK_SPEED = 0.19;
-// A move up a steep face faster than STUCK_RISE_SPEED (m/s) is a rise. The avatar is stuck only once it has not risen
-// for STUCK_REST_TIME (s), over two ticks or more, so the top of a jump against a face, where the move stops before the
-// slide gathers speed, is no stuck. It is a time, not a count of ticks, since the slide gathers speed in time: at g it
-// takes 0.019 s to reach STUCK_SPEED, a tick at 60 fps and five at 240. 1/30 s is two ticks at 60 fps, so up to 60 fps
-// the rule is the two ticks; above it the slide has 1/30 s, three ticks or more, to move faster than STUCK_SPEED over
-// the last one. Jumps into a face pressed at every tick, simulated at 10 to 300 fps, climb it at 75 fps with 0.025 s and
-// at no rate with 0.027 s or more. A held avatar moves at 0 at any rate, and the engine's jitter, a distance, reads under
-// 0.003 m/s at 240 fps, short of STUCK_RISE_SPEED.
-export const STUCK_RISE_SPEED = 0.01;
-export const STUCK_REST_TIME = 1 / 30;
+export const STUCK_HELD = 0.5;
+export const STUCK_ASK_SPEED = 0.01;
 export const STUCK_PRESS_SPEED = 0.3;
 // A slide that leaves a steep face and reaches one again within SLIDE_CARRY_TIME (s) carries its speed onto it. It is
 // the coyote time, over which a lost contact still counts as the ground for a jump, so a bump or a seam in the face, or

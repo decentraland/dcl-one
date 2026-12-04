@@ -1,6 +1,6 @@
 import { ColliderLayer, engine, Entity, InputAction, inputSystem, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math';
-import { castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, setGrounded } from './ground';
+import { castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, setGrounded, steepAngle } from './ground';
 import {
   AIR_JUMP_COOLDOWN, AIR_JUMP_HOVER_SPEED, AIR_JUMP_HOVER_TIME,
   GLIDE_CLOSE_TIME, GLIDE_COOLDOWN, GLIDE_MIN_GROUND_DISTANCE, GLIDE_OPEN_TIME,
@@ -31,7 +31,7 @@ export function updateVerticalVelocity() {
     // goes through so the player can cancel the move.
     // ... unless an upward push launches us off it
     setGrounded(pushLaunched ? false : prevGrounded);
-    updateSlope(false);
+    updateSlope(0);
     const top = vstate.topY;
     applyJumpAndGravity(true);
     // keep the stun's top from before the placement, so a placement high up never stuns
@@ -44,7 +44,7 @@ export function updateVerticalVelocity() {
   leaveEdge();
   const snap = snapDistance();
   if (snap > 0) setGrounded(true);
-  updateSlope(!grounded && !stepping && !pushLaunched);
+  updateSlope(!grounded && !stepping && !pushLaunched ? steepAngle : 0);
   applyJumpAndGravity(false);
   // pushed upward: off the ground for this tick's horizontal move, and until the push ends
   if (pushLaunched) setGrounded(false);

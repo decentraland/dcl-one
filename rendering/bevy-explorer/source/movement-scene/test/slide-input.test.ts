@@ -2,14 +2,24 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
-import { GROUNDED_HEIGHT } from '../src/constants'
+import { GROUND_MAX_ACCEL, GROUNDED_HEIGHT, JOG_SPEED } from '../src/constants'
 import { replyVelocity } from '../src/horizontal'
-import { capSpeed } from '../src/index'
+import { capSpeed, prevActualVelocity, prevRequestedVelocity } from '../src/index'
+import { steepNormal } from '../src/ground'
 import { initParameters } from '../src/parameters'
-import { nextSlope, noSlope } from '../src/slope'
+import { slope, updateSlope } from '../src/slope'
 import { expectSlide, initialVState, slideResync, verticalTick } from '../src/vertical'
 
 const rad = (deg: number) => deg * Math.PI / 180
+
+// The scene's slope for a tick on a face of `deg` degrees with the unit normal `n` (0: none), from the engine's report
+// of the last frame: the velocity it applied, `applied`, and the one the avatar moved at, `actual` (updateSlope).
+function slopeOn(deg: number, n: Vector3 | undefined, applied: Vector3, actual: Vector3) {
+  Vector3.copyFrom(applied, prevRequestedVelocity)
+  Vector3.copyFrom(actual, prevActualVelocity)
+  Vector3.copyFrom(n ?? Vector3.Zero(), steepNormal)
+  updateSlope(deg)
+}
 
 // The avatar on a plane face `deg` degrees from the horizontal that faces +x (down the face is +x), with a move of
 // (`x`, `z`) m/s, reaching the face at 1 m/s, ticked `fps` times a second for `seconds` as the scene and the engine
@@ -20,12 +30,13 @@ const rad = (deg: number) => deg * Math.PI / 180
 // at over the last tick and the model's own vertical speed then.
 function slide(deg: number, x: number, z: number, seconds = 2, fps = 60) {
   initParameters(undefined, undefined)
+  // off the face of the last run
+  updateSlope(0)
   const dt = 1 / fps
   const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
   const s = initialVState()
   // falling at 1 m/s onto the face, which turns it down the face, so the slide does not start stuck
   Object.assign(s, { vy: -1, vg: -1 })
-  const slope = noSlope()
   const v = Vector3.create(0, 0, 0)
   let y = 0, top = 0, gap = 0
   let actual = Vector3.create(0, 0, 0)
@@ -33,7 +44,7 @@ function slide(deg: number, x: number, z: number, seconds = 2, fps = 60) {
     beginTick(dt, dt)
     s.launched = false
     s.airLaunched = false
-    nextSlope(slope, gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n, 0, dt)
+    slopeOn(gap <= GROUNDED_HEIGHT ? deg : 0, n, v, actual)
     slideResync(s, slope, actual.y)
     v.y = verticalTick(s, 0, false, false, false, false, false, dt, dt, slope)
     // the horizontal reply, as the scene's tick sends it (updateHorizontalVelocity)
@@ -86,11 +97,12 @@ test('a move down or along a steep face does not speed the slide up', () => {
 // whole run.
 function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds = 5) {
   initParameters(undefined, undefined)
+  // off the face of the last run
+  updateSlope(0)
   const dt = 1 / fps
   const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
   const up = Vector3.create(0, 1, 0)
   const s = initialVState()
-  const slope = noSlope()
   const v = Vector3.create(0, 0, 0)
   const p = Vector3.create(0.5, 0, 0)
   let actual = Vector3.create(0, 0, 0)
@@ -101,7 +113,7 @@ function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds 
     s.airLaunched = false
     const gap = Vector3.dot(p, n)
     const onGround = p.y <= GROUNDED_HEIGHT && p.x >= 0
-    nextSlope(slope, !onGround && gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n, actual.y, dt)
+    slopeOn(!onGround && gap <= GROUNDED_HEIGHT ? deg : 0, n, v, actual)
     if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = p.y
     slideResync(s, slope, actual.y)
     s.triggerT = s.t
@@ -152,13 +164,14 @@ test('jumps into a steep face, pressed at every chance, do not climb it, at any 
 // the key held or not, and tells whether `done` came.
 function groove(a: number, b: number, fps: number) {
   initParameters(undefined, undefined)
+  // off the face of the last run
+  updateSlope(0)
   const dt = 1 / fps
   const faces = [
     { deg: a, n: Vector3.create(Math.sin(rad(a)), Math.cos(rad(a)), 0) },
     { deg: b, n: Vector3.create(-Math.sin(rad(b)), Math.cos(rad(b)), 0) },
   ]
   const s = initialVState()
-  const slope = noSlope()
   const v = Vector3.create(0, 0, 0)
   // 2 m over the foot and 1 m over the second face, to fall onto it and slide down it first
   const p = Vector3.create(1 / Math.tan(rad(b)), 2, 0)
@@ -168,7 +181,7 @@ function groove(a: number, b: number, fps: number) {
     s.launched = false
     s.airLaunched = false
     const on = faces.filter((f) => Vector3.dot(p, f.n) <= GROUNDED_HEIGHT).sort((f, g) => g.deg - f.deg)[0]
-    nextSlope(slope, on?.deg ?? 0, Vector3.length(actual), on?.n, actual.y, dt)
+    slopeOn(on?.deg ?? 0, on?.n, v, actual)
     if (slope.angle > 0 && s.vy <= 0) s.y = p.y
     slideResync(s, slope, actual.y)
     if (press) s.triggerT = s.t
@@ -224,5 +237,83 @@ test('a fall into a groove of steep faces sticks there, and a jump and an air ju
         assert.ok(g.until(2, () => g.s.vy < 0), `${at}: the air jump does not top`)
       }
     }
+  }
+})
+
+// The live run that climbed a face at about 42 fps: the avatar jogs at a plane face `deg` degrees from the horizontal
+// that rises toward -x, from `start` m off its foot, and the jump key is held over 0.12 s from 0.9 s, 1.7 s and 2.1 s,
+// for 4 s. The engine's frames take a display refresh of 1/60 s, or two of them at `slow` of the frames, picked by
+// `seed`, and it moves the avatar by collide-and-slide against the face and the ground, as jumpAtFace() does. It sends
+// the scene the avatar's position only once that is more than 0.01 m from the one it last sent, and reports the
+// velocity it applied over the last frame and the one the avatar moved at. The scene ticks once a frame: it takes the
+// slope from the engine's report (updateSlope), runs the vertical model on the positions it was sent, and replies with
+// the jog, cut into the face as the scene cuts it (on the ground by the face ahead, on the face unless the reply
+// rises), and the slide. Returns the highest a ground jump launched from.
+function liveClimb(deg: number, start: number, seed: number, slow: number) {
+  initParameters(undefined, undefined)
+  // off the face of the last run
+  updateSlope(0)
+  let r = seed >>> 0
+  const random = () => (r = (Math.imul(r, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const frame = () => (random() < slow ? 2 : 1) / 60
+  const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+  const up = Vector3.create(0, 1, 0)
+  const s = initialVState()
+  const v = Vector3.create(0, 0, 0)
+  const p = Vector3.create(start, 0, 0)
+  let sent = Vector3.clone(p)
+  let actual = Vector3.create(0, 0, 0)
+  let t = 0, last = 1 / 60, u = 0, was = false, held = false, launch = 0
+  while (t < 4) {
+    const dt = frame()
+    beginTick(last, dt)
+    s.launched = false
+    s.airLaunched = false
+    const gap = Vector3.dot(sent, n)
+    const onGround = sent.y <= GROUNDED_HEIGHT && sent.x >= 0
+    slopeOn(!onGround && gap <= GROUNDED_HEIGHT ? deg : 0, n, v, actual)
+    if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = sent.y
+    slideResync(s, slope, actual.y)
+    v.y = verticalTick(s, 0, onGround, false, held, false, false, dt, last, slope)
+    if (s.launched) launch = Math.max(launch, sent.y)
+    const pressed = [0.9, 1.7, 2.1].some((at) => t >= at && t < at + 0.12)
+    if (pressed && !was) s.triggerT = s.t
+    was = held = pressed
+    // the jog speeds up at the ground's most
+    if (t >= 0.3) u = Math.min(JOG_SPEED, u + GROUND_MAX_ACCEL * last)
+    const ahead = onGround ? { x: 1, z: 0, distance: Math.max(0, gap) / n.x } : null
+    const h = replyVelocity(-u, 0, 0, 0, ahead, null, slope.angle > 0 && v.y <= 0 ? slope.normal : null)
+    v.x = h.x + s.sx
+    v.z = h.z + s.sz
+    capSpeed(v)
+    expectSlide(s, slope, v.x, v.y, v.z)
+    const d = Vector3.scale(v, dt)
+    for (let k = 0; k < 4; k++) {
+      for (const [m, g] of [[n, Vector3.dot(p, n)], [up, p.y]] as const) {
+        const into = g + Vector3.dot(d, m)
+        if (into < 0) Vector3.subtractToRef(d, Vector3.scale(m, into), d)
+      }
+    }
+    Vector3.addToRef(p, d, p)
+    actual = Vector3.scale(d, 1 / dt)
+    if (Vector3.distance(p, sent) > 0.01) sent = Vector3.clone(p)
+    t += dt
+    last = dt
+  }
+  return launch
+}
+
+test('jumps at a steep face at about 42 fps, from a jog, do not climb it as the live run did', () => {
+  for (const slow of [0, 0.3, 0.43, 0.6]) {
+    let worst = 0, climbs = 0, runs = 0
+    for (let seed = 1; seed <= 40; seed++) {
+      for (const start of [3.9, 4.25, 4.6]) {
+        const launch = liveClimb(60, start, seed, slow)
+        runs++
+        if (launch >= 0.1) climbs++
+        worst = Math.max(worst, launch)
+      }
+    }
+    assert.ok(worst < 0.1, `${slow} of the frames 1/30 s: ${climbs} of ${runs} runs jumped from up the face, at most ${worst} m`)
   }
 })
