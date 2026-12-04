@@ -91,16 +91,11 @@ pub fn pod_name(room: &str, entity_hash: &str) -> String {
     format!("{NAME_PREFIX}{}", &hex::encode(digest)[..40])
 }
 
-/// An entity hash usable as a label value and in a claim: 1 to 63 of `[A-Za-z0-9-]`, starting
-/// and ending alphanumeric.
+/// An entity hash usable as a label value and in a claim: 1 to 63 of `[A-Za-z0-9]`, as the
+/// gatekeeper's roster route accepts.
 pub fn is_entity_hash(hash: &str) -> bool {
     let bytes = hash.as_bytes();
-    (1..=63).contains(&bytes.len())
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+    (1..=63).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_alphanumeric)
 }
 
 /// A parcel, `x,y`, read as deployers write it (spaces around the numbers, leading zeros) and
@@ -356,7 +351,7 @@ pub(crate) mod tests {
         assert!(is_entity_hash(
             "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG"
         ));
-        for bad in ["", "-a", "a-", "a_b", "a.b", &"a".repeat(64), "a\nb"] {
+        for bad in ["", "-a", "a-", "a-b", "a_b", "a.b", &"a".repeat(64), "a\nb"] {
             assert!(!is_entity_hash(bad), "{bad:?}");
         }
     }

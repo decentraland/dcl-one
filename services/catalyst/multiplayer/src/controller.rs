@@ -5,7 +5,8 @@
 //! gatekeeper's strict rosters and occupied-room list, since the event feed is at most once. A
 //! roster LiveKit could not answer is an error, never an empty room. Nor is a Genesis room the
 //! gatekeeper names with another realm name than this controller read: those pods are kept, no
-//! room is started under either name, and `realm_mismatch` counts it.
+//! room is started under either name, and `realm_mismatch` counts it. A kept pod is refused
+//! credentials (`not-assigned`), so it serves only until its next renewal or engine restart.
 //!
 //! While a room has players the controller never gives up on its scene. A failed pod is kept,
 //! stamped `failed-at`, for the failure cooldown: its deterministic name holds both replicas

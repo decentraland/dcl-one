@@ -2120,7 +2120,7 @@ async fn a_refused_room_adapter_is_fatal_and_an_outage_is_retried() {
     );
 }
 
-/// A room LiveKit counts players in besides the host needs no strict roster; a roster the
+/// The listed count never decides occupancy: an unread roster changes nothing, and a roster the
 /// gatekeeper refuses (not a scene room) reads empty.
 #[tokio::test]
 async fn the_listed_count_never_stands_in_for_the_roster_and_a_refused_roster_reads_empty() {
