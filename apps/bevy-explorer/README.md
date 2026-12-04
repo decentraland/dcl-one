@@ -252,7 +252,8 @@ release has no build for it). The first headless release after the setup include
 A published release never gains Linux ARM64: its launcher is already published without it.
 Re-running the failed ARM64 job, or the `publish` job, keeps the run ID and so the version; the
 publish then leaves the ARM64 package out with a warning. To release it, wait for the next main
-build of the headless engine or run `bevy-explorer-headless.yml` on main with `publish`.
+build of the headless engine, or run `bevy-explorer-headless.yml` on main with `publish` (that
+release takes `latest` and creates a prerelease).
 
 Same-repo PRs publish under the `pr-<n>` dist-tag. The CI status *Build* section links the exact
 package version for the run after checking its CDN completion marker's commit against the web
