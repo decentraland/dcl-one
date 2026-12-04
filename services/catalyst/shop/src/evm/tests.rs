@@ -37,6 +37,8 @@ use crate::checkout::claims::{
 };
 use crate::http::Outbound;
 
+mod multi_instance;
+
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
 /// and treasury routes over the same state, as `main.rs` mounts them.
 fn router(state: SharedState) -> axum::Router {
@@ -98,10 +100,19 @@ type RawTxs = Arc<Mutex<Vec<Vec<u8>>>>;
 /// `eth_sendRawTransaction` that records the raw bytes and answers their hash
 /// with a confirmed empty receipt.
 async fn spawn_fake_chain() -> (String, RawTxs) {
+    spawn_fake_chain_with_nonce(Arc::new(std::sync::atomic::AtomicU64::new(0))).await
+}
+
+/// [`spawn_fake_chain`], whose `getNonce` answers `nonce` as it stands: a test advances it as
+/// the chain would once a meta-transaction is mined.
+async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -> (String, RawTxs) {
     let raws: RawTxs = Arc::new(Mutex::new(Vec::new()));
     let seen = raws.clone();
     async fn handle(
-        axum::extract::State(seen): axum::extract::State<RawTxs>,
+        axum::extract::State((seen, nonce)): axum::extract::State<(
+            RawTxs,
+            Arc<std::sync::atomic::AtomicU64>,
+        )>,
         Json(req): Json<Value>,
     ) -> Json<Value> {
         let id = req.get("id").cloned().unwrap_or(json!(1));
@@ -172,7 +183,8 @@ async fn spawn_fake_chain() -> (String, RawTxs) {
                 let bytes = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
                 let selector = bytes.get(0..4).map(<[u8]>::to_vec).unwrap_or_default();
                 if selector == <chain_abi::getNonceCall as SolCall>::SELECTOR {
-                    return Json(ok(json!(format!("0x{}", "0".repeat(64)))));
+                    let nonce = nonce.load(std::sync::atomic::Ordering::SeqCst);
+                    return Json(ok(json!(format!("0x{nonce:064x}"))));
                 }
                 if selector == <chain_abi::balanceOfCall as SolCall>::SELECTOR {
                     let owner = bytes
@@ -260,7 +272,7 @@ async fn spawn_fake_chain() -> (String, RawTxs) {
     }
     let app = axum::Router::new()
         .route("/", post(handle))
-        .with_state(seen);
+        .with_state((seen, nonce));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake chain");
@@ -319,9 +331,18 @@ fn sign_meta_tx_for(
     key: &PrivateKeySigner,
     function_signature: &[u8],
 ) -> ([u8; 32], [u8; 32], u8) {
+    sign_meta_tx_at(user, key, function_signature, U256::ZERO)
+}
+
+fn sign_meta_tx_at(
+    user: Address,
+    key: &PrivateKeySigner,
+    function_signature: &[u8],
+    nonce: U256,
+) -> ([u8; 32], [u8; 32], u8) {
     let digest = meta_tx_digest(
         TEST_DOMAIN_SEPARATOR,
-        U256::ZERO,
+        nonce,
         user,
         function_signature,
         MetaTxStruct::FunctionSignature,
@@ -356,9 +377,35 @@ fn signed_split_calldata(key: &PrivateKeySigner, function_signature: &[u8]) -> S
     signed_split_calldata_as(key.address(), key, function_signature)
 }
 
-fn signed_combined_calldata(key: &PrivateKeySigner, function_signature: &[u8]) -> String {
+/// [`signed_split_calldata`] over `nonce`.
+fn signed_split_calldata_at(
+    key: &PrivateKeySigner,
+    function_signature: &[u8],
+    nonce: U256,
+) -> String {
     let user = key.address();
-    let (r, s, v) = sign_meta_tx_for(user, key, function_signature);
+    let (r, s, v) = sign_meta_tx_at(user, key, function_signature, nonce);
+    let call = executeMetaTransactionCall {
+        userAddress: user,
+        functionSignature: Bytes::copy_from_slice(function_signature),
+        sigR: FixedBytes::<32>::from_slice(&r),
+        sigS: FixedBytes::<32>::from_slice(&s),
+        sigV: v,
+    };
+    format!("0x{}", hex::encode(call.abi_encode()))
+}
+
+fn signed_combined_calldata(key: &PrivateKeySigner, function_signature: &[u8]) -> String {
+    signed_combined_calldata_at(key, function_signature, U256::ZERO)
+}
+
+fn signed_combined_calldata_at(
+    key: &PrivateKeySigner,
+    function_signature: &[u8],
+    nonce: U256,
+) -> String {
+    let user = key.address();
+    let (r, s, v) = sign_meta_tx_at(user, key, function_signature, nonce);
     let mut signature = Vec::with_capacity(65);
     signature.extend_from_slice(&r);
     signature.extend_from_slice(&s);
@@ -1409,6 +1456,11 @@ async fn oz_app(pool: &PgPool) -> axum::Router {
 /// The relay over the OZ relayer at `relayer_url` and the fake chain.
 async fn oz_app_over(pool: &PgPool, relayer_url: String) -> axum::Router {
     let (chain_url, _) = spawn_fake_chain().await;
+    oz_app_over_chain(pool, relayer_url, chain_url)
+}
+
+/// The relay over the OZ relayer at `relayer_url` and the chain at `chain_url`.
+fn oz_app_over_chain(pool: &PgPool, relayer_url: String, chain_url: String) -> axum::Router {
     let settings = Settings {
         oz_relayer_url: Some(relayer_url),
         oz_relayer_id: Some("relayer-under-test".into()),
@@ -8026,4 +8078,2090 @@ async fn a_recorded_name_transfer_is_resent_and_a_dead_one_released_for_a_new_tr
         "confirmed"
     );
     db.drop().await;
+}
+
+// An approval request's relayed call, sent at most once across devices (`shared::auth_relays`).
+
+/// An approval request for `sender` reviewing the call to `to` with `data`, in `status`, expiring
+/// `expires_in` from now; its id.
+async fn seed_auth_request(
+    pool: &PgPool,
+    sender: &str,
+    to: &str,
+    data: &[u8],
+    status: &str,
+    expires_in: chrono::TimeDelta,
+) -> String {
+    let id = Uuid::new_v4().to_string();
+    let params = json!([{ "from": sender, "to": to, "data": format!("0x{}", hex::encode(data)) }]);
+    let now = now();
+    sqlx::query(
+        "INSERT INTO explore_api.auth_requests (request_id, method, params, sender, code, \
+         challenge, created_at, expiration, requires_validation, status, outcome, source) \
+         VALUES ($1, 'eth_sendTransaction', $2::json, $3, 1, 'c', $4, $5, false, $6, \
+                 CASE WHEN $6 = 'signed' THEN '{}'::json END, NULL)",
+    )
+    .bind(&id)
+    .bind(params.to_string())
+    .bind(sender)
+    .bind(now)
+    .bind(now + expires_in)
+    .bind(status)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// The claim on `id`: its stored state and hash.
+async fn relay_claim_row(pool: &PgPool, id: &str) -> Option<(String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT state, tx_hash FROM explore_api.auth_request_relays WHERE request_id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+/// [`post_transaction`] naming the approval request `id`.
+async fn post_for_request(
+    app: &axum::Router,
+    from: &str,
+    contract: &str,
+    calldata: &str,
+    id: &str,
+) -> (u16, Value) {
+    let (status, text) = send(
+        app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(from, contract, calldata)),
+        &[(crate::shared::auth_relays::HEADER, id)],
+    )
+    .await;
+    (status, serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// A fake OZ relayer that counts its submissions and answers each one (a hash, submitted) only
+/// once `release` has a permit for it.
+async fn spawn_oz_gated(
+    release: Arc<tokio::sync::Semaphore>,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let submissions = Arc::new(AtomicUsize::new(0));
+    let counted = submissions.clone();
+    let app = empty_relayer_list(axum::Router::new()).route(
+        "/api/v1/relayers/{relayer_id}/transactions",
+        post(move || {
+            let (counted, release) = (counted.clone(), release.clone());
+            async move {
+                let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                release.acquire().await.unwrap().forget();
+                Json(json!({ "success": true, "data": { "id": format!("oz-{n}"), "hash": format!("0x{:064x}", 0xc1a0 + n), "status": "submitted" } }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake relayer");
+    let addr = listener.local_addr().expect("relayer addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), submissions)
+}
+
+/// A fake OZ relayer whose n-th submission answers `submissions[n]` (the last one past the
+/// list) and whose every status check answers `status`, counting its submissions.
+async fn spawn_oz_scripted(
+    submissions: Vec<Value>,
+    status: Value,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    let app = empty_relayer_list(axum::Router::new())
+        .route(
+            "/api/v1/relayers/{relayer_id}/transactions",
+            post(move || {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                let answer = submissions[n.min(submissions.len() - 1)].clone();
+                async move { Json(answer) }
+            }),
+        )
+        .route(
+            "/api/v1/relayers/{relayer_id}/transactions/{tx_id}",
+            axum::routing::get(move || {
+                let status = status.clone();
+                async move { Json(status) }
+            })
+            .delete(|| async { StatusCode::NO_CONTENT }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake relayer");
+    let addr = listener.local_addr().expect("relayer addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), count)
+}
+
+/// Two devices post their own signatures of one approval request's call at once: the first
+/// reaches the relayer, the second is told it is in flight (without `not_sent`, so no client
+/// signs again) and sends nothing; once the first is sent, both are answered its hash, the same
+/// call and the other one apart. One submission and one quota slot in all.
+#[tokio::test]
+async fn two_devices_posting_one_request_reach_the_relayer_once() {
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (url, submissions) = spawn_oz_gated(release.clone()).await;
+    let app = oz_app_over(&pool, url).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (computer, phone) = (
+        signed_split_calldata(&key, FS),
+        signed_combined_calldata(&key, FS),
+    );
+
+    let first = tokio::spawn({
+        let (app, user, call, id) = (app.clone(), user.clone(), computer.clone(), id.clone());
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if submissions.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        submissions.load(Ordering::SeqCst),
+        1,
+        "the first call reached the relayer"
+    );
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_in_flight", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert!(body["message"].is_string(), "{body}");
+
+    release.add_permits(1);
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, 200, "{body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+    assert_eq!(
+        (body["deduplicated"].clone(), body["same_call"].clone()),
+        (json!(true), json!(false)),
+        "{body}"
+    );
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &computer, &id).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["same_call"], true, "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+
+    assert_eq!(
+        submissions.load(Ordering::SeqCst),
+        1,
+        "one submission in all"
+    );
+    let outcome: Option<String> = sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM explore_api.auth_requests WHERE request_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.as_deref(),
+        Some(hash.as_str()),
+        "the node told the app the hash"
+    );
+    assert_eq!(row_count(&pool, &user).await, 1, "one quota slot");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash)))
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A claim taken late outlives its request: the request expires while its call is with the
+/// relayer, and the call is then sent and mined. Another device's post after the expiry is
+/// answered from the claim (in flight, then the hash once its nonce is spent), never `not_sent`.
+/// One submission.
+#[tokio::test]
+async fn a_post_after_its_request_expired_is_answered_from_the_claim() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (relayer, submissions) = spawn_oz_gated(release.clone()).await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (computer, phone) = (
+        signed_split_calldata(&key, FS),
+        signed_combined_calldata(&key, FS),
+    );
+
+    let first = tokio::spawn({
+        let (app, user, call, id) = (app.clone(), user.clone(), computer.clone(), id.clone());
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if submissions.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        submissions.load(Ordering::SeqCst),
+        1,
+        "the call is with the relayer"
+    );
+    sqlx::query("UPDATE explore_api.auth_requests SET expiration = $2 WHERE request_id = $1")
+        .bind(&id)
+        .bind(now() - chrono::TimeDelta::seconds(1))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_in_flight", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+
+    release.add_permits(1);
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, 200, "{body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+    // Mined: the phone's checks now fail on the spent nonce.
+    nonce.store(1, Ordering::SeqCst);
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &phone, &id).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+    assert_eq!(body["deduplicated"], true, "{body}");
+
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+    assert_eq!(row_count(&pool, &user).await, 1, "one quota slot");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash)))
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A first call the relayer proves it never sent (`not_sent`) lets go of the request, and
+/// another device's call is then relayed.
+#[tokio::test]
+async fn a_call_proven_not_sent_lets_another_device_relay_the_request() {
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let (url, submissions) = spawn_oz_scripted(
+        vec![
+            json!({ "success": true, "data": { "id": "oz-refused", "hash": null, "status": "pending" } }),
+            json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xb0), "status": "submitted" } }),
+        ],
+        json!({ "success": true, "data": { "id": "oz-refused", "hash": null, "status": "failed", "status_reason": "dropped" } }),
+    )
+    .await;
+    let app = oz_app_over(&pool, url).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 400, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        None,
+        "released with the quota slot"
+    );
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.get("deduplicated").is_none(), "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        relay_claim_row(&pool, &id)
+            .await
+            .map(|(state, _)| state)
+            .as_deref(),
+        Some("sent")
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A first call whose outcome is unknown (a 504: it may land) keeps the request: no other call
+/// for it is ever sent, and each is told `relay_unknown` without `not_sent`.
+#[tokio::test]
+async fn a_call_of_unknown_outcome_is_never_followed_by_another() {
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let (url, submissions) = spawn_oz_scripted(
+        vec![json!({ "success": true, "data": { "id": "oz-tx", "hash": null, "status": "pending" } })],
+        json!({ "success": true, "data": { "id": "oz-tx", "hash": "0xfeed", "status": "failed", "status_reason": "dropped" } }),
+    )
+    .await;
+    let app = oz_app_over(&pool, url).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 504, "{body}");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("unknown".into(), None))
+    );
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_unknown", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "never sent again");
+    assert_eq!(
+        row_count(&pool, &user).await,
+        1,
+        "the second post reserved no slot"
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// Only the request's sender can claim it, with the call the request reviewed (the contract in
+/// any case, the inner call byte for byte), while it is open and unanswered: every refusal says
+/// nothing was sent, and takes neither a claim nor a quota slot.
+#[tokio::test]
+async fn a_request_is_claimed_only_by_its_sender_for_its_reviewed_call() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let app = oz_app(&pool).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let call = signed_split_calldata(&key, FS);
+    let open = chrono::TimeDelta::minutes(5);
+
+    // Signed over another inner call: the outer meta-transaction is valid, the call is not the
+    // one reviewed.
+    let other_inner: Vec<u8> = [FS, &[0x00, 0x01]].concat();
+    let cases: Vec<(&str, String, String, u16, &str)> = vec![
+        (
+            "another sender's request",
+            seed_auth_request(&pool, &unique_address(), COLLECTION, FS, "pending", open).await,
+            call.clone(),
+            403,
+            "unknown",
+        ),
+        (
+            "another inner call",
+            seed_auth_request(&pool, &user, COLLECTION, FS, "pending", open).await,
+            signed_split_calldata(&key, &other_inner),
+            400,
+            "invalid_transaction",
+        ),
+        (
+            "another contract",
+            seed_auth_request(
+                &pool,
+                &user,
+                "0x0000000000000000000000000000000000000001",
+                FS,
+                "pending",
+                open,
+            )
+            .await,
+            call.clone(),
+            400,
+            "invalid_transaction",
+        ),
+        (
+            "an expired request",
+            seed_auth_request(
+                &pool,
+                &user,
+                COLLECTION,
+                FS,
+                "pending",
+                chrono::TimeDelta::minutes(-1),
+            )
+            .await,
+            call.clone(),
+            400,
+            "invalid_transaction",
+        ),
+        (
+            "an answered request",
+            seed_auth_request(&pool, &user, COLLECTION, FS, "signed", open).await,
+            call.clone(),
+            409,
+            "request_answered",
+        ),
+        (
+            "an id that is no UUID",
+            "not-a-uuid".to_string(),
+            call.clone(),
+            400,
+            "invalid_transaction",
+        ),
+    ];
+    for (case, id, calldata, status, code) in cases {
+        let (got, body) = post_for_request(&app, &user, COLLECTION, &calldata, &id).await;
+        assert_eq!(got, status, "{case}: {body}");
+        assert_eq!(body["code"], code, "{case}: {body}");
+        assert_eq!(body["not_sent"], true, "{case}: {body}");
+        assert_eq!(relay_claim_row(&pool, &id).await, None, "{case}: no claim");
+        assert_eq!(row_count(&pool, &user).await, 0, "{case}: no quota slot");
+    }
+
+    // A request with no record left (never there, or deleted with any claim it had) sends and
+    // claims nothing, but is no evidence that nothing was relayed for it: no `not_sent`.
+    let missing = Uuid::new_v4().to_string();
+    let (got, body) = post_for_request(&app, &user, COLLECTION, &call, &missing).await;
+    assert_eq!(got, 409, "{body}");
+    assert_eq!(body["code"], "relay_unknown", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(relay_claim_row(&pool, &missing).await, None);
+    assert_eq!(row_count(&pool, &user).await, 0, "no quota slot");
+
+    // The contract in another case is the same contract.
+    let upper = format!(
+        "0x{}",
+        COLLECTION.trim_start_matches("0x").to_ascii_uppercase()
+    );
+    let id = seed_auth_request(&pool, &user, &upper, FS, "pending", open).await;
+    let (got, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+    assert_eq!(got, 200, "{body}");
+    assert_eq!(
+        relay_claim_row(&pool, &id)
+            .await
+            .map(|(state, _)| state)
+            .as_deref(),
+        Some("sent")
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A post naming no request relays as before and claims nothing.
+#[tokio::test]
+async fn a_post_naming_no_request_claims_nothing() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let app = oz_app(&pool).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (code, body) =
+        post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(relay_claim_row(&pool, &id).await, None);
+    cleanup_user(&pool, &user).await;
+}
+
+/// A claim still in flight past its ceiling (the relay that took it stopped) reads as unknown:
+/// the request is never relayed again.
+#[tokio::test]
+async fn a_stale_claim_in_flight_reads_as_unknown() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let app = oz_app(&pool).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let claimed = now() - chrono::TimeDelta::minutes(4);
+    sqlx::query(
+        "INSERT INTO explore_api.auth_request_relays \
+         (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+          in_flight_until) \
+         VALUES ($1, '0x00', $4, $5, 'gone', 'in_flight', $2, $3)",
+    )
+    .bind(&id)
+    .bind(claimed)
+    .bind(claimed + chrono::TimeDelta::minutes(3))
+    .bind(crate::shared::auth_relays::reviewed_call(COLLECTION, FS))
+    .bind(format!("0:{TEST_DOMAIN_SEPARATOR:#x}:s"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_unknown", "{body}");
+    assert_eq!(row_count(&pool, &user).await, 0);
+    cleanup_user(&pool, &user).await;
+}
+
+/// A node that leaves signature checks to an upstream relay (no chain) cannot authenticate a
+/// post's sender, so it claims no request: the named post is refused before anything is written,
+/// with `not_sent` while the request is there unclaimed. A request with no record left (another
+/// replica may have sent its call before it was cleaned up or revoked) is answered
+/// `relay_unknown`, without `not_sent`, and nothing is forwarded either. The legacy, unnamed
+/// forward is unchanged.
+#[tokio::test]
+async fn a_node_that_cannot_verify_signatures_claims_no_request() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let body = r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000aa"}"#;
+    let mock = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body,
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let app = upstream_app(&pool, &mock, Duration::from_secs(5));
+    let buyer = unique_address();
+    let id = seed_auth_request(
+        &pool,
+        &buyer,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(&buyer, COLLECTION, &split_sig_calldata(&buyer))),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(code, 503, "{text}");
+    assert_eq!(body["not_sent"], true, "{text}");
+    assert_eq!(relay_claim_row(&pool, &id).await, None);
+    assert_eq!(row_count(&pool, &buyer).await, 0);
+    assert!(seen.lock().unwrap().is_none(), "nothing forwarded");
+
+    // The same call naming a request with no record left.
+    sqlx::query("DELETE FROM explore_api.auth_requests WHERE request_id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(&buyer, COLLECTION, &split_sig_calldata(&buyer))),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(code, 409, "{text}");
+    assert_eq!(body["code"], "relay_unknown", "{text}");
+    assert!(body.get("not_sent").is_none(), "{text}");
+    assert_eq!(row_count(&pool, &buyer).await, 0);
+    assert!(seen.lock().unwrap().is_none(), "nothing forwarded");
+
+    let (code, text) = post_with_auth(
+        &app,
+        &tx_body(&buyer, COLLECTION, &split_sig_calldata(&buyer)),
+    )
+    .await;
+    assert_eq!(code, 200, "the unnamed forward as before: {text}");
+    cleanup_user(&pool, &buyer).await;
+}
+
+/// Through an upstream relayer (with a chain, so this node verified the signature) the claim
+/// follows the forward: sent only on a 2xx that reports a 32-byte hash, released on a 4xx (which
+/// never broadcast), unknown otherwise (a 2xx `ok: false` or a malformed hash, a 5xx).
+#[tokio::test]
+async fn an_upstream_forward_settles_the_claim_only_on_a_reported_hash() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let hash = "0x00000000000000000000000000000000000000000000000000000000000000aa";
+    for (status, body, expected) in [
+        (
+            200,
+            r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000AA"}"#,
+            Some(("sent", Some(hash))),
+        ),
+        (
+            200,
+            r#"{"ok":false,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000aa"}"#,
+            Some(("unknown", None)),
+        ),
+        (
+            200,
+            r#"{"ok":true,"txHash":"0xfeed"}"#,
+            Some(("unknown", None)),
+        ),
+        (
+            400,
+            r#"{"ok":false,"message":"refused","code":"invalid_transaction"}"#,
+            None,
+        ),
+        (
+            502,
+            r#"{"ok":false,"message":"bad gateway"}"#,
+            Some(("unknown", None)),
+        ),
+    ] {
+        let seen: Seen = Arc::new(Mutex::new(None));
+        let mock = spawn_mock_upstream(
+            MockBehaviour {
+                status,
+                body,
+                stall: None,
+            },
+            seen,
+        )
+        .await;
+        let (chain, _) = spawn_fake_chain().await;
+        let app = router(state(
+            pool.clone(),
+            Settings {
+                transactions_upstream_url: Some(mock),
+                transactions_upstream_timeout: Duration::from_secs(5),
+                polygon_rpc_url: Some(chain),
+                ..Settings::for_tests()
+            },
+        ));
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let id = seed_auth_request(
+            &pool,
+            &user,
+            COLLECTION,
+            FS,
+            "pending",
+            chrono::TimeDelta::minutes(5),
+        )
+        .await;
+        let (code, text) = send(
+            &app,
+            "POST",
+            "/v1/transactions",
+            Some(tx_body(&user, COLLECTION, &signed_split_calldata(&key, FS))),
+            &[
+                ("authorization", "Bearer loki-local-secret"),
+                (crate::shared::auth_relays::HEADER, &id),
+            ],
+        )
+        .await;
+        assert_eq!(code, status, "{body}: {text}");
+        let expected = expected.map(|(state, hash)| (state.to_string(), hash.map(str::to_string)));
+        assert_eq!(
+            relay_claim_row(&pool, &id).await,
+            expected,
+            "upstream {status} {body}"
+        );
+        cleanup_user(&pool, &user).await;
+    }
+}
+
+/// An upstream relay at `/v1/transactions` that answers every forward `body` (a 200) and counts
+/// the forwards it received.
+async fn spawn_counting_upstream(
+    body: &'static str,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = count.clone();
+    let app = axum::Router::new().route(
+        "/v1/transactions",
+        post(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { (StatusCode::OK, [("content-type", "application/json")], body) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind counting upstream");
+    let addr = listener.local_addr().expect("counting upstream addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), count)
+}
+
+/// An approval request's call the upstream relay reports relayed (a 200 with a valid hash), whose
+/// recording then fails for a while: the quota confirmation and the claim's settlement fail and
+/// are retried together, as a local send's are. The post is answered the upstream's 200, the app's
+/// outcome becomes the hash, another device's post is answered that hash as deduplicated, and the
+/// upstream received one forward.
+#[tokio::test]
+async fn an_upstream_forward_whose_recording_fails_for_a_while_reaches_the_app() {
+    use super::handlers::transactions::failpoint;
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let hash = "0x00000000000000000000000000000000000000000000000000000000000000ab";
+    let (upstream, forwards) = spawn_counting_upstream(
+        r#"{"ok":true,"txHash":"0x00000000000000000000000000000000000000000000000000000000000000ab"}"#,
+    )
+    .await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = router(state(
+        pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            transactions_upstream_timeout: Duration::from_secs(5),
+            polygon_rpc_url: Some(chain),
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    failpoint::fail_settlements(&id, usize::MAX);
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(&user, COLLECTION, &signed_split_calldata(&key, FS))),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    assert_eq!(code, 200, "{text}");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("in_flight".into(), None))
+    );
+    assert_eq!(
+        confirmed_hash(&pool, &user).await,
+        None,
+        "the confirmation did not commit alone"
+    );
+
+    failpoint::fail_settlements(&id, 0);
+    for _ in 0..200 {
+        if relay_claim_row(&pool, &id)
+            .await
+            .is_some_and(|(state, _)| state == "sent")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash.into())))
+    );
+    let result: Option<String> = sqlx::query_scalar(
+        "SELECT outcome->>'result' FROM explore_api.auth_requests WHERE request_id = $1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(result.as_deref(), Some(hash), "the app's outcome");
+    assert_eq!(confirmed_hash(&pool, &user).await.as_deref(), Some(hash));
+
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+        )),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text).unwrap_or_default();
+    assert_eq!(code, 200, "{text}");
+    assert_eq!(body["txHash"], hash, "{text}");
+    assert_eq!(body["deduplicated"], true, "{text}");
+    assert_eq!(forwards.load(Ordering::SeqCst), 1, "one forward");
+    let retries = failpoint::retry_results(&id);
+    assert_eq!(retries.last(), Some(&"settled"), "{retries:?}");
+    cleanup_user(&pool, &user).await;
+}
+
+/// A relayer that answers a submission with a hash that is not 32 bytes names no transaction:
+/// the claim is left unknown, never sent with it.
+#[tokio::test]
+async fn a_malformed_relayer_hash_leaves_the_claim_unknown() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let (url, _) = spawn_oz_scripted(
+        vec![json!({ "success": true, "data": { "id": "oz-tx", "hash": "0xfeed", "status": "submitted" } })],
+        json!({ "success": true, "data": { "id": "oz-tx", "hash": "0xfeed", "status": "submitted" } }),
+    )
+    .await;
+    let app = oz_app_over(&pool, url).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (_, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("unknown".into(), None)),
+        "{body}"
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A relayer that gave up on a call it broadcast (a terminal `failed`, `canceled` or `expired`
+/// carrying a hash) reports a failure, not a sent call. The claim ends unknown, never `sent`: the
+/// app is told the call's fate is unknown (code 999), never that hash as its result, and another
+/// device's post is told `relay_unknown`, not a deduplicated success. The quota slot keeps the
+/// hash the relayer observed. Nothing is sent again.
+#[tokio::test]
+async fn a_relayer_that_gave_up_on_a_broadcast_call_never_answers_the_app_its_hash() {
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    for status in ["failed", "canceled", "expired"] {
+        let hash = format!("0x{:064x}", 0xf0);
+        let (url, submissions) = spawn_oz_scripted(
+            vec![json!({ "success": true, "data": { "id": "oz-tx", "hash": null, "status": "pending" } })],
+            json!({ "success": true, "data": { "id": "oz-tx", "hash": hash, "status": status, "status_reason": "gave up" } }),
+        )
+        .await;
+        let app = oz_app_over(&pool, url).await;
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let id = seed_auth_request(
+            &pool,
+            &user,
+            COLLECTION,
+            FS,
+            "pending",
+            chrono::TimeDelta::minutes(5),
+        )
+        .await;
+        let (code, body) = post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_split_calldata(&key, FS),
+            &id,
+        )
+        .await;
+        assert_ne!(code, 200, "{status}: {body}");
+        assert!(body.get("not_sent").is_none(), "{status}: {body}");
+        assert_eq!(
+            relay_claim_row(&pool, &id).await,
+            Some(("unknown".into(), None)),
+            "{status}: {body}"
+        );
+        let outcome: String = sqlx::query_scalar(
+            "SELECT outcome::text FROM explore_api.auth_requests WHERE request_id = $1",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let outcome: Value = serde_json::from_str(&outcome).unwrap();
+        assert!(outcome.get("result").is_none(), "{status}: {outcome}");
+        assert_eq!(outcome["error"]["code"], 999, "{status}: {outcome}");
+        assert_eq!(
+            confirmed_hash(&pool, &user).await.as_deref(),
+            Some(hash.as_str()),
+            "{status}: the slot keeps the observed hash"
+        );
+        let (code, body) = post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &id,
+        )
+        .await;
+        assert_eq!(code, 409, "{status}: {body}");
+        assert_eq!(body["code"], "relay_unknown", "{status}: {body}");
+        assert!(body.get("not_sent").is_none(), "{status}: {body}");
+        assert_eq!(submissions.load(Ordering::SeqCst), 1, "{status}");
+        cleanup_user(&pool, &user).await;
+    }
+}
+
+/// A request deleted (swept past its retention, or revoked) takes its claim with it, and a later
+/// post naming it sends nothing. It is answered `relay_unknown`, without `not_sent`: with no
+/// record left, nothing shows whether a call was relayed for the request.
+#[tokio::test]
+async fn a_deleted_request_takes_its_claim_and_a_later_post_sends_nothing() {
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xf1), "status": "submitted" } });
+    let (url, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let app = oz_app_over(&pool, url).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    sqlx::query("DELETE FROM explore_api.auth_requests WHERE request_id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        None,
+        "the claim went with it"
+    );
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_unknown", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "nothing sent again");
+    cleanup_user(&pool, &user).await;
+}
+
+/// Once the first call is mined its nonce is spent, so the same signed call posted again, or
+/// another device's signature over that nonce, would fail the chain's checks and read as never
+/// sent. Both are answered the first call's hash from the claim, before any check of the chain's
+/// state; a fresh signature over the next nonce passes the checks and is answered the same. A
+/// post by another account, or for another call, is not answered from the claim. One submission.
+#[tokio::test]
+async fn a_post_after_the_first_call_is_mined_is_answered_from_the_claim() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let (relayer, submissions) = spawn_oz_scripted(
+        vec![json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xd0), "status": "submitted" } })],
+        json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xd0), "status": "submitted" } }),
+    )
+    .await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let first = signed_split_calldata(&key, FS);
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &first, &id).await;
+    assert_eq!(code, 200, "{body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+    // Mined: the account's nonce moves on.
+    nonce.store(1, Ordering::SeqCst);
+
+    for (case, calldata, same_call) in [
+        ("the same signed call", first.clone(), true),
+        (
+            "another signature over the spent nonce",
+            signed_combined_calldata(&key, FS),
+            false,
+        ),
+        (
+            "a fresh signature over the next nonce",
+            signed_split_calldata_at(&key, FS, U256::from(1)),
+            false,
+        ),
+    ] {
+        let (code, body) = post_for_request(&app, &user, COLLECTION, &calldata, &id).await;
+        assert_eq!(code, 200, "{case}: {body}");
+        assert_eq!(body["txHash"], hash.as_str(), "{case}: {body}");
+        assert_eq!(body["deduplicated"], true, "{case}: {body}");
+        assert_eq!(body["same_call"], same_call, "{case}: {body}");
+    }
+
+    let other = PrivateKeySigner::random();
+    let other_user = format!("{:#x}", other.address());
+    let (code, body) = post_for_request(
+        &app,
+        &other_user,
+        COLLECTION,
+        &signed_split_calldata_at(&other, FS, U256::from(1)),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 403, "another account: {body}");
+    assert!(body.get("txHash").is_none(), "{body}");
+    let other_inner: Vec<u8> = [FS, &[0x00, 0x01]].concat();
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata_at(&key, &other_inner, U256::from(1)),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 400, "another call: {body}");
+    assert_eq!(body["code"], "invalid_transaction", "{body}");
+    assert!(body.get("txHash").is_none(), "{body}");
+    // The sender's own signed call, posted as another account's (`from`): every relay refuses a
+    // post whose `from` is not the account its calldata is signed for, and so does recovery.
+    let (code, body) = post_for_request(&app, &other_user, COLLECTION, &first, &id).await;
+    assert_eq!(code, 400, "another `from`: {body}");
+    assert!(body.get("txHash").is_none(), "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1);
+    cleanup_user(&pool, &user).await;
+}
+
+/// A request is claimed only for a transaction its page could relay, read by the page's rules:
+/// an `eth_sendTransaction` of one transaction, its calldata in `data` alone, carrying no value
+/// (a zero quantity string) and naming no chain but the relay's. Each refusal says nothing was
+/// sent and takes no claim.
+#[tokio::test]
+async fn a_request_is_claimed_only_for_a_relayable_transaction() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let app = oz_app(&pool).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let data = format!("0x{}", hex::encode(FS));
+    let chain = Settings::for_tests().collections_chain_id;
+    for (case, method, params, claims) in [
+        (
+            "on the relay chain, no value",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "value": "0x0", "chainId": format!("0x{chain:x}") }]),
+            true,
+        ),
+        (
+            "another method",
+            "eth_signTypedData_v4",
+            json!([{ "to": COLLECTION, "data": data }]),
+            false,
+        ),
+        (
+            "a value",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "value": "0x1" }]),
+            false,
+        ),
+        (
+            "another chain",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "chainId": format!("0x{:x}", chain + 1) }]),
+            false,
+        ),
+        (
+            "two transactions",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data }, { "to": COLLECTION, "data": data }]),
+            false,
+        ),
+        (
+            "a decimal zero value and a decimal chain",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "value": "0", "chainId": chain.to_string() }]),
+            true,
+        ),
+        (
+            "a numeric chain",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "chainId": chain }]),
+            true,
+        ),
+        (
+            "a zero value as a number",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "value": 0 }]),
+            false,
+        ),
+        (
+            "a bare 0x value",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "value": "0x" }]),
+            false,
+        ),
+        (
+            "input beside data",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "input": data }]),
+            false,
+        ),
+        (
+            "extraCallData beside data",
+            "eth_sendTransaction",
+            json!([{ "to": COLLECTION, "data": data, "extraCallData": "0x" }]),
+            false,
+        ),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let now = now();
+        sqlx::query(
+            "INSERT INTO explore_api.auth_requests (request_id, method, params, sender, code, \
+             challenge, created_at, expiration, requires_validation, status) \
+             VALUES ($1, $2, $3::json, $4, 1, 'c', $5, $6, false, 'pending')",
+        )
+        .bind(&id)
+        .bind(method)
+        .bind(params.to_string())
+        .bind(&user)
+        .bind(now)
+        .bind(now + chrono::TimeDelta::minutes(5))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (code, body) = post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_split_calldata(&key, FS),
+            &id,
+        )
+        .await;
+        if claims {
+            assert_eq!(code, 200, "{case}: {body}");
+            assert!(relay_claim_row(&pool, &id).await.is_some(), "{case}");
+        } else {
+            assert_eq!(code, 400, "{case}: {body}");
+            assert_eq!(body["not_sent"], true, "{case}: {body}");
+            assert_eq!(relay_claim_row(&pool, &id).await, None, "{case}");
+        }
+    }
+    cleanup_user(&pool, &user).await;
+}
+
+/// A JSON-RPC endpoint in front of the fake chain at `chain_url` that holds the first
+/// `getNonce` read it sees until `release` has a permit for it; the number of reads it saw.
+async fn spawn_chain_holding_first_nonce_read(
+    chain_url: String,
+    release: Arc<tokio::sync::Semaphore>,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let client = reqwest::Client::new();
+    let get_nonce = hex::encode(<chain_abi::getNonceCall as SolCall>::SELECTOR);
+    let app = axum::Router::new().route(
+        "/",
+        post(move |Json(req): Json<Value>| {
+            let (client, chain_url, counted, release, get_nonce) = (
+                client.clone(),
+                chain_url.clone(),
+                counted.clone(),
+                release.clone(),
+                get_nonce.clone(),
+            );
+            async move {
+                let call = &req["params"][0];
+                let data = call
+                    .get("input")
+                    .or_else(|| call.get("data"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if req["method"] == "eth_call"
+                    && data.trim_start_matches("0x").starts_with(&get_nonce)
+                    && counted.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    release.acquire().await.unwrap().forget();
+                }
+                let answer: Value = client
+                    .post(&chain_url)
+                    .json(&req)
+                    .send()
+                    .await
+                    .expect("fake chain answers")
+                    .json()
+                    .await
+                    .expect("fake chain JSON");
+                Json(answer)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind held chain");
+    let addr = listener.local_addr().expect("held chain addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), reads)
+}
+
+/// Two devices post one request and neither sees a claim. While the phone's checks read the
+/// chain, the computer claims the request, its call is sent and mined, and the phone's checks
+/// then fail on the spent nonce. The phone is answered the computer's hash from the claim, never
+/// `not_sent`. One submission.
+#[tokio::test]
+async fn a_post_that_loses_the_request_during_its_checks_is_answered_from_the_claim() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (chain, nonce_reads) = spawn_chain_holding_first_nonce_read(chain, release.clone()).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe0), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+
+    let phone = tokio::spawn({
+        let (app, user, id) = (app.clone(), user.clone(), id.clone());
+        let call = signed_combined_calldata(&key, FS);
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if nonce_reads.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        nonce_reads.load(Ordering::SeqCst),
+        1,
+        "the phone's checks are reading the chain"
+    );
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        None,
+        "the phone saw no claim"
+    );
+
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "the computer: {body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+    // Mined: the nonce the phone's signature is over is spent.
+    nonce.store(1, Ordering::SeqCst);
+    release.add_permits(1);
+
+    let (code, body) = phone.await.unwrap();
+    assert_eq!(code, 200, "the phone: {body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+    assert_eq!(
+        (body["deduplicated"].clone(), body["same_call"].clone()),
+        (json!(true), json!(false)),
+        "{body}"
+    );
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+    assert_eq!(row_count(&pool, &user).await, 1, "one quota slot");
+    cleanup_user(&pool, &user).await;
+}
+
+/// A post refused by its checks reads the request's claim again once the request row's lock is
+/// held: a claim another device is taking at that moment (the lock held, the claim not yet
+/// committed) is waited for, and answers the post (in flight, without `not_sent`).
+#[tokio::test]
+async fn a_refused_post_waits_for_a_claim_being_taken() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (chain, nonce_reads) = spawn_chain_holding_first_nonce_read(chain, release.clone()).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe4), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+
+    let phone = tokio::spawn({
+        let (app, user, id) = (app.clone(), user.clone(), id.clone());
+        let call = signed_combined_calldata(&key, FS);
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if nonce_reads.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(nonce_reads.load(Ordering::SeqCst), 1);
+
+    // Another device is taking the request: it holds the row's lock, its claim not yet
+    // committed, and its call has spent the nonce the phone's signature is over.
+    let mut claiming = crate::shared::auth_relays::begin(&pool).await.unwrap();
+    sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
+        .bind(&id)
+        .execute(&mut *claiming)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO explore_api.auth_request_relays \
+         (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+          in_flight_until) \
+         VALUES ($1, '0x00', $2, $3, 'computer', 'in_flight', $4, $5)",
+    )
+    .bind(&id)
+    .bind(crate::shared::auth_relays::reviewed_call(COLLECTION, FS))
+    .bind(format!("0:{TEST_DOMAIN_SEPARATOR:#x}:s"))
+    .bind(now())
+    .bind(now() + chrono::TimeDelta::minutes(3))
+    .execute(&mut *claiming)
+    .await
+    .unwrap();
+    nonce.store(1, Ordering::SeqCst);
+    release.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !phone.is_finished(),
+        "the refused post waits on the request row"
+    );
+    claiming.commit().await.unwrap();
+
+    let (code, body) = phone.await.unwrap();
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_in_flight", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(
+        submissions.load(Ordering::SeqCst),
+        0,
+        "the phone sent nothing"
+    );
+    assert_eq!(row_count(&pool, &user).await, 0);
+    cleanup_user(&pool, &user).await;
+}
+
+/// A named post whose request this node cannot read (its database unavailable) is answered
+/// without `not_sent`, though the request's call was sent: only its claim could say so.
+#[tokio::test]
+async fn a_post_whose_request_cannot_be_read_is_never_told_not_sent() {
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let Some(relay_pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe1), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = oz_app_over_chain(&relay_pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let call = signed_split_calldata(&key, FS);
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+    assert_eq!(code, 200, "{body}");
+
+    relay_pool.close().await;
+    let (code, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+    assert_eq!(code, 500, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert!(body.get("txHash").is_none(), "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1);
+    cleanup_user(&pool, &user).await;
+}
+
+/// The relayer answered a hash, and recording it fails for a while: the quota confirmation and
+/// the claim's settlement fail together (neither commits alone). The post is answered its hash.
+/// Retried inline, it settles before the answer; past those tries, in the background once the
+/// database is back. Meanwhile another post is told the call is in flight (no `not_sent`), and
+/// once it settles the app's outcome is the hash. Each retry is counted. One submission.
+#[tokio::test]
+async fn a_sent_call_whose_recording_fails_for_a_while_reaches_the_app() {
+    use super::handlers::transactions::failpoint;
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let app_outcome = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT outcome->>'result' FROM explore_api.auth_requests WHERE request_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for (case, failures) in [
+        ("retried inline", 2),
+        ("retried in the background", usize::MAX),
+    ] {
+        let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe2), "status": "submitted" } });
+        let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+        let (chain, _) = spawn_fake_chain().await;
+        let app = oz_app_over_chain(&pool, relayer, chain);
+        let key = PrivateKeySigner::random();
+        let user = format!("{:#x}", key.address());
+        let id = seed_auth_request(
+            &pool,
+            &user,
+            COLLECTION,
+            FS,
+            "pending",
+            chrono::TimeDelta::minutes(5),
+        )
+        .await;
+        failpoint::fail_settlements(&id, failures);
+        let call = signed_split_calldata(&key, FS);
+        let (code, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+        assert_eq!(code, 200, "{case}: {body}");
+        let hash = body["txHash"].as_str().unwrap().to_string();
+
+        if failures == usize::MAX {
+            assert_eq!(
+                relay_claim_row(&pool, &id).await,
+                Some(("in_flight".into(), None)),
+                "{case}"
+            );
+            assert_eq!(
+                confirmed_hash(&pool, &user).await,
+                None,
+                "{case}: the confirmation did not commit alone"
+            );
+            let (code, body) = post_for_request(
+                &app,
+                &user,
+                COLLECTION,
+                &signed_combined_calldata(&key, FS),
+                &id,
+            )
+            .await;
+            assert_eq!(code, 409, "{case}: {body}");
+            assert_eq!(body["code"], "relay_in_flight", "{case}: {body}");
+            assert!(body.get("not_sent").is_none(), "{case}: {body}");
+            failpoint::fail_settlements(&id, 0);
+            for _ in 0..200 {
+                if relay_claim_row(&pool, &id)
+                    .await
+                    .is_some_and(|(state, _)| state == "sent")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        assert_eq!(
+            relay_claim_row(&pool, &id).await,
+            Some(("sent".into(), Some(hash.clone()))),
+            "{case}"
+        );
+        assert_eq!(
+            app_outcome(id.clone()).await.as_deref(),
+            Some(hash.as_str()),
+            "{case}: the app's outcome"
+        );
+        assert_eq!(
+            confirmed_hash(&pool, &user).await.as_deref(),
+            Some(hash.as_str()),
+            "{case}: the quota slot"
+        );
+        let (code, body) = post_for_request(&app, &user, COLLECTION, &call, &id).await;
+        assert_eq!(code, 200, "{case}: {body}");
+        assert_eq!(body["txHash"], hash.as_str(), "{case}: {body}");
+        assert_eq!(submissions.load(Ordering::SeqCst), 1, "{case}");
+        let retries = failpoint::retry_results(&id);
+        assert_eq!(retries.last(), Some(&"settled"), "{case}: {retries:?}");
+        assert!(
+            retries[..retries.len() - 1].iter().all(|r| *r == "failed") && retries.len() >= 2,
+            "{case}: {retries:?}"
+        );
+        cleanup_user(&pool, &user).await;
+    }
+}
+
+/// A sent call whose recording keeps failing is retried until its claim's record may be deleted
+/// (`kept_until`, here brought forward to a second from now), then left: counted as expired,
+/// and nothing is written for it afterwards, even once the database is back.
+#[tokio::test]
+async fn a_sent_calls_recording_is_retried_until_its_claims_record_may_be_deleted() {
+    use super::handlers::transactions::failpoint;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe3), "status": "submitted" } });
+    let (relayer, _) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    failpoint::fail_settlements(&id, usize::MAX);
+    failpoint::retry_until(
+        &id,
+        chrono::Utc::now().naive_utc() + chrono::TimeDelta::seconds(1),
+    );
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    for _ in 0..300 {
+        if failpoint::retry_results(&id).contains(&"expired") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let retries = failpoint::retry_results(&id);
+    assert_eq!(retries.last(), Some(&"expired"), "{retries:?}");
+    failpoint::fail_settlements(&id, 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(failpoint::retry_results(&id), retries, "no retry after");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("in_flight".into(), None)),
+        "nothing settled"
+    );
+    assert_eq!(
+        confirmed_hash(&pool, &user).await,
+        None,
+        "nothing confirmed"
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A sent call whose recording fails until after its request expired is still settled: the
+/// retries go on past the request's expiry (until its claim's record may be deleted), and once
+/// the database is back the claim, the quota slot and another device's post all get the hash
+/// from the one submission.
+#[tokio::test]
+async fn a_sent_call_recorded_after_its_request_expired_reaches_another_device() {
+    use super::handlers::transactions::failpoint;
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe5), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::seconds(2),
+    )
+    .await;
+    failpoint::fail_settlements(&id, usize::MAX);
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+
+    // Past the request's expiry, the retries keep failing and keep going.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let retries = failpoint::retry_results(&id);
+    assert!(!retries.contains(&"expired"), "{retries:?}");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("in_flight".into(), None))
+    );
+
+    failpoint::fail_settlements(&id, 0);
+    for _ in 0..200 {
+        if failpoint::retry_results(&id).contains(&"settled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash.clone())))
+    );
+    assert_eq!(
+        confirmed_hash(&pool, &user).await.as_deref(),
+        Some(hash.as_str())
+    );
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+    assert_eq!(body["deduplicated"], true, "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+    cleanup_user(&pool, &user).await;
+}
+
+/// A deleted request takes its claim with it (its retention ended, or an operator revoked it),
+/// and nothing left shows what was relayed for it: a later post is answered `relay_unknown`,
+/// never `not_sent`, both when the chain refuses it (the first call was mined) and when it
+/// reaches the claim (the first call is still with the relayer). A request still there, expired
+/// and never claimed, is refused with `not_sent` on both paths.
+#[tokio::test]
+async fn a_post_whose_request_has_no_record_left_is_never_told_not_sent() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let delete_request = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("DELETE FROM explore_api.auth_requests WHERE request_id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let assert_unknown = |(code, body): (u16, Value), case: &str| {
+        assert_eq!(code, 409, "{case}: {body}");
+        assert_eq!(body["code"], "relay_unknown", "{case}: {body}");
+        assert!(body.get("not_sent").is_none(), "{case}: {body}");
+    };
+    let assert_not_sent = |(code, body): (u16, Value), case: &str| {
+        assert!((400..500).contains(&code), "{case}: {code} {body}");
+        assert_eq!(body["not_sent"], true, "{case}: {body}");
+    };
+
+    // Cleaned up after the call was sent and mined: the later post fails on the spent nonce.
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe6), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    nonce.store(1, Ordering::SeqCst);
+    delete_request(id.clone()).await;
+    assert_unknown(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &id,
+        )
+        .await,
+        "cleaned up, spent nonce",
+    );
+    assert_eq!(submissions.load(Ordering::SeqCst), 1);
+
+    // Never claimed, expired but still there, with a spent nonce: nothing was relayed for it.
+    let expired = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::seconds(-1),
+    )
+    .await;
+    assert_not_sent(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &expired,
+        )
+        .await,
+        "never claimed, spent nonce",
+    );
+    cleanup_user(&pool, &user).await;
+
+    // Revoked while the call is with the relayer: the later post reaches the claim step.
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (relayer, submissions) = spawn_oz_gated(release.clone()).await;
+    let app = oz_app_over(&pool, relayer).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let first = tokio::spawn({
+        let (app, user, id) = (app.clone(), user.clone(), id.clone());
+        let call = signed_split_calldata(&key, FS);
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if submissions.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(submissions.load(Ordering::SeqCst), 1);
+    delete_request(id.clone()).await;
+    assert_unknown(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &id,
+        )
+        .await,
+        "revoked, in flight",
+    );
+    release.add_permits(1);
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+
+    // Never claimed, expired but still there: refused at the claim.
+    let expired = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::seconds(-1),
+    )
+    .await;
+    assert_not_sent(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &expired,
+        )
+        .await,
+        "never claimed, at the claim",
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// The ceiling past which a claim in flight reads as unknown covers the longest send: the OZ
+/// relayer's status checks or the upstream forward, whichever is longer.
+#[test]
+fn the_claim_ceiling_covers_the_longest_send() {
+    let defaults = Settings::defaults();
+    let oz = defaults.oz_sleep_between_checks * defaults.oz_max_status_checks;
+    assert!(oz > defaults.transactions_upstream_timeout);
+    assert_eq!(
+        defaults.relay_send_ceiling(),
+        oz + defaults.oz_accounts_first_wait + super::RELAY_SEND_MARGIN
+    );
+    let slow_upstream = Settings {
+        transactions_upstream_timeout: Duration::from_secs(600),
+        ..Settings::defaults()
+    };
+    assert_eq!(
+        slow_upstream.relay_send_ceiling(),
+        Duration::from_secs(600) + defaults.oz_accounts_first_wait + super::RELAY_SEND_MARGIN
+    );
+    assert!(
+        defaults.relay_send_ceiling() >= Duration::from_secs(150),
+        "past the page's own deadline"
+    );
 }

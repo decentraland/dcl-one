@@ -184,7 +184,9 @@ describe("loading states", () => {
     const { PENDING } = await import("@/features/shop/market/testing");
     const pending = (path: RegExp, method = "GET"): FakeRoute => ({ method, path, reply: PENDING });
     let view = mountShop({ path: "/shop/my-items", who: "web3", routes: [pending(/^\/v1\/nfts$/), pending(/^\/v3\/catalog\/importable$/)] });
-    expect(await screen.findByText("Loading your wearables…")).toBeInTheDocument();
+    // My Items loads as the catalogue does: skeleton cards in its grid, announced as loading.
+    const owned = await screen.findByRole("status", { name: "Loading your wearables…" });
+    expect(within(owned).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
     view.unmount();
     view = mountShop({ path: "/shop/rankings", who: "web3", routes: [pending(/^\/v1\/volume\//), pending(/^\/v1\/rankings\//)] });
     expect(await screen.findByText("Loading rankings…")).toBeInTheDocument();

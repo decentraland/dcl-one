@@ -7,6 +7,8 @@ import { ShopPurchaseDialog, type ShopPurchaseItem, type ShopPurchaseStep } from
 import { createShellDialogHost, ShellDialog } from '../dialogOverlay'
 import type { ShellPurchaseItem, ShellPurchaseView, ShellShopUi } from './purchase'
 import { MaskIcon } from '@dcl/one-ui'
+import { explorerTxUrl } from '@shop/checkout/chain/explorer'
+import { CHAIN } from '@shop/model/chain'
 
 function withIcon(item: ShellPurchaseItem): ShopPurchaseItem {
   const { category, ...rest } = item
@@ -26,7 +28,7 @@ export function createShopOverlay(restoreFocus: () => void): ShellShopUi {
       host.show(
         (quiet) => (
           <ShellDialog step={view.step} view={view} quiet={quiet} onEscape={view.step === 'processing' ? undefined : handlers.onClose}>
-            <ShopPurchaseDialog view={toStep(view)} {...handlers} />
+            <ShopPurchaseDialog view={toStep(view)} {...handlers} txUrl={hash => explorerTxUrl(CHAIN.ETHEREUM, hash)} />
           </ShellDialog>
         ),
         how
