@@ -779,9 +779,10 @@ with two replicas and the right to create pods in the scenes namespace only.
   pass has completed for 3 reconcile intervals plus 5 minutes. It refuses to start when it cannot
   derive the engine's `--realm` ([contract](multiplayer-channels.md#engine-control-channel-additions)).
 - Rollout: the gatekeeper's strict scene room routes and an engine image built with
-  `--require-pulse-grant` must be live before the controller. Credits delegations must not be
-  served until the credits server and the engine's delegation parser accept the claim's
-  `Assignment` line; both refuse it today. The scenes namespace's admission
+  `--require-pulse-grant` must be live before the controller. The supervisor always asks
+  for a credits delegation and the controller always mints it with the `Assignment` line; no
+  switch turns that off. So the controller must not be deployed before credits-server #654
+  and an engine whose delegation parser accepts the line are live; both refuse it today. The scenes namespace's admission
   policy, RBAC and network policies are deploy prerequisites: without them the credentials
   endpoint's image and annotation checks prove nothing. Confining the scene host with Landlock and
   seccomp is not merged yet and is required before hosting arbitrary creators' scenes.
@@ -795,9 +796,9 @@ scene parameter: the caller is authenticated by its projected service account to
 controller issues only for the scene it assigned to that pod (read from the pod, so either
 replica answers), after re-checking the entity against the content server, rate limited per pod.
 An admission policy pins the scene image and security profile. The engine's control channel
-carries storage delegations and Pulse grants. The supervisor already forwards credits
-delegations, but no engine reads them yet: that is pending engine work in the
-[control-channel contract](multiplayer-channels.md#engine-control-channel-additions).
+carries storage delegations, credits delegations and Pulse grants
+([control-channel contract](multiplayer-channels.md#engine-control-channel-additions)); the
+engine refuses a credits delegation until its parser accepts the claim's `Assignment` line.
 
 **Scene pod.**
 - The engine container runs bevy-explorer `headless --orchestrated --require-pulse-grant` with a

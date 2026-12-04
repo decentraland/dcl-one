@@ -136,11 +136,12 @@ a stale UID is refused.
   assignment is current only while the pod and its engine incarnation are. It is the last
   line of the signed claim (`Assignment: <execution id>:<engineStart>`), so a delegation names
   the run it was minted for and the controller does not reuse one across engine starts.
-  Neither consumer accepts the line yet: the credits server and the engine's
-  `CreditsDelegation::parse` refuse a claim with an unknown line until each is changed. Once
-  it does, the credits server reads the line and does not check it against a live assignment,
-  so a delegation still verifies until it expires. The supervisor
-  forwards it, but no engine reads it yet: the credits commands below are pending engine work.
+  Neither consumer accepts the line yet: the credits server (credits-server #654) and the
+  engine's `CreditsDelegation::parse` refuse a claim with an unknown line until each is
+  changed. Once it does, the credits server reads the line and does not check it against a
+  live assignment, so a delegation still verifies until it expires. The supervisor forwards
+  it and the engine reads it through the credits commands below; until its parser accepts
+  the line, the engine answers each one with an `error` event.
 - `pulseGrant`: see [Pulse scene-listener grant](#pulse-scene-listener-grant).
 - `sceneId` lets the supervisor cross-check its downward API annotation; a mismatch is fatal.
 
