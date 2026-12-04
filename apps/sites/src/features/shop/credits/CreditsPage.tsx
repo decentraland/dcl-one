@@ -2,7 +2,7 @@
 //       (+Faq.styles.ts, the buyer FAQ in its on-dark skin), app/src/intl/en.json (getCredits.*, faq.buyers.*);
 //       v2 ui3/src/marketplace/pages/MkCreditsHub.tsx, sites marketplace.credits.tsx and marketplace.packs.tsx
 //       (supersedes both)
-import { useReviewAttempts } from "@ui/shop/checkout/useReviewAttempts";
+import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -13,10 +13,10 @@ import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { CURRENCY, formatAmount } from "@shop/checkout/lib/currency";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { cancelCreditOrder, creditOrderPill, fetchUserCreditOrders, resumeCreditOrder, type CreditOrder } from "@shop/credits/credits";
-import { useCreditPacks } from "@ui/shop/credits/hooks";
+import { useCreditPacks } from "./hooks";
 import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { packBonus, type CreditPack } from "@shop/credits/packs";
-import { createPackCheckout, pollCreditGrant } from "@ui/shop/credits/payments";
+import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { clearTopUpHandoffs, keepHandoffsOf, takeTopUpReturn } from "./returns";
 import packStack1 from "./assets/pack-stack1-512.webp?url";
 import packStack2 from "./assets/pack-stack2-512.webp?url";
@@ -24,7 +24,7 @@ import packStack3 from "./assets/pack-stack3-512.webp?url";
 import packChest from "./assets/pack-chest-512.webp?url";
 import creditCoin from "./assets/credit-coin.webp?url";
 import checkCircle from "./assets/check-circle.svg?url";
-import loaderLogo from "@ui/shop/credits/assets/loader-logo.svg?url";
+import loaderLogo from "./assets/loader-logo.svg?url";
 import "./creditspage.css";
 
 const PACK_ART_ORDER = [packStack1, packStack2, packStack3, packChest];
@@ -34,7 +34,7 @@ function bundledArtFor(pack: CreditPack, index: number): string {
   return PACK_ART[pack.id] ?? PACK_ART_ORDER[index % PACK_ART_ORDER.length]!;
 }
 
-type Phase = "select" | "redirecting" | "processing" | "success" | "pending" | "error";
+type Phase = "select" | "redirecting" | "processing" | "success" | "pending" | "unconfirmed" | "error";
 
 const FAQ: { q: string; a: string }[] = [
   {
@@ -350,7 +350,7 @@ function CreditsScreen() {
           setPhase("error");
         } else {
           clearTopUpHandoffs();
-          setPhase("pending");
+          setPhase(result.status === "pending" ? "pending" : "unconfirmed");
         }
       } catch (e) {
         clearTopUpHandoffs();
@@ -537,16 +537,17 @@ function CreditsScreen() {
         </section>
       ) : null}
 
-      {phase === "pending" ? (
+      {phase === "pending" || phase === "unconfirmed" ? (
         <section className="shop-credits__outcome">
           <div className="shop-credits__pending" role="status" aria-live="polite" data-testid="credits-pending">
             <div className="shop-credits__pending-head">
-              <img src={checkCircle} alt="" width={32} height={32} />
-              <p>Your {CURRENCY.name} are on the way!</p>
+              {phase === "pending" ? <img src={checkCircle} alt="" width={32} height={32} /> : null}
+              <p>{phase === "pending" ? `Your ${CURRENCY.name} are on the way!` : "Payment confirmation unavailable"}</p>
             </div>
             <p className="shop-credits__pending-body">
-              Your payment went through. It’s taking a little longer than usual to confirm — your balance will update automatically as soon as it lands, no
-              need to pay again.
+              {phase === "pending"
+                ? "Your payment went through. Your balance will update automatically once the Credits are added."
+                : "We couldn’t confirm your payment yet. Check your recent purchases before trying again."}
             </p>
             <div className="shop-credits__actions" data-pad="true">
               <button type="button" className="shop-credits__action" data-variant="outline" onClick={() => navigate("/shop/items")}>

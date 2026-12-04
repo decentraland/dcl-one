@@ -1,6 +1,6 @@
 import { type MouseEvent, useCallback } from 'react';
-import Spinner from '@ui/atoms/Spinner';
-import Text from '@ui/atoms/Text';
+import Spinner from '/@/atoms/Spinner';
+import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
 import { isTimeAgo, minutes } from '/shared/time';
@@ -118,7 +118,7 @@ function Overlay({
         size={40}
         color="primary"
       />
-      {t('scene_list.saving')}
+      {t('scene_list.loading')}
     </div>
   );
 }

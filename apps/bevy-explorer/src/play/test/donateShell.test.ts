@@ -9,8 +9,8 @@ vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
 import { parseUnits } from 'viem'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { MANA_TOKEN } from '@shop/market/lib/contracts'
-import { metaTransactionTypedData, MetaTransactionError } from '@ui/shop/market/lib/metaTx'
-import { signTypedData, TxPendingError, TxRevertedError } from '@ui/shop/market/lib/tx'
+import { metaTransactionTypedData, MetaTransactionError } from '../../../../sites/src/features/shop/market/lib/metaTx'
+import { signTypedData, TxPendingError, TxRevertedError } from '../../../../sites/src/features/shop/market/lib/tx'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { CatalystError } from '@web-core/catalyst/client'
 import { isShellError } from '@explorer-core/lib/shellReply'
@@ -122,7 +122,9 @@ function setup(over: Partial<ShellDonateServices> = {}, opts: { kind?: 'web3' | 
   const views: DonateView[] = []
   let handlers: DonateHandlers = { onClose: () => {} }
   let hidden = 0
+  const openExternal = vi.fn()
   const posted: unknown[] = []
+  const analytics = vi.fn()
   const services: Partial<ShellDonateServices> = {
     enabled: async () => true,
     presets: async () => [166, 333, 500],
@@ -145,7 +147,7 @@ function setup(over: Partial<ShellDonateServices> = {}, opts: { kind?: 'web3' | 
     forward: vi.fn(async () => {}),
     sleep: async () => {},
     now: clock(),
-    accountUrl: () => 'https://example.org/account',
+    walletsUrl: () => 'https://example.org/account/wallets',
     supportUrl: () => 'https://example.org/help',
     storage: () => storage,
     claim: locks.claim,
@@ -163,11 +165,12 @@ function setup(over: Partial<ShellDonateServices> = {}, opts: { kind?: 'web3' | 
       hide: () => hidden++
     },
     post: (e) => posted.push(e),
-    openExternal: vi.fn(),
+    analytics,
+    openExternal,
     otherDialogOpen: () => opts.other === true,
     services
   })
-  return { donate, views, last: () => views[views.length - 1], handlers: () => handlers, hidden: () => hidden, posted, w, services, storage, locks }
+  return { donate, views, last: () => views[views.length - 1], handlers: () => handlers, hidden: () => hidden, posted, openExternal, analytics, w, services, storage, locks }
 }
 
 const open = (d: ReturnType<typeof setup>['donate']) => d.request('donate.open', { v: 1, place: { parcel: { x: 0, y: 0 } } })
@@ -212,6 +215,13 @@ describe('the panel', () => {
     await open(s.donate)
     expect(s.views[0]).toEqual({ step: 'loading' })
     expect(s.last()).toEqual({ step: 'form', scene: 'Genesis Plaza', creator: { address: CREATOR, name: 'Aurora' }, balance: 1000, presets: [166, 333, 500], usdRate: 0.5 })
+  })
+
+  it('opens the account’s wallets from BUY MANA', async () => {
+    const s = setup({ balance: async () => 0n })
+    await open(s.donate)
+    s.handlers().onBuyMana?.()
+    expect(s.openExternal.mock.calls).toEqual([['https://example.org/account/wallets']])
   })
 
   it('closes when the place has no creator, or the payments config names another network', async () => {
@@ -314,6 +324,10 @@ describe('sending a tip', () => {
     s.handlers().onSend?.('166')
     await flush()
     expect(s.views.map((v) => v.step)).toEqual(['loading', 'form', 'sending', 'sent'])
+    expect(s.analytics.mock.calls.map((call) => call.slice(1))).toEqual([
+      ['donation_started', {}],
+      ['donation_ended', { success: true, outcome: 'sent' }]
+    ])
     // The emote plays once the player closes the sent step.
     expect(s.posted).toEqual([])
     s.handlers().onClose()
@@ -321,6 +335,17 @@ describe('sending a tip', () => {
     expect(s.donate.dialogOpen()).toBe(false)
     expect(s.services.forward).toHaveBeenCalledWith(HASH, LOGIN)
     expect(s.w.calls).toContain('eth_signTypedData_v4')
+  })
+
+  it('sends the donation and releases its lock when analytics throws', async () => {
+    const s = setup()
+    s.analytics.mockImplementation(() => { throw new Error('analytics unavailable') })
+    await open(s.donate)
+    s.handlers().onSend?.('166')
+    await flush()
+    expect(s.last()?.step).toBe('sent')
+    expect(s.locks.held.size).toBe(0)
+    expect(s.services.forward).toHaveBeenCalledWith(HASH, LOGIN)
   })
 
   it('refuses, and says why, an amount below 1 MANA, one it can’t read, or above the balance read before signing', async () => {

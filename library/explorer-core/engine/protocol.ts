@@ -20,6 +20,7 @@ import type {
   PortableInfo,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   TextureOptimizationStatus,
   VoiceChatAction,
@@ -108,6 +109,8 @@ export interface SendChatReactionRequest {
   messageId: string
   emoji: string
   remove: boolean
+  /** Whether another player already used this emoji on the message, when the caller can tell. */
+  participated?: boolean
 }
 
 /** React with an emoji, shown over the local user's avatar (page → engine via the scene's
@@ -302,6 +305,7 @@ export type PageToScene =
   | AcceptWelcomeRequest
   | OpenLegalRequest
   | OpenExternalUrlRequest
+  | CheckPlatformBanRequest
   | GetSatelliteTileRequest
   | TeleportRequest
   | ChangeRealmRequest
@@ -881,6 +885,9 @@ export interface NotificationsMessage {
 export interface NotificationsNewMessage {
   kind: 'notificationsNew'
   notifications: AppNotification[]
+  /** Set when the list fetch failed and this is the first poll since: the unread ones may be from before the
+   *  session, so they toast but open no reward or gift popup. */
+  backlog?: true
 }
 
 export interface GetNotificationsRequest {
@@ -903,6 +910,10 @@ export interface Emote {
   description?: string
   thumbnail?: string
   rarity?: string
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base
+   *  emotes have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -1261,6 +1272,28 @@ export interface PlatformBanMessage {
   ban: PlatformBanNotice
 }
 
+/** Check the platform ban now (a click on a ban notification). Answered by a
+ *  PlatformBanCheckedMessage once the engine's check ends. */
+export interface CheckPlatformBanRequest {
+  kind: 'checkPlatformBan'
+  requestId: number
+}
+
+/** What the engine knows after the check a `checkPlatformBan` asked for: a failed check keeps a
+ *  ban it already knew. `ban` is null when the engine gave no answer. */
+export interface PlatformBanCheckedMessage {
+  kind: 'platformBanChecked'
+  requestId: number
+  ban: PlatformBanNotice | null
+}
+
+/** The local user's scene or world ban for the scene they stand in, whole on subscribe and on every
+ *  change (scene → page). `scope` is null while the scene's room has not refused them as banned. */
+export interface SceneBanMessage {
+  kind: 'sceneBan'
+  ban: SceneBanNotice
+}
+
 /** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
@@ -1464,6 +1497,14 @@ export interface RequestFailedMessage {
 export interface AvatarSaveFailedMessage {
   kind: 'avatarSaveFailed'
   message: string
+}
+
+export type BackpackSource = 'explore' | 'lobby'
+
+/** A changed Backpack look was deployed for the current player. */
+export interface AvatarSavedMessage {
+  kind: 'avatarSaved'
+  source: BackpackSource
 }
 
 /** The communities the user is a member of: My Communities (scene → page). */
@@ -1994,8 +2035,8 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" and "received"
- *  popups showing (`giftPopup`). */
+ *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" popup, its
+ *  toast as it arrives and its "received" popup showing (`giftPopup`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2355,6 +2396,7 @@ export interface EquipRequest {
 /** The Backpack closed: deploy its look if it changed (page → scene → BevyApi.setAvatar). */
 export interface CommitAvatarRequest {
   kind: 'commitAvatar'
+  source?: BackpackSource
 }
 
 /** Drop the Backpack's look after a failed deploy and put back the last one that deployed. */
@@ -2527,6 +2569,12 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** Present only when this reply confirms that a new outfit was saved. */
+  savedWearables?: string[]
+}
+
+export interface OutfitEquippedMessage {
+  kind: 'outfitEquipped'
 }
 
 /** A save or delete of a saved outfit was refused, so the outfits stay as they were (scene → page). */
@@ -2877,6 +2925,8 @@ export type SceneToPage =
   | CommunityDeletedMessage
   | TravelResultMessage
   | AvatarSaveFailedMessage
+  | AvatarSavedMessage
+  | OutfitEquippedMessage
   | RequestFailedMessage
   | CommunityDetailMessage
   | CommunityInvitesMessage
@@ -2928,6 +2978,8 @@ export type SceneToPage =
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage
+  | PlatformBanCheckedMessage
+  | SceneBanMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

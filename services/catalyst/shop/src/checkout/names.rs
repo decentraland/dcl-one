@@ -393,14 +393,14 @@ pub async fn transfer(
         ));
     };
 
-    // The claim time fences this caller's record and failure mark.
-    let claimed_at = crate::evm::now();
     let target = TransferTarget {
         registrar: format!("{registrar:#x}"),
         token_id: token_id.to_string(),
         to_address: format!("{to:#x}"),
     };
-    let claim = claim_name_transfer(
+    // The claim's database-clock stamp fences this caller's record and
+    // failure mark.
+    let stamped = claim_name_transfer(
         &state.pool,
         &NameTransferClaim {
             key: &key,
@@ -410,16 +410,24 @@ pub async fn transfer(
             to_address: &target.to_address,
             chain_id: chain_id_column(chain_id)?,
         },
-        claimed_at,
     )
     .await?;
+    let claim = stamped.claim;
 
-    if !claim.claimed
-        && let Some(tx) = resume_transfer(&state, signer, &key, claim, &target).await?
-    {
+    // A re-armed claim reports the status it had before (`error`, or
+    // `pending` for a stale claim taken over) and is this caller's to send.
+    if claim.rearmed {
+        tracing::info!(idempotency_key = %key, prior = claim.status(), "re-arming name transfer (its prior attempt failed or stopped before its record, or was released as dead)");
+    } else if !claim.claimed {
+        let tx = resume_transfer(&state, signer, &key, claim, &target).await?;
         return Ok(Json(json!({ "ok": true, "txHash": tx })));
     }
 
+    let claimed_at = stamped.claimed_at.ok_or_else(|| {
+        ApiError::Internal(format!(
+            "name transfer {key:?} was claimed without a claim stamp"
+        ))
+    })?;
     let call = build_name_transfer(registrar, relayer, to, token_id);
     let id = recorded::id_of(&state.pool, Ledger::NameTransfers, &key).await?;
     let tx = recorded::send_recorded(
@@ -445,13 +453,15 @@ struct TransferTarget {
     to_address: String,
 }
 
+/// Answers a request whose claim found its key already held and did not
+/// re-arm it: a replay of the recorded transfer, or a 409.
 async fn resume_transfer(
     state: &SharedState,
     signer: &DirectSigner,
     key: &str,
     claim: Claim,
     target: &TransferTarget,
-) -> Result<Option<String>, ApiError> {
+) -> Result<String, ApiError> {
     let tx_hash = claim.tx_hash.clone();
 
     match claim.status() {
@@ -462,7 +472,7 @@ async fn resume_transfer(
                 ))
             })?;
             tracing::info!(idempotency_key = %key, tx_hash = %tx, "name transfer idempotent replay -> recorded txHash");
-            Ok(Some(tx))
+            Ok(tx)
         }
         "reverted" => Err(ApiError::RelayReverted(format!(
             "name transfer {key:?} reverted on a prior attempt; not re-broadcasting"
@@ -473,36 +483,41 @@ async fn resume_transfer(
             })?;
             recheck_transfer(state, signer, key, &tx).await?;
             settle_transfer(state, signer, key, &tx).await?;
-            Ok(Some(tx))
+            Ok(tx)
         }
-        "error" => {
-            if !claim.rearmed {
-                let same: Option<bool> = sqlx::query_scalar(
-                    "SELECT registrar = $2 AND token_id = $3 AND to_address = $4 \
-                     FROM shop.name_transfers WHERE idempotency_key = $1",
-                )
-                .bind(key)
-                .bind(&target.registrar)
-                .bind(&target.token_id)
-                .bind(&target.to_address)
-                .fetch_optional(&state.pool)
-                .await?;
-                if same == Some(false) {
-                    return Err(ApiError::Conflict(format!(
-                        "name transfer {key:?} was claimed for another registrar, token or \
-                         recipient; use a new key for this transfer"
-                    )));
-                }
-                return Err(ApiError::Conflict(format!(
-                    "name transfer {key:?} changed state concurrently; retry"
-                )));
-            }
-            tracing::info!(idempotency_key = %key, "re-arming errored name transfer (its prior transaction failed before its record or was released as dead)");
-            Ok(None)
+        // Not re-armed: either the row names another transfer, or another
+        // caller holds the claim (a fresh `pending`, a concurrent re-arm, or
+        // a `pending` kept from before write-ahead claims, never taken over).
+        "error" | "pending" => {
+            let row: Option<(bool, bool, String)> = sqlx::query_as(
+                "SELECT registrar = $2 AND token_id = $3 AND to_address = $4, write_ahead, status \
+                 FROM shop.name_transfers WHERE idempotency_key = $1",
+            )
+            .bind(key)
+            .bind(&target.registrar)
+            .bind(&target.token_id)
+            .bind(&target.to_address)
+            .fetch_optional(&state.pool)
+            .await?;
+            Err(ApiError::Conflict(match row {
+                Some((false, _, _)) => format!(
+                    "name transfer {key:?} was claimed for another registrar, token or \
+                     recipient; use a new key for this transfer"
+                ),
+                Some((true, false, status)) if status == "pending" => format!(
+                    "name transfer {key:?} is pending from before claims recorded their \
+                     transaction first; it may have been sent and needs manual reconciliation \
+                     (see DATABASE.md, \"Recorded escrow actions and NAME transfers\")"
+                ),
+                Some((true, _, status)) if status == "error" => format!(
+                    "name transfer {key:?} was re-armed by another request; retry once it settles"
+                ),
+                Some((_, _, status)) => format!(
+                    "name transfer {key:?} is in flight (status {status:?}); retry once it settles"
+                ),
+                None => format!("name transfer {key:?} is in flight; retry once it settles"),
+            }))
         }
-        "pending" => Err(ApiError::Conflict(format!(
-            "name transfer {key:?} is in flight (status 'pending'); retry once it settles"
-        ))),
         other => Err(ApiError::Conflict(format!(
             "name transfer {key:?} has unexpected status {other:?}; reconcile manually"
         ))),

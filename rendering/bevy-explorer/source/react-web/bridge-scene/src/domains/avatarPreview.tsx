@@ -65,6 +65,7 @@ const THUMBNAIL_FRAMING = { range: 6.25, centerY: 1.85 }
 // about a quarter of the screen wide.
 const SIGNIN_FRAMING = { range: 7.3, centerY: 1.95 }
 const SIGNIN_PODIUM_SCALE = 1.38
+const BACKPACK_PODIUM_SCALE = 1.3
 const FOCUS_SECONDS = 0.6
 // How far a drag moves the Backpack's view: up to the head's framing, and down to a little under the shoes'.
 const PAN_BOUNDS = { min: FRAMING.shoes.centerY - 0.18, max: FRAMING.head.centerY }
@@ -1104,7 +1105,7 @@ export async function waitFrames(frames: number): Promise<void> {
 }
 
 function podiumLayerScale(layer: (typeof PODIUM_LAYERS)[number]): Vector3 {
-  const wide = region === 'signin' ? SIGNIN_PODIUM_SCALE : 1
+  const wide = region === 'signin' ? SIGNIN_PODIUM_SCALE : BACKPACK_PODIUM_SCALE
   return Vector3.create(layer.scale * wide, layer.height, layer.scale * wide)
 }
 

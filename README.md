@@ -39,6 +39,7 @@ sessions in `apps/creator-hub/`.
 | [Code reviewer][roles] | Correctness | Fresh-context PR review |
 | [`divergence-analyst`][div] | Compatibility | Compare pinned source per client version; report findings and proposed conformance checks |
 | [`comms-security-reviewer`][roles] | Exploitable comms behavior | Review identity, tokens, admission, bans, rate limits |
+| [`service-reliability-reviewer`][reliability] | Availability and recovery across replicas | Trace each issue to service code, compare external guidance and related implementations, and check failover evidence |
 | [`dcl-ch-feature-architect`][ch-arch] | Coherent cross-layer Creator Hub changes | Plan a change across asset packs, inspector, app and SDK; dispatch the specialists; verify the layers together |
 | [`dcl-asset-packs-specialist`][ch-ap] | `@dcl/asset-packs` changes | Smart items, schemas, packs and catalog; a packed tarball for the next layer |
 | [`dcl-inspector-specialist`][ch-insp] | `@dcl/inspector` changes | Editor, panels, UI Designer, Bevy bridge, data layer; a packed tarball for the SDK |
@@ -50,6 +51,7 @@ sessions in `apps/creator-hub/`.
 [roles]: services/catalyst/docs/comms/implementation-pipeline.md#roles
 [arch]: services/catalyst/.claude/agents/comms-architect.md
 [ci]: services/catalyst/.claude/agents/comms-ci-engineer.md
+[reliability]: services/catalyst/.claude/agents/service-reliability-reviewer.md
 [div]: services/catalyst/.claude/agents/divergence-analyst.md
 [ch-arch]: apps/creator-hub/.claude/agents/dcl-ch-feature-architect.md
 [ch-ap]: apps/creator-hub/.claude/agents/dcl-asset-packs-specialist.md
@@ -80,7 +82,7 @@ and skip when unset. The test binaries run `CATALYST_TEST_JOBS` at a time
 node's integration tests link as a few grouped binaries, each file a module (filter with
 `cargo test --test <group> -- <file>::`); the socket groups (`sockets_*`) share at most
 one test thread per core. The web
-packages run `pnpm test` (`apps/ui3`, `apps/sites`) and
+packages run `pnpm test` (`apps/sites`, `apps/bevy-explorer/src/play`) and
 `pnpm test` in `rendering/bevy-explorer/source/react-web` after
 `scripts/gen-ts-bindings.sh`; the protocol runs `make -C library/protocol
 test`; the workflow guards run with `python3 -m unittest discover -s tooling/tests`.

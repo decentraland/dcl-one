@@ -8,13 +8,13 @@ import { Navigate, useNavigate, useSearchParams } from "react-router";
 
 import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
-import AssetCard from "@ui/shop/discovery/components/AssetCard";
+import AssetCard from "../components/AssetCard";
 import Filters from "../components/Filters";
 import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { useCollectionName, useCreatorNames } from "../components/PickerFilters";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
@@ -27,7 +27,7 @@ import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { NAMES_ROUTE } from "@shop/discovery/lib/routes";
 import searchEmpty from "./assets/search-empty.svg?url";
 import "../components/browselayout.css";
-import "@ui/shop/discovery/pages/items.css";
+import "./items.css";
 import { shopReads } from "@/data/lib/shop/reads";
 
 const SEO_TITLE = "Browse Collectibles";
@@ -58,6 +58,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
 
   const flags = useShopFlags();
   const marketplace = useMarketplace();
+  const marketplaceAccess = useMarketplaceAccess();
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
@@ -108,7 +109,12 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   useEffect(() => {
     if (settledCount !== null) setShownCount(settledCount);
   }, [settledCount]);
-  if (category === "names") return <Navigate to={NAMES_ROUTE} replace />;
+  // NAMEs: the resale browse for a visitor with the Marketplace (NAME resale is its), else the claim page; while the
+  // access is unread nothing is sent anywhere.
+  if (category === "names") {
+    if (marketplaceAccess === "pending") return null;
+    return <Navigate to={marketplaceAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
+  }
 
   const pickCategory = (key: string) => setFilters({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });
   const toggleRarity = (r: string) => setFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });

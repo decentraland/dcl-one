@@ -43,7 +43,7 @@ PATCH_TOOL = 'tooling/patched-sources.py'
 PROVENANCE_INPUTS = ('rendering/bevy-explorer/vendor', 'tooling/vendor-provenance.py', 'tooling/enet-provenance.py')
 TOOLS_INPUTS = ('flake.nix', 'flake.lock', 'infra/packages/default.nix', 'infra/packages/tools.nix', '.github/actions/bevy-explorer-tools')
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
-          'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
+          _artifact.COMMERCE_WIRE, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
           'tooling/bevy-ci.py', 'tooling/bevy-dead-code-check.py', 'tooling/hud_shared_inputs.py', 'tooling/ci_paths.py', 'tooling/bevy-mtimes.py', 'tooling/bevy-target-cache.py', PATCH_TOOL, 'tooling/play-artifact.py', 'tooling/tests/test_play_*.py',
           'library/hashing', 'tooling/check-local-hashing.mjs', 'apps/creator-hub/packages/zip-extract',
           'rendering/avatar-preview',
@@ -88,7 +88,6 @@ IMAGES_INPUTS = (
     ':(exclude)library/js-sdk-toolchain',
     '.cargo/**',
     'apps/sites/**',
-    'apps/ui3/**',
     PLAY_HOST + '**',
     'apps/creator-hub/packages/zip-extract/**',
     'tooling/image-*',
@@ -378,6 +377,8 @@ def select(base, head):
             # which read them (the sender the benchmark runner's receiver must accept, the guest's
             # root-key name its reset page keeps, the HUD commands the web driver gives real input).
             affected = ('web', 'test')
+        elif path == _artifact.COMMERCE_WIRE:
+            affected = (*LANES, 'scenes')
         elif path in shared_paths and not path.startswith(SOURCE):
             # Shared library inputs are web-only; owned source keeps its existing lane rules.
             affected = ('web',)

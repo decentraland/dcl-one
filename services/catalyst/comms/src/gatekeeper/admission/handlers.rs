@@ -243,17 +243,24 @@ pub async fn get_scene_adapter(
         .get("displayName")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let token = token
-        .to_jwt()
-        .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?;
-    // A scene admin joining a room that is casting becomes a presenter; off
-    // the response, bounded, and never a reason to refuse the join (upstream
-    // logs it).
+    let token = if let Some(world) = resolved.realm.world() {
+        super::world_capacity::mint(&state, world, true, token)
+            .await
+            .map_err(|error| error.scene_adapter_error(world.display()))?
+    } else {
+        token
+            .to_jwt()
+            .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?
+    };
+    // Capture the presenter's edit fence inline within 250 ms, then check
+    // admin authority in the background. Failure skips this best-effort
+    // promotion without refusing the join.
     crate::gatekeeper::streaming::cast::spawn_admin_presenter_on_join(
         state.clone(),
         resolved.room.clone(),
         identity.clone(),
-    );
+    )
+    .await;
     Ok(Json(SceneAdapterResponse {
         adapter: build_adapter_url(&state.livekit.client_url, &token),
     }))

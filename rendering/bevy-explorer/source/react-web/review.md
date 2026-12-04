@@ -421,6 +421,25 @@ from HUD-side key matching. The rules:
 - Key **labels** come from `bindingLabels` (`keyHintFor`/`labelForInput`), never hardcoded
   letters — they follow the user's rebinds and keyboard layout.
 
+## Scene ban
+
+A scene or world that refuses the signed-in player as banned leaves its parcel empty and turns
+nearby voice off. The engine says which ban refuses the scene the player stands in
+(`bridge-scene/src/domains/sceneBan.ts`); a platform ban is not one and keeps its own notice.
+Expectations:
+
+- **Stream**: the engine's `sceneBan` message (`getSceneBanStream`), sent on subscribe and on every
+  change, with `scope` `scene`, `world` or null. The bridge sends the last one again on `hello`.
+- **Minimap**: the header shows an image named `Banned from this scene` (or `world`) while the
+  scope is set, beside the `Scene restrictions` image when the scene also turns something off. Its
+  tooltip is the notice below. A scene that only turns nearby voice off shows no ban mark.
+- **Notice**: once the world shows, a toast says why for 10 s, whether or not the minimap is
+  shown: each time the mark appears, not again while it stands (scenes loading nearby raise the
+  loader). An admission, a move to another scene or a sign-out takes the mark and the notice
+  down.
+- Tests: `library/ui/apps/hud/test/hosted/sceneBan.test.tsx`,
+  `library/ui/apps/hud/test/hosted/minimap.render.test.tsx`, `src/test/bridgeSceneBan.test.ts`.
+
 ## Portables
 
 A portable experience runs beside the scene the player stands in: a smart wearable's scene
@@ -522,22 +541,36 @@ back as `analyticsSession`). Expectations:
   {error}. `Guest Wallet Creation` wraps the
   thirdweb guest step (`features/auth/guestWalletEvent.ts`). A stored sign-in with a day or less
   left is forgotten at startup (`getStoredLogin`), so the player gets the first screen and the auth
-  site asks for a new sign-in; a run already going keeps its sign-in until it expires.
+  site asks for a new sign-in; a run already going keeps its sign-in until it expires. Verify that
+  fresh and cached sign-ins take their respective Unity analytics paths once per welcome answer,
+  and that Explorer OTP events carry no email, verification code or authentication proof. A code
+  Thirdweb accepts counts as verified when wallet signing falls back to the browser. The browser
+  continues the same login request, and login success waits for engine acceptance.
 - **Welcome / lobby**: WELCOME or AVATAR_NAMING, AUTH_DEPLOY_SUCCESS; click LETS_GO (JUMP IN on the
   name screen); LOBBY, PLACES_PICKER; clicks JUMP_IN {kind, place_id|event_id}, CUSTOMIZE,
-  NOTIFICATIONS, CLOSE (`LobbyHome.tsx`). The lobby's own events, named as the Unity explorer
+  NOTIFICATIONS, SHOP, CLOSE (`LobbyHome.tsx`). The lobby's own events, named as the Unity explorer
   reports them so both clients' lobby data reads alike (`features/lobby/lobbyAnalytics.ts`):
   `lobby_opened` and `lobby_closed` {source,
-  is_startup, duration_sec}; `place_card_clicked` and `place_jumped_in` {place_id, place_name,
-  place_coords, highlighted, from_section}; `event_card_clicked` and `event_jumped_in` {event_id,
+  is_startup, duration_sec}; `event_card_clicked` and `event_jumped_in` {event_id,
   event_name, event_coords, highlighted, from_section}; `jump_to_friend_clicked` {receiver_id,
-  friend_position}; `places_section_opened`, `events_section_opened`.
+  friend_position}; `places_section_opened`, `events_section_opened`. The SHOP click counts both the
+  external store and the in-world Shop. `shop_section_opened` with `source=lobby` counts only
+  the in-world panel opening from the lobby.
+- **Places analytics** covers the lobby rails and the full and compact Places browser.
+  `place_card_clicked` and `place_jumped_in` carry `place_id`, `place_name`, `place_coords`,
+  `highlighted`, `source`, `from_section` and `is_startup`. The lobby's recent visits rail uses
+  `from_section='recent'`, and the compact Places Recent pill uses `from_section='places_recent'`.
+  The full Places page uses `source='explore'`.
 - **Loading**: the engine's, not the page's. LOADING_START {position, realm, when}, LOADING_END
   {position, status} and LOADING_TIMEOUT after 90 s follow its own loading screen
   (`crates/analytics/src/loading.rs`), the one `sceneLoading` mirrors here.
-- **Social**: Friend Request, Friend Accept, Unfriend, Block User on the action.
+- **Social**: Friend Request, Friend Accept, Unfriend, Block User on the action. The corresponding
+  snake-case friend and block events report confirmed operations once per local request and omit
+  the target wallet.
 - **Nearby voice**: `nearby_voice_user_mute` {wallet_id, is_muted} on the profile menu's Hush or
   Hear; not for the mutes read from the saved list, nor for a Hush or Hear the list already has.
+- **Ban notifications**: clicking a ban warning in the panel or toast opens Support and emits
+  `open_support` once. Rechecking an active ban or reading a restored-access notice emits none.
 - **In world**: the engine's First Move In World (an `analytics` message over the bridge, which
   relays the engine's own Segment events by name; a metre walked since logging in), once per page load, with the terms accepted (the welcome
   flow's answer, or the engine's persisted config), posts `bevy-shell:in-world` {login_type,
@@ -741,7 +774,7 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
 - **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
   buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
   site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
-  Neither reports a click: no event name for it has been checked against mobile's.
+  The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
   order. BUY on a pack answers only `ARM_MS` (500 ms) after the packs appear (`design/ArmedButton`). While waiting it
@@ -845,19 +878,35 @@ Expectations:
 - **The shell's SEND GIFT waits:** on its confirm step (`GiftTransferPanel`) it answers only `ARM_MS` (500 ms) after
   it appears (`design/ArmedButton`), so a second click of the picker's SEND GIFT sends nothing
   (`test/hosted/giftTransferPanel.test.tsx`).
-- **A `transfer_received` notification** opens the gift-received popup (`features/gifting/GiftReceivedPopup.tsx`),
-  on every host: the item comes from the notification's token URI.
-  In the notifications panel and the toast it shows unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
+- **A `transfer_received` notification** shows the gift toast as it arrives (`features/gifting/GiftToast.tsx`), on
+  every host, and opens nothing else, so it never covers the world: a pill at the top centre reading
+  "<sender> sent you something! It's on its way to your Backpack." with the sender's name in bold in their name
+  colour, or their short address until their profile is known. It takes its turn in the new-notification toasts'
+  queue (`features/notifications/NotificationToast.tsx`), 5 s like the others, and keeps their accessible name
+  ("Gift received. …").
+  The toast and the gift's row in the notifications panel open the gift-received popup
+  (`features/gifting/GiftReceivedPopup.tsx`), whose item comes from the notification's token URI. It takes its turn
+  with the reward popups (`features/notifications/arrivalPopups.ts`), and a gift on screen or waiting is not opened
+  again (`test/hosted/giftReceived.session.test.tsx`).
+  The toast and the panel row show unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
   unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
   `features/notifications/summary.ts`).
+- **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
+  carries its block's time and is stored minutes later, after newer ones may have arrived
+  (`src/test/bridgeNotifications.test.ts`). The server returns the newest 50, so with 50 or more newer unread ones
+  in that window a late-stored one shows only when the panel fetches the list.
+- **A backlog opens no popup:** when the list fetch at world entry failed, the first poll's unread notifications may
+  be from before the session. The bridge marks that message `backlog`, and the HUD toasts them and opens no reward
+  popup, as on a first load.
 - **Analytics** (`features/gifting/giftTracking.ts`): the host tells of each transfer by its token (`gifting.onTransfer`:
   `started` as the player confirms it in the shell and again for each TRY AGAIN they confirm, then `sent`, `failed`, or
   `cancelled` when the shell's dialog was closed before the wallet signed), and the HUD reports one event for each:
   `sent_gift`, `successful_gift`, `failed_gift`, `canceled_gift`, with `item` (the item's urn, not the token's), `sender`,
   `receiver` and `item_type` (`wearable` or `emote`, the picker's tab). The picker says what the gift is as it hands the
   token over; a transfer of a token it did not hand over reports nothing. Closing on the confirm step reports nothing.
-- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent and once
-  as the gift-received popup shows.
+- **Sound:** the `giftPopup` UI sound (`bridge-scene/src/domains/uiSound.ts`) plays once when a gift is sent, once
+  as the gift toast shows and once as the gift-received popup shows.
 - Tests: `library/ui/apps/hud/test/hosted/gift*.test.tsx`, `library/explorer-core/test/gift*.test.ts`,
   `src/test/bridgeGifting.test.ts`; the shell's side in `apps/bevy-explorer/src/play/test/giftShell.test.ts`, `giftGuard.test.ts`
   and `giftProtocol.test.ts`. The picker shows in `?mock=1`; the transfer panels are drawn by the `/play` shell.

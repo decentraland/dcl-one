@@ -4,13 +4,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createDemo, DemoShell, type DemoScenario } from "@ui/shop/checkout/demo";
-import type { FakeHandlers } from "@ui/shop/checkout/fakes";
+import { createDemo, DemoShell, type DemoScenario } from "../checkout/demo";
+import type { FakeHandlers } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { BOOK } from "@shop/payment/fixtures";
 import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import CreditsPage from "./CreditsPage";
-import { ORDER_NOT_FOUND } from "@ui/shop/credits/payments-stripe";
-import { RESUME_CART_KEY } from "@ui/shop/checkout/purchase/cart";
+import { ORDER_NOT_FOUND } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
+import { RESUME_CART_KEY } from "@dcl/one-ui/apps/shop/checkout/purchase/cart";
 import { bindBuyNowTopUp, bindTopUpReturn, stashBuyNowTopUp, stashTopUpReturn, takeTopUpReturn } from "./returns";
 
 afterEach(() => sessionStorage.clear());
@@ -149,6 +149,18 @@ describe("the credits page", () => {
   it("paid but not landed yet: 'on the way', never an error", async () => {
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "pending" }) } });
     expect((await screen.findByTestId("credits-pending")).textContent).toContain("Your Credits are on the way");
+  });
+
+  it("uses neutral wording when the order is still unconfirmed at the polling deadline", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "processing" }) } });
+      await act(async () => vi.advanceTimersByTimeAsync(65_000));
+      expect(screen.getByTestId("credits-pending")).toHaveTextContent("We couldn’t confirm your payment yet.");
+      expect(screen.getByTestId("credits-pending")).not.toHaveTextContent("Your payment went through");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an order nobody made ends on 'we couldn't find it', never on 'your payment went through'", async () => {

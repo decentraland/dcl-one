@@ -107,6 +107,11 @@ describe('when a SearchBar takes the hud appearance', () => {
 })
 
 describe('when a default SearchBar gets a leading visual', () => {
+  it('should mark its box so the field keeps the visual\'s room, never typing under it', () => {
+    render(<SearchBar label="Search your items" value="" onValueChange={() => {}} leading={<svg data-testid="magnifier" />} />)
+    expect(screen.getByRole('textbox', { name: 'Search your items' }).parentElement).toHaveAttribute('data-leading')
+  })
+
   it('should keep its box a div and its default clear sign', async () => {
     const Demo = () => {
       const [value, setValue] = useState('a')
