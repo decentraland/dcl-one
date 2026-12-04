@@ -54,6 +54,15 @@ function reelMonthLabel(dateTime: string): string {
   return new Date(photoTime(dateTime)).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 }
 
+// Made once: every tile's label goes through it on each render.
+const PICK_TIME = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+/** The tile's checkbox names the photo by when it was taken, so a screen reader can tell them apart. */
+export function reelPickLabel(dateTime: string): string {
+  const time = photoTime(dateTime)
+  return time ? `Select photo from ${PICK_TIME.format(time)}` : 'Select photo'
+}
+
 type RowInit = Row extends infer R ? (R extends Row ? Omit<R, 'top'> : never) : never
 
 export function buildReelRows(photos: GalleryPhoto[], layout: ReelGridLayout, tileHeight: number): { rows: Row[]; height: number } {
@@ -263,7 +272,7 @@ function Thumbnail({
         // the full image that is downloaded, and the photo that is deleted.
         <label className={styles.open}>
           {image}
-          <Checkbox appearance="hud" className={styles.pick} aria-label="Select photo" checked={selected === true} onCheckedChange={onToggle} />
+          <Checkbox appearance="hud" className={styles.pick} aria-label={reelPickLabel(photo.dateTime)} checked={selected === true} onCheckedChange={onToggle} />
         </label>
       ) : (
         <button type="button" className={styles.open} aria-label="Open photo" disabled={!ready} onClick={onOpen}>

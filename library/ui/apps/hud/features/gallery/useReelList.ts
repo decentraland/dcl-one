@@ -26,6 +26,8 @@ export interface ReelList {
   restore: (photo: GalleryPhoto, index: number) => void
   /** Drop several photos at once, before the service has deleted them. */
   removeMany: (ids: string[]) => RemovedPhotos
+  /** The service has deleted this photo of an open batch: its count no longer includes it. */
+  settleOne: (id: string) => void
   /** The batch `removeMany` opened is over: `failed` come back where they were. */
   settleRemoved: (removed: RemovedPhotos, failed: ReadonlySet<string>) => void
   /** Load every remaining page: the ids held when done; `failed` when a page failed; `reset` when the
@@ -56,8 +58,8 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
   // the offset.
   // `epoch` counts resets, so a batch started before one knows the list was read again. `open` is the
   // removal batches not yet settled and `gone` the ids they removed: a page read before the service
-  // applied the deletes still lists them. `pending` is those of them whose delete is not answered yet
-  // (the service still counts them), and `stalled` a page that held only such photos.
+  // applied the deletes still lists them. `pending` is those of them not yet answered as deleted (the
+  // service may still count them), and `stalled` a page that held only such photos.
   const state = useRef({
     generation: 0,
     epoch: 0,
@@ -231,6 +233,12 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
     [load]
   )
 
+  // A page read after this answer no longer counts the photo, so it stops being taken off the total. A
+  // failed delete stays pending: the photo is still hidden until the batch puts it back.
+  const settleOne = useCallback((id: string): void => {
+    state.current.pending.delete(id)
+  }, [])
+
   const settleRemoved = useCallback(
     (removed: RemovedPhotos, failed: ReadonlySet<string>): void => {
       const s = state.current
@@ -291,5 +299,5 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
 
   const setStorage = useCallback((total: number, max: number) => setStorageState({ total, max }), [])
 
-  return { photos, total: storage.total, max: storage.max, loaded, done, error, retry: load, loadMore, remove, restore, removeMany, settleRemoved, loadAll, setPublic, setStorage }
+  return { photos, total: storage.total, max: storage.max, loaded, done, error, retry: load, loadMore, remove, restore, removeMany, settleOne, settleRemoved, loadAll, setPublic, setStorage }
 }

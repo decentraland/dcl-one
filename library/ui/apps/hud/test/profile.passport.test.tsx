@@ -500,7 +500,7 @@ describe('passport photos', () => {
   it("the passport's photos offer no Select, on your own passport too", async () => {
     await openPhotos(true)
     expect(screen.queryByRole('button', { name: 'SELECT' })).toBeNull()
-    expect(screen.queryByRole('checkbox', { name: 'Select photo' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: /^Select photo/ })).toBeNull()
   })
 
   it('the photo viewer opens outside the passport panel', async () => {

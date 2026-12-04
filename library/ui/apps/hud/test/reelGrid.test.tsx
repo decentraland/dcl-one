@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { anchoredMenuPosition } from '../design'
-import { ReelGrid, buildReelRows, type ReelGridLayout } from '../features/gallery/ReelGrid'
+import { ReelGrid, buildReelRows, reelPickLabel, type ReelGridLayout } from '../features/gallery/ReelGrid'
 import { reelFileName, shareToXUrl } from '../features/gallery/reelActions'
 import { serviceUrl } from '@hud-host'
 import type { GalleryPhoto } from '@explorer-core/engine/protocol'
@@ -165,9 +165,15 @@ describe('selection mode', () => {
   it('makes each thumbnail a checkbox, with no Open photo or Photo options control', () => {
     const photos = reel(3)
     render(<ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle: vi.fn() }} />)
-    expect(screen.getAllByRole('checkbox', { name: 'Select photo' })).toHaveLength(3)
+    expect(screen.getAllByRole('checkbox', { name: /^Select photo/ })).toHaveLength(3)
     expect(screen.queryByRole('button', { name: 'Open photo' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Photo options' })).toBeNull()
+  })
+
+  it('names each checkbox by when its photo was taken, so a screen reader can tell them apart', () => {
+    const at = new Date(2026, 11, 3, 14, 5)
+    expect(reelPickLabel(String(at.getTime()))).toBe('Select photo from December 3, 2026 at 2:05 PM')
+    expect(reelPickLabel('not a date')).toBe('Select photo')
   })
 
   it('toggles a photo by a click on its tile, and a picked tile is checked', async () => {
@@ -175,7 +181,7 @@ describe('selection mode', () => {
     const onToggle = vi.fn()
     const onOpen = vi.fn()
     render(<ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={onOpen} onVisibleIndex={vi.fn()} selection={{ picked: new Set(['r1']), onToggle }} />)
-    const boxes = screen.getAllByRole('checkbox', { name: 'Select photo' })
+    const boxes = screen.getAllByRole('checkbox', { name: /^Select photo/ })
     expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([false, true, false])
     // The photo itself, not the box, is what is clicked.
     await userEvent.click(boxes[2].closest('label')!.querySelector('img') as HTMLImageElement)
@@ -188,7 +194,7 @@ describe('selection mode', () => {
     const photos = reel(2)
     const onToggle = vi.fn()
     render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle }} />)
-    screen.getAllByRole('checkbox', { name: 'Select photo' })[1].focus()
+    screen.getAllByRole('checkbox', { name: /^Select photo/ })[1].focus()
     await userEvent.keyboard(' ')
     expect(onToggle).toHaveBeenCalledWith(photos[1])
   })
@@ -197,7 +203,7 @@ describe('selection mode', () => {
     const photos = reel(2)
     const onToggle = vi.fn()
     render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle }} />)
-    const boxes = screen.getAllByRole('checkbox', { name: 'Select photo' })
+    const boxes = screen.getAllByRole('checkbox', { name: /^Select photo/ })
     fireEvent.error(boxes[1].closest('label')!.querySelector('img') as HTMLImageElement)
     await userEvent.click(boxes[0])
     await userEvent.click(boxes[1])
@@ -233,7 +239,7 @@ describe('selection mode', () => {
       Object.defineProperty(scroller, 'scrollTop', { value: top, configurable: true, writable: true })
       fireEvent.scroll(scroller)
     }
-    const first = (): HTMLInputElement | undefined => screen.getAllByRole<HTMLInputElement>('checkbox', { name: 'Select photo' })[0]
+    const first = (): HTMLInputElement | undefined => screen.getAllByRole<HTMLInputElement>('checkbox', { name: /^Select photo/ })[0]
     expect(first()?.checked).toBe(true)
     scrollTo(10_000)
     // The first row is gone; whatever is mounted now was not picked.

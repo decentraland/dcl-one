@@ -9,9 +9,9 @@ import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
 import { ReelGrid, type ReelGridLayout, type ReelGridMenu } from './ReelGrid'
 import { useReelList } from './useReelList'
 import { useOwnReelActions } from './useOwnReelActions'
-import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadReels, useReelBatchBusy } from './reelBatch'
+import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadOneReel, downloadReels, useReelBatchBusy } from './reelBatch'
 import type { GalleryState, ProfileState, TravelOutcome } from '../session/useEngineSession'
-import { REEL_MESSAGES, confirmReelDelete, downloadReel, reelToast, type PhotoPlace } from './reelActions'
+import { REEL_MESSAGES, confirmReelDelete, reelToast, type PhotoPlace } from './reelActions'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
 import styles from './GalleryPage.module.css'
 
@@ -151,7 +151,7 @@ export function GalleryPage({
     const photos = chosen()
     if (photos.length === 0) return
     if (photos.length === 1) {
-      if (await downloadReel(photos[0].url)) track('download_photo')
+      await downloadOneReel(photos[0])
       return
     }
     if (

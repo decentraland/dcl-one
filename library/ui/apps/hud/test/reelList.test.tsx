@@ -127,6 +127,22 @@ describe('the storage count during a batch', () => {
     expect(result.current.photos).toHaveLength(150)
   })
 
+  it('takes off only the photos not yet answered, when a page lands after some deletes went through', async () => {
+    const reel = reelOf(150)
+    const fetchPage = service(reel)
+    const { result } = await mount(fetchPage)
+    removeMany(result, ['p0', 'p1', 'p2'])
+    // p0 and p1 are deleted, and the service no longer counts them; p2 is still on its way.
+    act(() => {
+      result.current.settleOne('p0')
+      result.current.settleOne('p1')
+    })
+    fetchPage.mockImplementationOnce(async () => ({ ok: true, photos: reel.slice(99), total: 148, max: 500 }))
+    act(() => result.current.loadMore(96))
+    await waitFor(() => expect(result.current.photos).toHaveLength(147))
+    expect(result.current.total).toBe(147)
+  })
+
   it('counts a delete answered once the batch is over as the page says', async () => {
     const reel = reelOf(150)
     const fetchPage = service(reel)

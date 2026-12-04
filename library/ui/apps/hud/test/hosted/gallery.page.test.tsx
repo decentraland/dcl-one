@@ -391,7 +391,7 @@ describe('selecting', () => {
     return { ...view, reopen: (open) => view.rerender(page(open)) }
   }
 
-  const boxes = (): HTMLInputElement[] => screen.queryAllByRole<HTMLInputElement>('checkbox', { name: 'Select photo' })
+  const boxes = (): HTMLInputElement[] => screen.queryAllByRole<HTMLInputElement>('checkbox', { name: /^Select photo/ })
   const press = (name: string): Promise<void> => userEvent.click(screen.getByRole('button', { name }))
   // A thumbnail answers a click once its image has loaded: not in selection mode, which needs no load.
   async function startSelecting(): Promise<void> {

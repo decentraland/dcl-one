@@ -8,7 +8,7 @@ import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { dismissToast, showToast } from '../../design'
 import { photoTime, type ReelWrite } from '../session/useEngineSession'
 import { DownloadedToast } from './DownloadedToast'
-import { REEL_MESSAGES, fetchReelBlob, reelFileName, reelToastIcon, reelZipName, saveBlob, withImageExtension } from './reelActions'
+import { REEL_MESSAGES, downloadReel, fetchReelBlob, reelFileName, reelToastIcon, reelZipName, saveBlob, withImageExtension } from './reelActions'
 import type { ReelList, RemovedPhotos } from './useReelList'
 import { ZIP_MAX_BYTES, ZIP_MAX_ENTRIES, crc32, zipStore, type ZipEntry } from './zipStore'
 
@@ -56,7 +56,7 @@ export function useReelBatchBusy(): boolean {
 
 export interface DeleteHost {
   del: (id: string) => Promise<ReelWrite>
-  list: Pick<ReelList, 'removeMany' | 'settleRemoved' | 'setStorage'>
+  list: Pick<ReelList, 'removeMany' | 'settleOne' | 'settleRemoved' | 'setStorage'>
   /** Runs the failed photos again (the toast's Try again). */
   retry: (failed: GalleryPhoto[]) => void
   /** Whether the list that started the batch is still the one on screen. A Try again for a list that
@@ -100,6 +100,7 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
       })
       if (!r.ok) failed.push(photo)
       else {
+        host.list.settleOne(photo.id)
         track('delete_photo')
         if (r.current != null && r.max != null && (storage.current == null || r.current < storage.current)) {
           storage.current = r.current
@@ -137,17 +138,38 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
   }
 }
 
-/** Names a repeated file ` (2)`, ` (3)` before its extension. */
+/** A zip entry name that stays in the folder it is extracted to: no path, no characters Windows refuses. */
+export function safeEntryName(name: string): string {
+  const base = name.slice(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1)
+  // eslint-disable-next-line no-control-regex
+  const clean = base.replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '').trim()
+  return clean === '' || /^\.+$/.test(clean) ? 'photo' : clean
+}
+
+/** Names a repeated file ` (2)`, ` (3)` before its extension. Names that differ only in case count as
+ *  repeated: Windows and macOS would extract them over each other. */
 function uniqueName(name: string, used: Set<string>): string {
+  const key = (s: string): string => s.normalize('NFC').toLowerCase()
   let candidate = name
-  if (used.has(candidate)) {
+  if (used.has(key(candidate))) {
     const dot = name.lastIndexOf('.')
     const stem = dot > 0 ? name.slice(0, dot) : name
     const ext = dot > 0 ? name.slice(dot) : ''
-    for (let i = 2; used.has(candidate); i++) candidate = `${stem} (${i})${ext}`
+    for (let i = 2; used.has(key(candidate)); i++) candidate = `${stem} (${i})${ext}`
   }
-  used.add(candidate)
+  used.add(key(candidate))
   return candidate
+}
+
+/** One photo, saved as itself. It holds the batch lock like a zip does, so Download stays disabled until
+ *  the save ends and a second press can't save it twice. */
+export async function downloadOneReel(photo: GalleryPhoto): Promise<void> {
+  setRunning(1)
+  try {
+    if (await downloadReel(photo.url)) track('download_photo')
+  } finally {
+    setRunning(-1)
+  }
 }
 
 /** One zip of the photos' full images, in the order given. Photos that can't be read are left out. */
@@ -186,7 +208,7 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
     for (const slot of slots) {
       if (slot == null) continue
       entries.push({
-        name: uniqueName(withImageExtension(reelFileName(slot.photo.url), slot.data.type), used),
+        name: uniqueName(withImageExtension(safeEntryName(reelFileName(slot.photo.url)), slot.data.type), used),
         data: slot.data,
         crc: slot.crc,
         modified: photoTime(slot.photo.dateTime) || Date.now()

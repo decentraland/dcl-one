@@ -9,7 +9,7 @@ const { showToast, dismissToast } = vi.hoisted(() => ({ showToast: vi.fn(), dism
 vi.mock('../design', async (original) => ({ ...(await original<object>()), showToast, dismissToast }))
 
 const { REEL_MESSAGES } = await import('../features/gallery/reelActions')
-const { deleteReels, dismissDeleteRetry, downloadReels, inLanes, useReelBatchBusy } = await import('../features/gallery/reelBatch')
+const { deleteReels, dismissDeleteRetry, downloadOneReel, downloadReels, inLanes, useReelBatchBusy } = await import('../features/gallery/reelBatch')
 type DeleteHost = Parameters<typeof deleteReels>[1]
 
 const photo = (id: string, url = `https://img/${id}.jpg`): GalleryPhoto => ({ id, url, dateTime: '1707000000' })
@@ -92,7 +92,7 @@ describe('deleteReels', () => {
     const removed = { epoch: 3, entries: [] as [] }
     const host: DeleteHost = {
       del,
-      list: { removeMany: vi.fn(() => removed), settleRemoved: vi.fn(), setStorage: vi.fn() },
+      list: { removeMany: vi.fn(() => removed), settleOne: vi.fn(), settleRemoved: vi.fn(), setStorage: vi.fn() },
       retry: vi.fn(),
       current: () => true
     }
@@ -152,6 +152,8 @@ describe('deleteReels', () => {
     })
     await deleteReels(reel(5), host)
     expect(sent().filter((e) => e === 'delete_photo')).toHaveLength(3)
+    // Each answered delete leaves the storage count as it lands, not at the end of the batch.
+    expect(vi.mocked(host.list.settleOne).mock.calls.map(([id]) => id).sort()).toEqual(['p0', 'p2', 'p3'])
   })
 
   it('offers no Try again for a list that is no longer on screen', async () => {
@@ -251,7 +253,7 @@ describe('the batch lock', () => {
     const gate = deferred<{ ok: boolean }>()
     const host: DeleteHost = {
       del: () => gate.promise,
-      list: { removeMany: vi.fn(() => ({ epoch: 0, entries: [] })), settleRemoved: vi.fn(), setStorage: vi.fn() },
+      list: { removeMany: vi.fn(() => ({ epoch: 0, entries: [] })), settleOne: vi.fn(), settleRemoved: vi.fn(), setStorage: vi.fn() },
       retry: vi.fn(),
       current: () => true
     }
@@ -399,6 +401,41 @@ describe('downloadReels', () => {
     )
     await downloadReels(photos)
     expect(await zipNames(saves[0].blob)).toEqual(['800.jpg', '800 (2).jpg', 'png-one.png', 'real.jpeg'])
+  })
+
+  it('names every entry inside the zip, whatever the link decodes to', async () => {
+    const photos = [
+      photo('a', 'https://img/..%2F..%2Fescape.jpg'),
+      photo('b', 'https://img/C%3A%5Cwin%5Cbad.jpg'),
+      photo('c', 'https://img/n%00ul%3F%3Cl%3E.jpg'),
+      photo('d', 'https://img/..'),
+      photo('e', 'https://img/%2E%2E')
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => okBody()))
+    await downloadReels(photos)
+    expect(await zipNames(saves[0].blob)).toEqual(['escape.jpg', 'bad.jpg', 'null.jpg', 'photo.jpg', 'photo (2).jpg'])
+  })
+
+  it('renames names that differ only in case, which Windows and macOS would extract over each other', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => okBody()))
+    await downloadReels([photo('a', 'https://img/Shot.jpg'), photo('b', 'https://other/shot.JPG')])
+    expect(await zipNames(saves[0].blob)).toEqual(['Shot.jpg', 'shot (2).JPG'])
+  })
+
+  it('holds the batch lock while one photo saves, and counts it once', async () => {
+    const { result } = renderHook(() => useReelBatchBusy())
+    const gate = deferred<ReturnType<typeof okBody>>()
+    vi.stubGlobal('fetch', vi.fn(() => gate.promise))
+    const done = downloadOneReel(photo('a'))
+    await act(async () => {})
+    expect(result.current).toBe(true)
+    gate.resolve(okBody())
+    await act(async () => {
+      await done
+    })
+    expect(result.current).toBe(false)
+    expect(saves).toHaveLength(1)
+    expect(sent().filter((e) => e === 'download_photo')).toHaveLength(1)
   })
 
   it('counts download_photo once for each photo in the zip', async () => {
