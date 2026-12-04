@@ -178,6 +178,15 @@ def main():
         queued = sql("SELECT priority FROM social.profile_image_jobs WHERE entity_id = :'v1'", deployed)
         assert queued == '1', f'The deployment must queue its own job at deployment priority, got {queued!r}'
 
+        def worker_processes():
+            # Every renderer run, drawn or not, leaves its script sidecar an orphan of the container's
+            # process 1, which has to reap it: no process of the worker may be a zombie after its runs.
+            states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
+                            'cat /proc/[0-9]*/status 2>/dev/null | grep "^State:"').stdout.splitlines()
+            first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', POSTGRES,
+                           '/proc/1/comm').stdout.strip()
+            return sum('Z' in state.split()[1] for state in states), first
+
         sizes = {}
         for entity, label in ((asked, 'asked'), (deployed, 'deployed')):
             for kind in ('face', 'body'):
@@ -191,7 +200,15 @@ def main():
                         raise RuntimeError(f'The {label} profile failed to draw')
                     return None
 
-                body = wait_until(drawn, f'the {label} profile {kind}', timeout=args.timeout)
+                try:
+                    body = wait_until(drawn, f'the {label} profile {kind}', timeout=args.timeout)
+                except RuntimeError:
+                    # A profile that failed to draw still ran the renderer: say what its runs left.
+                    zombies, first = worker_processes()
+                    runs = sql("SELECT COALESCE(sum(attempts), 0) FROM social.profile_image_jobs")
+                    print(f'After {runs} renderer runs: {zombies} zombie processes in the worker container, '
+                          f'its process 1 is {first}.', flush=True)
+                    raise
                 assert body.startswith(PNG), f'The {label} {kind} is not a PNG'
                 sizes[label, kind] = len(body)
                 print(f'{label} {kind}: {len(body)} bytes', flush=True)
@@ -222,13 +239,7 @@ def main():
         *names, cached = listing.stdout.split() or ['']
         worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
                       if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
-        # Every renderer run leaves its script sidecar an orphan of the container's process 1, which
-        # has to reap it: no process of the worker may be a zombie after its runs.
-        states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
-                        'cat /proc/[0-9]*/status 2>/dev/null | grep "^State:"').stdout.splitlines()
-        zombies = sum('Z' in state.split()[1] for state in states)
-        first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', POSTGRES,
-                       '/proc/1/comm').stdout.strip()
+        zombies, first = worker_processes()
         assert not zombies, f'{zombies} zombie processes in the worker container (process 1 is {first})'
         # From each job's row: queued (by the trigger or by the route) to its pictures stored.
         seconds = dict(line.split('|') for line in sql(
