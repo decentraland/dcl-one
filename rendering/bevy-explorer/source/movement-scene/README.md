@@ -78,7 +78,10 @@ movement model:
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
 - dust at a foot on each step of the walk, jog and run clips, on the footstep sound's event, at
-  most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has two emitters
+  most once every 0.37 s walking, 0.26 s jogging and 0.2 s running: a jog and a run put a foot
+  down every 0.333 and 0.267 s, and on ticks of 1/30 s that vary by up to 33 ms either way two
+  steps may be heard 66 ms closer than that. Where the puffs fall also depends on the clip times
+  of the footstep sounds. Each foot has two emitters
   under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
   event does not name its foot, so the scene takes the foot further forward along the avatar's
   facing, in the pose the engine writes back to those entities, for the one that comes down; at a

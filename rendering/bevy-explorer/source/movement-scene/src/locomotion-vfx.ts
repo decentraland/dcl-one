@@ -16,9 +16,12 @@ import { LOCOMOTION } from './character-animator'
 export const LANDING_EFFECT_DROP = 0.5
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
-// s: the least time between two footstep puffs, by the gait of the clip that steps.
+// s: the least time between two footstep puffs, by the gait of the clip that steps. A jog and a run put a foot down every
+// half of their clip (0.333 and 0.267 s at their gait's speed), and the scene hears a step on the first tick after it:
+// with ticks of 1/30 s that vary by up to 33 ms, a step heard up to 66 ms late and the next heard on time come half a
+// clip less 66 ms apart. Each gait's least time stays under that, so it holds back no step of the clip.
 export const STEP_INTERVAL: Record<string, number> = {
-  [LOCOMOTION.walk]: 0.37, [LOCOMOTION.jog]: 0.31, [LOCOMOTION.run]: 0.25,
+  [LOCOMOTION.walk]: 0.37, [LOCOMOTION.jog]: 0.26, [LOCOMOTION.run]: 0.2,
 }
 
 // ---------------------------------------------------------------- events
@@ -226,10 +229,10 @@ export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_B
 // Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
 // less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
 export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
-// A footstep's puff, the jump's, from two emitters on each foot. Steps come at least a STEP_INTERVAL apart (0.25 s
+// A footstep's puff, the jump's, from two emitters on each foot. Steps come at least a STEP_INTERVAL apart (0.2 s
 // running), and the scene usually picks the feet in turn, but it may pick the same foot on two steps in a row (a sharp
-// turn, a stair): two emitters on each foot hold every puff while a puff holds its slot less than two STEP_INTERVALs,
-// for ticks up to 0.1 s. A puff that finds both of its foot's emitters busy is dropped.
+// turn, a stair): two emitters on each foot hold every puff while a puff holds its slot less than two STEP_INTERVALs
+// (0.4 s), for ticks up to 1/15 s. A puff that finds both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
 export const ANKLE_HEIGHT = 0.1;

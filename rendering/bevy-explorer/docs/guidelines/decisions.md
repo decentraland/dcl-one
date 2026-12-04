@@ -1543,9 +1543,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step of the
-  walk, jog and run clips, from the clip times its footstep sounds play at, with unity-explorer's
-  least time between puffs for each gait (0.37, 0.31 and 0.25 s). Only the local player has it;
+  walk, jog and run clips, from the clip times its footstep sounds play at, at most once every
+  0.37 s walking, 0.26 s jogging and 0.2 s running. Only the local player has it;
   unity-explorer puffs at every visible avatar's steps. Other differences:
+  - unity-explorer's least times are 0.37, 0.31 and 0.25 s. The scene hears a step on the first
+    tick after its clip time, and its ticks of 1/30 s vary by up to 33 ms, so two jog or run
+    steps, half a clip (0.333 and 0.267 s) apart, may be heard 66 ms closer: unity-explorer's
+    jog and run times would drop some of them. Don't raise them above half a clip less 66 ms.
   - The step does not name its foot: its event is the clip time its sound plays at, so the scene
     puffs at the foot further forward along the avatar's facing, by the pose the engine wrote
     back on its last frame, where unity-explorer's step events name the foot. On a sharp turn or a
