@@ -145,6 +145,15 @@ describe('deleteReels', () => {
     expect(options).toMatchObject({ key: 'camera-reel-delete', tone: 'error', duration: null, dismissible: true, action: { label: 'Try again' } })
   })
 
+  it('counts delete_photo once for each photo the service deleted, as the single delete does', async () => {
+    const { host } = setup(async (id) => {
+      if (id === 'p4') throw new Error('offline')
+      return { ok: id !== 'p1' }
+    })
+    await deleteReels(reel(5), host)
+    expect(sent().filter((e) => e === 'delete_photo')).toHaveLength(3)
+  })
+
   it('offers no Try again for a list that is no longer on screen', async () => {
     const { host } = setup(async () => ({ ok: false }))
     await deleteReels(reel(2), { ...host, current: () => false })

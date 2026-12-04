@@ -414,9 +414,9 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     else if (page === 'backpack') session.backpack.toggle()
     else if (page === 'communities') session.communities.toggle()
     else if (page === 'map') session.map.toggle()
-    else if (page === 'places') session.places.toggle()
+    else if (page === 'places') session.places.toggle('start_menu')
     else if (page === 'events') session.events.toggle(session.events.open ? undefined : 'start_menu')
-    else if (page === 'shop') session.shop.toggle()
+    else if (page === 'shop') session.shop.toggle('start_menu')
     else if (page === 'gallery') session.gallery.toggle()
     else if (page === 'create') session.create.toggle()
     // Profile-chip actions (forwarded from MainMenuShell's ProfileChip): View Profile
@@ -557,7 +557,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             onOpenSettings={session.settings.toggle}
           />
           <SurfaceBoundary name="Friends" open={session.friends.open} onCrash={session.closeAllPanels}>
-            <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address)} />
+            <FriendsPanel friends={session.friends} onMessage={session.chat.openConversation} onJump={(address) => jumpToFriend(session.map, address, 'friends_panel')} />
           </SurfaceBoundary>
           <SurfaceBoundary name="Profile" open={session.profile.open} onCrash={session.closeAllPanels}>
             <ProfilePanel profile={session.profile} />

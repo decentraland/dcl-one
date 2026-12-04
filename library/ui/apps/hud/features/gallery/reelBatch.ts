@@ -99,9 +99,12 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
         return { ok: false }
       })
       if (!r.ok) failed.push(photo)
-      else if (r.current != null && r.max != null && (storage.current == null || r.current < storage.current)) {
-        storage.current = r.current
-        storage.max = r.max
+      else {
+        track('delete_photo')
+        if (r.current != null && r.max != null && (storage.current == null || r.current < storage.current)) {
+          storage.current = r.current
+          storage.max = r.max
+        }
       }
       progress(++settled)
     })

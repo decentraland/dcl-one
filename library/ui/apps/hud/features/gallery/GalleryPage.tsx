@@ -48,6 +48,11 @@ export function GalleryPage({
   compact?: { onTravel: () => void }
 }): React.JSX.Element | null {
   const active = gallery.open || compact != null
+  const reportedOpen = useRef(false)
+  useEffect(() => {
+    if (active && !reportedOpen.current) track('open_camera_reel')
+    reportedOpen.current = active
+  }, [active])
   const [index, setIndex] = useState<number | null>(null)
   // The page stays mounted while closed, so each open resets it and reads the reel from the top:
   // photos taken since the last open show up.
