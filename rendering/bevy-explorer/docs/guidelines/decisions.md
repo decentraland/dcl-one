@@ -1604,6 +1604,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     at 0.3 m/s, so it slides again once the faces let it go, at any frame rate, also over a
     frame a quarter shorter than the tick the scene measures the move over. unity-explorer
     counts a move of at most 3.2 mm in a frame, which depends on the frame rate.
+  - A scene's steady force down stops on the face with a push's vertical speed: the engine
+    reports a frame's impulses and forces as one push, and the model tells a force from an
+    impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,
+    so it speeds the slide up.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
   `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
