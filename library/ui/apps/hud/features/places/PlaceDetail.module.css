@@ -140,6 +140,7 @@
   position: absolute;
   top: 386px;
   left: 528px;
+  width: 430px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -175,9 +176,6 @@
   width: 78px;
   height: 46px;
 }
-.travel {
-  contain: inline-size;
-}
 .travel > * {
   flex: 1 1 0;
   min-width: 0;
@@ -186,7 +184,6 @@
 .wide {
   height: 46px;
   gap: 8px;
-  border-radius: var(--dcl-radius-md);
   font-size: var(--type-15);
   font-weight: 600;
 }
