@@ -6820,6 +6820,10 @@
           "kind": "regular"
         },
         {
+          "name": "favoritesQuery.ts",
+          "kind": "regular"
+        },
+        {
           "name": "flags.ts",
           "kind": "regular"
         },
@@ -7162,6 +7166,14 @@
         },
         {
           "name": "ShopCart.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopEmpty.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopEmpty.tsx",
           "kind": "regular"
         },
         {

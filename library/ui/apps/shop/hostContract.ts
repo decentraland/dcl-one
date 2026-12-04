@@ -13,6 +13,8 @@ import type { ChainId } from '@shop/model/chain'
 export interface ShopHostContract {
   /** The page's Shop API client. */
   shopClient: () => ShopClient
+  /** A client whose signed requests are signed as exactly this account (the HUD's login), or not sent at all. */
+  accountShopClient: (address: string) => ShopClient
   /** The options the Shop's reads (discovery/api, detail/api) take: the client and the creator-sales switch. */
   shopReads: (signal?: AbortSignal) => Opts
   /** A switch the page declares, over the remote one (null: neither says). */

@@ -1,4 +1,5 @@
-// The Shop's item panel, beside the grid while an item is selected: the item on its rarity's glow, its
+// The Shop's item panel, beside the grid while an item is selected: its heart (saved to the buyer's favourites or
+// not), the item on its rarity's glow, its
 // price (and, for a buyer shown MANA, its MANA equivalent under it), rarity and stock, creator, description
 // and what it hides, and what can be done with it here.
 // A primary sale priced in credits is bought in-world; anything else (a resale, MANA only, not for
@@ -6,7 +7,7 @@
 
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { GeneralClose, GeneralFavorites, GeneralPolygonMana, MaskIcon } from '@dcl/one-ui'
+import { GeneralClose, GeneralFavorites, GeneralFavoritesFilled, GeneralPolygonMana, MaskIcon } from '@dcl/one-ui'
 import hiddenIcon from '@hud/assets/backpack/icon-hidden.webp'
 import cartIcon from '../assets/cart.svg'
 import externalIcon from '../assets/external.svg'
@@ -39,6 +40,10 @@ export interface ShopItemPanelProps {
   /** The item's own description and what it hides, once known. */
   description?: string
   hides?: readonly ShopItemHide[]
+  /** Whether the item is in the buyer's favourites: a filled heart. */
+  saved?: boolean
+  /** The heart: saves the item, or removes it when `saved`. Without it the heart is shown off. */
+  onSave?: () => void
   onClose: () => void
   /** Offers the item on the web Shop (resales, MANA-only, not for sale); absent when it has no page there. */
   onOpenOnWeb?: () => void
@@ -59,6 +64,8 @@ export function ShopItemPanel({
   creator,
   description,
   hides = [],
+  saved = false,
+  onSave,
   onClose,
   onOpenOnWeb,
   onBuy,
@@ -66,8 +73,16 @@ export function ShopItemPanel({
 }: ShopItemPanelProps): React.JSX.Element {
   return (
     <aside className={styles.panel} data-rarity={rarity} aria-label={name}>
-      <button type="button" className={styles.favourite} aria-label="Add to favourites" disabled title="Favourites are coming soon">
-        <GeneralFavorites size={30} aria-hidden="true" />
+      <button
+        type="button"
+        className={styles.favourite}
+        aria-label={saved ? 'Remove from favourites' : 'Add to favourites'}
+        aria-pressed={saved}
+        data-on={saved || undefined}
+        disabled={onSave == null}
+        onClick={onSave}
+      >
+        {saved ? <GeneralFavoritesFilled size={30} aria-hidden="true" /> : <GeneralFavorites size={30} aria-hidden="true" />}
       </button>
       <button type="button" className={styles.close} aria-label="Close item" onClick={onClose}>
         <GeneralClose size={30} aria-hidden="true" />

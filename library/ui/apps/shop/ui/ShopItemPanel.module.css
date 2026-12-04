@@ -88,6 +88,13 @@
 .favourite:disabled {
   cursor: default;
 }
+.favourite:not(:disabled):hover {
+  background: var(--panel);
+}
+/* Saved: the filled heart in the brand's ruby, as a saved card's. */
+.favourite[data-on] {
+  color: var(--dcl-brand-ruby);
+}
 .close {
   right: 16px;
   width: 40px;
