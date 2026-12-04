@@ -3,12 +3,15 @@
 import type { WalletLoginErrorCode } from '@explorer-core/shell/walletLogin'
 
 export const WALLET_LOGIN_ERROR: Record<WalletLoginErrorCode, string> = {
-  'no-wallet': 'No browser wallet was found. Install MetaMask and try again.',
+  'no-wallet': 'That wallet was not found in this browser. Install its extension and try again.',
   declined: 'The wallet request was declined.',
+  unanswered: 'The wallet did not answer. Open it and try again.',
   unsupported: 'This sign-in option is not available on this page. Use MetaMask or Coinbase instead.',
   failed: 'Could not sign in with the wallet. Try again in a moment.'
 }
 
-export function walletLoginError(code: unknown): string {
-  return Object.hasOwn(WALLET_LOGIN_ERROR, code as string) ? WALLET_LOGIN_ERROR[code as WalletLoginErrorCode] : WALLET_LOGIN_ERROR.failed
+/** The shell's code as this page knows it (`failed` for one it does not), with what to say. */
+export function walletLoginFailure(code: unknown): { code: WalletLoginErrorCode; message: string } {
+  const known = typeof code === 'string' && Object.hasOwn(WALLET_LOGIN_ERROR, code) ? (code as WalletLoginErrorCode) : 'failed'
+  return { code: known, message: WALLET_LOGIN_ERROR[known] }
 }

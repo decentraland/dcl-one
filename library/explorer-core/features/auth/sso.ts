@@ -9,8 +9,8 @@
 //
 // An origin that serves the HUD without the auth site (a build on the package CDN) has no
 // `/auth/login` to leave for, and the auth site's identity is another origin's: there the web
-// shell signs in with the browser wallet itself and stores the identity under the same key
-// (shell/walletLogin.ts).
+// shell signs in with the browser wallet itself (shell/walletLogin.ts) and keeps the identity for
+// its own tab only (storeTabLogin).
 
 import { attributionParams, sessionId } from '../../lib/analytics'
 import { inShell, postToShell, shellRequest } from '../../lib/shell'
@@ -50,6 +50,11 @@ const GUEST_IDENTITY_KEY = 'dcl-guest-identity'
 // Set when the guest signs out, as unity-explorer's guest session stops being active: the guest is
 // kept but not signed in again on its own, and PLAY AS GUEST brings it back (resumeGuestLogin).
 const GUEST_SIGNED_OUT_KEY = 'dcl-guest-signed-out'
+// The sign-in the shell made itself on an origin without the auth site. That origin is shared with
+// pages this one has no reason to trust (every package and pull request preview on the CDN), and
+// any of them reads its localStorage: this one is kept in sessionStorage, which only this tab's
+// pages on the origin read, and lasts a day (shell/walletLogin.ts).
+const TAB_LOGIN_KEY = 'dcl-tab-sign-in'
 
 /** A stored sign-in with this long or less to run is not started with: it could expire while the player
  *  is in-world, where its signed requests would start failing. */
@@ -97,6 +102,9 @@ function parseIdentity(raw: string | null): AuthIdentity | null {
 // whose key this browser made (features/auth/guest.ts localGuestBackend) gets a new wallet. A guest
 // that signed out is left for PLAY AS GUEST.
 export function getStoredLogin(): StoredLogin | null {
+  // this tab's own sign-in comes first; it lasts a day, so it is used until it expires
+  const tab = getTabLogin()
+  if (tab) return tab
   const logins: StoredLogin[] = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
@@ -122,6 +130,18 @@ export function loginExpiresSoon(login: StoredLogin, now: number = Date.now()): 
   return expirationMs(login.identity) - now <= RELOGIN_MARGIN_MS
 }
 
+/** This tab's own sign-in (storeTabLogin), until it expires. */
+export function getTabLogin(): StoredLogin | null {
+  const identity = parseIdentity(sessionStorage.getItem(TAB_LOGIN_KEY))
+  return identity ? { address: rootAddress(identity).toLowerCase(), identity } : null
+}
+
+/** Keep an account's sign-in for this tab only: it signs in here until the tab closes, the account
+ *  signs out or another one signs in, and no other tab's page finds it. */
+export function storeTabLogin(identity: AuthIdentity): void {
+  sessionStorage.setItem(TAB_LOGIN_KEY, JSON.stringify(identity))
+}
+
 export function getStoredGuestLogin(): StoredLogin | null {
   const identity = parseIdentity(localStorage.getItem(GUEST_IDENTITY_KEY))
   return identity ? { address: rootAddress(identity).toLowerCase(), identity, guest: true } : null
@@ -136,11 +156,13 @@ export function storeAccountLogin(identity: AuthIdentity): void {
     if (key?.startsWith(SSO_PREFIX + '0x') && key !== SSO_PREFIX + address) localStorage.removeItem(key)
   }
   localStorage.setItem(SSO_PREFIX + address, JSON.stringify(identity))
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
 }
 
 export function storeGuestLogin(identity: AuthIdentity): void {
   localStorage.setItem(GUEST_IDENTITY_KEY, JSON.stringify(identity))
   localStorage.removeItem(GUEST_SIGNED_OUT_KEY)
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
 }
 
 /** PLAY AS GUEST: the kept guest, signed out or not, signed in again; null when there is none or it
@@ -149,6 +171,7 @@ export function resumeGuestLogin(): StoredLogin | null {
   const guest = getStoredGuestLogin()
   if (guest == null || loginExpiresSoon(guest)) return null
   localStorage.removeItem(GUEST_SIGNED_OUT_KEY)
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
   return guest
 }
 
@@ -240,5 +263,6 @@ export function clearStoredLogins(): void {
     if (key && key.startsWith(SSO_PREFIX)) keys.push(key)
   }
   keys.forEach((k) => localStorage.removeItem(k))
+  sessionStorage.removeItem(TAB_LOGIN_KEY)
   signOutGuest()
 }

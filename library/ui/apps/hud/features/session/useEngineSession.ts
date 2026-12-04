@@ -15,7 +15,7 @@ import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type 
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 import { useStoredProfile } from '../login/useStoredProfile'
-import { walletLoginError } from './walletLoginError'
+import { walletLoginFailure } from './walletLoginError'
 import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
@@ -5324,13 +5324,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => window.removeEventListener('pageshow', shown)
   }, [])
   // Where its origin has no sign-in page the shell signs in with the browser wallet instead of
-  // leaving, and loads the page again once signed in. It answers only when that came to nothing:
-  // the methods are offered again.
+  // leaving, and loads the page again once signed in. It answers only when that came to nothing,
+  // a wallet that never answered included: the methods are offered again.
   useEffect(() => {
     if (!inShell) return
     return onShellMessage('bevy-shell:auth-login-failed', (m) => {
+      const failure = walletLoginFailure(m.code)
       leavingForAuth.current = false
-      showToast(walletLoginError(m.code), { tone: 'error' })
+      screenViewed('AUTH_ERROR', { error: `wallet sign-in: ${failure.code}` })
+      showToast(failure.message, { tone: 'error' })
     })
   }, [])
 

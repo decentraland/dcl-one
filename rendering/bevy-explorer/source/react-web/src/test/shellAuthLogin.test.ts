@@ -3,10 +3,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getStoredLogin } from '@explorer-core/features/auth/sso'
 import { personalSign } from '@explorer-core/shell/sign'
+import { WALLET_ANSWER_TIMEOUT_MS } from '@explorer-core/shell/walletLogin'
 import { recoverSigner } from './recoverSigner'
 
-const { reloadPage } = vi.hoisted(() => ({ reloadPage: vi.fn() }))
-vi.mock('@explorer-core/lib/reloadPage', () => ({ reloadPage }))
+// jsdom has no navigation
+const { reloadPage, openPage } = vi.hoisted(() => ({ reloadPage: vi.fn(), openPage: vi.fn() }))
+vi.mock('@explorer-core/lib/reloadPage', () => ({ reloadPage, openPage }))
 vi.mock('@explorer-core/lib/prefs', async (original) => ({ ...(await original<object>()), migratePrefs: async () => {} }))
 
 // web3.js docs key and its address
@@ -45,28 +47,33 @@ beforeAll(async () => {
 beforeEach(() => {
   heard = []
   reloadPage.mockClear()
+  openPage.mockClear()
   localStorage.clear()
   sessionStorage.clear()
   // the engine's url sync has since rewritten the address bar
   history.replaceState(null, '', '/?realm=main&position=11%2C20')
   wallet = vi.fn(async (call: Call) => (call.method === 'eth_requestAccounts' ? [ACCOUNT] : personalSign(KEY, text(String(call.params?.[0])))))
-  ;(window as { ethereum?: unknown }).ethereum = { request: wallet }
+  ;(window as { ethereum?: unknown }).ethereum = { isMetaMask: true, request: wallet }
 })
 
 afterEach(() => {
   delete (window as { ethereum?: unknown }).ethereum
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 // DOMAIN: the standalone web page around the app.
 describe("the web shell's sign-in where its origin has no sign-in page", () => {
-  it('signs in with the browser wallet, keeps the account and loads again as a return from sign-in', async () => {
+  it('signs in with the browser wallet, keeps the account for this tab and loads again as a return from sign-in', async () => {
     signInPage(404)
     signIn('metamask')
     await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1))
 
     const login = getStoredLogin()
     expect(login?.address).toBe(ACCOUNT)
+    // the origin is shared with other pages: nothing of the account goes where they read
+    expect(localStorage.length).toBe(0)
+    expect(openPage).not.toHaveBeenCalled()
     // the account's own signature over the key the shell now signs with
     const delegate = login?.identity.authChain[1]
     expect(delegate?.payload).toContain(`Ephemeral address: ${login?.identity.ephemeralIdentity.address}`)
@@ -113,12 +120,34 @@ describe("the web shell's sign-in where its origin has no sign-in page", () => {
   })
 })
 
+describe("the web shell's sign-in where the wallet never answers", () => {
+  it('gives the sign-in up, tells the app, and the next one can start', async () => {
+    signInPage(404)
+    vi.useFakeTimers()
+    wallet.mockImplementationOnce(() => new Promise(() => {}))
+    signIn('metamask')
+    await vi.advanceTimersByTimeAsync(WALLET_ANSWER_TIMEOUT_MS)
+    expect(heard).toEqual([{ type: 'bevy-shell:auth-login-failed', code: 'unanswered' }])
+    expect(getStoredLogin()).toBeNull()
+    vi.useRealTimers()
+
+    signIn('metamask')
+    await vi.waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1))
+    expect(getStoredLogin()?.address).toBe(ACCOUNT)
+  })
+})
+
 describe("the web shell's sign-in beside the sign-in page", () => {
-  it('leaves for that page and asks the wallet nothing', async () => {
-    // jsdom has no navigation, and says so when asked for this one
+  it('leaves for that page with the method and the way back, and asks the wallet nothing', async () => {
     signInPage(200)
     signIn('metamask')
-    await vi.waitFor(() => expect(sessionStorage.getItem('dcl-analytics-session')).toBe('session-1'))
+    await vi.waitFor(() => expect(openPage).toHaveBeenCalledTimes(1))
+    const url = new URL(String(openPage.mock.calls[0]?.[0]), location.origin)
+    expect(url.pathname).toBe('/auth/login')
+    expect(url.searchParams.get('loginMethod')).toBe('metamask')
+    // back to the page as it was entered, marked as the sign-in's return
+    expect(url.searchParams.get('redirectTo')).toBe(`${location.origin}/?realm=main&position=10%2C20&signedIn=1`)
+    expect(sessionStorage.getItem('dcl-analytics-session')).toBe('session-1')
     expect(wallet).not.toHaveBeenCalled()
     expect(getStoredLogin()).toBeNull()
     expect(reloadPage).not.toHaveBeenCalled()
