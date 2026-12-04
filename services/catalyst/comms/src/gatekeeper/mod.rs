@@ -608,8 +608,8 @@ impl CommsState {
     /// A failed refresh keeps the last document with no age limit, so a
     /// revocation waits for the next successful refresh. Social's
     /// `social_dapps_flags_last_refresh_timestamp_seconds` shows its age; it
-    /// exists only after a process's first successful refresh, so a staleness
-    /// alert must also fire while it is absent.
+    /// exists only once a document is stored, so a staleness alert must also
+    /// fire while it is absent.
     pub fn platform_moderators(&self) -> std::borrow::Cow<'_, [Address]> {
         let held = self
             .platform_moderator_flags

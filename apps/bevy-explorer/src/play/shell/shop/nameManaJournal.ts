@@ -74,7 +74,7 @@ export function holdsName(op: NameRecord, label: string) {
   return ['reviewing', 'pending'].includes(nameState(op)) && (!op.released || op.label === label.toLowerCase())
 }
 export class InsufficientNameApproval extends Error {
-  constructor() { super('Your previous approval is no longer sufficient. End checkout and review again.') }
+  constructor() { super('Your previous approval is no longer enough. Cancel to start again.') }
 }
 export class NameSenderUnavailable extends Error {}
 export class NameJournalError extends Error {}
