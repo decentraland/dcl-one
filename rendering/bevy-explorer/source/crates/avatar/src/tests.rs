@@ -2020,6 +2020,102 @@ fn a_scene_animation_with_a_nan_speed_or_seek_plays_from_a_usable_one() {
     }
 }
 
+/// a prop playing under the avatar is not searched for the avatar's bones: a body rebuilt while
+/// the prop plays (an outfit change), after the prop under the avatar, has its own bones taken by
+/// the IK rigs, not the prop's armature
+#[test]
+fn the_ik_rigs_take_the_bodys_bones_with_a_prop_under_the_avatar() {
+    let (mut app, player, body) = app_with_emote_player();
+    let world = app.world_mut();
+    let glide = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:2").unwrap();
+    let gltf = prop_emote_gltf(world, "Glide_Avatar");
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    register_test_emote_gltf(world, glide.as_str(), gltf);
+    request_emote(&mut app, player, &glide);
+    for _ in 0..3 {
+        app.update();
+    }
+    let props = playing_props(app.world_mut(), body);
+    assert_eq!(props.len(), 1, "the prop plays");
+
+    // the prop's armature has the bones the IK rigs look for, as an emote GLB's does
+    let world = app.world_mut();
+    let prop = props[0];
+    for name in [
+        "Avatar_LeftUpLeg",
+        "Avatar_LeftLeg",
+        "Avatar_LeftFoot",
+        "Avatar_RightUpLeg",
+        "Avatar_RightLeg",
+        "Avatar_RightFoot",
+        "Avatar_RightArm",
+        "Avatar_RightForeArm",
+        "Avatar_RightHand",
+    ] {
+        world.spawn((Name::new(name), Transform::default(), ChildOf(prop)));
+    }
+    // the rebuilt body's armature, after the prop
+    let bone = |world: &mut World, name: &str| {
+        world
+            .spawn((
+                Name::new(name.to_owned()),
+                Transform::default(),
+                GlobalTransform::default(),
+                ChildOf(player),
+            ))
+            .id()
+    };
+    let hips = bone(world, "Avatar_Hips");
+    let legs = [
+        "Avatar_LeftUpLeg",
+        "Avatar_LeftLeg",
+        "Avatar_LeftFoot",
+        "Avatar_RightUpLeg",
+        "Avatar_RightLeg",
+        "Avatar_RightFoot",
+    ]
+    .map(|name| bone(world, name));
+    let arm = ["Avatar_RightArm", "Avatar_RightForeArm", "Avatar_RightHand"]
+        .map(|name| bone(world, name));
+
+    world
+        .run_system_once(crate::point_at_ik::cache_point_at_rig)
+        .unwrap();
+    let rig = world
+        .get::<crate::point_at_ik::PointAtIkRig>(player)
+        .expect("the point-at rig");
+    assert_eq!([rig.upper, rig.lower, rig.hand], arm, "the body's arm");
+
+    #[cfg(feature = "explorer")]
+    {
+        world.init_resource::<crate::foot_ik::FootIkConfig>();
+        world
+            .run_system_once(crate::foot_ik::cache_foot_ik_rig)
+            .unwrap();
+        let rig = world
+            .get::<crate::foot_ik::FootIkRig>(player)
+            .expect("the foot rig");
+        assert_eq!(
+            (
+                rig.hips,
+                [
+                    rig.left.upper,
+                    rig.left.lower,
+                    rig.left.foot,
+                    rig.right.upper,
+                    rig.right.lower,
+                    rig.right.foot
+                ]
+            ),
+            (hips, legs),
+            "the body's hips and legs"
+        );
+    }
+    // the foot rig is part of the explorer feature; without it only the arm is checked
+    #[cfg(not(feature = "explorer"))]
+    let _ = (hips, legs);
+}
+
 /// Register `urn` as an emote whose clip waits for its sound, which is still loading, with a prop
 /// when `prop`; the sound, to load later.
 fn register_emote_held_for_its_sound(

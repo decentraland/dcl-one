@@ -1352,6 +1352,11 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
+/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// of the avatar's armature.
+#[derive(Component)]
+pub(crate) struct EmoteProp;
+
 enum PropState {
     /// No prop, or not known yet.
     None,
@@ -1383,7 +1388,12 @@ fn ensure_prop(
     };
     let Some(spawned) = extras.get_mut(&avatar) else {
         let wrapper = commands
-            .spawn((Transform::default(), Visibility::Hidden, ChildOf(avatar)))
+            .spawn((
+                EmoteProp,
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(avatar),
+            ))
             .id();
         let scene = params.scene_spawner.spawn_as_child(props, wrapper);
         let mut spawned = SpawnedExtras::new(urn.clone());
