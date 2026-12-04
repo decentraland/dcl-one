@@ -898,7 +898,8 @@ pub fn startup_line(config: &Config) -> String {
 /// it still reads: each one set and why it stayed on, or that none is.
 /// The mirror posture keeps both mainnet collections subgraphs, for the
 /// mirror of a network the collections index leaves to it and for the
-/// Builder's on-chain routes; it sets no marketplace or registry subgraph and
+/// lambdas catalogue's fallback ([`CATALOGUE_FALLBACK_READS`]); it sets no
+/// marketplace or registry subgraph and
 /// no mirror over owned networks. Anything else on was set explicitly, in the
 /// environment or the arguments. A node that does not project the mainnet
 /// catalogue (another posture, or the index off) says so rather than that the
@@ -1176,11 +1177,6 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
                  MARKETPLACE_COLLECTIONS_INDEX_OWNS, enable MARKETPLACE_MIRRORS_ENABLED and set {key}"
             );
         }
-        // The posture expanded from the environment's ownership: a network it
-        // took as owned got no mirror (on mainnet its source stays set, for the
-        // Builder routes). A command-line override that hands the network back
-        // leaves it with no catalogue writer unless the effective settings
-        // give it a mirror and a source.
         let assumed_owned = walks_collections(env, network)
             && env("MARKETPLACE_COLLECTIONS_INDEX_OWNS")
                 .or_else(|| default_collections_ownership(env))

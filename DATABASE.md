@@ -7260,13 +7260,16 @@ correctly indexed view of the same Polygon deployment.
 - **No subgraph, no repair.** Without a collections subgraph the step does
   nothing, and the native curation read answers None for collections with
   pre-upgrade curations. A node that owns the Polygon catalogue logs an
-  error-level line at startup while any remain. Dropping the subgraph URLs
-  (#2806 step B, with the Builder queue's move to the native curation read)
-  must refuse while `RepairCounts::complete()` is false: while any candidate
+  error-level line at startup while any remain. Dropping the Polygon
+  collections subgraph URL ends the repair, so it must refuse while
+  `RepairCounts::complete()` is false: while any candidate
   is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
   below all 0). That refusal counts live (`repair_counts`), or reads the
   status summary below only while it is fresh and counted on the current
-  walk: a stale, foreign or absent summary never satisfies it.
+  walk: a stale, foreign or absent summary never satisfies it. The Builder's
+  curation queue needs no such bound — a collection the repair has not
+  proven is listed without a curation ("Builder curation queue workload") —
+  but the verdicts a dropped source leaves unproven stay unproven.
 - **Which blocks are candidates.** The repair's window is the rescue start of
   the chain the collections walk is bound to (`shop.chain_cursor.chain_id` of
   the `collections` cursor on `matic`, mainnet's while none is bound), the
@@ -7960,11 +7963,14 @@ The posture derives the rest from the effective ownership list:
 - `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks,
   and on when a network is left to the mirror. A network with a replay start
   or stop block counts as left to the mirror, even when listed explicitly.
-- `MATIC_COLLECTIONS_SUBGRAPH_URL` stays set on every mainnet mirror node:
-  for the collections mirror of a network left to it, and for the Builder's
-  rarities read (`builder/src/rarities.rs`), until it reads the rarities
-  contract (#2806). The catalogue, trending, owners, NAMEs and first-wear
-  notifications don't read it.
+- Both collections subgraph URLs stay set on every mainnet mirror node: for
+  the collections mirror of a network left to it, and for the lambdas
+  catalogue's fallback while the collections index refuses a read
+  (`posture::CATALOGUE_FALLBACK_READS`). The Polygon one also serves the
+  Builder's rarities read (`builder/src/rarities.rs`) until that reads the
+  rarities contract, and the repair of pre-upgrade curation history
+  (`shop/src/market/chain_jobs.rs`), which the queue's older verdicts come
+  from. Trending, owners, NAMEs and first-wear notifications read neither.
 - The Builder's curation queue reads the collections index's published fold
   on this node, not a subgraph: where that index does not serve the Polygon
   catalogue, `GET /v1/collections/curation` still answers its committee,

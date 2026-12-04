@@ -38,7 +38,7 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 /// The posture expands from the environment before the arguments are
 /// parsed. A command-line override that hands a network back to the mirror
 /// after the posture took it as owned (its mirror left off; on mainnet its
-/// source stays set for the Builder routes) would leave that catalogue with
+/// source stays set for the catalogue's fallback) would leave that catalogue with
 /// no writer: refused, naming the way out. The same hand-back in the
 /// environment keeps the mirror, as does passing the mirror switch with it,
 /// the effective source being set already.
@@ -132,10 +132,14 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
             let vars = expanded(Posture::Mirror, &values);
             assert_eq!(vars["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], owned, "{key}");
             assert_eq!(vars["MARKETPLACE_MIRRORS_ENABLED"], "true", "{key}");
-            // The bounded network keeps its mirror's source; the owned one
-            // keeps its own for the Builder routes.
-            assert!(vars.contains_key(mirrored_url), "{key}");
-            assert!(vars.contains_key(owned_url), "{key}");
+            assert!(
+                vars.contains_key(mirrored_url),
+                "the bounded network keeps its mirror's source ({key})"
+            );
+            assert!(
+                vars.contains_key(owned_url),
+                "the owned one keeps its own for the catalogue's fallback ({key})"
+            );
             check(&parsed(&values), &lookup(&env(&values))).unwrap();
             // Both networks listed explicitly: the bounded one still keeps its
             // mirror and source, so the posture's own defaults start.
@@ -183,8 +187,7 @@ fn a_parsed_replay_bound_with_ownership_and_no_mirror_is_refused() {
 
 /// On mainnet the collections index owns both networks by default, so the
 /// mirror posture runs no mirror, but it keeps both collections subgraphs
-/// for the Builder's on-chain routes (Builder and the web Shop's Sell page)
-/// until they read the collections index (#2806). A network handed back to
+/// for the lambdas catalogue's fallback. A network handed back to
 /// the mirror (in the environment) gets the mirror too, as does a disabled
 /// projection. A testnet chain pair reads its own subgraphs and mirrors them.
 #[test]
@@ -258,7 +261,7 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
 }
 
 /// The startup line names each mainnet subgraph fallback still on and why:
-/// both collections subgraphs for the Builder's on-chain routes by default,
+/// both collections subgraphs for the catalogue's fallback by default,
 /// the mirror's for a network handed back, and "set explicitly" for anything
 /// the posture would leave off. Off mainnet there is no such line.
 #[test]

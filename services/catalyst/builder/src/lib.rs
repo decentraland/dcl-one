@@ -516,8 +516,9 @@ impl Settings {
 /// routes and jobs.
 pub struct State {
     pub items: ItemsComponent,
-    /// The marketplace readers the on-chain routes read; `None` (or one
-    /// without a collections subgraph) answers 503 there.
+    /// The marketplace reader behind the subgraph reads left: the rarities'
+    /// prices and, on Amoy, the third-party registry. `None` (or one
+    /// without the subgraph that read needs) answers 503 there.
     pub market: Option<Arc<ChainIndex>>,
     pub settings: Settings,
     pub http: Outbound,
