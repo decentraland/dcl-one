@@ -1553,6 +1553,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
+  on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
+  0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
+  are those of the gait the keys ask for, as in unity-explorer, or during a timed
+  `movePlayerTo` the gait of its speed (see "A timed `movePlayerTo` is the engine's move"
+  below), so right after a gait change the clip still playing steps at the new gait's interval.
+  The interval counts between the marks, not the frames that hear them, so every foot that lands
+  steps at 20 to 60 fps and on uneven 8 and 45 ms frames, the rates its tests cover. Kept
+  differences:
+  - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
+    clip in the blend and its interval collapses them, so both hear one step per foot.
+  - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
+  - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
+    0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1577,7 +1592,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
     `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
     9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
-    clip as they do under the keys, so a jog short of 6 m/s shows Walk.
+    clip as they do under the keys, so a jog short of 6 m/s shows Walk, and the gait picks the
+    footsteps' sounds and least interval as the keys' gait does.
   - The scene reports its animation as not idle for the whole move, whatever its speed, a move
     straight up or down and one to where the avatar stands included
     (`movement-scene/src/emote.ts`). A full-body emote ends when the move starts, and one
