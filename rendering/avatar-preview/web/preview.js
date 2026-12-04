@@ -462,6 +462,15 @@ const BUILDER_FACE = {
 };
 const BUILDER_SKIN = '#cc9b76';
 
+// the urns among `worn` that are the page's own items, whose model failing is an `error` in place of
+// `load`: every item the host sends as a definition (a draft), else the one item of a page that
+// names exactly one. Two or more named items are an outfit, which draws without one that fails, as
+// a profile's or the defaults' wearables do
+function ownItems(drafts, named, worn) {
+  const own = new Set((drafts.length ? drafts : named.length === 1 ? named : []).map((i) => i.urn));
+  return worn.filter((i) => own.has(i.urn)).map((i) => i.urn);
+}
+
 // builder mode, as the Unity renderer loads it: the page's own items, then the requested urns (the
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
@@ -489,8 +498,7 @@ async function resolveBuilder(o, peer) {
     outfit: {
       op: 'outfit', bodyShape,
       wearables: [...wearables.map((i) => i.urn), ...defaults],
-      // the page's own items: a model of one of them that fails is an `error`, not a `load`
-      requested: wearables.map((i) => i.urn),
+      requested: ownItems(local, requested, wearables),
       skin: hexOf(o.skin, BUILDER_SKIN), hair: hexOf(o.hair, '#000000'), eyes: hexOf(o.eyes, '#000000'),
       hideFace: !!o.disableFace,
     },
@@ -545,7 +553,9 @@ async function resolveOutfit(o) {
   const described = await describe(peer, urns);
   const items = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [],
     ...described.get(urn.toLowerCase()), ...(urn === item?.urn && item.category === 'emote' ? { isEmote: true } : {}) }));
-  items.push(...await inlineDefinitions(o));
+  const drafts = await inlineDefinitions(o);
+  const named = [...items];
+  items.push(...drafts);
   itemEmote = items.find((i) => i.isEmote)?.urn ?? null;
   const wearables = items.filter((i) => !i.isEmote);
   // the page's body shape, else the profile's, else male
@@ -557,8 +567,7 @@ async function resolveOutfit(o) {
   const locked = !!solo && !fits(solo);
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
-  // the page's own items, not the profile's: a model of one of them that fails is an `error`
-  outfit.requested = worn.map((i) => i.urn);
+  outfit.requested = ownItems(drafts, named, worn);
   // shown even where another wearable would hide it: the item is what the page is about
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;

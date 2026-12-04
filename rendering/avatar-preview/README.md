@@ -129,12 +129,14 @@ the content is resolved while the engine starts, and its errors wait for `starte
 before `started` is a start failure: the module did not load, `start()` threw, or the render device
 could not be created, and `started` never follows. An `error` after `started` is a content or
 runtime error (a model that fails, a failed profile lookup). When the previewed item's own model
-(a wearable shown on its own or worn as one of the page's own items, as a builder-mode draft is,
-or the emote being previewed) fails to load, `error` ("the requested
+(a wearable shown on its own, a draft the host sends as a definition (`blob`, `url`, `base64`), the
+one item of a page that names exactly one item and no definitions, or the emote being previewed)
+fails to load, `error` ("the requested
 item's model could not be loaded: <urn>", or "the requested emote's ...") comes in place of that
 update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
 later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
-wearable whose model fails (one of a profile's, not the previewed item) is left out and its
+wearable whose model fails (one of a profile's or the defaults', or one of two or more items the
+page names, which make an outfit) is left out and its
 category falls back to the body's default, and `load` follows. `load` comes once what the update
 asked for is ready: an update that leaves the outfit as the avatar already shows it (an emote draft
 on the same avatar, the same options again) needs no build and loads once its emote plays, and a

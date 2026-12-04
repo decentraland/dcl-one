@@ -1082,26 +1082,79 @@ test('an emote the page names is not the item', async () => {
   assert.equal(played[0].item, false);
 });
 
-test("the outfit names the page's own items as requested, not a profile's wearables or the builder's defaults", async () => {
-  const draft = { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
-    data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
-      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
-        contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } };
-  // builder: the draft is worn among the default wearables; only the draft is requested
-  const builder = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=builder');
-  await builder.boot();
-  await builder.update({ blob: draft });
-  const worn = outfitOf(builder.commands).at(-1);
-  assert.equal(worn.requested.length, 1);
-  assert.ok(worn.wearables.length > 1);
-  assert.equal(worn.wearables[0], worn.requested[0]);
-  // the shop's avatar page: its urn is requested, the profile's wearables are not
-  const fetchFor = async (url) => (/\/lambdas\/profiles\//.test(String(url)) ? { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) } : hatFetch(url));
-  const shop = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}&type=avatar&profile=default1`, fetchFor, {});
-  await shop.boot();
-  assert.deepEqual(outfitOf(shop.commands).at(-1).requested, [HAT]);
-  // a profile mode shows the profile as it is: nothing requested
-  const profile = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=profile&profile=default1', fetchFor, {});
-  await profile.boot();
-  assert.deepEqual(outfitOf(profile.commands).at(-1).requested, []);
+// the outfit's `requested`: the page's own items, whose model failing is an `error` in place of
+// `load`. Drafts sent as definitions always are; a named item only when it is the one item named
+const OWN_DRAFT = { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+  data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+    representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+      contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } };
+const SHIRT = 'urn:decentraland:off-chain:base-avatars:test_shirt';
+const ITEM = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000002:0';
+const ownFetch = async (url) => {
+  if (/\/lambdas\/profiles\//.test(String(url))) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
+  if (/\/v1\/items\?/.test(String(url))) return { ok: true, json: async () => ({ data: [{ urn: ITEM, category: 'hat' }] }) };
+  return hatFetch(url);
+};
+async function requestedFor(query, blob = null) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${query}`, ownFetch, {});
+  await page.boot();
+  if (blob) await page.update({ blob });
+  const outfit = outfitOf(page.commands).at(-1);
+  return { requested: outfit.requested, wearables: outfit.wearables };
+}
+
+test('a builder draft is requested, the defaults it is worn among are not', async () => {
+  const { requested, wearables } = await requestedFor('&mode=builder', OWN_DRAFT);
+  assert.equal(requested.length, 1);
+  assert.ok(wearables.length > 1);
+  assert.equal(wearables[0], requested[0]);
+});
+
+test('a builder draft worn among urns is requested, the urns are not', async () => {
+  const { requested, wearables } = await requestedFor(`&mode=builder&urn=${HAT}&urn=${SHIRT}`, OWN_DRAFT);
+  assert.equal(requested.length, 1);
+  assert.ok(wearables.includes(SHIRT));
+  assert.ok(!requested.includes(SHIRT) && !requested.includes(HAT));
+});
+
+test('a builder page of several urns is an outfit: nothing requested', async () => {
+  const { requested, wearables } = await requestedFor(`&mode=builder&urn=${HAT}&urn=${SHIRT}`);
+  assert.ok(wearables.includes(HAT) && wearables.includes(SHIRT));
+  assert.deepEqual(requested, []);
+});
+
+test('a builder page of one urn requests it', async () => {
+  assert.deepEqual((await requestedFor(`&mode=builder&urn=${HAT}`)).requested, [HAT]);
+});
+
+test("the shop's avatar page requests its one urn, not the profile's wearables", async () => {
+  const { requested, wearables } = await requestedFor(`&urn=${HAT}&type=avatar&profile=default1`);
+  assert.deepEqual(requested, [HAT]);
+  assert.ok(wearables.length > 1);
+});
+
+test('a marketplace page of several urns is an outfit: nothing requested', async () => {
+  const { requested, wearables } = await requestedFor(`&urn=${HAT}&urn=${SHIRT}&profile=default1`);
+  assert.ok(wearables.includes(HAT) && wearables.includes(SHIRT));
+  assert.deepEqual(requested, []);
+});
+
+test('a marketplace page of one contract item requests it', async () => {
+  const { requested } = await requestedFor('&contract=0x0000000000000000000000000000000000000002&item=0&type=avatar&profile=default1');
+  assert.deepEqual(requested, [ITEM]);
+});
+
+test('a contract item named with a urn is an outfit: nothing requested', async () => {
+  const { requested } = await requestedFor(`&contract=0x0000000000000000000000000000000000000002&item=0&urn=${SHIRT}&profile=default1`);
+  assert.deepEqual(requested, []);
+});
+
+test('a marketplace draft worn among urns is requested, the urns are not', async () => {
+  const { requested } = await requestedFor(`&urn=${HAT}&urn=${SHIRT}&profile=default1`, OWN_DRAFT);
+  assert.equal(requested.length, 1);
+  assert.ok(!requested.includes(SHIRT) && !requested.includes(HAT));
+});
+
+test('a profile mode shows the profile as it is: nothing requested', async () => {
+  assert.deepEqual((await requestedFor('&mode=profile&profile=default1')).requested, []);
 });
