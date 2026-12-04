@@ -50,8 +50,8 @@ export class GliderSound {
   private level = 0;
   // the loops' fade, eased toward 1 while gliding and 0 otherwise
   private fade = 0;
-  // whether this opening's closing sound has played
-  private closed = false;
+  // whether this opening's closing sound has played; before the first opening there is nothing to close
+  private closed = true;
 
   // One tick: the glider's state after it, the horizontal velocity (m/s), the time it covers (s) and whether a clip with
   // the glider closing starts on it (gliderCloseClipStarts). The closing sound plays once per opening, with the first of

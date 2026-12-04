@@ -30,8 +30,10 @@ const GLIDER_CLOSING: Record<string, string> = {
   [clip('Jog_Jump', 'End')]: ANIM + 'Gliding_Jog_Jump_EndRig.glb',
   [clip('Run_Jump', 'End')]: ANIM + 'Gliding_Run_Jump_EndRig.glb',
 };
-// The clips whose glider starts closing on their first frame: the glide's End and the landings with the glider open.
-export const GLIDER_CLOSE_CLIPS: ReadonlySet<string> = new Set([GLIDE_END, ...Object.values(GLIDER_CLOSING)]);
+// The clips whose glider starts closing on their first frame: the glide's End, the landings with the glider open, and
+// the hard landing, which a stunned touchdown while the glider opens plays with no glider in it.
+export const GLIDER_CLOSE_CLIPS: ReadonlySet<string> =
+  new Set([GLIDE_END, ...Object.values(GLIDER_CLOSING), HARD_LANDING.enter]);
 
 // A transition (destination, conditions, duration: s when fixed, else a fraction of the source state's length).
 const tr = (to: string, when: Condition[], duration: number, fixed: boolean, o: Partial<Transition> = {}): Transition =>

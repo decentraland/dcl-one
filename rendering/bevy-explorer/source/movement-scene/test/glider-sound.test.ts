@@ -88,6 +88,30 @@ test('a landing with the glider open plays the closing sound once, on the tick i
   assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, true), [], 'no second closing sound as the glider closes')
 })
 
+// A landing while the glider opens closes it too: the sound goes with the clip the landing starts, the hard landing's
+// included, and plays once.
+for (const stunned of [false, true]) {
+  test(`a ${stunned ? 'stunned' : 'plain'} landing while the glider opens plays the closing sound once, on the tick its landing clip starts`, () => {
+    const player = pressedToGlide()
+    player.ticksUntil(GlideProp.OPENING, false)
+    // past the press's jump buffer, so the landing takes no jump
+    player.ticks(12, false)
+    // a drop from 10 m above stuns the landing
+    if (stunned) player.s.topY = player.s.y + 10
+    player.tick(true)
+    assert.equal(player.pose?.state, stunned ? 'Hard Landing' : 'Grounded')
+    assert.equal(player.pose?.entered, true)
+    assert.deepEqual(player.frame!.oneShots, [GLIDER_SOUNDS.close], 'the closing sound on the landing tick')
+    assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, true), [], 'no second closing sound as the glider closes')
+  })
+}
+
+test('a clip with the glider closing plays no closing sound while the glider is closed and has not opened', () => {
+  // a hard landing from a long fall starts such a clip with no glider out
+  const sound = new GliderSound()
+  assert.deepEqual(sound.update(GlideProp.CLOSED, 0, 0, DT, true).oneShots, [])
+})
+
 test('the loops play from the glider opening until it has closed, and not while it is closed', () => {
   const player = pressedToGlide()
   // the frame of the last tick before the press
