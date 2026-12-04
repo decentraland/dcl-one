@@ -11,23 +11,34 @@ import {
   EventCard,
   EventCardAction,
   EventCardActionLink,
+  EventCardHost,
   GeneralAddToCalendar,
+  GeneralDislike,
+  GeneralDislikeFilled,
+  GeneralFavorites,
+  GeneralFavoritesFilled,
+  GeneralHome,
+  GeneralHomeFilled,
+  GeneralLike,
+  GeneralLikeFilled,
   GeneralReminderOff,
   GeneralReminderOn,
   JumpInCTA,
   MenusShare,
-  EventCardHost,
+  Photo,
   PlaceCard,
+  ProfilePic,
   ShopCard,
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   WearableCard,
   type ShopCardRarity,
   type WearableCardRarity
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
-import { covers, people } from './data'
+import { covers, people, placeholderFace } from './data'
 import layout from './layout.module.css'
 
 const host = { name: people.ada.name, avatar: people.ada.picture, profileHref: '#ada' }
@@ -149,6 +160,88 @@ function EventExample({
 }
 
 const eventWidth = { width: 340, maxWidth: '100%' }
+
+function PlaceCardPreview({
+  product,
+  title = 'Place Name',
+  access = 'private'
+}: {
+  product: 'web' | 'explorer'
+  title?: string
+  access?: 'private' | 'no-access' | 'password'
+}) {
+  const [vote, setVote] = useState<'like' | 'dislike' | null>('like')
+  const [favorite, setFavorite] = useState(true)
+  const [home, setHome] = useState(false)
+  const Like = vote === 'like' ? GeneralLikeFilled : GeneralLike
+  const Dislike = vote === 'dislike' ? GeneralDislikeFilled : GeneralDislike
+  const Favorite = favorite ? GeneralFavoritesFilled : GeneralFavorites
+  const Home = home ? GeneralHomeFilled : GeneralHome
+
+  return (
+    <PlaceCard
+      product={product}
+      title={title}
+      href="#place"
+      jumpHref="#jump"
+      image={covers.place}
+      access={access}
+      accessAction={access === 'password' ? <Button>Enter password</Button> : undefined}
+      live
+      featured
+      coords="100,91"
+      creator={{ name: 'PlayerName', avatar: people.ada.picture, profileHref: '#player-profile' }}
+      players={24}
+      playersLabel="24 online"
+      rating={87}
+      friends={
+        <div className={layout.placeFriends}>
+          <ProfilePic name={people.ada.name} src={people.ada.picture} size={24} />
+          <ProfilePic name={people.grace.name} src={people.grace.picture} size={24} />
+          <ProfilePic name="Alex" src={placeholderFace} size={24} />
+          <span className={layout.placeFriendsCount} aria-label="5 more friends">
+            +5
+          </span>
+        </div>
+      }
+      actions={
+        <>
+          <CardActionButton
+            aria-label="Like"
+            aria-pressed={vote === 'like'}
+            icon={<Like size={24} aria-hidden="true" />}
+            onClick={() => setVote(vote === 'like' ? null : 'like')}
+          />
+          <CardActionButton
+            aria-label="Dislike"
+            aria-pressed={vote === 'dislike'}
+            icon={<Dislike size={24} aria-hidden="true" />}
+            onClick={() => setVote(vote === 'dislike' ? null : 'dislike')}
+          />
+          <CardActionButton
+            aria-label="Favorite"
+            aria-pressed={favorite}
+            icon={
+              <Favorite
+                size={24}
+                aria-hidden="true"
+                className={favorite ? layout.placeFavorite : undefined}
+              />
+            }
+            onClick={() => setFavorite((value) => !value)}
+          />
+          <CardActionButton
+            aria-label="Home"
+            aria-pressed={home}
+            icon={<Home size={24} aria-hidden="true" />}
+            onClick={() => setHome((value) => !value)}
+          />
+          <CardActionButton aria-label="Share" icon={<MenusShare size={24} aria-hidden="true" />} />
+        </>
+      }
+    />
+  )
+}
 
 function SelectableShopCard() {
   const [selected, setSelected] = useState(false)
@@ -399,11 +492,67 @@ export const cardEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'Photo',
+    group: 'Cards',
+    summary: 'A photo thumbnail with a separate options trigger.',
+    components: ['Photo'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Photo, options and loading',
+        render: () => (
+          <div className={layout.row}>
+            <div style={{ width: 288 }}>
+              <Photo
+                src={covers.gallery}
+                label="Open gallery photo"
+                onOpen={() => undefined}
+                menu={{ label: 'Photo options', onClick: () => undefined }}
+              />
+            </div>
+            <div style={{ width: 288 }}>
+              <Photo label="Loading photo" />
+            </div>
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'PlaceCard',
     group: 'Cards',
     summary: 'A place in the Explore grid or the Live Now rail.',
     components: ['PlaceCard'],
     examples: [
+      {
+        id: 'below',
+        title: 'Web and Explorer at 358 px',
+        render: () => (
+          <div className={`${layout.placeCards} ${layout.placeComparison}`}>
+            {(['web', 'explorer'] as const).map((product) => (
+              <div key={product}>
+                <h3>{product === 'web' ? 'Web' : 'Explorer'}</h3>
+                <PlaceCardPreview product={product} />
+                <PlaceCard product={product} loading loadingLabel={`Loading ${product} place`} />
+              </div>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'access',
+        title: 'Invite-only and password-protected places',
+        render: () => (
+          <div className={layout.placeCards}>
+            <div>
+              <PlaceCardPreview product="web" access="no-access" title="Members' gallery" />
+            </div>
+            <div>
+              <PlaceCardPreview product="explorer" access="password" title="Private festival" />
+            </div>
+          </div>
+        )
+      },
       {
         id: 'grid',
         title: 'Grid: default, featured and live',
@@ -475,7 +624,13 @@ export const cardEntries: GalleryEntry[] = [
     name: 'ShopCard',
     group: 'Cards',
     summary: 'An item in the Shop or a catalogue grid, with its price and loading skeleton.',
-    components: ['ShopCard', 'ShopCardFavorite', 'ShopCardPrice', 'ShopCardSkeleton'],
+    components: [
+      'ShopCard',
+      'ShopCardFavorite',
+      'ShopCardPrice',
+      'ShopCardSkeleton',
+      'ShopDiscountBadge'
+    ],
     examples: [
       {
         id: 'rarities',
@@ -542,6 +697,16 @@ export const cardEntries: GalleryEntry[] = [
               href="#item"
             />
             <SelectableShopCard />
+          </div>
+        )
+      },
+      {
+        id: 'discount-badge',
+        title: 'ShopDiscountBadge',
+        render: () => (
+          <div className={layout.row}>
+            <ShopDiscountBadge label="-20%" />
+            <ShopDiscountBadge label="-35%" size="lg" />
           </div>
         )
       },

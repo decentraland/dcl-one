@@ -24,6 +24,7 @@ import { Renderer } from '../Renderer';
 import { Box } from '../Box';
 import { Toolbar } from '../Toolbar';
 import Assets from '../Assets';
+import ImportAsset from '../ImportAsset';
 import { SceneInfoPanel } from '../SceneInfoPanel';
 import UIDesigner from '../UIDesigner/UIDesigner';
 import { SdkUpgradeNotice } from '../UIDesigner/SdkUpgradeNotice';
@@ -182,6 +183,8 @@ const App = () => {
                 {isUIDesigner ? (
                   <div className="ui-designer-bottom-bar">
                     <Palette />
+                    {/* The Assets panel, which imports dropped files in 3D, is not shown here. */}
+                    <ImportAsset />
                   </div>
                 ) : (
                   <Assets

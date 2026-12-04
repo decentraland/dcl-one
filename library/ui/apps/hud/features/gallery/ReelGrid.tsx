@@ -8,13 +8,12 @@ import type { GalleryPhoto } from '@explorer-core/engine/protocol'
 import { copyReelLink, downloadReel, shareReelToX } from './reelActions'
 import { track } from '@explorer-core/lib/analytics'
 import { pressedWith, releasePointerFocus, type PressedWith } from '../../lib/pressedWith'
-import menuVerticalIcon from '../../assets/camera-reel/menu-vertical.png'
 import shareIcon from '../../assets/camera-reel/share-x.png'
 import linkIcon from '../../assets/camera-reel/copy-link.png'
 import downloadIcon from '../../assets/camera-reel/download.png'
 import deleteIcon from '../../assets/camera-reel/delete.png'
 import styles from './ReelGrid.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, MaskIcon, Photo } from '@dcl/one-ui'
 
 export interface ReelGridLayout {
   columns: number
@@ -28,7 +27,6 @@ export interface ReelGridLayout {
   paddingBottom: number
   paddingLeft: number
   monthSpacing: number
-  optionButtonHeight: number
 }
 
 export interface ReelGridMenu {
@@ -43,7 +41,6 @@ const GAP = 4
 const HEADER_SPACING = 20
 const HEADER_HEIGHT = 22
 const OVERSCAN = 600
-const OPTION_BUTTON_CENTRE_Y = 33
 
 type Row =
   | { kind: 'padding'; top: number; height: number }
@@ -173,7 +170,6 @@ export function ReelGrid({
                   photo={photo}
                   width={tileWidth}
                   height={tileHeight}
-                  optionButtonHeight={layout.optionButtonHeight}
                   hasMenu={menu != null}
                   menuOpen={menuFor?.photo.id === photo.id}
                   onOpen={() => onOpen(r.start + i)}
@@ -210,7 +206,6 @@ function Thumbnail({
   photo,
   width,
   height,
-  optionButtonHeight,
   hasMenu,
   menuOpen,
   onOpen,
@@ -219,50 +214,32 @@ function Thumbnail({
   photo: GalleryPhoto
   width: number
   height: number
-  optionButtonHeight: number
   hasMenu: boolean
   menuOpen: boolean
   onOpen: () => void
   onMenu: (trigger: HTMLElement, openedWith: PressedWith) => void
 }): React.JSX.Element {
-  const [loaded, setLoaded] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const ready = loaded && !failed
   return (
-    <div
-      className={`${styles.tile} ${ready ? styles.ready : ''} ${menuOpen ? styles.active : ''}`.trim()}
+    <Photo
+      src={photo.thumbnailUrl ?? photo.url}
+      label="Open photo"
       style={{ width, height }}
-    >
-      <button type="button" className={styles.open} aria-label="Open photo" disabled={!ready} onClick={onOpen}>
-        {!loaded && !failed && <span className={styles.loading} aria-hidden="true" />}
-        <img
-          className={styles.image}
-          src={photo.thumbnailUrl ?? photo.url}
-          alt=""
-          draggable={false}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
-      </button>
-      <span className={styles.outline} aria-hidden="true" />
-      {hasMenu && ready && (
-        <button
-          type="button"
-          className={styles.options}
-          style={{ height: optionButtonHeight, top: OPTION_BUTTON_CENTRE_Y - optionButtonHeight / 2 }}
-          aria-label="Photo options"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={(e) => {
-            const trigger = e.currentTarget
-            releasePointerFocus(e)
-            onMenu(trigger, pressedWith(e))
-          }}
-        >
-          <MaskIcon src={menuVerticalIcon} size={24} className={styles.optionsIcon} />
-        </button>
-      )}
-    </div>
+      waitForImage
+      onOpen={onOpen}
+      menu={
+        hasMenu
+          ? {
+              label: 'Photo options',
+              expanded: menuOpen,
+              onClick: (event) => {
+                const trigger = event.currentTarget
+                releasePointerFocus(event)
+                onMenu(trigger, pressedWith(event))
+              }
+            }
+          : undefined
+      }
+    />
   )
 }
 

@@ -98,11 +98,17 @@ describe('when Events cards reveal their controls', () => {
       await evaluate(`scrollTo(0,0);document.activeElement?.blur()`)
       await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
       const selector = 'div[class*="liveCard"]'
+      const shadow = () =>
+        evaluate<string>(
+          `getComputedStyle(document.querySelector(${JSON.stringify(selector)})).boxShadow`
+        )
+      const restingShadow = await shadow()
       const before = await rect(selector)
       const sectionBefore = await rect('section[aria-labelledby]:nth-of-type(2)')
       await hover(selector)
       const after = await rect(selector)
       const sectionAfter = await rect('section[aria-labelledby]:nth-of-type(2)')
+      expect(await shadow()).toBe(restingShadow)
       expect(after.width).toBeCloseTo(before.width, 1)
       expect(after.height).toBeCloseTo(before.height, 1)
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
