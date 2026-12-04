@@ -421,6 +421,7 @@ fn market_settings(url: &str, eth_url: &str, writes: bool) -> Settings {
         mirrors_enabled: true,
         mirror_pages_per_tick: 1,
         catalog_cache_ttl: Duration::ZERO,
+        feed_warmer_enabled: false,
         admin_token: Some("s3cr3t".to_string()),
         ..MarketSettings::default()
     })
@@ -1957,6 +1958,47 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         elements[1]
     );
     assert!(elements[1]["unlockAt"].as_i64().unwrap() > now_s * 1000);
+    let lessee = "0x000000000000000000000000000000000000ff09";
+    let grant_urn = format!("urn:decentraland:matic:collections-v2:{c1}:6");
+    sqlx::query("INSERT INTO shop.usage_grants(grantee_address,urn,category,unlock_at,granted_at)
+                 VALUES ($1,'old-emote','emote',timezone('UTC',now())+interval '1 day',timezone('UTC',now())-interval '1 day')")
+        .bind(lessee).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.usage_grants(grantee_address,urn,category,token_id,unlock_at)
+                 SELECT $1,$2,'wearable',i::text,timezone('UTC',now())+interval '1 day' FROM generate_series(1,1001) i")
+        .bind(lessee).bind(&grant_urn).execute(&pool).await.unwrap();
+    let (status, body) = get(app(), &format!("/v1/users/{lessee}/emotes")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["elements"][0]["urn"], "old-emote");
+    let (status, body) = get(
+        app(),
+        &format!("/v1/users/{lessee}/wearables?skip=1000&first=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["elements"][0]["tokenId"], "1");
+    assert_eq!(body["data"]["totalItems"], 1);
+    sqlx::query("UPDATE shop.items SET is_smart=true WHERE urn=$1")
+        .bind(&grant_urn)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = get(
+        app(),
+        &format!("/v1/users/{lessee}/wearables/grouped?itemType=smart_wearable_v1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["elements"][0]["itemType"], "smart_wearable_v1");
+    sqlx::query("UPDATE shop.items SET is_smart=false WHERE urn=$1")
+        .bind(&grant_urn)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address=$1")
+        .bind(lessee)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, body) = get(
         app(),
         &format!("/v1/users/{WALLET_A}/wearables/grouped?orderBy=name&direction=asc"),
@@ -2708,10 +2750,16 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
 
     // A private list without ACL rows rejects a non-owner (upstream lists-authorization.spec.ts).
     let victim = insert_list(&pool, "victim private list", &wallet_a).await;
-    let flagged = lists::check_non_editable_lists(&pool, std::slice::from_ref(&victim), &wallet_b)
-        .await
-        .unwrap();
-    assert_eq!(flagged, vec![victim.clone()]);
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_x,
+        &wallet_b,
+        std::slice::from_ref(&victim),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [victim.clone()]));
 
     // The default list, own lists and edit-granted lists are editable; a view grant is not.
     let own = insert_list(&pool, "attacker own list", &wallet_b).await;
@@ -2725,12 +2773,6 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         shared.clone(),
         public.clone(),
     ];
-    assert!(
-        lists::check_non_editable_lists(&pool, &targets, &wallet_b)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     lists::pick_and_unpick_in_bulk(&pool, &item_y, &wallet_b, &targets, &[])
         .await
         .unwrap();
@@ -2747,11 +2789,31 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
     }
     let viewable = insert_list(&pool, "view only", &wallet_a).await;
     grant(&pool, &viewable, "view", &wallet_b).await;
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_x,
+        &wallet_b,
+        std::slice::from_ref(&viewable),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [viewable.clone()]));
+    let missing = uuid::Uuid::new_v4().to_string();
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_b,
+        std::slice::from_ref(&missing),
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [missing]));
     assert_eq!(
-        lists::check_non_editable_lists(&pool, std::slice::from_ref(&viewable), &wallet_b)
-            .await
-            .unwrap(),
-        vec![viewable.clone()]
+        picks_in(&pool, &shared).await,
+        1,
+        "a missing pick target suppresses the valid unpick"
     );
 
     // A foreign pick does not move the owner's counts or preview; isItemInList is the caller's.
@@ -2826,6 +2888,21 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
+    // The wire counts joined grants even though each distinct pick appears once.
+    grant(&pool, &shared, "view", &wallet_a).await;
+    grant(&pool, &shared, "view", "*").await;
+    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+        let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!((picks.len(), total), (2, expected));
+        let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
+            .await
+            .unwrap();
+        assert!(picks.is_empty());
+        assert_eq!(total, 0);
+    }
+
     // The routes: signed picks and lists.
     let signer = sf::address();
     let (status, body) = call(
@@ -2856,6 +2933,22 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
     )
     .await
     .unwrap();
+    let missing = uuid::Uuid::new_v4().to_string();
+    let (status, body) = call(
+        market_router(state.clone()),
+        "POST",
+        &format!("/v1/picks/{item_x}"),
+        signed_headers("post", &format!("/v1/picks/{item_x}"), "{}", true).await,
+        Some(json!({ "pickedFor": [lists::DEFAULT_LIST_ID, missing] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["data"]["listIds"], json!([missing]));
+    assert!(
+        !lists::is_picked_by_user(&pool, &item_x, &signer)
+            .await
+            .unwrap()
+    );
     let (status, body) = call(
         market_router(state.clone()),
         "POST",
@@ -8825,6 +8918,17 @@ async fn the_catalogue_reads_only_networks_and_chains_it_checked() {
     let (code, body) = get(app(), "/v1/collections?network=ETHEREUM").await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(collection_contracts(&body), vec![ethereum.clone()]);
+
+    // Static Ethereum contracts and the Polygon catalogue share one page. An
+    // Ethereum row retained in the database cannot enter the Polygon result.
+    let (status, body) = get(app(), "/v1/contracts?network=MATIC").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["data"][0]["address"], polygon);
+    let (status, body) = get(app(), "/v1/contracts?network=MATIC&skip=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["data"], json!([]));
 
     // A testnet reader: Polygon owned again, its projection bound to 137.
     sqlx::query("UPDATE shop.collection_projection SET owned_at = timezone('UTC', now())")

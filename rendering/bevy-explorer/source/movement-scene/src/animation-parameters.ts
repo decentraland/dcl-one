@@ -30,11 +30,17 @@ export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
 // each tick.
 const SLIDE_IN = 0.6;
 const SLIDE_OUT = 0.4;
+// Horizontal speed (m/s) above which a move the engine makes itself jogs, and above which it runs.
+export const ENGINE_JOG_SPEED = 4;
+export const ENGINE_RUN_SPEED = 9.5;
 
 // The movement model's state at the end of a tick, as the animation reads it.
 export type ModelState = {
-  gait: Gait; // the gait the keys ask for; idle without movement input
+  gait: Gait; // the gait the keys ask for, idle without movement input
   horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
+  // m/s, the horizontal speed of a move the engine makes itself (a timed movePlayerTo), while it makes it: no key is held,
+  // so its gait (engineMoveGait) and its speed take the place of the keys'
+  engineMoveSpeed?: number;
   // m/s: of the published velocity, or on a steep face the model's own, as the reply of a stuck avatar presses down
   // the face (src/vertical.ts, animationVerticalSpeed)
   verticalSpeed: number;
@@ -54,6 +60,7 @@ export type AnimationTick = {
   jumpingOrFalling: boolean;
   newJump: boolean; // a jump launched on this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
+  gait: Gait; // the gait the animation plays: the keys', or that of a move the engine makes
 };
 
 // The clip that a state whose clip the scene picks (Movement, the fall states) plays on this tick.
@@ -91,7 +98,9 @@ export class AnimationParameters {
     const newJump = m.jumpStartHeight !== undefined && this.prevJumpStartHeight === undefined;
     this.prevJumpStartHeight = m.jumpStartHeight;
 
-    this.updateMoveBlend(m.gait, m.horizontalSpeed, dt);
+    const gait = m.engineMoveSpeed === undefined ? m.gait : engineMoveGait(m.engineMoveSpeed);
+    const horizontalSpeed = m.engineMoveSpeed ?? m.horizontalSpeed;
+    this.updateMoveBlend(gait, horizontalSpeed, dt);
     const { jumps, trigger } = countJumps(this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
     this.jumps = jumps;
     // drawn only for the air jump, the one state that reads it
@@ -115,13 +124,13 @@ export class AnimationParameters {
       StartGliding: startGliding,
       IsGliding: gliderOpen(m.glideProp),
     };
-    const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
-    const { src, speed } = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
+    const moving = gait !== 'idle' && horizontalSpeed > 0;
+    const { src, speed } = locomotionClip(this.moveBlend, moving, gait, horizontalSpeed);
     const locomotion: LocomotionClip = {
       src, speed, playbackTime: gaitClipSeek(src, this.prevLocomotion, played, stepTime), transitionSeconds: settings.transLocomotion,
     };
     this.prevLocomotion = src;
-    return { params, jumpingOrFalling: !isGrounded, newJump, locomotion };
+    return { params, jumpingOrFalling: !isGrounded, newJump, locomotion, gait };
   }
 
   // The clip a fall state (Down, Long Fall) plays on this tick, after the animator's update with these parameters;
@@ -154,6 +163,15 @@ export class AnimationParameters {
     this.moveBlend = moveTowards(this.moveBlend, target, dt * MOVE_BLEND_RATE * Math.max(Math.abs(this.moveBlend - target), 1));
     if (this.moveBlend < 0.01) this.moveBlend = 0;
   }
+}
+
+// The gait of a move the engine makes itself (a timed movePlayerTo), from its horizontal speed: no key is held to ask
+// for one. A move with no horizontal speed, one straight up or down, stands.
+export function engineMoveGait(horizontalSpeed: number): Gait {
+  return horizontalSpeed > ENGINE_RUN_SPEED ? 'run'
+    : horizontalSpeed > ENGINE_JOG_SPEED ? 'jog'
+    : horizontalSpeed > 0 ? 'walk'
+    : 'idle';
 }
 
 function gaitIndex(gait: Gait): number {
