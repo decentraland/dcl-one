@@ -10,6 +10,7 @@ on:
               {"platform": "macos-arm64", "npm_platform": "darwin-arm64", "runner": "macos-15", "target": "aarch64-apple-darwin"},
               {"platform": "macos-amd64", "npm_platform": "darwin-x64", "runner": "macos-15", "target": "x86_64-apple-darwin"},
               {"platform": "linux-amd64", "npm_platform": "linux-x64", "runner": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"},
+              {"platform": "linux-arm64", "npm_platform": "linux-arm64", "runner": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu"},
               {"platform": "windows-amd64", "npm_platform": "win32-x64", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"}
           ]}
 permissions:
@@ -26,7 +27,11 @@ jobs:
     runs-on: ${{ matrix.runner == 'windows-2025' && (vars.RUNNER_WINDOWS_16CORE || 'windows-2025-16core')
       || matrix.runner == 'macos-15' && (vars.RUNNER_MACOS_XLARGE || 'macos-15-xlarge')
       || matrix.runner == 'ubuntu-22.04' && (vars.RUNNER_LINUX_X86_UBUNTU_22_04 || 'ubuntu-22.04')
+      || matrix.runner == 'ubuntu-22.04-arm' && (vars.RUNNER_LINUX_ARM_UBUNTU_22_04 || 'ubuntu-22.04-arm')
       || matrix.runner }}
+    # Linux ARM64 is not required until it has passed on main once (tooling/bevy-ci.py,
+    # HEADLESS_OPTIONAL_JOBS): its failure does not fail the run.
+    continue-on-error: ${{ matrix.platform == 'linux-arm64' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -86,6 +91,8 @@ jobs:
       - name: Restore the path dependencies' cached file times
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
       - name: Build the local headless app
+        # below the job limit on the optional row: a step limit fails the job, the job limit cancels it
+        timeout-minutes: ${{ matrix.platform == 'linux-arm64' && 130 || 100 }}
         run: python ../../../apps/bevy-explorer/build-headless.py --target ${{ matrix.target }}
       - name: Record the path dependencies' file times for the cache
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
@@ -98,7 +105,11 @@ jobs:
           only-update-versions: true
       - name: Strip binaries
         if: runner.os != 'Windows'
-        run: strip target/${{ matrix.target }}/release/headless target/${{ matrix.target }}/release/dcl_deno_ipc
+        # The archive (and the Linux ARM64 image built from it) ships the dist copies.
+        run: |
+          strip target/${{ matrix.target }}/release/headless target/${{ matrix.target }}/release/dcl_deno_ipc
+          strip ../../../apps/bevy-explorer/dist/headless/${{ matrix.target }}/headless \
+            ../../../apps/bevy-explorer/dist/headless/${{ matrix.target }}/dcl_deno_ipc
       - name: Smoke test
         if: matrix.platform != 'macos-amd64'
         shell: bash
@@ -159,4 +170,5 @@ jobs:
       run:
         working-directory: rendering/bevy-explorer/source
         shell: bash
-    timeout-minutes: 100
+    # a cold Linux ARM64 build runs on a 4-core runner
+    timeout-minutes: ${{ matrix.platform == 'linux-arm64' && 150 || 100 }}

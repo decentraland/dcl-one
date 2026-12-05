@@ -351,20 +351,24 @@ async fn process_event(state: &CommsState, id: &str) -> Result<(), ApiError> {
     let Some(receipt) = durable::claim(&state.pool, id).await? else {
         return Err(ApiError::http(503, "Webhook is being processed"));
     };
+    process_receipt(state, &receipt).await
+}
+
+async fn process_receipt(state: &CommsState, receipt: &durable::Receipt) -> Result<(), ApiError> {
     if receipt.completed {
         return Ok(());
     }
     let result = tokio::time::timeout(durable::PROCESS_DEADLINE, async {
-        let effects = process_effects(state, &receipt).await;
+        let effects = process_effects(state, receipt).await;
         // Required independent stores can progress even while media is down.
-        let handoff = handoff_event(state, &receipt).await;
+        let handoff = handoff_event(state, receipt).await;
         effects?;
         handoff
     })
     .await
     .map_err(|_| ApiError::http(503, "Webhook effects timed out"))
     .and_then(|r| r);
-    durable::release(&state.pool, &receipt, result.is_ok()).await?;
+    durable::release(&state.pool, receipt, result.is_ok()).await?;
     result
 }
 
@@ -577,11 +581,15 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
         move |_ctx| {
             let state = state.clone();
             async move {
-                for id in durable::due(&state.pool).await? {
-                    if let Err(error) = process_event(&state, &id).await {
-                        tracing::warn!(event_id=id,%error,"webhook recovery remains pending");
+                let mut failures = 0;
+                for _ in 0..8 {
+                    let Some(receipt) = durable::claim_due(&state.pool).await? else { break };
+                    if let Err(error) = process_receipt(&state, &receipt).await {
+                        failures += 1;
+                        tracing::warn!(event_id=receipt.event.id,%error,"webhook recovery remains pending");
                     }
                 }
+                anyhow::ensure!(failures == 0, "{failures} webhook deliveries remain pending");
                 Ok(())
             }
         },

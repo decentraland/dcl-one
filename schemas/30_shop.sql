@@ -109,8 +109,10 @@ CREATE TABLE shop.trades (
 CREATE INDEX idx_trades_signer_created ON shop.trades (signer, created_at DESC);
 -- /v1/trades: ORDER BY created_at DESC LIMIT OFFSET.
 CREATE INDEX idx_trades_created_at ON shop.trades (created_at DESC);
--- No index on type: the old `type =` filters ran on the squid-backed
--- unified_trades view that v2 does not carry (metrics/schema-review.md).
+-- The unexpired trades of one kind (unified_trades_cte_of): WHERE type = $kind
+-- AND expires_at > $now. A Shop feed starts from its kind's open trades, not
+-- from every trade's received asset.
+CREATE INDEX idx_trades_type_expires ON shop.trades (type, expires_at);
 
 CREATE TABLE shop.trade_assets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -133,6 +135,9 @@ CREATE INDEX idx_trade_assets_beneficiary_created ON shop.trade_assets (benefici
 -- The open trades of the contracts a Shop read names (unified_trades_cte_of):
 -- WHERE direction = 'sent' AND contract_address IN (...).
 CREATE INDEX idx_trade_assets_sent_contract ON shop.trade_assets (contract_address) WHERE direction = 'sent';
+-- The trades paid in USD-pegged MANA (unified_trades_cte_of): a Shop feed of
+-- both kinds reads only these of the NFT orders.
+CREATE INDEX idx_trade_assets_received_usd ON shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2;
 
 CREATE TABLE shop.trade_assets_erc721 (
     asset_id uuid NOT NULL UNIQUE REFERENCES shop.trade_assets(id) ON DELETE CASCADE,
