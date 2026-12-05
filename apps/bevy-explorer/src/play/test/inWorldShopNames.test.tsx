@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { keccak256, stringToHex } from 'viem'
 import InWorldShop, { NAMETAG_PLACEHOLDER, type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
-import { webNameTokenUrl, webNameUrl } from '@dcl/one-ui/apps/shop/itemLinks'
+import { webNameUrl, webTokenUrl } from '@dcl/one-ui/apps/shop/itemLinks'
 import { NAME_RESALES_KEY, nameQueries } from '@dcl/one-ui/apps/shop/namesQuery'
 import { NAME_CHECK_DEBOUNCE_MS } from '@shop/names/name'
 import { CHAIN } from '@shop/model/chain'
@@ -389,7 +389,7 @@ describe('the in-world Shop’s Names', () => {
     expect(screen.getByRole('button', { name: 'Cattie.dcl.eth' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Mojito.dcl.eth' }))
     await continueTo('You will be redirected to the web Marketplace')
-    expect(open).toHaveBeenCalledWith(webNameTokenUrl(REGISTRAR, '1'), '_blank', 'noopener')
+    expect(open).toHaveBeenCalledWith(webTokenUrl(REGISTRAR, '1'), '_blank', 'noopener')
     expect(new URL(open.mock.calls[0]![0] as string).pathname).toBe(`/shop/token/${REGISTRAR}/1`)
   })
 
@@ -491,7 +491,7 @@ describe('the in-world Shop’s Names', () => {
   })
 
   it('keeps a resale’s token link on its page, whatever its contract reads', () => {
-    expect(new URL(webNameTokenUrl('0xAB/../names?x=1#y', '7')).pathname).toBe('/shop/token/0xab%2F..%2Fnames%3Fx%3D1%23y/7')
+    expect(new URL(webTokenUrl('0xAB/../names?x=1#y', '7')).pathname).toBe('/shop/token/0xab%2F..%2Fnames%3Fx%3D1%23y/7')
   })
 
   it('shows the player’s own name over the avatar on RESALE NAME: claimed with its badge, unclaimed with its suffix', async () => {

@@ -29,8 +29,8 @@ capacity and refill of the in-process limiter it replaces. It has two tiers:
 2. A spend the first tier admits is charged to `ops.rate_limit_buckets`, one row per
    limit and key holding the time the bucket is full again. One conditional upsert
    on the primary key charges it on the row version it locked, so concurrent
-   processes share the budget exactly. A refused spend writes nothing. The database
-   clock supplies the time.
+   processes share the budget exactly. A refused spend leaves the row as it was.
+   The database clock supplies the time.
 
 A caller may refund a spend whose work did not land; the refund returns only the
 part that has not refilled.
@@ -60,10 +60,15 @@ node's budget.
 
 ## Consequences
 
-- An admitted request on a limited route costs one upsert on a hot row. The rows
-  are write-ahead logged; an unlogged table would remove that cost and empty the
-  buckets on a crash or failover. Measure the write cost on the busiest limited
-  route before changing it.
+- An admitted request on a limited route costs one upsert on a hot row. The table
+  is unlogged: logged, a spend waited for the write-ahead log flush, which was
+  most of its cost and made spends on one busy key queue past the store's deadline
+  (`DATABASE.md`, "Shared rate limit buckets", has the measurement). The table is
+  empty after a database crash or a failover, which re-opens every budget once:
+  a promoted replica starts with no buckets.
+- A refused spend still locks its row, so it costs a statement and a small
+  write even though the bucket does not move. The process's own tier refuses
+  most repeats before they reach the database.
 - Buckets are disposable. Losing the table's rows re-opens every budget once.
 - With one process the two tiers hold the same bucket and the shared tier refuses
   nothing the local one admits, apart from clock differences of the refill.
@@ -123,21 +128,40 @@ and shared through the database, or kept per process with its cost stated.
 - **The disposable email domain list.** Kept per process: one fetch of a static
   file per hour per process.
 
-Still one fetch per process: Shop's DAPPS document and the two Credits goal
-documents (every 60 seconds each), and the content deny lists of `DENYLIST_URLS`
-(every 120 seconds). Sharing them needs somewhere to store what each fetched,
-which is its own decision: the flags service answers by the asking site, so
-Shop's and Social's `dapps` documents are not one row, the Credits documents are
-dropped when their source fails, and the remote content lists are deliberately
-kept out of `content.denylist`.
+- **The content deny lists (`DENYLIST_URLS`).** One process fetches each URL under
+  a lease, as it takes the lease and every 120 seconds, and stores the list in
+  `content.denylist_remote`; every process loads the stored lists every 30
+  seconds. Each URL gets one request per interval from the node. A process that
+  does not hold the lease hides a newly listed id up to 30 seconds later. A
+  process that starts before a URL has a stored list fetches it once for itself.
+  The lists stay out of the operator's `content.denylist`, and a URL is stored as
+  its SHA-256, because its query may carry a credential.
+- **Shop's DAPPS document and the two Credits goal documents.** Kept per process,
+  by decision: one fetch of each every 60 seconds per process. Sharing them would
+  have Shop and Credits read a row another area owns, an ownership edge this
+  saving does not justify. The flags service answers by the asking site, so
+  Shop's and Social's `dapps` documents are not one row.
 
 ## Next work
 
 Social's write limits spend shared buckets: key-package claims, the message blob
 budget, direct messages and community federation calls (`DATABASE.md`, "Shared
-rate limit buckets", lists the scopes). The remaining in-process limits move by
-area: Shop writes, Explore and gatekeeper reports, and content deployments per
-pointer. The process count setting divides the limits listed above. The Cast
-route and the socket claims follow as separate changes, and so does a budget for
-subgraph reads: no limit on them exists to divide, and a new one needs a
-measured request rate.
+rate limit buckets", lists the scopes). So do Shop's trade posts, studio grants,
+federation calls, tip forwards and Wert signing requests, Explore's place reports
+and poster uploads, and the
+gatekeeper's player report evidence budgets per client address. Explore's two
+were fixed windows; as shared buckets they refill continuously, so a key that
+spent its hour's budget gets one action back every hour divided by the budget
+instead of the whole budget when the window closes.
+
+The remaining in-process limit to move is content deployments per pointer.
+Deployments stay per process for now. A deployment reserves every pointer of its entity at once (a scene has one
+per parcel), gives them back when it fails, and is also refused while its type's
+window holds more distinct pointers than a cap (`max_size`). That needs a spend
+of several keys in one statement and a count over keys, which the shared bucket
+does not have yet.
+
+The process count setting divides the limits listed above. The Cast route and
+the socket claims follow as separate changes, and so does a budget for subgraph
+reads: no limit on them exists to divide, and a new one needs a measured request
+rate.

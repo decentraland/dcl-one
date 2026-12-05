@@ -7,19 +7,6 @@
 // `Places`.
 import { until, type Explorer, type Selector } from '../driver/index.ts'
 
-/** A community card's name without the initial its cover shows for an image that did not load,
- *  which shows only once the image fails: the initial is dropped when the next word starts with it. */
-export function withoutInitial(cardName: string): string {
-  const words = cardName.split(' ')
-  if (words.length > 1 && words[0]!.length === 1 && words[1]!.toLowerCase().startsWith(words[0]!.toLowerCase())) words.shift()
-  return words.join(' ')
-}
-
-/** The community card a name read earlier (`withoutInitial`) names, with or without its initial. */
-export function cardSelector(card: string): Selector {
-  return { name: card, role: 'button', exact: false }
-}
-
 /** A row of the panel a rail button opens beside the rail. */
 export interface RailRow {
   /** The rail button's name, which is also its panel's (a `dialog`). */
