@@ -294,7 +294,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         .bind(successor).bind(db.name()).fetch_one(&db.pool).await.unwrap();
     assert_eq!(
         held,
-        jobs.len() as i64,
+        i64::try_from(jobs.len()).unwrap(),
         "only the cleanup leases run on the standby"
     );
     bundled.rollback().await.unwrap();
