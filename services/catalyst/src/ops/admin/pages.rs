@@ -1350,7 +1350,7 @@ async fn status(state: &SharedState) -> String {
                 if report.snapshot_intent.requested_generation > report.snapshot_intent.completed_generation { "pending; requires an enabled, ready worker" } else { "complete" },
                 report.cache_epoch,
             ));
-            b.push_str("<p>Each row is one process and job. Samples become stale after 30 seconds and eligible for pruning after 24 hours; at most 128 processes and 4,096 rows are shown.</p>");
+            b.push_str("<p>Each row is one process and job. Process heartbeats become stale after 30 seconds. Job details refresh on the first tick after 60 seconds or when state changes, and become stale after 90 seconds. Processes become eligible for pruning after 24 hours; at most 128 processes and 4,096 rows are shown.</p>");
             if let Some(cleanup) = &report.worlds_cleanup {
                 b.push_str(&format!(
                     "<p>Worlds cleanup observation: <code>{}</code></p>",
@@ -1362,12 +1362,13 @@ async fn status(state: &SharedState) -> String {
             if report.truncated {
                 b.push_str("<p>Job observations truncated.</p>");
             }
-            b.push_str("<table><thead><tr><th>Process</th><th>Job</th><th>Reported state</th><th>Sample / freshness</th><th>Lease observed</th><th>Progress</th><th>Last error</th></tr></thead><tbody>");
+            b.push_str("<table><thead><tr><th>Process</th><th>Job</th><th>Reported state</th><th>Heartbeat / freshness</th><th>Job details / freshness</th><th>Lease observed</th><th>Progress</th><th>Last error</th></tr></thead><tbody>");
             for j in jobs {
                 b.push_str(&format!(
-                    "<tr><td class=\"mono\">{}<br>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{} / {}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",
+                    "<tr><td class=\"mono\">{}<br>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{} / {}</td><td>{} / {}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td></tr>",
                     esc(&j.process_label), j.process_id, esc(&j.job.name), esc(&j.job.state),
-                    j.sampled_at, if j.stale { "stale" } else { "recent" }, esc(&j.lease_observation),
+                    j.heartbeat_at, if j.stale { "stale" } else { "recent" },
+                    j.job.detail_sampled_at.unwrap_or(j.sampled_at), if j.detail_stale { "stale" } else { "recent" }, esc(&j.lease_observation),
                     esc(j.job.progress.as_deref().unwrap_or("")), esc(j.job.last_error.as_deref().unwrap_or(""))
                 ));
             }
