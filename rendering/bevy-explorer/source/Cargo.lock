@@ -11053,6 +11053,7 @@ dependencies = [
  "bevy",
  "bevy_console",
  "bevy_dui",
+ "bevy_kira_audio",
  "bimap",
  "boimp",
  "clap",
