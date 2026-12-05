@@ -19,7 +19,10 @@ use bevy::{
 };
 use common::{structs::AppConfig, util::AsH160};
 use comms::profile::ProfileManager;
-use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
+use ipfs::{
+    ipfs_path::{image_variant, IpfsPath},
+    IpfsAssetServer,
+};
 
 use crate::{
     gltf_resolver::GltfMaterialResolver,
@@ -411,25 +414,27 @@ impl TextureResolver<'_, '_> {
                     TextureWrapMode::TwmClamp => ImageAddressMode::ClampToEdge,
                     TextureWrapMode::TwmMirror => ImageAddressMode::MirrorRepeat,
                 };
+                let sampler = ImageSamplerDescriptor {
+                    address_mode_u: wrap_mode,
+                    address_mode_v: wrap_mode,
+                    address_mode_w: wrap_mode,
+                    mag_filter: filter_mode,
+                    min_filter: filter_mode,
+                    mipmap_filter: filter_mode,
+                    ..default()
+                };
 
-                // TODO handle different wrapmode and filtering for the same image at some point...
+                // always under a variant, so no other loader of the file shares this asset path
                 Ok(ResolvedTexture {
                     image: self
                         .ipfas
-                        .load_content_file_with_settings::<Image, _>(
+                        .load_content_file_variant::<Image, _>(
                             &texture.src,
                             &scene.hash,
+                            &image_variant(&sampler, is_srgb, RenderAssetUsages::RENDER_WORLD),
                             move |s: &mut ImageLoaderSettings| {
                                 s.is_srgb = is_srgb;
-                                s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                                    address_mode_u: wrap_mode,
-                                    address_mode_v: wrap_mode,
-                                    address_mode_w: wrap_mode,
-                                    mag_filter: filter_mode,
-                                    min_filter: filter_mode,
-                                    mipmap_filter: filter_mode,
-                                    ..default()
-                                });
+                                s.sampler = ImageSampler::Descriptor(sampler.clone());
                                 s.asset_usage = RenderAssetUsages::RENDER_WORLD;
                             },
                         )
