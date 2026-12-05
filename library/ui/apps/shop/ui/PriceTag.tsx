@@ -7,8 +7,8 @@ import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana } from '@shop/model/money'
-import { ShopManaMark } from '@dcl/one-ui'
 import creditsCoin from '../assets/modal/credits-coin.svg'
+import { InWorldManaMark } from './InWorldManaMark'
 import styles from './PriceTag.module.css'
 
 export function PriceTag({
@@ -22,8 +22,7 @@ export function PriceTag({
   coin?: 'mark' | 'full'
   network?: 'ethereum' | 'polygon'
 }): React.JSX.Element {
-  // The design system's MANA mark for the network, Ethereum MANA's in Decentraland's red.
-  const manaMark = <ShopManaMark size={size} network={network} className={network === 'ethereum' ? styles.ethereumMana : undefined} />
+  const manaMark = <InWorldManaMark size={size} network={network} />
   switch (price.kind) {
     case 'credits':
       return (

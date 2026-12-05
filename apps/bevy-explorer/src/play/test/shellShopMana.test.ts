@@ -197,6 +197,8 @@ function page(
     kind?: 'managed' | 'web3'
     flag?: boolean
     manaBalance?: bigint | 'fail'
+    /** Ethereum's MANA read on its own (else as `manaBalance`). */
+    ethereumMana?: bigint | 'fail'
     creditsCents?: number
     offer?: (session: Session) => PurchaseOffer
     priceWei?: () => string
@@ -258,8 +260,9 @@ function page(
       locks: () => locks,
       manaBalance: async (_buyer, chainId) => {
         manaReads.push(chainId)
-        if (opts.manaBalance === 'fail') throw new Error('rpc down')
-        return opts.manaBalance ?? 40n * WEI
+        const held = chainId === CHAIN.ETHEREUM && opts.ethereumMana !== undefined ? opts.ethereumMana : opts.manaBalance
+        if (held === 'fail') throw new Error('rpc down')
+        return held ?? 40n * WEI
       },
       ...opts.services
     }
@@ -359,6 +362,12 @@ describe('the in-world purchase with MANA', () => {
       expect(managed.chains).not.toContain(CHAIN.ETHEREUM)
       const unread = await read({ manaBalance: 'fail' })
       expect(unread.answer).toEqual({ v: 1 })
+    })
+
+    it('names the Polygon MANA to the header when only the Ethereum read fails', async () => {
+      const p = page(world(), { ethereumMana: 'fail' })
+      expect(await p.shell.request('shop.balance', { mana: true })).toEqual({ v: 1, mana: (40n * WEI).toString() })
+      expect(p.manaReads).toContain(CHAIN.ETHEREUM)
     })
 
     it('reads the Credits once for a header refresh, and the MANA apart: neither waits on nor fails with the other', async () => {

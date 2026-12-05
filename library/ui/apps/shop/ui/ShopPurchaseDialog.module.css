@@ -24,14 +24,10 @@
 .balance > svg {
   flex: none;
 }
-/* The MANA mark is Snow wherever it stands, beside grey text too; Ethereum MANA's is Decentraland's red, as the
-   Marketplace draws it. */
-.balance > svg:not(.ethereumMana),
-.optionBalance > svg:not(.ethereumMana) {
+/* The MANA mark is Snow wherever it stands, beside grey text too; Ethereum MANA's keeps its red (InWorldManaMark). */
+.balance > svg:not([data-network='ethereum']),
+.optionBalance > svg:not([data-network='ethereum']) {
   color: var(--text);
-}
-.ethereumMana {
-  color: var(--brand);
 }
 .balanceAmount {
   color: var(--text);
