@@ -2,6 +2,7 @@
 // written back to its scene so an agent can measure the UI through the CRDT snapshot.
 
 use bevy::{
+    ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     ui::{CalculatedClip, ComputedNode},
@@ -17,9 +18,63 @@ use crate::{
     initialize_scene::SuperUserScene, renderer_context::RendererSceneContext, SceneEntity,
 };
 
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+pub struct UiLayoutFeedbackDirty<'w, 's> {
+    changed_ui: Query<
+        'w,
+        's,
+        (),
+        (
+            With<Node>,
+            Or<(
+                Changed<ComputedNode>,
+                Changed<GlobalTransform>,
+                Changed<InheritedVisibility>,
+                Changed<CalculatedClip>,
+                Changed<Node>,
+                Changed<ChildOf>,
+            )>,
+        ),
+    >,
+    changed_scene_ui: Query<
+        'w,
+        's,
+        (),
+        Or<(
+            Changed<UiLink>,
+            Changed<UiTransform>,
+            Added<SceneEntity>,
+            Added<SuperUserScene>,
+        )>,
+    >,
+    removed_ui_links: RemovedComponents<'w, 's, UiLink>,
+    removed_ui_transforms: RemovedComponents<'w, 's, UiTransform>,
+    removed_clips: RemovedComponents<'w, 's, CalculatedClip>,
+    removed_children: RemovedComponents<'w, 's, ChildOf>,
+    removed_nodes: RemovedComponents<'w, 's, Node>,
+    removed_super_user: RemovedComponents<'w, 's, SuperUserScene>,
+}
+
+impl UiLayoutFeedbackDirty<'_, '_> {
+    fn take_dirty(&mut self) -> bool {
+        let any_removed = (self.removed_ui_links.read().count() > 0)
+            | (self.removed_ui_transforms.read().count() > 0)
+            | (self.removed_clips.read().count() > 0)
+            | (self.removed_children.read().count() > 0)
+            | (self.removed_nodes.read().count() > 0)
+            | (self.removed_super_user.read().count() > 0);
+        any_removed || !self.changed_ui.is_empty() || !self.changed_scene_ui.is_empty()
+    }
+}
+
+#[allow(clippy::type_complexity)]
 pub fn write_ui_layout_feedback(
     // the root's UiLink goes when its UI is torn down; the context stays to clear the feedback
-    mut scenes: Query<(Option<&UiLink>, &mut RendererSceneContext), Without<SuperUserScene>>,
+    mut scenes: ParamSet<(
+        Query<(), (Added<RendererSceneContext>, Without<SuperUserScene>)>,
+        Query<(Option<&UiLink>, &mut RendererSceneContext), Without<SuperUserScene>>,
+    )>,
     named: Query<(&SceneEntity, &UiLink, &UiTransform)>,
     ui_nodes: Query<(
         &ComputedNode,
@@ -28,8 +83,14 @@ pub fn write_ui_layout_feedback(
         Option<&CalculatedClip>,
     )>,
     hierarchy: Query<(&Node, Option<&ChildOf>)>,
+    mut dirty: UiLayoutFeedbackDirty,
     mut written: Local<HashMap<Entity, HashSet<SceneEntityId>>>,
 ) {
+    if !dirty.take_dirty() && scenes.p0().is_empty() {
+        return;
+    }
+    let mut scenes = scenes.p1();
+
     let mut seen: HashMap<Entity, HashSet<SceneEntityId>> = HashMap::new();
 
     for (scene_entity, link, transform) in named.iter() {
@@ -65,16 +126,18 @@ pub fn write_ui_layout_feedback(
             }
         };
 
+        let next = PbUiLayoutFeedback {
+            rect: Some(to_canvas(rect)),
+            visible_rect: visible.then(|| to_canvas(shown)),
+            visible,
+            draw_order: computed.stack_index(),
+        };
+
         context.update_crdt_if_different(
             SceneComponentId::UI_LAYOUT_FEEDBACK,
             CrdtType::LWW_ENT,
             scene_entity.id,
-            &PbUiLayoutFeedback {
-                rect: Some(to_canvas(rect)),
-                visible_rect: visible.then(|| to_canvas(shown)),
-                visible,
-                draw_order: computed.stack_index(),
-            },
+            &next,
         );
         seen.entry(scene_entity.root)
             .or_default()
@@ -88,15 +151,10 @@ pub fn write_ui_layout_feedback(
             continue;
         };
         let still = seen.get(root);
-        let stale: Vec<SceneEntityId> = ids
-            .iter()
-            .filter(|id| {
-                context.bevy_entity(**id).is_some() && still.is_none_or(|s| !s.contains(*id))
-            })
-            .copied()
-            .collect();
-        for id in stale {
-            context.clear_crdt(SceneComponentId::UI_LAYOUT_FEEDBACK, CrdtType::LWW_ENT, id);
+        for id in ids {
+            if still.is_none_or(|s| !s.contains(id)) {
+                context.clear_crdt(SceneComponentId::UI_LAYOUT_FEEDBACK, CrdtType::LWW_ENT, *id);
+            }
         }
     }
     *written = seen;
