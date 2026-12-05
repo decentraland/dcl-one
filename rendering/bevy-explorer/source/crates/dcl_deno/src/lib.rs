@@ -60,18 +60,8 @@ pub fn init_runtime() {
             );
         }
     }
-    // V8's background threads (GC helpers, compile tasks); 0 or unset = V8's default
-    let threads = std::env::var(SCENE_V8_PLATFORM_THREADS_ENV)
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|n| *n > 0);
-    deno_core::JsRuntime::init_platform(
-        threads.map(|n| deno_core::v8::new_default_platform(n, false).make_shared()),
-    );
+    deno_core::JsRuntime::init_platform(None);
 }
-
-/// Background threads for the V8 platform; the headless server sets it for its JS sidecar.
-pub const SCENE_V8_PLATFORM_THREADS_ENV: &str = "DCL_SCENE_V8_PLATFORM_THREADS";
 
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
 /// only on the thread that started V8 and on that thread's children, so on a host with memory

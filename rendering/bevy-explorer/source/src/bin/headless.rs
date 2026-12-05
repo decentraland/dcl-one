@@ -474,10 +474,6 @@ fn main() -> AppExit {
     if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
         std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
     }
-    // one V8 background thread: idle scene isolates need little GC help
-    if std::env::var_os(dcl_deno::SCENE_V8_PLATFORM_THREADS_ENV).is_none() {
-        std::env::set_var(dcl_deno::SCENE_V8_PLATFORM_THREADS_ENV, "1");
-    }
     init_runtime().unwrap();
 
     println!(
