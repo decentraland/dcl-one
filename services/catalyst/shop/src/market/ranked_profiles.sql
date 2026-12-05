@@ -16,3 +16,5 @@ SELECT x.address, d.entity_id,
 FROM unnest($1::text[]) x(address)
 JOIN content.active_pointers ap ON ap.pointer = x.address
 JOIN content.deployments d ON d.entity_id = ap.entity_id
+WHERE EXISTS (SELECT FROM shop.items i WHERE lower(i.creator) = x.address
+                AND i.search_is_collection_approved)
