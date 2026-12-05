@@ -69,9 +69,27 @@ pub struct PublishedBy(Entity);
 pub struct Publishing(Vec<Entity>);
 
 #[derive(Component)]
-#[component(on_add=Self::on_add)]
+#[component(on_add = Self::on_add, on_insert = Self::on_insert)]
 pub struct Subscribed;
 make_hooks!(Subscribed, (Unsubscribed, Subscribing, Unsubscribing));
+
+impl Subscribed {
+    fn on_insert(
+        #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(unused_mut))]
+        mut deferred_world: DeferredWorld,
+        hook_context: HookContext,
+    ) {
+        #[cfg(any(target_arch = "wasm32", test))]
+        if let Some(mut proximity) = deferred_world
+            .entity_mut(hook_context.entity)
+            .get_mut::<plugin::ProximityMicrophone>()
+        {
+            proximity.reset();
+        }
+        #[cfg(not(any(target_arch = "wasm32", test)))]
+        let _ = (deferred_world, hook_context);
+    }
+}
 
 #[derive(Component)]
 #[component(on_add=Self::on_add)]
@@ -172,23 +190,29 @@ pub struct ScreenshareVideo;
 
 #[derive(Event)]
 pub struct TrackPublished {
+    pub room: Entity,
     pub participant: Participant,
     pub track: RemoteTrackPublication,
 }
 
 #[derive(Event)]
 pub struct TrackUnpublished {
+    pub room: Entity,
     pub participant: Participant,
     pub track: RemoteTrackPublication,
 }
 
 #[derive(Event)]
 pub struct TrackSubscribed {
+    pub room: Entity,
+    pub participant: Participant,
     pub track: RemoteTrackPublication,
 }
 
 #[derive(Event)]
 pub struct TrackUnsubscribed {
+    pub room: Entity,
+    pub participant: Participant,
     pub track: RemoteTrackPublication,
 }
 

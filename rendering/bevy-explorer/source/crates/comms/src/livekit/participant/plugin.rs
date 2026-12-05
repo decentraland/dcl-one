@@ -287,14 +287,15 @@ fn admit_member<M: RoomMember>(
             commands.entity(entity).despawn();
         }
     }
-    let key = ParticipantIndex::key(&member.member_identity());
+    let identity = member.member_identity();
+    let sid = member.member_sid();
     let mut cmd = commands.spawn((member, <HostedBy as Relationship>::from(room)));
     if local {
         cmd.insert(Local);
     }
     let entity = cmd.id();
     if let Ok(mut index) = indexes.get_mut(room) {
-        index.insert(key, entity);
+        index.insert_member(&identity, sid, entity);
     }
     Some(entity)
 }
@@ -375,14 +376,12 @@ fn participant_entity_removed<M: RoomMember>(
         return;
     };
     let identity = participant.member_identity();
+    let sid = participant.member_sid();
     match maybe_hosted {
         Some(hosted) => {
             // a rejoin under the same identity may have replaced the entry already
             if let Ok(mut index) = indexes.get_mut(hosted.get()) {
-                let key = ParticipantIndex::key(&identity);
-                if index.get(&key) == Some(&trigger.target()) {
-                    index.remove(&key);
-                }
+                index.remove_member(&identity, &sid, trigger.target());
             }
             rate_limiter.windows.remove(&(hosted.get(), identity));
         }
@@ -983,5 +982,104 @@ mod tests {
         world.flush();
         assert!(world.get::<ActiveSpeaker>(island_speaker).is_some());
         assert!(world.get::<ActiveSpeaker>(scene_speaker).is_none());
+    }
+
+    #[test]
+    fn participant_index_tracks_identity_sid_and_address_through_rejoin_and_departure() {
+        let (mut world, room) = room_world();
+        let identity = "0x1111111111111111111111111111111111111111";
+        let address = identity.as_h160().unwrap();
+
+        world.trigger(Joined {
+            room,
+            member: Member {
+                sid: "PA_old",
+                identity,
+            },
+            local: false,
+        });
+        world.flush();
+        let old = world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .get_by_sid("PA_old")
+            .unwrap();
+        assert_eq!(
+            world
+                .get::<ParticipantIndex>(room)
+                .unwrap()
+                .entities_by_address(address),
+            &[old]
+        );
+
+        // Same-identity rejoin updates identity lookup to the new entity while keeping both
+        // live entities addressable by SID and wallet address until the old entity departs.
+        world.trigger(Joined {
+            room,
+            member: Member {
+                sid: "PA_new",
+                identity,
+            },
+            local: false,
+        });
+        world.flush();
+        let new = world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .get_by_sid("PA_new")
+            .unwrap();
+        assert_ne!(old, new);
+        {
+            let index = world.get::<ParticipantIndex>(room).unwrap();
+            assert_eq!(index.get_by_sid("PA_old"), Some(old));
+            assert_eq!(index.get_by_sid("PA_new"), Some(new));
+            assert_eq!(index.entities_by_address(address), &[old, new]);
+            assert_eq!(index.get(&ParticipantIndex::key(identity)), Some(&new));
+        }
+
+        // Duplicate insertion of the same entity does not duplicate its address entry.
+        world
+            .get_mut::<ParticipantIndex>(room)
+            .unwrap()
+            .insert_member(identity, "PA_new".to_owned(), new);
+        assert_eq!(
+            world
+                .get::<ParticipantIndex>(room)
+                .unwrap()
+                .entities_by_address(address),
+            &[old, new]
+        );
+
+        // Old departure clears only PA_old and preserves the live rejoin.
+        world.trigger(Left {
+            room,
+            member: Member {
+                sid: "PA_old",
+                identity,
+            },
+        });
+        world.flush();
+        {
+            let index = world.get::<ParticipantIndex>(room).unwrap();
+            assert_eq!(index.get_by_sid("PA_old"), None);
+            assert_eq!(index.get_by_sid("PA_new"), Some(new));
+            assert_eq!(index.entities_by_address(address), &[new]);
+        }
+
+        // Final departure clears every key in the room index.
+        world.trigger(Left {
+            room,
+            member: Member {
+                sid: "PA_new",
+                identity,
+            },
+        });
+        world.flush();
+        {
+            let index = world.get::<ParticipantIndex>(room).unwrap();
+            assert_eq!(index.get_by_sid("PA_new"), None);
+            assert!(index.entities_by_address(address).is_empty());
+            assert_eq!(index.get(&ParticipantIndex::key(identity)), None);
+        }
     }
 }

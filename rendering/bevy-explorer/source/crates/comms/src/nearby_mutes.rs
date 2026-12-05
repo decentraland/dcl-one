@@ -108,6 +108,11 @@ impl NearbyMutes {
         self.muted.contains(&address)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_muted_for_test(&mut self, address: Address, muted: bool) {
+        self.set_muted(address, muted);
+    }
+
     fn set_muted(&mut self, address: Address, muted: bool) -> bool {
         let changed = if muted {
             self.session_unmuted.remove(&address);
