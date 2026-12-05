@@ -1476,6 +1476,7 @@ fn emit_scene_log(hash: &str, log: &SceneLogMessage) {
 fn emit_scene_status(
     time: Res<Time>,
     scenes: Query<&RendererSceneContext>,
+    mut removed: RemovedComponents<RendererSceneContext>,
     mut last: Local<f64>,
     mut live: Local<std::collections::HashSet<String>>,
     mut broken: Local<std::collections::HashSet<String>>,
@@ -1484,10 +1485,13 @@ fn emit_scene_status(
     // and later re-added (same hash, fresh entity) re-emits scene-live / scene-broken.
     // Without this the orchestrator's remove+re-add recovery works only once per scene
     // per engine lifetime — a re-broken scene would silently stay broken while the
-    // orchestrator still believes it is live.
-    let exists = |hash: &String| scenes.iter().any(|ctx| *ctx.hash == **hash);
-    live.retain(exists);
-    broken.retain(exists);
+    // orchestrator still believes it is live. An entry only goes stale when a scene goes away.
+    if removed.read().count() > 0 {
+        let current: std::collections::HashSet<&str> =
+            scenes.iter().map(|ctx| &*ctx.hash).collect();
+        live.retain(|hash| current.contains(hash.as_str()));
+        broken.retain(|hash| current.contains(hash.as_str()));
+    }
 
     for ctx in scenes.iter() {
         if ctx.tick_number >= 1 && !live.contains(&*ctx.hash) {
