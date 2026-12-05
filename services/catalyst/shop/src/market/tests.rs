@@ -2227,7 +2227,7 @@ mod data_plane_shared_types {
             "/v1/admin/relayer/signer"
         ));
         assert!(
-            DataWrites::is_gated(&Method::POST, "/v1/admin/collections/approve-mana"),
+            DataWrites::is_gated(&Method::POST, "/v1/admin/names/approve-mana"),
             "a money route stays gated"
         );
         let off = app(false);
