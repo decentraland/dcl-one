@@ -8,15 +8,17 @@ use std::time::Duration;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::jobs::{JobReport, JobState, Jobs, LeaseObservation, PeriodicCfg};
-use tokio::time::Instant;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_JOBS: usize = 512;
 const MAX_ROWS: usize = 4096;
-const FULL_INTERVAL: Duration = Duration::from_secs(60);
+pub(super) const HEARTBEAT_STALE: chrono::Duration = chrono::Duration::seconds(30);
+pub(super) const DETAIL_STALE: chrono::Duration = chrono::Duration::seconds(90);
+pub(super) const FULL_INTERVAL: Duration = Duration::from_secs(60);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,7 +36,8 @@ pub struct LeaseSample {
 #[serde(rename_all = "camelCase")]
 pub struct JobSample {
     // Older publishers wrote the details and heartbeat together.
-    pub detail_sampled_at: Option<NaiveDateTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail_sampled_at: Option<NaiveDateTime>,
     pub name: String,
     pub state: String,
     uptime_secs: u64,
@@ -55,6 +58,7 @@ pub struct FleetJob {
     pub process_label: String,
     pub sampled_at: NaiveDateTime,
     pub stale: bool,
+    pub detail_sampled_at: NaiveDateTime,
     pub heartbeat_at: NaiveDateTime,
     pub detail_stale: bool,
     pub lease_observation: String,
@@ -156,8 +160,9 @@ impl Publisher {
         let wrote_details = tokio::time::timeout(TIMEOUT, async {
             // On a normal tick, avoid serializing the job list and issue just
             // one autocommit statement. Restore a missing row on this same tick.
-            let write_details = full || sqlx::query("UPDATE ops.process_jobs SET sampled_at=timezone('UTC', clock_timestamp()) WHERE process_id=$1")
-                .bind(process_id).execute(pool).await?.rows_affected() == 0;
+            let heartbeat = sqlx::query("UPDATE ops.process_jobs SET sampled_at=timezone('UTC', clock_timestamp()) WHERE process_id=$1")
+                .bind(process_id).execute(pool).await?;
+            let write_details = full || heartbeat.rows_affected() == 0;
             if !write_details && !prune {
                 return Ok(false);
             }
@@ -170,7 +175,7 @@ impl Publisher {
                     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (process_id) DO UPDATE
                     SET process_label=EXCLUDED.process_label, sampled_at=EXCLUDED.sampled_at,
                         jobs=EXCLUDED.jobs, truncated=EXCLUDED.truncated")
-                    .bind(process_id).bind(bounded_text(label,256)).bind(sampled_at)
+                    .bind(process_id).bind(bounded_text(label, 256)).bind(sampled_at)
                     .bind(sqlx::types::Json(samples)).bind(truncated).execute(&mut *tx).await?;
             }
             if prune {
@@ -284,7 +289,6 @@ struct Row {
     process_label: String,
     sampled_at: NaiveDateTime,
     observed_at: NaiveDateTime,
-    stale: bool,
     truncated: bool,
     job: sqlx::types::Json<JobSample>,
     lease_observation: String,
@@ -298,7 +302,6 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
              processes AS (SELECT p.*, count(*) OVER () > 128 AS process_truncated \
                  FROM ops.process_jobs p ORDER BY sampled_at DESC, process_id LIMIT 128) \
              SELECT p.process_id, p.process_label, p.sampled_at, instant.at AS observed_at, \
-                    p.sampled_at < instant.at - interval '30 seconds' AS stale, \
                     p.truncated OR p.process_truncated AS truncated, j.job, \
                     CASE WHEN j.job->'lease' IS NULL OR j.job->'lease' = 'null'::jsonb THEN \
                         CASE WHEN (j.job->>'fleetWide')::boolean AND (j.job->>'leaseEnabled')::boolean THEN 'unknown' ELSE 'not-leased' END \
@@ -329,11 +332,12 @@ pub async fn read(pool: &PgPool) -> sqlx::Result<FleetReport> {
         let truncated = process_truncated || rows.len() > MAX_ROWS || rows.iter().any(|r| r.truncated);
         let jobs = rows.into_iter().take(MAX_ROWS).map(|row| {
             let mut job = row.job.0;
-            let detail_at = *job.detail_sampled_at.get_or_insert(row.sampled_at);
+            let detail_sampled_at = job.detail_sampled_at.take().unwrap_or(row.sampled_at);
+            let stale = row.observed_at - row.sampled_at > HEARTBEAT_STALE;
             FleetJob {
                 job, process_id: row.process_id, process_label: row.process_label,
-                sampled_at: row.sampled_at, heartbeat_at: row.sampled_at, stale: row.stale,
-                detail_stale: row.observed_at - detail_at > chrono::Duration::seconds(90),
+                sampled_at: row.sampled_at, heartbeat_at: row.sampled_at, stale, detail_sampled_at,
+                detail_stale: stale || row.observed_at - detail_sampled_at > DETAIL_STALE,
                 lease_observation: row.lease_observation,
             }
         }).collect();
@@ -373,7 +377,7 @@ mod tests {
             .await
             .unwrap();
         let first = read(&pool).await.unwrap().jobs.remove(0);
-        assert_eq!(first.job.detail_sampled_at, Some(first.heartbeat_at));
+        assert_eq!(first.detail_sampled_at, first.heartbeat_at);
         ctx.progress("progress since the full sample");
         ctx.pass_done();
         publisher
@@ -382,7 +386,7 @@ mod tests {
             .unwrap();
         let heartbeat = read(&pool).await.unwrap().jobs.remove(0);
         assert!(heartbeat.heartbeat_at > first.heartbeat_at);
-        assert_eq!(heartbeat.job.detail_sampled_at, first.job.detail_sampled_at);
+        assert_eq!(heartbeat.detail_sampled_at, first.detail_sampled_at);
         assert_eq!(heartbeat.job.passes, 0);
         publisher
             .publish(&pool, &jobs, id, "replica", start + FULL_INTERVAL)
@@ -390,7 +394,7 @@ mod tests {
             .unwrap();
         let refresh = read(&pool).await.unwrap().jobs.remove(0);
         assert_eq!(refresh.job.passes, 1);
-        assert_eq!(refresh.job.detail_sampled_at, Some(refresh.heartbeat_at));
+        assert_eq!(refresh.detail_sampled_at, refresh.heartbeat_at);
 
         // Only a JSON write carrying the new error violates this constraint.
         sqlx::query("ALTER TABLE ops.process_jobs ADD CONSTRAINT test_refuse_error CHECK (jobs->0->>'lastError' IS NULL)")
@@ -403,6 +407,17 @@ mod tests {
                 .await
                 .is_err()
         );
+        sqlx::query("UPDATE ops.process_jobs SET sampled_at=sampled_at - interval '2 minutes', jobs=jsonb_set(jobs,'{0,detailSampledAt}', to_jsonb(sampled_at - interval '2 minutes')) WHERE process_id=$1")
+            .bind(id).execute(&pool).await.unwrap();
+        assert!(
+            publisher
+                .publish(&pool, &jobs, id, "replica", next)
+                .await
+                .is_err()
+        );
+        let failed = read(&pool).await.unwrap().jobs.remove(0);
+        assert!(failed.heartbeat_at > refresh.heartbeat_at);
+        assert!(!failed.stale && failed.detail_stale);
         sqlx::query("DELETE FROM ops.process_jobs WHERE process_id=$1")
             .bind(id)
             .execute(&pool)
@@ -448,7 +463,7 @@ mod tests {
         .await
         .unwrap();
         let legacy = read(&pool).await.unwrap().jobs.remove(0);
-        assert_eq!(legacy.job.detail_sampled_at, Some(legacy.heartbeat_at));
+        assert_eq!(legacy.detail_sampled_at, legacy.heartbeat_at);
         sqlx::query("DELETE FROM ops.process_jobs WHERE process_id=$1")
             .bind(id)
             .execute(&pool)
@@ -459,7 +474,7 @@ mod tests {
             .await
             .unwrap();
         let restored = read(&pool).await.unwrap().jobs.remove(0);
-        assert_eq!(restored.job.detail_sampled_at, Some(restored.heartbeat_at));
+        assert_eq!(restored.detail_sampled_at, restored.heartbeat_at);
         assert_eq!(restored.job.last_error.as_deref(), Some("upstream refused"));
         jobs.shutdown(Duration::from_secs(1)).await;
     }
@@ -502,6 +517,18 @@ mod tests {
         standby.state = JobState::Standby;
         assert!(changed(&standby, &lease));
         assert!(published.material_change(std::slice::from_ref(&job), &[]));
+        let mut changed_job = job.clone();
+        changed_job.last_error = Some("reported failure".into());
+        assert!(changed(&changed_job, &lease));
+        changed_job = job.clone();
+        changed_job.fleet_wide = !job.fleet_wide;
+        assert!(changed(&changed_job, &lease));
+        changed_job = job.clone();
+        changed_job.name = "replacement".into();
+        assert!(changed(&changed_job, &lease));
+        let mut swapped = lease.clone();
+        swapped.name = "replacement".into();
+        assert!(changed(&job, &swapped));
         let mut taken = lease;
         taken.acquisition += 1;
         assert!(changed(&job, &taken));
