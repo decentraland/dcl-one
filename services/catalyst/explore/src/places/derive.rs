@@ -22,7 +22,8 @@
 //! Source: `content.deployments` (active, `entity_type = 'scene'`) with
 //! `content.content_files` (the navmap thumbnail) and `content.local_entities`.
 //! Committed world edits queue targeted refreshes. A full reconciliation runs
-//! every `PLACES_DERIVE_INTERVAL_SECS`; a pass stamps
+//! every `PLACES_DERIVE_INTERVAL_SECS`, and sooner when an operator asks
+//! ([`super::derive_control`]); a pass stamps
 //! `fetched_at` on every row it derives and prunes the derived rows it did not
 //! stamp (a scene undeployed, overwritten or unpublished). Rebuild: the same
 //! pass (every derived row is recomputed from its deployment; the operator's
@@ -1111,7 +1112,9 @@ pub fn spawn_job(
         async move {
             let next_full = tokio::time::sleep(full_pass.first_delay(JOB_NAME));
             let next_update = tokio::time::sleep(WORLD_UPDATE_INTERVAL);
-            tokio::pin!(next_full, next_update);
+            let next_request = tokio::time::sleep(super::derive_control::POLL_INTERVAL);
+            tokio::pin!(next_full, next_update, next_request);
+            let mut requests = super::derive_control::Requests::default();
             let mut failures: u32 = 0;
             let mut update_delay = WORLD_UPDATE_INTERVAL;
             loop {
@@ -1119,9 +1122,11 @@ pub fn spawn_job(
                     biased;
                     _ = ctx.cancel.cancelled() => return Ok(()),
                     _ = &mut next_full => {
+                        let requested = requests.begin(&pool).await;
                         let wait = match run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref()).await {
                             Ok((out, poi)) => {
                                 failures = 0;
+                                requests.finish(&pool, &ctx, requested).await;
                                 let poi = match poi {
                                     Ok(poi) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
                                     Err(error) => {
@@ -1152,6 +1157,13 @@ pub fn spawn_job(
                         };
                         ctx.pass_done();
                         next_full.as_mut().reset(tokio::time::Instant::now() + wait);
+                    }
+                    // An operator's request brings the next full pass forward.
+                    _ = &mut next_request => {
+                        if requests.due(&pool).await {
+                            next_full.as_mut().reset(tokio::time::Instant::now());
+                        }
+                        next_request.as_mut().reset(tokio::time::Instant::now() + super::derive_control::POLL_INTERVAL);
                     }
                     _ = &mut next_update => {
                         let wait = match refresh_queued_worlds(&pool, &url, notices.as_ref()).await {
