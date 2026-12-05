@@ -106,7 +106,7 @@
     }
   }
 
-  .root[data-appearance='toggle'] > svg {
+  .root[data-appearance='toggle'] > :is(svg, img) {
     width: var(--action-icon-size);
     height: var(--action-icon-size);
   }

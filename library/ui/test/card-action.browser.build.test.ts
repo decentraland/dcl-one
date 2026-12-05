@@ -77,6 +77,17 @@ describe('when a CardActionButton uses the toggle appearance', () => {
     }
   )
 
+  it('should size an image glyph by the toggle size, as it does an SVG glyph', async () => {
+    await open(1440)
+    const images = await b.evaluate<Record<string, [number, number]>>(
+      `Object.fromEntries(Array.from(document.querySelectorAll('[data-image]'), el => {
+        const i = el.querySelector('img').getBoundingClientRect()
+        return [el.dataset.image, [i.width, i.height]]
+      }))`
+    )
+    expect(images).toEqual({ sm: [16, 16], md: [20, 20], lg: [24, 24] })
+  })
+
   it('should keep the legacy action at its rectangular size', async () => {
     await open(1440)
     expect((await boxes()).find((box) => box.name === 'legacy')).toEqual({

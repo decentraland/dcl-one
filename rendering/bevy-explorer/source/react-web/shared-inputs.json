@@ -19242,7 +19242,7 @@
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
-      "sha256": "52b8db89ae57ae1505da28390d894ad2c2554a191f8caaa0ed394548a652810a"
+      "sha256": "216878459722ef4baa4597f714d8586a87ac63af0cb62455a683f50547b7060c"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.tsx",

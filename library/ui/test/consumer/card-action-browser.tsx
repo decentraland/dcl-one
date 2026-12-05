@@ -7,6 +7,8 @@ import '../../foundations/foundations.css'
 
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
 const viewports = ['desktop', 'mobile', 'responsive'] as const
+/** A raster glyph drawn at 24px by its attributes, as the HUD Lobby's upcoming event actions pass one. */
+const IMAGE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="white"/></svg>')}`
 
 /** A square glyph, so the measured icon box is the one the button forces. */
 function Glyph() {
@@ -41,6 +43,16 @@ function Fixture() {
           />
         ))
       )}
+      {(['sm', 'md', 'lg'] as const).map((size) => (
+        <CardActionButton
+          key={`img-${size}`}
+          data-image={size}
+          appearance="toggle"
+          size={size}
+          aria-label={`Share image ${size}`}
+          icon={<img src={IMAGE} alt="" width={24} height={24} />}
+        />
+      ))}
       <CardActionButton
         data-state="off"
         appearance="toggle"
