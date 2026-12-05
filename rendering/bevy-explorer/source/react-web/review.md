@@ -305,7 +305,8 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       and what it wears, at the design's size: the typed NAME (claimed, its badge), or the silver
       "YourName" while nothing is typed; on RESALE NAME the player's own name until a NAME is
       picked, then the picked NAME (claimed), back to their own once its panel closes or the tab,
-      page or section changes. Put on a tall hat:
+      page or section changes. A picked NAME the registrar wouldn't take as listed (other than 2-15
+      letters or digits, or padded) keeps the player's own name. Put on a tall hat:
       the tag rises over it. Turn the avatar, zoom and resize the window: the tag stays over the
       head, the same size on screen. Leaving NAMEs, or closing the Shop, takes it away. It never
       shows in the world view. Mock has no engine, so there is no tag.

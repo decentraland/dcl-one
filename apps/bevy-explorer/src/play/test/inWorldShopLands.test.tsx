@@ -222,11 +222,23 @@ describe('in-world shop lands', () => {
   })
 
   it('names an estate as its owner named it, and an unnamed one by its size', async () => {
-    serve({ flags: MARKETPLACE_ON, lands: [estateRow({ name: 'Genesis Plaza', tokenId: '7' }), estateRow({ name: '', size: 3, tokenId: '8' })] })
+    serve({
+      flags: MARKETPLACE_ON,
+      lands: [
+        estateRow({ name: 'Genesis Plaza', tokenId: '7' }),
+        estateRow({ name: '', size: 3, tokenId: '8' }),
+        // A name of spaces alone is no name.
+        estateRow({ name: '   ', size: 1, tokenId: '9' }),
+        // An estate emptied of its parcels: no size to tell.
+        estateRow({ name: '', size: 0, tokenId: '10' })
+      ]
+    })
     renderShop()
     await openLands()
     expect(await screen.findByText('Genesis Plaza', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByText('Estate (3 parcels)')).toBeInTheDocument()
+    expect(screen.getByText('Estate (1 parcel)')).toBeInTheDocument()
+    expect(screen.getByText('Estate')).toBeInTheDocument()
   })
 
   it('shows no price for a LAND with no open order, and Polygon MANA for one listed on Polygon', async () => {

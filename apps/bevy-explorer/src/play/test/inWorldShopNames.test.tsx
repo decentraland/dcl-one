@@ -546,7 +546,9 @@ describe('the in-world Shop’s Names', () => {
   // Each with its card's accessible name, read with its spaces trimmed.
   it.each([
     ['other characters', 'not_a_name!', 'not_a_name!.dcl.eth'],
-    ['padding', ' Ada ', 'Ada .dcl.eth']
+    ['padding', ' Ada ', 'Ada .dcl.eth'],
+    ['one character', 'a', 'a.dcl.eth'],
+    ['16 characters', 'abcdefghijklmnop', 'abcdefghijklmnop.dcl.eth']
   ])('shows the player\'s own nametag for a picked NAME the registrar\'s rule wouldn\'t take as listed (%s)', async (_, listed, card) => {
     serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: listed, priceWei: '12500000000000000000' }] } })
     const { props } = renderShop()
@@ -559,6 +561,15 @@ describe('the in-world Shop’s Names', () => {
     const told = vi.mocked(props.nametag).mock.calls.map(([tag]) => (tag as { name?: string } | null)?.name)
     expect(told).not.toContain(listed)
     expect(told).not.toContain(listed.trim())
+  })
+
+  it('shows a picked NAME of 15 letters and digits, in its own case, over the avatar', async () => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'AbcDefGhi012Jkl', priceWei: '12500000000000000000' }] } })
+    const { props } = renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'AbcDefGhi012Jkl.dcl.eth' }))
+    expect(toldTag(props)).toEqual({ name: 'AbcDefGhi012Jkl', claimed: true })
   })
 
   it('pages RESALE NAME through the list, newest listings first', async () => {

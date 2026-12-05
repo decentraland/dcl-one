@@ -58,7 +58,7 @@ const landQueries = {
 }
 
 /** An unnamed estate's title, by its size: the web card has its coordinates badge to fall back on, the in-world card none. */
-const estateBySize = (size: number): string => `Estate (${size} ${size === 1 ? 'parcel' : 'parcels'})`
+const estateBySize = (size: number): string => (size >= 1 ? `Estate (${size} ${size === 1 ? 'parcel' : 'parcels'})` : 'Estate')
 
 /** How many pages `total` LAND take (one when there are none). */
 export const landPageCount = (total: number): number =>
