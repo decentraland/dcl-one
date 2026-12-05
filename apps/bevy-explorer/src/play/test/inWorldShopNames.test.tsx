@@ -515,16 +515,19 @@ describe('the in-world Shop’s Names', () => {
     await userEvent.click(screen.getByRole('button', { name: '2' }))
     expect(screen.queryByRole('complementary')).toBeNull()
     expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
-    // While it loads, the last page's cards stay on screen, dimmed, and a press on one picks nothing.
+    // While it loads, the last page's cards stay on screen, dimmed and disabled: a press on one picks nothing.
+    expect(screen.getByRole('button', { name: 'Cattie.dcl.eth' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Cattie.dcl.eth' }))
     expect(screen.getByRole('button', { name: 'Cattie.dcl.eth' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByRole('complementary')).toBeNull()
     expect(toldTag(props)).not.toEqual({ name: 'Cattie', claimed: true })
     answerSecond()
-    expect(await screen.findByRole('button', { name: 'Pixel.dcl.eth' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Pixel.dcl.eth' })).toBeEnabled()
     expect(screen.queryByRole('complementary')).toBeNull()
   })
 
+  // Closing takes the pick, and its nametag, away at once. Names then opens again on UNIQUE NAME (the close resets the tab,
+  // which also lets the pick go), so this pins what the player sees, not which of the two lets it go.
   it('leaves the pick behind when the Shop closes, so it opens again with none', async () => {
     serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Cattie', priceWei: '12500000000000000000' }] } })
     const { props, rerender } = renderShop()
@@ -534,6 +537,7 @@ describe('the in-world Shop’s Names', () => {
     expect(toldTag(props)).toEqual({ name: 'Cattie', claimed: true })
     rerender({ shop: { open: false, toggle: props.shop.toggle } })
     expect(toldTag(props)).toBeNull()
+    expect(screen.queryByRole('complementary')).toBeNull()
     rerender({ shop: { open: true, toggle: props.shop.toggle } })
     // Names opens again on UNIQUE NAME; RESALE NAME then has nothing picked.
     expect(await screen.findByRole('button', { name: 'Unique name' })).toHaveAttribute('aria-pressed', 'true')

@@ -1040,9 +1040,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                               selected={resaleShown?.contract === r.contract && resaleShown.tokenId === r.tokenId}
                               // The last page's cards, still on screen while the next one loads, can't be picked: the pick
                               // would go as soon as that page answers.
-                              onSelect={() => {
-                                if (!resales.isPlaceholderData) setResalePicked(r)
-                              }}
+                              disabled={resales.isPlaceholderData}
+                              onSelect={() => setResalePicked(r)}
                             />
                           ))}
                         </CardGrid>
