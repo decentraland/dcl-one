@@ -223,7 +223,6 @@ struct TopKHeaps {
     neighbors: Vec<usize>,
     supports: Vec<u32>,
     sizes: Vec<usize>,
-    item_count: usize,
     k: usize,
 }
 
@@ -234,7 +233,6 @@ impl TopKHeaps {
             neighbors: vec![0; item_count * k],
             supports: vec![0; item_count * k],
             sizes: vec![0; item_count],
-            item_count,
             k,
         }
     }
@@ -262,28 +260,25 @@ impl TopKHeaps {
     }
 
     fn drain(self) -> Vec<NeighborRow> {
-        let mut rows: Vec<NeighborRow> = Vec::new();
-        for anchor in 0..self.item_count {
-            let size = self.sizes[anchor];
+        let mut rows = Vec::with_capacity(self.sizes.iter().sum());
+        for (anchor, &size) in self.sizes.iter().enumerate() {
             if size == 0 {
                 continue;
             }
             let base = anchor * self.k;
-            let mut slice: Vec<NeighborRow> = (0..size)
-                .map(|i| NeighborRow {
-                    item: anchor,
-                    neighbor: self.neighbors[base + i],
-                    sim: self.sims[base + i],
-                    support: self.supports[base + i],
-                })
-                .collect();
-            slice.sort_by(|a, b| {
+            let start = rows.len();
+            rows.extend((0..size).map(|i| NeighborRow {
+                item: anchor,
+                neighbor: self.neighbors[base + i],
+                sim: self.sims[base + i],
+                support: self.supports[base + i],
+            }));
+            rows[start..].sort_unstable_by(|a, b| {
                 b.sim
                     .partial_cmp(&a.sim)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.neighbor.cmp(&b.neighbor))
             });
-            rows.extend(slice);
         }
         rows
     }
@@ -1021,6 +1016,30 @@ mod tests {
             assert_eq!((a.item, a.neighbor), (b.item, b.neighbor));
             assert!((a.sim - b.sim).abs() < 1e-12, "{a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn drain_orders_retained_neighbours_by_anchor_score_and_neighbour_id() {
+        let mut heaps = TopKHeaps::new(6, 3);
+        heaps.offer(4, 2, 0.25, 3);
+        heaps.offer(0, 5, 0.75, 4);
+        heaps.offer(0, 4, 0.25, 3);
+        heaps.offer(0, 3, 0.75, 5);
+        heaps.offer(0, 1, 1.0, 6);
+        let actual: Vec<_> = heaps
+            .drain()
+            .into_iter()
+            .map(|r| (r.item, r.neighbor, r.sim, r.support))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (0, 1, 1.0, 6),
+                (0, 3, 0.75, 5),
+                (0, 5, 0.75, 4),
+                (4, 2, 0.25, 3)
+            ]
+        );
     }
 
     #[test]
