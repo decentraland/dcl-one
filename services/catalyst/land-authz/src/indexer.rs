@@ -1531,13 +1531,16 @@ ON CONFLICT (network) DO UPDATE SET
 /// under its locks. The token leg already wrote the first transfer of every
 /// token it touched; this keeps the rest current:
 /// - The row must describe the history this fold extends: the cursor's
-///   registries and `rewrites`, at height `since` exactly. Otherwise an
-///   older writer, a rewind or a fold left unpublished changed the rights
-///   under it: every right's first transfer is recomputed, even on a pass
-///   with nothing to fold. A rebuild (`since` -1) touched every right. The
-///   row then names the history the fold read under its lock (`rewrites`,
-///   `last_block`), which [`mark_folded`] publishes; a pass never stamps a
-///   height or a history it did not fold.
+///   registries and `rewrites`, at a height from `since` to the history's
+///   `last_block`. A fold left unpublished stamped a height past `since`,
+///   and this fold re-folds every token touched past `since`, so it extends
+///   that row rather than starting over. Otherwise an older writer published
+///   past the row's height, or a rewind changed the history under it: every
+///   right's first transfer is recomputed, even on a pass with nothing to
+///   fold. A rebuild (`since` -1) touched every right. The row then names
+///   the history the fold read under its lock (`rewrites`, `last_block`),
+///   which [`mark_folded`] publishes; a pass never stamps a height or a
+///   history it did not fold.
 /// - Estate sizes and the counts are recomputed when the fold changed rights
 ///   or memberships, or re-initialised; otherwise only the height moves.
 /// - Before the history's block times are repaired nothing is ranked (the
@@ -1557,13 +1560,15 @@ async fn rank_in_tx(
     let extends: bool = since >= 0
         && sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM land_authz.token_rank WHERE network = $1 \
-             AND land_registry = $2 AND estate_registry = $3 AND rewrites = $4 AND ranked_through = $5)",
+             AND land_registry = $2 AND estate_registry = $3 AND rewrites = $4 \
+             AND ranked_through BETWEEN $5 AND $6)",
         )
         .bind(&settings.network)
         .bind(&settings.land_registry)
         .bind(&settings.estate_registry)
         .bind(rewrites)
         .bind(since)
+        .bind(last_block)
         .fetch_one(&mut **tx)
         .await?;
     if since >= 0 && !extends {

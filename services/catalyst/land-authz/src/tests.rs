@@ -5914,6 +5914,120 @@ async fn a_fold_holding_its_rank_row_leaves_the_cursor_writable() {
     db.drop().await;
 }
 
+/// A fold the pass left unpublished (the head moved on, a stop block, a
+/// failed head request) is extended by the next fold from the same published
+/// height, which re-folds every token touched past it: the other rights'
+/// first transfers are not recomputed. A rank row below the fold's `since`
+/// (an older writer published past it) or above the history's last block
+/// is not extended. A first transfer poisoned on a token no fold touches
+/// shows which.
+#[tokio::test]
+async fn a_fold_left_unpublished_is_extended_by_the_next() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let settings = Settings::for_tests();
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, full_replay_started, history_timestamps_ready) VALUES ($1, $2, $3, 10, true, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    let transfer = |block: i64, token: i64| async move {
+        sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES ($1, 0, $1, $2, 'transfer', $3, $4)")
+            .bind(block).bind(LAND).bind(token).bind(ALICE)
+            .execute(pool).await.unwrap();
+    };
+    let walk_to = |block: i64| async move {
+        sqlx::query("UPDATE land_authz.index_cursor SET last_block = $1")
+            .bind(block)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let minted = |token: i64| async move {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT minted_block FROM land_authz.token_right WHERE token_address = $1 AND token_id = $2",
+        )
+        .bind(LAND)
+        .bind(token)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let poison = || async move {
+        sqlx::query("UPDATE land_authz.token_right SET minted_block = 1 WHERE token_address = $1 AND token_id = 1")
+            .bind(LAND)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let rank = || async move {
+        sqlx::query_as::<_, (Option<i64>, i64)>(
+            "SELECT ranked_through, owned_parcels FROM land_authz.token_rank",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let set_ranked_through = |block: i64| async move {
+        sqlx::query("UPDATE land_authz.token_rank SET ranked_through = $1")
+            .bind(block)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    transfer(5, 1).await;
+    transfer(10, 2).await;
+    crate::indexer::fold(pool, &settings, None).await.unwrap();
+    assert!(
+        crate::indexer::mark_folded(pool, &settings, 10)
+            .await
+            .unwrap()
+    );
+    assert_eq!(minted(1).await, Some(5));
+
+    // A fold at 11, not published.
+    transfer(11, 3).await;
+    walk_to(11).await;
+    crate::indexer::fold(pool, &settings, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(rank().await, (Some(11), 3));
+
+    // The next pass folds from 10 again, to 12: it extends the row at 11.
+    poison().await;
+    transfer(12, 4).await;
+    walk_to(12).await;
+    crate::indexer::fold(pool, &settings, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(minted(1).await, Some(1), "no recompute of every right");
+    assert_eq!((minted(3).await, minted(4).await), (Some(11), Some(12)));
+    assert_eq!(rank().await, (Some(12), 4));
+
+    // A row above the history's last block is not this history's.
+    set_ranked_through(13).await;
+    crate::indexer::fold(pool, &settings, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(minted(1).await, Some(5), "re-initialised from above");
+    assert_eq!(rank().await, (Some(12), 4));
+
+    // A row below the fold's height: an older writer published past it.
+    assert!(
+        crate::indexer::mark_folded(pool, &settings, 12)
+            .await
+            .unwrap()
+    );
+    poison().await;
+    set_ranked_through(11).await;
+    crate::indexer::fold(pool, &settings, Some(12))
+        .await
+        .unwrap();
+    assert_eq!(minted(1).await, Some(5), "re-initialised from below");
+    assert_eq!(rank().await, (Some(12), 4));
+    db.drop().await;
+}
+
 /// What the rank maintenance writes on a changed fold, over 20,000 parcels
 /// with an owner each and 400 estates: the size recompute and the recount,
 /// bounded. One owner for every parcel would let the owner index deduplicate

@@ -2028,27 +2028,38 @@ pub(super) fn ranked_land_shape(f: &NftFilters) -> Option<RankedLand> {
     }
 }
 
+/// [`ranked_land_counts`]'s statement, `$1` and `$2` the reader's land and
+/// estate registries. The newest event is one backward probe of
+/// `authz_event_pkey`, as in the cursor's readiness check.
+const RANKED_LAND_GATE_SQL: &str = "SELECT r.owned_parcels, r.owned_nonempty_estates \
+     FROM land_authz.token_rank r JOIN land_authz.index_cursor c ON c.network = r.network \
+     WHERE c.land_registry = $1 AND c.estate_registry = $2 \
+       AND r.land_registry = c.land_registry AND r.estate_registry = c.estate_registry \
+       AND r.rewrites = c.rewrites AND r.ranked_through >= c.folded_block \
+       AND COALESCE((SELECT max(e.block_number) FROM land_authz.authz_event e), -1) <= c.folded_block \
+       AND c.history_timestamps_ready";
+
 /// The owned parcels and the owned estates with members, when the rank
-/// describes what `conn`'s snapshot publishes for `land`'s registries: the
-/// row names the cursor's registries, its `rewrites` and its published
-/// `folded_block`, and the history's block times are repaired (so the first
-/// transfer's block orders as its time). `None`: read as before.
+/// describes what `conn`'s snapshot publishes for `land`'s registries:
+/// - the row names the cursor's registries and its `rewrites`;
+/// - it was folded at or past the published `folded_block`, and no event
+///   lies past that block. Every fold since the publication then folded
+///   nothing, so the rights the rank describes are the published ones. A
+///   fold committed but not yet published keeps the read ranked. An older
+///   writer that published past the rank's height does not;
+/// - the history's block times are repaired (so the first transfer's block
+///   orders as its time).
+///
+/// `None`: read as before.
 pub(super) async fn ranked_land_counts(
     conn: &mut PgConnection,
     land: LandNetwork,
 ) -> Result<Option<(i64, i64)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT r.owned_parcels, r.owned_nonempty_estates \
-         FROM land_authz.token_rank r JOIN land_authz.index_cursor c ON c.network = r.network \
-         WHERE c.land_registry = $1 AND c.estate_registry = $2 \
-           AND r.land_registry = c.land_registry AND r.estate_registry = c.estate_registry \
-           AND r.rewrites = c.rewrites AND r.ranked_through = c.folded_block \
-           AND c.history_timestamps_ready",
-    )
-    .bind(land.land_registry)
-    .bind(land.estate_registry)
-    .fetch_optional(conn)
-    .await
+    sqlx::query_as(RANKED_LAND_GATE_SQL)
+        .bind(land.land_registry)
+        .bind(land.estate_registry)
+        .fetch_optional(conn)
+        .await
 }
 
 /// The ranked shape of `f`, its LAND network and the rank's counts, when
@@ -5730,8 +5741,9 @@ mod tests {
         assert_eq!(ranked().await, Some((42, 1)), "after the move");
         compare("move").await;
 
-        // A fold committed at 1003 while 1002 stays published: read without
-        // the rank; the next fold from 1002 re-initialises it.
+        // A fold committed at 1003 while 1002 stays published, with its event
+        // past the publication: read without the rank. The next fold from
+        // 1002 extends it.
         events(format!(
             "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
              VALUES (1003, 0, 1600001003, '{land}', 'transfer', 50, '{owner}'); \
@@ -5831,6 +5843,36 @@ mod tests {
         assert_eq!(ranked().await, Some((43, 1)), "a quiet advance");
         compare("quiet advance").await;
 
+        // A quiet fold at 1006 left unpublished, 1005 still published (the
+        // window before its publication, or a pass that skipped it): no
+        // event lies past 1005, so the read keeps ranking.
+        events("UPDATE land_authz.index_cursor SET last_block = 1006;".into()).await;
+        fold(Some(1005)).await;
+        assert_eq!(rank().await.1, Some(1006));
+        assert_eq!(ranked().await, Some((43, 1)), "a quiet fold unpublished");
+        compare("quiet fold unpublished").await;
+
+        // An event at 1007 past the publication, folded by an older writer
+        // that leaves the rank at 1006 and does not publish: the rank's
+        // height still covers 1005, but not the rights.
+        let kept = rank().await;
+        events(format!(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+             VALUES (1007, 0, 1600001007, '{land}', 'transfer', 52, '{owner}'); \
+             UPDATE land_authz.index_cursor SET last_block = 1007;"
+        ))
+        .await;
+        fold(Some(1005)).await;
+        older_writer(kept, &[52], vec![]).await;
+        assert_eq!(ranked().await, None, "an older writer's fold unpublished");
+        compare("older writer unpublished").await;
+        // The next fold from 1005 extends the rank at 1006 over it.
+        fold(Some(1005)).await;
+        publish(1007).await;
+        assert_eq!(rank().await.1, Some(1007));
+        assert_eq!(ranked().await, Some((44, 1)), "extended and published");
+        compare("extended and published").await;
+
         // Before the block times are repaired, nothing is ranked.
         sqlx::query("UPDATE land_authz.index_cursor SET history_timestamps_ready = false")
             .execute(&pool)
@@ -5843,7 +5885,8 @@ mod tests {
     /// The ranked LAND page reads its own keys: on 20,000 parcels and 400
     /// estates (half with a member), the first page of 24 and a page at
     /// 1,000 touch a bounded number of buffers (448 and 469 when written),
-    /// and the rank's totals one row (3).
+    /// and the rank's totals the rank row, its cursor and the log's newest
+    /// event (6).
     #[tokio::test]
     async fn the_ranked_land_page_reads_its_own_keys() {
         let Some(own) = crate::market::tests::support::OwnDb::create("landrankio").await else {
@@ -5933,13 +5976,9 @@ mod tests {
             );
             pages.push(buffers(&explain(sql, args).await));
         }
-        let gate: serde_json::Value = sqlx::query_scalar(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT r.owned_parcels, r.owned_nonempty_estates \
-             FROM land_authz.token_rank r JOIN land_authz.index_cursor c ON c.network = r.network \
-             WHERE c.land_registry = $1 AND c.estate_registry = $2 \
-               AND r.land_registry = c.land_registry AND r.estate_registry = c.estate_registry \
-               AND r.rewrites = c.rewrites AND r.ranked_through = c.folded_block AND c.history_timestamps_ready",
-        )
+        let gate: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {RANKED_LAND_GATE_SQL}"
+        )))
         .bind(land)
         .bind(estate)
         .fetch_one(&pool)
@@ -5960,7 +5999,7 @@ mod tests {
             "a page at 1,000 touches {} buffers",
             pages[1]
         );
-        assert!(gate <= 6, "the totals touch {gate} buffers");
+        assert!(gate <= 10, "the totals touch {gate} buffers");
         own.drop().await;
     }
 }
