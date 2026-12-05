@@ -7729,6 +7729,52 @@ The shared catalogue admission statement is uncached and probes:
 `items` by their `(network, …)` keys, and the first `collection_event` past
 the publication by `(network, block_number, log_index)`.
 
+**The items routes.** `/v1/items`, `/v3/catalog/items`, `/v1/trendings`, the
+search suggest and credits pricing read `shop.items` through one statement
+builder (`market::items::build_items_query`).
+- **Served rows:** its page and its total keep only the rows this node serves
+  (`items::ServedItems`). A row qualifies when:
+  - its network is one the read admitted item metadata for;
+  - it is on the chain the node serves there;
+  - on a testnet, it carries `testnet_verified`.
+
+  This is the predicate the catalog's reads bind (`catalogue::membership_sql`).
+  A row another chain's source left behind, or one not yet proven, is in
+  neither. A row's `chainId` is its own `chain_id`.
+- **The collection:** an item's collection supplies its name for the search
+  and its minters for the open order's price. It is joined only where it is
+  served too: on the item's chain, and on a testnet proven there. The two
+  chains of a network share its label, so the address alone could name a
+  collection another chain's source left behind.
+- **The open item order:** `/v3/catalog/items` carries an item's cheapest open
+  item order, compared by the value its credit price comes from: the
+  USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
+  newest. The other readers keep the newest open order by id.
+
+Workload of `items_served_idx (search_is_collection_approved, network,
+chain_id, testnet_verified)`:
+- **What it serves:** a full first page, and any later page, reads its total
+  as `COUNT(*)` with the chain check. The index keeps the unfiltered totals of
+  `/v3/catalog/items` and `/v1/items` index-only scans.
+- **Other reads:** filtered totals and the pages read each row's heap page
+  anyway, so the check adds no buffers there.
+- **Writes:** one entry per item. `network` and `chain_id` never change on a
+  row. Approval and `testnet_verified` change at review and verification.
+- **Size:** 104 kB at 12,555 items.
+- **Measurements:** [Items routes' served rows (2026-12-05)](METRICS.md#items-routes-served-rows-2026-12-05).
+
+The object pass creates the index on a database that lacks it. To build it
+ahead of the deploy instead:
+
+```sql
+CREATE INDEX CONCURRENTLY items_served_idx ON shop.items (search_is_collection_approved, network, chain_id, testnet_verified);
+SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid = 'shop.items_served_idx'::regclass;
+```
+
+If `indisvalid` is false, drop it with `DROP INDEX CONCURRENTLY
+shop.items_served_idx` and build it again. The object pass checks only that
+the name exists.
+
 Catalog v1 and v2 read resale listings from the legacy order book on the
 catalogue snapshot. The book must stand at the published NFT fold and have
 no queued refold or unacknowledged writes to orders or ownership. The request
