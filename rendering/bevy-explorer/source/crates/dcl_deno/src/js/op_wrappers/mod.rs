@@ -16,12 +16,12 @@ pub mod user_identity;
 /// Byte payloads for an op's result: buffers, or number arrays with `DCL_SCENE_BINARY_OPS=0`.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
-pub enum Payload {
+pub(crate) enum Payload {
     Buffer(deno_core::ToJsBuffer),
     Numbers(Vec<u8>),
 }
 
-pub fn payloads(items: Vec<Vec<u8>>) -> Vec<Payload> {
+pub(crate) fn payloads(items: Vec<Vec<u8>>) -> Vec<Payload> {
     static BUFFERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let buffers = common::util::cached_env_switch(&BUFFERS, "DCL_SCENE_BINARY_OPS");
     items

@@ -279,9 +279,14 @@ Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
 | `BOUNDED_POOLS` | The fixed task pool sizes: Bevy sizes the pools from the core count | `--server-mode` and `--orchestrated` |
 | `SCENE_HOST_ALLOCATOR` | The arena limit and the periodic trim of the JS sidecar's native memory ([runtime settings](platforms.md#runtime-settings)) | `--orchestrated` |
 
-Two more switches of the same kind are about memory, not scheduling: `LAZY_ENTITY_TABLE` (without
-a renderer a scene's entity tables grow to the highest id written instead of being built whole)
-and `SKIP_MEMORY_SAMPLER` (no memory sampling thread).
+More switches of the same kind are about memory, not scheduling:
+
+- `SHARE_SCALED_COLLIDERS`: without a renderer, a scene's glTF colliders of one mesh at one
+  scale share one rescaled collision shape. Off, each collider scales its own copy, as the
+  clients do.
+- `LAZY_ENTITY_TABLE`: without a renderer, a scene's entity tables grow to the highest id
+  written. Off, they are built whole, as the clients build them.
+- `SKIP_MEMORY_SAMPLER`: the headless binary starts no memory sampling thread.
 
 ## Content request scheduling
 
