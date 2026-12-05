@@ -1283,15 +1283,7 @@ fn fit_to_bounds(
     }
     for report in reports.read() {
         if report.owner == root {
-            match report.state {
-                LoadingState::Finished => state.loaded = Some(now),
-                // the error is the host's answer; the fit still frames what did load
-                LoadingState::FinishedWithError => {
-                    state.loaded = Some(now);
-                    state.failed = true;
-                }
-                _ => {}
-            }
+            state.observe_load(report, now);
         }
     }
     if state.done {
@@ -1607,8 +1599,8 @@ fn fit_item(
     for report in reports.read() {
         if report.owner == item
             && matches!(
-                report.state,
-                LoadingState::Finished | LoadingState::FinishedWithError
+                report.scene_state(),
+                Some((LoadingState::Finished | LoadingState::FinishedWithError, _))
             )
         {
             state.loaded = Some(now);
@@ -1803,6 +1795,20 @@ struct FitState {
     done: bool,
 }
 
+impl FitState {
+    fn observe_load(&mut self, report: &AvatarLoadReport, now: f32) {
+        match report.scene_state() {
+            Some((LoadingState::Finished, _)) => self.loaded = Some(now),
+            // the error is the host's answer; the fit still frames what did load
+            Some((LoadingState::FinishedWithError, _)) => {
+                self.loaded = Some(now);
+                self.failed = true;
+            }
+            _ => {}
+        }
+    }
+}
+
 #[allow(clippy::type_complexity)]
 fn place_camera(
     time: Res<Time>,
@@ -1884,9 +1890,9 @@ fn report_load(
             continue;
         }
         // `load` waits for the framing: `fit_to_bounds` sends it
-        if report.state == LoadingState::FinishedWithError {
+        if let Some((LoadingState::FinishedWithError, body_shape)) = report.scene_state() {
             emit(&Event::Error {
-                message: format!("could not load {}", report.body_shape),
+                message: format!("could not load {body_shape}"),
             });
         }
     }
@@ -2032,4 +2038,44 @@ fn encode_png(image: Image) -> Result<String, String> {
         .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| format!("screenshot: PNG encode failed: {e}"))?;
     Ok(BASE64_STANDARD.encode(&png))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::runtime_analytics::AvatarLoadStage;
+
+    #[test]
+    fn timing_only_reports_preserve_the_preview_load_result() {
+        let mut world = World::new();
+        let owner = world.spawn_empty().id();
+        let build = world.spawn_empty().id();
+        let timing_stages = [
+            AvatarLoadStage::Resolving,
+            AvatarLoadStage::Unchanged,
+            AvatarLoadStage::Retry { build },
+            AvatarLoadStage::Cancelled,
+        ];
+        let mut state = FitState::default();
+        for stage in timing_stages.iter().cloned() {
+            state.observe_load(&AvatarLoadReport::now(owner, stage), 1.0);
+        }
+        assert_eq!(state.loaded, None);
+        assert!(!state.failed);
+
+        state.observe_load(
+            &AvatarLoadReport::now(
+                owner,
+                AvatarLoadStage::Failed {
+                    body_shape: "unavailable".to_owned(),
+                },
+            ),
+            2.0,
+        );
+        for stage in timing_stages {
+            state.observe_load(&AvatarLoadReport::now(owner, stage), 3.0);
+        }
+        assert_eq!(state.loaded, Some(2.0));
+        assert!(state.failed);
+    }
 }

@@ -1248,7 +1248,7 @@ mod tests {
                  UNION ALL SELECT 'schema ' || nspname || ' ' || coalesce(nspacl::text, '') \
                    FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' \
                  UNION ALL SELECT 'relation ' || c.oid::regclass::text || ' ' || c.relkind::text || ' ' \
-                        || coalesce(c.relacl::text, '') \
+                        || c.relpersistence::text || ' ' || coalesce(c.relacl::text, '') \
                    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                    WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' \
                  UNION ALL SELECT 'constraint ' || conrelid::regclass::text || ' ' || conname || ' ' \

@@ -140,6 +140,7 @@
   position: absolute;
   top: 386px;
   left: 528px;
+  width: 430px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -175,8 +176,12 @@
   width: 78px;
   height: 46px;
 }
+.travel > * {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 0;
+}
 .wide {
-  width: 210px;
   height: 46px;
   gap: 8px;
   font-size: var(--type-15);
@@ -197,16 +202,14 @@
   gap: 30px;
   padding: 40px 40px 25px;
   overflow-y: auto;
+  scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to bottom, var(--black) calc(100% - 60px), transparent 100%);
   mask-image: linear-gradient(to bottom, var(--black) calc(100% - 60px), transparent 100%);
 }
-.body::-webkit-scrollbar {
-  width: 14px;
-}
-.body::-webkit-scrollbar-thumb {
-  border: 1.5px solid var(--white);
-  border-radius: var(--r-pill);
-  background: var(--events-detail-handle);
+.detailThumb {
+  top: calc(386px + var(--dcl-space-4));
+  right: var(--dcl-space-4);
+  bottom: var(--dcl-space-4);
 }
 .section {
   display: flex;

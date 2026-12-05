@@ -153,7 +153,7 @@ export { PlaceCardSlot } from './places/cards/PlaceCardSlot'
 export { type PlaceCardData, type PlaceCardLabels } from './places/cards/types'
 export { PressKit } from './press/PressKit'
 export { EmptyMessage } from './profile/EmptyMessage'
-export { PhotoTile, PrivatePhotosNotice } from './profile/PhotoTile'
+export { PrivatePhotosNotice } from './profile/PrivatePhotosNotice'
 export {
   PhotoViewer,
   type PhotoViewerActions,

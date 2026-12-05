@@ -20,12 +20,14 @@ import type {
   PortableInfo,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   TextureOptimizationStatus,
   VoiceChatAction,
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  FeatureFlag,
   ItemPurchaseItem,
   ItemPurchaseState,
   ShopRefusal,
@@ -108,6 +110,8 @@ export interface SendChatReactionRequest {
   messageId: string
   emoji: string
   remove: boolean
+  /** Whether another player already used this emoji on the message, when the caller can tell. */
+  participated?: boolean
 }
 
 /** React with an emoji, shown over the local user's avatar (page → engine via the scene's
@@ -302,6 +306,7 @@ export type PageToScene =
   | AcceptWelcomeRequest
   | OpenLegalRequest
   | OpenExternalUrlRequest
+  | CheckPlatformBanRequest
   | GetSatelliteTileRequest
   | TeleportRequest
   | ChangeRealmRequest
@@ -320,6 +325,7 @@ export type PageToScene =
   | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | GetFeatureFlagsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -906,6 +912,10 @@ export interface Emote {
   description?: string
   thumbnail?: string
   rarity?: string
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base
+   *  emotes have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -932,6 +942,8 @@ export interface MicMessage {
   sceneBlocked?: boolean
   /** Counts the mic opens the scene refused. */
   refusals?: number
+  /** A press of the mic key is holding the nearby mic open. */
+  keyHeld?: boolean
 }
 
 export interface SetMicRequest {
@@ -1256,6 +1268,28 @@ export interface PlatformBanMessage {
   ban: PlatformBanNotice
 }
 
+/** Check the platform ban now (a click on a ban notification). Answered by a
+ *  PlatformBanCheckedMessage once the engine's check ends. */
+export interface CheckPlatformBanRequest {
+  kind: 'checkPlatformBan'
+  requestId: number
+}
+
+/** What the engine knows after the check a `checkPlatformBan` asked for: a failed check keeps a
+ *  ban it already knew. `ban` is null when the engine gave no answer. */
+export interface PlatformBanCheckedMessage {
+  kind: 'platformBanChecked'
+  requestId: number
+  ban: PlatformBanNotice | null
+}
+
+/** The local user's scene or world ban for the scene they stand in, whole on subscribe and on every
+ *  change (scene → page). `scope` is null while the scene's room has not refused them as banned. */
+export interface SceneBanMessage {
+  kind: 'sceneBan'
+  ban: SceneBanNotice
+}
+
 /** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
@@ -1458,6 +1492,14 @@ export interface RequestFailedMessage {
 export interface AvatarSaveFailedMessage {
   kind: 'avatarSaveFailed'
   message: string
+}
+
+export type BackpackSource = 'explore' | 'lobby'
+
+/** A changed Backpack look was deployed for the current player. */
+export interface AvatarSavedMessage {
+  kind: 'avatarSaved'
+  source: BackpackSource
 }
 
 /** The communities the user is a member of: My Communities (scene → page). */
@@ -2087,6 +2129,25 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
+export type { FeatureFlag, FeatureFlagVariant, FeatureFlagPayload } from './generated'
+
+/** The named feature flags, as the engine has them after its `ff` launch overrides (page → scene).
+ *  Answered once the engine has read its flags. */
+export interface GetFeatureFlagsRequest {
+  kind: 'getFeatureFlags'
+  requestId: number
+  names: string[]
+}
+
+/** `flags` follows the order asked; a name the engine doesn't read is off with no variant, and so is
+ *  every flag when the engine's flags read failed. It is null when the engine could not answer (an
+ *  older engine without the call, or the call threw). */
+export interface FeatureFlagsMessage {
+  kind: 'featureFlags'
+  requestId: number
+  flags: FeatureFlag[] | null
+}
+
 /** Native only: the web page has nothing to close. */
 export interface QuitRequest {
   kind: 'quit'
@@ -2349,6 +2410,7 @@ export interface EquipRequest {
 /** The Backpack closed: deploy its look if it changed (page → scene → BevyApi.setAvatar). */
 export interface CommitAvatarRequest {
   kind: 'commitAvatar'
+  source?: BackpackSource
 }
 
 /** Drop the Backpack's look after a failed deploy and put back the last one that deployed. */
@@ -2521,6 +2583,12 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** Present only when this reply confirms that a new outfit was saved. */
+  savedWearables?: string[]
+}
+
+export interface OutfitEquippedMessage {
+  kind: 'outfitEquipped'
 }
 
 /** A save or delete of a saved outfit was refused, so the outfits stay as they were (scene → page). */
@@ -2803,6 +2871,7 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
   /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }
@@ -2871,6 +2940,8 @@ export type SceneToPage =
   | CommunityDeletedMessage
   | TravelResultMessage
   | AvatarSaveFailedMessage
+  | AvatarSavedMessage
+  | OutfitEquippedMessage
   | RequestFailedMessage
   | CommunityDetailMessage
   | CommunityInvitesMessage
@@ -2921,6 +2992,8 @@ export type SceneToPage =
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage
+  | PlatformBanCheckedMessage
+  | SceneBanMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

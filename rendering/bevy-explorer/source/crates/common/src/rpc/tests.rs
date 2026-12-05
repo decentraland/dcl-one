@@ -475,3 +475,28 @@ fn a_binary_crdt_receiver_reads_a_payload_encoded_as_a_number_list() {
     let decoded: Binary = rmp_serde::from_slice(&bytes).unwrap();
     assert_eq!(decoded.data, [0, 127, 128, 255]);
 }
+
+// what the engine and the scene host exchange is a reply already encoded, inside a frame: the
+// frame carries it as one binary value, whatever bytes it holds
+#[test]
+fn an_ipc_frame_carries_its_data_as_one_binary_value() {
+    let data = vec![0, 127, 128, 255];
+    let frame = rmp_encode(&(7u64, IpcMessage::Data(data.clone()))).unwrap();
+    // bin8 of length 4, then the bytes verbatim
+    let binary = [&[0xc4, 4][..], &data].concat();
+    assert!(frame.windows(binary.len()).any(|w| w == binary));
+    let (id, message): (u64, IpcMessage) = rmp_serde::from_slice(&frame).unwrap();
+    assert_eq!(id, 7);
+    assert!(matches!(message, IpcMessage::Data(decoded) if decoded == data));
+
+    // as a sequence, each of these bytes would take two
+    let large = vec![0xff; 4096];
+    let frame = rmp_encode(&(7u64, IpcMessage::Data(large.clone()))).unwrap();
+    assert!(frame.len() < large.len() + 32);
+
+    // a human-readable format keeps the list of numbers; none carries this message
+    let json = serde_json::to_value(IpcMessage::Data(data.clone())).unwrap();
+    assert_eq!(json["Data"], serde_json::json!([0, 127, 128, 255]));
+    let from_json: IpcMessage = serde_json::from_value(json).unwrap();
+    assert!(matches!(from_json, IpcMessage::Data(decoded) if decoded == data));
+}

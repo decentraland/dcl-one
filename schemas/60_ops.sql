@@ -71,7 +71,10 @@ CREATE TABLE ops.job_lease_fence (
 -- the sweep. Rows are disposable: losing them re-opens the budgets once. The
 -- database clock supplies the time, so processes share it. No FK: a key is
 -- a wallet, a client address or a pair the limit's owner names.
-CREATE TABLE ops.rate_limit_buckets (
+-- Unlogged: a spend then waits for no write-ahead log flush, which was most
+-- of its cost. The table is empty after a crash or a failover: a promoted
+-- replica starts with no buckets.
+CREATE UNLOGGED TABLE ops.rate_limit_buckets (
     scope text NOT NULL,
     key text NOT NULL,
     full_at timestamp without time zone NOT NULL,
@@ -458,6 +461,7 @@ CREATE TABLE credits.checkouts (
 
 -- /admin/credits/checkouts?address= and the wallet's own checkout history, newest first.
 CREATE INDEX checkouts_address_id_idx ON credits.checkouts (address, id DESC);
+CREATE INDEX checkouts_reversing_idx ON credits.checkouts (id) WHERE status = 'reversing';
 
 -- The fulfilment outbox: one row per charged UNIT (a line of qty N is N
 -- rows, one broker buy each), drained by the `credits-fulfillment` job.
@@ -834,6 +838,95 @@ CREATE TABLE credits.usage_index_cursor (
 -- ==== section: ops ====
 -- (ops agent: a persisted job report or sync-control row if a restart must
 -- keep them; both are process state today)
+
+-- The asset-bundle conversion queue (src/abgen.rs): one row per entity this
+-- node published itself, handed at least once to the abgen function named by
+-- ABGEN_LAMBDA_FUNCTION and then verified on the asset-bundle CDN. The leased
+-- `abgen-conversion` job inserts the rows (a reconcile over
+-- content.local_entities with content.deployments, and worlds.world_scenes;
+-- the publish path is untouched), claims one due row at a time and invokes the
+-- function; `attempts` fences a late finish. A send that describes the function
+-- or the node's identity rather than the entity (no credentials, any 4xx but
+-- 408 and 429, or a 408, 429, 5xx or a connection that could not be made) leaves a row
+-- 'queued' with its attempt uncounted and the reason in `last_error`, and
+-- pauses all sending with a doubling delay. A timeout or a connection that broke
+-- after it was made may have reached the function: the row is 'queued' and
+-- sending pauses the same way, but the attempt stays counted. `attempts` so counts
+-- claims whose outcome was never recorded or whose answer was lost: past 12 the row
+-- ends 'failed' unsent. `kind` picks the content address the
+-- function receives: 'content' for a Genesis scene, 'world' for a world
+-- scene. No FK: the entity lives in the content or worlds schema.
+--
+-- Status 'sent' means the function accepted the event (HTTP 202), not that
+-- the conversion ran: the job then reads the CDN for the entity's manifests.
+-- `sent_at` is when the last send was accepted, `queued_at` when the row was
+-- inserted or last queued for a resend (the age of an open row counts from it),
+-- `sends` counts the accepted sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
+-- A result found ends the row 'converted'; none by the end of a verification
+-- window queues the row for another send (`attempts` back to 0) until the
+-- sends are spent, then it ends 'failed'; a failure manifest on the CDN
+-- modified after the send ends that send's wait at once, the same way, but only
+-- when no earlier send can still be running: `answered` counts the sends whose
+-- failure manifest was seen, and a manifest is final when `answered = sends - 1`
+-- (a send ended by the window may still run, and the manifest may be its).
+-- `owner` is the world's name for a world scene and the deployer's lowercased
+-- address for a Genesis scene, set when the row is inserted; at most 10 rows of
+-- one owner are 'sent' at once, a queued row of an owner at that cap is not
+-- claimed. A check that could not tell (a CDN
+-- error) is not counted until three hours after the send, when the row ends
+-- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
+-- and `sends` fence a send's outcome, `sends` fences a verification.
+--
+-- A 'sent', 'converted' or 'failed' row stays while its entity is active, so
+-- the reconcile, which inserts an entity only while it has no row, never
+-- sends it again; the catch-up reconcile deletes, a bounded batch at a time,
+-- those rows of entities that are no longer active (the queueing predicates,
+-- negated), never a `queued` or `sending` row. The sweep reads the table by a
+-- scan, which stays small: the node's active local scenes plus the open rows.
+-- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts,
+-- sends and answered 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
+-- one of its pointers on the content denylist, a world an operator blocked or
+-- one on the name deny list, or an entity no longer active) is not sent: it ends 'skipped', its attempt uncounted and the reason
+-- in `last_error`, and the catch-up reconcile deletes it after an hour so the
+-- entity is queued and checked again. The reconcile does not queue a scene of
+-- an operator-blocked world (worlds.worlds.blocked_since), nor an entity whose
+-- id (or, for a Genesis scene, a pointer) the operator's table content.denylist lists.
+CREATE TABLE ops.abgen_conversion (
+    entity_id text NOT NULL,
+    kind text NOT NULL,
+    status text NOT NULL DEFAULT 'queued',
+    attempts integer NOT NULL DEFAULT 0,
+    sends integer NOT NULL DEFAULT 0,
+    answered integer NOT NULL DEFAULT 0,
+    owner text,
+    sent_at timestamp without time zone,
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    last_error text,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT abgen_conversion_pkey PRIMARY KEY (entity_id),
+    CONSTRAINT abgen_conversion_kind_check CHECK (kind IN ('content', 'world')),
+    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'converted', 'failed', 'skipped')),
+    CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0),
+    CONSTRAINT abgen_conversion_sends_check CHECK (sends >= 0),
+    CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
+);
+
+-- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
+-- BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) and the open
+-- rows' count and oldest age: only the open rows are indexed, so the index is
+-- the size of the backlog while sent rows accumulate.
+CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status IN ('queued', 'sending');
+-- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY
+-- next_attempt_at, entity_id LIMIT n), the count of rows awaiting
+-- verification and the send gate's count of them.
+CREATE INDEX abgen_conversion_verify_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status = 'sent';
+-- The failed-rows count (count(*) WHERE status = 'failed').
+CREATE INDEX abgen_conversion_failed_idx ON ops.abgen_conversion USING btree (entity_id)
+    WHERE status = 'failed';
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.

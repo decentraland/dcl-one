@@ -1,7 +1,7 @@
 //! The scene loop's pacing natively: the grid deadline ([`super::grid_deadline`]), waits for
-//! replies on the native sleep, kept clear of the deadline by the spin sleeper's accuracy, and
-//! with a frame cap the frame limiter's sleep to the deadline after the loop. Without a renderer
-//! a wait ends on a reply instead of polling for one, and the frame limiter's sleep is a plain one.
+//! replies that a reply ends, kept clear of the deadline by the spin sleeper's accuracy, and
+//! with a frame cap the frame limiter's sleep to the deadline after the loop.
+//! `DCL_HEADLESS_BLOCKING_REPLY_WAIT=0` brings back the waits on the native sleep, which poll.
 
 use std::{
     sync::Arc,
@@ -22,13 +22,8 @@ pub struct LoopPacingPlugin;
 
 impl Plugin for LoopPacingPlugin {
     fn build(&self, app: &mut App) {
-        let no_renderer = app
-            .world()
-            .contains_resource::<common::structs::NoRenderApp>();
         app.insert_resource(LoopPacing {
-            // no frame to present: a plain sleep's late wake costs nothing, spinning costs a core
-            plain_sleep: no_renderer && common::util::headless_switch("PLAIN_SLEEP"),
-            reply_wait: no_renderer && common::util::headless_switch("BLOCKING_REPLY_WAIT"),
+            reply_wait: common::util::headless_switch("BLOCKING_REPLY_WAIT"),
             ..Default::default()
         });
     }
@@ -38,7 +33,6 @@ impl Plugin for LoopPacingPlugin {
 pub struct LoopPacing {
     grid: FrameGrid,
     sleeper: SpinSleeper,
-    plain_sleep: bool,
     /// A wait for replies ends on a reply instead of polling for one.
     reply_wait: bool,
 }
@@ -62,11 +56,7 @@ impl LoopPacing {
     pub fn end(&mut self, paced: PacedLoop, _loop_end: Instant) {
         if paced.capped {
             if let Some(sleep_time) = paced.deadline.checked_duration_since(Instant::now()) {
-                if self.plain_sleep {
-                    std::thread::sleep(sleep_time);
-                } else {
-                    self.sleeper.sleep(sleep_time);
-                }
+                self.sleeper.sleep(sleep_time);
             }
         }
     }
