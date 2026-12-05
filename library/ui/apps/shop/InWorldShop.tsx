@@ -21,7 +21,7 @@ import { defaultWorn, wornUrns } from '@shop/discovery/lib/outfit'
 import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/bodyShape'
 import { hostOr } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
-import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput } from '@shop/names/name'
+import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput, validateName } from '@shop/names/name'
 import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, Wearable } from '@explorer-core/engine/protocol'
@@ -524,7 +524,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         ? nameDraft === ''
           ? { name: NAMETAG_PLACEHOLDER, claimed: true, color: NAMETAG_PLACEHOLDER_COLOR }
           : { name: nameDraft, claimed: true }
-        : resaleShown != null
+        : // A picked NAME as the Marketplace lists it, where the registrar's rule takes it (2-15 letters or digits, as UNIQUE
+          // NAME types them); else the player's own.
+          resaleShown != null && validateName(resaleShown.name).ok
           ? { name: resaleShown.name, claimed: true }
           : own.base === ''
             ? null
@@ -1020,46 +1022,34 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 onTab={setNameTab}
                 resale={
                   marketplaceFlag ? (
-                  <div className={`${styles.body} ${resalePanel != null ? styles.withPanel : ''}`.trim()}>
-                    <div className={styles.scrollWrap}>
-                      <div ref={resaleScroller} className={styles.scroller}>
-                        {resales.isPending ? (
-                          <div className={styles.nameGrid} role="status" aria-label="Loading the NAMEs on resale">
-                            {Array.from({ length: 12 }, (_, i) => (
-                              <ShopCardSkeleton key={i} />
-                            ))}
-                          </div>
-                        ) : resales.isError && resales.data == null ? (
-                          <EmptyState
-                            variant="inline"
-                            tone="error"
-                            title="Couldn't load the NAMEs on resale"
-                            subtitle="Please try again in a moment."
-                            actions={[{ label: 'Retry', onClick: () => void resales.refetch() }]}
-                          />
-                        ) : resales.data.total === 0 ? (
-                          <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
-                        ) : (
-                          <>
-                            <div className={`${styles.nameGrid} ${resales.isPlaceholderData ? styles.stale : ''}`.trim()} aria-busy={resales.isPlaceholderData}>
-                              {resales.data.items.map((r) => (
-                                <ShopNameCard
-                                  key={`${r.contract}:${r.tokenId}`}
-                                  name={r.name}
-                                  price={r.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: r.priceWei, reasons: [] }} network="ethereum" /> : undefined}
-                                  selected={resaleShown?.contract === r.contract && resaleShown.tokenId === r.tokenId}
-                                  onSelect={() => setResalePicked(r)}
-                                />
-                              ))}
-                            </div>
-                            <Pager variant="shop" className={styles.pager} page={resalePage} count={resalePageCount(resales.data.total)} onChange={setResalePage} />
-                          </>
-                        )}
-                      </div>
-                      <ScrollThumb target={resaleScroller} length={THUMB_LENGTH} className={styles.thumb} />
-                    </div>
-                    {resalePanel}
-                  </div>
+                  <SectionBody scroller={resaleScroller} panel={resalePanel}>
+                    {resales.isPending ? (
+                      <GridSkeleton className={styles.nameGrid} label="Loading the NAMEs on resale" />
+                    ) : resales.isError && resales.data == null ? (
+                      <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
+                    ) : resales.data.total === 0 ? (
+                      <EmptyState variant="inline" title="No NAMEs on resale right now" subtitle="Check back soon." />
+                    ) : (
+                      <>
+                        <CardGrid className={styles.nameGrid} stale={resales.isPlaceholderData}>
+                          {resales.data.items.map((r) => (
+                            <ShopNameCard
+                              key={`${r.contract}:${r.tokenId}`}
+                              name={r.name}
+                              price={r.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: r.priceWei, reasons: [] }} network="ethereum" /> : undefined}
+                              selected={resaleShown?.contract === r.contract && resaleShown.tokenId === r.tokenId}
+                              // The last page's cards, still on screen while the next one loads, can't be picked: the pick
+                              // would go as soon as that page answers.
+                              onSelect={() => {
+                                if (!resales.isPlaceholderData) setResalePicked(r)
+                              }}
+                            />
+                          ))}
+                        </CardGrid>
+                        <Pager variant="shop" className={styles.pager} page={resalePage} count={resalePageCount(resales.data.total)} onChange={setResalePage} />
+                      </>
+                    )}
+                  </SectionBody>
                   ) : undefined
                 }
                 value={nameDraft}
@@ -1108,39 +1098,24 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 {itemPanel}
               </div>
             ) : section === 'lands' ? (
-              <div className={styles.body}>
-                <div className={styles.scrollWrap}>
-                  <div ref={landsScroller} className={styles.scroller}>
-                    {lands.isPending ? (
-                      <div className={styles.grid} role="status" aria-label="Loading the LAND on sale">
-                        {Array.from({ length: 12 }, (_, i) => (
-                          <ShopCardSkeleton key={i} />
-                        ))}
-                      </div>
-                    ) : lands.isError && lands.data == null ? (
-                      <EmptyState
-                        variant="inline"
-                        tone="error"
-                        title="Couldn't load the LAND on sale"
-                        subtitle="Please try again in a moment."
-                        actions={[{ label: 'Retry', onClick: () => void lands.refetch() }]}
-                      />
-                    ) : lands.data.total === 0 ? (
-                      <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
-                    ) : (
-                      <>
-                        <div className={`${styles.grid} ${lands.isPlaceholderData ? styles.stale : ''}`.trim()} aria-busy={lands.isPlaceholderData}>
-                          {lands.data.lands.map((land) => (
-                            <LandCard key={`${land.contract}:${land.tokenId}`} land={land} onSelect={() => void openLand(land)} />
-                          ))}
-                        </div>
-                        <Pager variant="shop" className={styles.pager} page={landsPage} count={landPageCount(lands.data.total)} onChange={setLandsPage} />
-                      </>
-                    )}
-                  </div>
-                  <ScrollThumb target={landsScroller} length={THUMB_LENGTH} className={styles.thumb} />
-                </div>
-              </div>
+              <SectionBody scroller={landsScroller}>
+                {lands.isPending ? (
+                  <GridSkeleton label="Loading the LAND on sale" />
+                ) : lands.isError && lands.data == null ? (
+                  <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
+                ) : lands.data.total === 0 ? (
+                  <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                ) : (
+                  <>
+                    <CardGrid stale={lands.isPlaceholderData}>
+                      {lands.data.lands.map((land) => (
+                        <LandCard key={`${land.contract}:${land.tokenId}`} land={land} onSelect={() => void openLand(land)} />
+                      ))}
+                    </CardGrid>
+                    <Pager variant="shop" className={styles.pager} page={landsPage} count={landPageCount(lands.data.total)} onChange={setLandsPage} />
+                  </>
+                )}
+              </SectionBody>
             ) : section === 'favourites' ? (
               <>
                 <h2 className={styles.sectionTitle}>
@@ -1153,75 +1128,59 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     </>
                   )}
                 </h2>
-                <div className={`${styles.body} ${selected != null ? styles.withPanel : ''}`.trim()}>
-                  <div className={styles.scrollWrap}>
-                    <div ref={favouritesScroller} className={styles.scroller}>
-                      {loginAddress == null ? (
-                        // No login to read favourites for (none yet, or signed out): nothing loads until there is one.
-                        <EmptyState
-                          size="lg"
-                          iconWash
-                          icon={<GeneralFavorites size={48} />}
-                          title="Sign in to see your favourites"
-                          subtitle="The items you save show here once you're signed in."
-                          actions={[{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }]}
-                        />
-                      ) : favouriteIds.isError || (favourites.isError && favourites.data == null) ? (
-                        <EmptyState
-                          variant="inline"
-                          tone="error"
-                          title="Couldn't load your favourites"
-                          subtitle="Please try again in a moment."
-                          actions={[{ label: 'Retry', onClick: () => void (favouriteIds.isError ? favouriteIds.refetch() : favourites.refetch()) }]}
-                        />
-                      ) : favouriteIds.data != null && favouriteIds.data.length === 0 ? (
-                        <EmptyState
-                          size="lg"
-                          iconWash
-                          icon={<GeneralFavorites size={48} />}
-                          title="Nothing saved yet"
-                          subtitle="Tap the heart on any item to save it here and find it later."
-                          actions={[{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }]}
-                        />
-                      ) : favouriteIds.data == null || favourites.data == null || (favourites.isPlaceholderData && favourites.items.length === 0) ? (
-                        // Still loading, or another account's or page's items held while this one loads (none of them saved
-                        // here): the skeleton, never "no longer in the Shop" for items that were never read.
-                        <div className={styles.grid} role="status" aria-label="Loading your favourites">
-                          {Array.from({ length: 12 }, (_, i) => (
-                            <ShopCardSkeleton key={i} />
-                          ))}
-                        </div>
+                <SectionBody scroller={favouritesScroller} panel={itemPanel}>
+                  {loginAddress == null ? (
+                    // No login to read favourites for (none yet, or signed out): nothing loads until there is one.
+                    <EmptyState
+                      size="lg"
+                      iconWash
+                      icon={<GeneralFavorites size={48} />}
+                      title="Sign in to see your favourites"
+                      subtitle="The items you save show here once you're signed in."
+                      actions={[{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }]}
+                    />
+                  ) : favouriteIds.isError || (favourites.isError && favourites.data == null) ? (
+                    <LoadError title="Couldn't load your favourites" onRetry={() => void (favouriteIds.isError ? favouriteIds.refetch() : favourites.refetch())} />
+                  ) : favouriteIds.data != null && favouriteIds.data.length === 0 ? (
+                    <EmptyState
+                      size="lg"
+                      iconWash
+                      icon={<GeneralFavorites size={48} />}
+                      title="Nothing saved yet"
+                      subtitle="Tap the heart on any item to save it here and find it later."
+                      actions={[{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }]}
+                    />
+                  ) : favouriteIds.data == null || favourites.data == null || (favourites.isPlaceholderData && favourites.items.length === 0) ? (
+                    // Still loading, or another account's or page's items held while this one loads (none of them saved
+                    // here): the skeleton, never "no longer in the Shop" for items that were never read.
+                    <GridSkeleton label="Loading your favourites" />
+                  ) : (
+                    <>
+                      {favourites.items.length === 0 ? (
+                        <EmptyState variant="inline" title="These items are no longer in the Shop" subtitle="They were saved, but the Shop can't find them anymore." />
                       ) : (
-                        <>
-                          {favourites.items.length === 0 ? (
-                            <EmptyState variant="inline" title="These items are no longer in the Shop" subtitle="They were saved, but the Shop can't find them anymore." />
-                          ) : (
-                            <div className={`${styles.grid} ${favourites.isPlaceholderData ? styles.stale : ''}`.trim()} aria-busy={favourites.isPlaceholderData}>
-                              {favourites.items.map((item) => (
-                                <ShopCard
-                                  key={item.id}
-                                  item={item}
-                                  selected={selected?.id === item.id}
-                                  triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
-                                  lookKnown={lookKnown}
-                                  onSelect={() => select(item)}
-                                  onTryOn={() => toggleTryOn(item)}
-                                  onOpenOnWeb={() => void openOnWeb(item)}
-                                  onBuy={(input) => buy(item, input)}
-                                  emoteTryOn={emoteTryOn}
-                                />
-                              ))}
-                            </div>
-                          )}
-                          {/* The pager whenever the saved items span pages, a page the catalogue knows none of included. */}
-                          {favouritesPages > 1 && <Pager variant="shop" className={styles.pager} page={favouritesShown} count={favouritesPages} onChange={setFavouritesPage} />}
-                        </>
+                        <CardGrid stale={favourites.isPlaceholderData}>
+                          {favourites.items.map((item) => (
+                            <ShopCard
+                              key={item.id}
+                              item={item}
+                              selected={selected?.id === item.id}
+                              triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                              lookKnown={lookKnown}
+                              onSelect={() => select(item)}
+                              onTryOn={() => toggleTryOn(item)}
+                              onOpenOnWeb={() => void openOnWeb(item)}
+                              onBuy={(input) => buy(item, input)}
+                              emoteTryOn={emoteTryOn}
+                            />
+                          ))}
+                        </CardGrid>
                       )}
-                    </div>
-                    <ScrollThumb target={favouritesScroller} length={THUMB_LENGTH} className={styles.thumb} />
-                  </div>
-                  {itemPanel}
-                </div>
+                      {/* The pager whenever the saved items span pages, a page the catalogue knows none of included. */}
+                      {favouritesPages > 1 && <Pager variant="shop" className={styles.pager} page={favouritesShown} count={favouritesPages} onChange={setFavouritesPage} />}
+                    </>
+                  )}
+                </SectionBody>
               </>
             ) : (
             <>
@@ -1247,66 +1206,92 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 </span>
               </div>
             )}
-            <div className={`${styles.body} ${selected != null ? styles.withPanel : ''}`.trim()}>
-              <div className={styles.scrollWrap}>
-              <div ref={scroller} className={styles.scroller}>
-                {grid.isPending ? (
-                  <div className={styles.grid} role="status" aria-label="Loading the catalogue">
-                    {Array.from({ length: 18 }, (_, i) => (
-                      <ShopCardSkeleton key={i} />
-                    ))}
-                  </div>
-                ) : grid.isError && items.length === 0 ? (
+            <SectionBody scroller={scroller} panel={itemPanel}>
+              {grid.isPending ? (
+                <GridSkeleton label="Loading the catalogue" count={18} />
+              ) : grid.isError && items.length === 0 ? (
+                <LoadError title="Couldn't load the Shop" onRetry={() => void grid.refetch()} />
+              ) : items.length === 0 ? (
+                narrowed ? (
                   <EmptyState
                     variant="inline"
-                    tone="error"
-                    title="Couldn't load the Shop"
-                    // The server's own message (a database error…) means nothing to a buyer.
-                    subtitle="Please try again in a moment."
-                    actions={[{ label: 'Retry', onClick: () => void grid.refetch() }]}
+                    icon={<img src={emptySearchArt} alt="" width={72} height={72} />}
+                    title="No matches found"
+                    subtitle="Try another search or explore what’s popular right now."
+                    actions={[{ label: `EXPLORE ${kind === 'emote' ? 'EMOTES' : 'WEARABLES'}`, onClick: exploreAll }]}
                   />
-                ) : items.length === 0 ? (
-                  narrowed ? (
-                    <EmptyState
-                      variant="inline"
-                      icon={<img src={emptySearchArt} alt="" width={72} height={72} />}
-                      title="No matches found"
-                      subtitle="Try another search or explore what’s popular right now."
-                      actions={[{ label: `EXPLORE ${kind === 'emote' ? 'EMOTES' : 'WEARABLES'}`, onClick: exploreAll }]}
-                    />
-                  ) : (
-                    <EmptyState variant="inline" title="Nothing on sale right now" subtitle="Check back soon." />
-                  )
                 ) : (
-                  <>
-                    <div className={`${styles.grid} ${stale ? styles.stale : ''}`.trim()} aria-busy={stale}>
-                      {items.map((item) => (
-                        <ShopCard
-                          key={item.id}
-                          item={item}
-                          selected={selected?.id === item.id}
-                          triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
-                          lookKnown={lookKnown}
-                          onSelect={() => select(item)}
-                          onTryOn={() => toggleTryOn(item)}
-                          onOpenOnWeb={() => void openOnWeb(item)}
-                          onBuy={(input) => buy(item, input)}
-                          emoteTryOn={emoteTryOn}
-                        />
-                      ))}
-                    </div>
-                    <Pager variant="shop" className={styles.pager} page={page} count={pageCount(total)} onChange={setPage} />
-                  </>
-                )}
-              </div>
-              <ScrollThumb target={scroller} length={THUMB_LENGTH} className={styles.thumb} />
-              </div>
-              {itemPanel}
-            </div>
+                  <EmptyState variant="inline" title="Nothing on sale right now" subtitle="Check back soon." />
+                )
+              ) : (
+                <>
+                  <CardGrid stale={stale}>
+                    {items.map((item) => (
+                      <ShopCard
+                        key={item.id}
+                        item={item}
+                        selected={selected?.id === item.id}
+                        triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                        lookKnown={lookKnown}
+                        onSelect={() => select(item)}
+                        onTryOn={() => toggleTryOn(item)}
+                        onOpenOnWeb={() => void openOnWeb(item)}
+                        onBuy={(input) => buy(item, input)}
+                        emoteTryOn={emoteTryOn}
+                      />
+                    ))}
+                  </CardGrid>
+                  <Pager variant="shop" className={styles.pager} page={page} count={pageCount(total)} onChange={setPage} />
+                </>
+              )}
+            </SectionBody>
             </>
             )}
           </section>
         </div>
       </div>
+  )
+}
+
+/**
+ * A section's scrolling body, as every paged section draws it: the scroller (its thumb beside it), holding the section's
+ * state or its grid and pager, and the item panel at its right while one is open.
+ */
+function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<HTMLDivElement | null>; panel?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className={`${styles.body} ${panel != null ? styles.withPanel : ''}`.trim()}>
+      <div className={styles.scrollWrap}>
+        <div ref={scroller} className={styles.scroller}>
+          {children}
+        </div>
+        <ScrollThumb target={scroller} length={THUMB_LENGTH} className={styles.thumb} />
+      </div>
+      {panel}
+    </div>
+  )
+}
+
+/** A grid's placeholder cards while its first page loads. */
+function GridSkeleton({ label, count = 12, className = styles.grid }: { label: string; count?: number; className?: string }): React.JSX.Element {
+  return (
+    <div className={className} role="status" aria-label={label}>
+      {Array.from({ length: count }, (_, i) => (
+        <ShopCardSkeleton key={i} />
+      ))}
+    </div>
+  )
+}
+
+/** A read that failed with nothing to show: what couldn't load, and Retry. The server's own message means nothing to a buyer. */
+function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): React.JSX.Element {
+  return <EmptyState variant="inline" tone="error" title={title} subtitle="Please try again in a moment." actions={[{ label: 'Retry', onClick: onRetry }]} />
+}
+
+/** A page of cards, dimmed and busy while the next page loads in its place. */
+function CardGrid({ stale, className = styles.grid, children }: { stale: boolean; className?: string; children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} aria-busy={stale}>
+      {children}
+    </div>
   )
 }

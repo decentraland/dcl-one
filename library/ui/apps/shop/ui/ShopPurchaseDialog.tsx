@@ -28,7 +28,7 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, ShopManaMark, Spinner } from '@dcl/one-ui'
+import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
@@ -38,6 +38,7 @@ import illustrationSign from '../assets/modal/illustration-sign.png'
 import illustrationSuccess from '../assets/modal/illustration-success.png'
 import paymentCheck from '../assets/modal/payment-check.svg'
 import priceCredit from '../assets/modal/price-credit.svg'
+import { InWorldManaMark } from './InWorldManaMark'
 import { ShopItemCard } from './ShopItemCard'
 import { ShopNameTile } from './ShopNameTile'
 import { ShopModal, ShopModalHeader } from './ShopModal'
@@ -654,7 +655,7 @@ function Balance({ credits, mana, network }: { credits: number | null; mana?: bi
       </span>
       {mana != null && (
         <>
-          <ShopManaMark size={16} network={network ?? 'polygon'} className={network === 'ethereum' ? styles.ethereumMana : undefined} />
+          <InWorldManaMark size={16} network={network ?? 'polygon'} />
           <span className={styles.balanceAmount} title={`${formatMana(mana as ManaWei, { group: true })} MANA`}>
             {formatMana(mana as ManaWei, { group: true, decimals: 2 })}
           </span>
@@ -981,14 +982,14 @@ function PaymentOptions({
         balance={
           <>
             MANA Balance:
-            <ShopManaMark size={12} network={network} className={ethereum ? styles.ethereumMana : undefined} />
+            <InWorldManaMark size={12} network={network} />
             <span title={`${formatMana(mana.balance as ManaWei, { group: true })} MANA`}>{formatMana(mana.balance as ManaWei, { group: true, decimals: 2 })}</span>
           </>
         }
         price={
           <>
             <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
-              <ShopManaMark size={20} network={network} className={ethereum ? styles.ethereumMana : undefined} />
+              <InWorldManaMark size={20} network={network} />
               <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
             </span>
             {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}
