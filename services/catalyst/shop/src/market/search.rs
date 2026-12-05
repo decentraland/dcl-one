@@ -300,6 +300,77 @@ pub fn creator_profiles(
         .collect()
 }
 
+/// Profiles for the addresses already selected by the creators ranking.
+/// A cold rail only needs a profile and its exact NAME claim per address.
+pub(super) async fn ranked_profiles(
+    state: &SharedState,
+    sources: &str,
+    addresses: &[String],
+) -> Option<HashMap<String, CreatorProfile>> {
+    if addresses.is_empty() {
+        return Some(HashMap::new());
+    }
+    let key = directory_key(sources);
+    if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
+        let wanted = addresses.iter().cloned().collect();
+        return Some(creator_profiles(&directory, &wanted, &state.denylist));
+    }
+    let read = async {
+        let seek_key = "ranked-creator-profiles";
+        let id = state
+            .readers
+            .begin_refresh(seek_key, DIRECTORY_RETRY_AFTER)?;
+        let mut claim = RefreshClaim::new(Arc::clone(state), seek_key.into(), id);
+        let mut read = catalogue::preflight(state, Purpose::Describe, &[Mirror::Items], None)
+            .await
+            .ok()?;
+        if read.sources() != sources {
+            return None;
+        }
+        // Dropping the client's wait alone leaves PostgreSQL executing the seek.
+        sqlx::query("SET LOCAL statement_timeout = '500ms'")
+            .execute(&mut *read.tx)
+            .await
+            .ok()?;
+        let rows = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(addresses)
+            .fetch_all(&mut *read.tx)
+            .await
+            .ok()?;
+        let mut profiles = HashMap::with_capacity(rows.len());
+        let mut entities = Vec::with_capacity(rows.len());
+        for row in rows {
+            let entity: String = row.get("entity_id");
+            let visible = non_denylisted(&entity, &state.denylist);
+            let name: Option<String> = row.get("name");
+            let face: Option<String> = row.get("face");
+            profiles.insert(
+                row.get("address"),
+                CreatorProfile {
+                    name: name.filter(|_| visible).unwrap_or_default(),
+                    face: visible
+                        .then(|| face_url(state, &entity, face.as_deref()))
+                        .flatten(),
+                    claimed: visible && row.get("claimed"),
+                },
+            );
+            if visible {
+                entities.push(entity);
+            }
+        }
+        claim.succeeded();
+        read.note(state);
+        state.warm_faces(entities);
+        Some(profiles)
+    };
+    if let Ok(Some(profiles)) = tokio::time::timeout(DIRECTORY_WAIT, read).await {
+        return Some(profiles);
+    }
+    let directory = state.readers.kept_within(&key, DIRECTORY_STALE_FOR)?;
+    let wanted = addresses.iter().cloned().collect();
+    Some(creator_profiles(&directory, &wanted, &state.denylist))
+}
+
 /// A creator the dropdown can offer.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "market/"))]
@@ -1260,6 +1331,18 @@ mod tests {
                 .is_some_and(|f| f.ends_with(&format!("profile-images/entities/{entity}/face.png"))),
             "{entry:?}"
         );
+        let page_addresses = [creator.clone(), contract.clone()];
+        let page = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(&page_addresses[..])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].get::<String, _>("address"), entry.address);
+        assert_eq!(page[0].get::<Option<String>, _>("name"), entry.name);
+        assert_eq!(page[0].get::<bool, _>("claimed"), entry.claimed);
+        assert_eq!(page[0].get::<String, _>("entity_id"), entity);
+        assert_eq!(face_url(&state, &entity, page[0].get("face")), entry.face);
         let hits = rank_creators(&directory, "quackmas", 4);
         assert_eq!(
             hits.first().map(|h| h.address.as_str()),
