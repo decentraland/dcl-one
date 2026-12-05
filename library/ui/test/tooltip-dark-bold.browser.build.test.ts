@@ -7,6 +7,8 @@ const browser = productionBrowser('test/consumer/tooltip-dark-bold-browser.tsx')
 type Tip = {
   left: number
   right: number
+  top: number
+  bottom: number
   width: number
   background: string
   radius: string
@@ -14,7 +16,9 @@ type Tip = {
   arrowWidth: number
   arrowRadius: string
   arrowCenter: number
+  arrowMiddle: number
   anchorCenter: number
+  anchorMiddle: number
 } | null
 
 const tip = () =>
@@ -24,9 +28,11 @@ const tip = () =>
     if(!t) return null
     const anchor=document.querySelector('[aria-describedby~="'+t.id+'"] button')
     const r=t.getBoundingClientRect(), a=anchor.getBoundingClientRect(), s=getComputedStyle(t), b=getComputedStyle(t,'::before')
-    const arrowLeft=parseFloat(b.left), arrowWidth=parseFloat(b.width)
-    return {left:r.left,right:r.right,width:r.width,background:s.backgroundColor,radius:s.borderRadius,padding:s.padding,
-      arrowWidth,arrowRadius:b.borderRadius,arrowCenter:r.left+arrowLeft+arrowWidth/2,anchorCenter:a.left+a.width/2}
+    // The pointer's offsets are in the tip's own pixels: a scaled tip scales them too.
+    const k=r.width/t.offsetWidth, arrowWidth=parseFloat(b.width), arrowHeight=parseFloat(b.height)
+    return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,background:s.backgroundColor,radius:s.borderRadius,padding:s.padding,
+      arrowWidth,arrowRadius:b.borderRadius,arrowCenter:r.left+(parseFloat(b.left)+arrowWidth/2)*k,arrowMiddle:r.top+(parseFloat(b.top)+arrowHeight/2)*k,
+      anchorCenter:a.left+a.width/2,anchorMiddle:a.top+a.height/2}
   })()`)
 
 const pointer = async (id: string) => {
@@ -84,6 +90,48 @@ describe('when the tip has room on both sides', () => {
     const t = await tip()
     expect(Math.abs(t!.left + t!.width / 2 - t!.anchorCenter)).toBeLessThanOrEqual(1)
     expect(Math.abs(t!.arrowCenter - t!.anchorCenter)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('when a tip beside its anchor is shifted down from the top edge', () => {
+  it('should keep its pointer level with the anchor', async () => {
+    await pointer('side')
+    const t = await tip()
+    expect(t!.top).toBeGreaterThanOrEqual(8)
+    expect(t!.left).toBeGreaterThan(t!.anchorCenter)
+    expect(Math.abs(t!.arrowMiddle - t!.anchorMiddle)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('when a tip opens on the left of its anchor, as the chat rail does', () => {
+  it('should centre the tip and its pointer on the anchor vertically', async () => {
+    await pointer('rail')
+    const t = await tip()
+    expect(t!.right).toBeLessThan(t!.anchorCenter)
+    expect(Math.abs((t!.top + t!.bottom) / 2 - t!.anchorMiddle)).toBeLessThanOrEqual(1)
+    expect(Math.abs(t!.arrowMiddle - t!.anchorMiddle)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('when the anchor is inside a scaled host, as in the Explorer HUD', () => {
+  it('should draw the tip at the host scale, under its anchor, and follow a change of scale', async () => {
+    await pointer('scaled')
+    const half = await tip()
+    // 20px of text plus 16px of padding above and below, at half size.
+    expect(half!.bottom - half!.top).toBeCloseTo(26, 0)
+    expect(Math.abs(half!.arrowCenter - half!.anchorCenter)).toBeLessThanOrEqual(1)
+    const anchorBottom = await browser.evaluate<number>(
+      `document.getElementById('scaled').getBoundingClientRect().bottom`
+    )
+    // The 12px gap, at half size.
+    expect(half!.top - anchorBottom).toBeCloseTo(6, 0)
+
+    await browser.evaluate(
+      `(()=>{document.getElementById('host').style.transform='scale(0.75)'; window.dispatchEvent(new Event('resize'))})()`
+    )
+    const larger = await tip()
+    expect(larger!.bottom - larger!.top).toBeCloseTo(39, 0)
+    expect(Math.abs(larger!.arrowCenter - larger!.anchorCenter)).toBeLessThanOrEqual(1)
   })
 })
 

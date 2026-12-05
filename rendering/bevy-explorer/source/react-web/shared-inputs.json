@@ -5891,6 +5891,10 @@
           "kind": "regular"
         },
         {
+          "name": "place-live-tip.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "saved-outfits.tsx",
           "kind": "regular"
         }
@@ -16401,6 +16405,10 @@
       "sha256": "8c87939f8ae8b555fe1a503a1d1961fe54f5659347b4f44141642b006ef1ff71"
     },
     {
+      "path": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "sha256": "006b5c1d6656032280d5d164cf3d440b629e449406d35d1f67a25130058ba73e"
+    },
+    {
       "path": "library/ui/apps/hud/test/browser/saved-outfits.tsx",
       "sha256": "a4256137a78b3b60019c19611f8de3ea5fce4e66c8902b35d7dd27ff8d95a5ff"
     },
@@ -19834,7 +19842,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "1924d9bbaa5b8c99a611f06ea2c85020abcda0a70fefd20d244d8e88a9e00b76"
+      "sha256": "276bd934b2334bee09469c6a0cc06480452acd5e3784b8f3473103d690c0487e"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
@@ -49862,6 +49870,111 @@
     },
     {
       "from": "library/ui/apps/hud/test/browser/hud-menus.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/events/eventsStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/events/eventsStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/events/eventsStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
       "to": "library/ui/foundations/foundations.css",
       "kind": "test:runtime"
     },
@@ -80388,6 +80501,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/browser/hud-menus.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
       "kind": "type"
     },
     {

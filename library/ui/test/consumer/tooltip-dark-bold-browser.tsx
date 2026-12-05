@@ -21,6 +21,32 @@ createRoot(document.getElementById('root')!).render(
         <button id="center">Center</button>
       </Tooltip>
     </span>
+    <span style={{ position: 'absolute', left: 120, top: 30 }}>
+      <Tooltip label={LABEL} side="right" surface="dark-bold" keepInViewport maxWidth={160}>
+        <button id="side">Side</button>
+      </Tooltip>
+    </span>
+    <span style={{ position: 'absolute', left: 300, top: 120 }}>
+      <Tooltip label="Rail" side="left" surface="dark-bold" portal>
+        <button id="rail">Rail</button>
+      </Tooltip>
+    </span>
+    <div
+      id="host"
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 200,
+        transform: 'scale(0.5)',
+        transformOrigin: '0 0'
+      }}
+    >
+      <span style={{ position: 'absolute', left: 300, top: 60 }}>
+        <Tooltip label="Scaled" side="bottom" surface="dark-bold" keepInViewport>
+          <button id="scaled">Scaled</button>
+        </Tooltip>
+      </span>
+    </div>
     <span style={{ position: 'absolute', left: 160, top: 40 }}>
       <Tooltip label="" side="top" surface="dark-bold" keepInViewport>
         <button id="empty">Empty</button>
