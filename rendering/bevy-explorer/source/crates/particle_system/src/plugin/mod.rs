@@ -37,7 +37,7 @@ use scene_runner::{
 
 use crate::ParticleSystem;
 use config::{
-    features, EmitterConfig, ParticleRing, SimParams, Spawner, MAX_CAPACITY, PARTICLE_SIZE,
+    features, EmitterConfig, ParticleRing, SimParams, Spawn, Spawner, MAX_CAPACITY, PARTICLE_SIZE,
 };
 use material::ParticleMaterial;
 use simulate::ParticleSimulatePlugin;
@@ -107,6 +107,8 @@ pub struct ParticleEmitter {
     scene_root: Entity,
     material: Handle<ParticleMaterial>,
     pending_prewarm: bool,
+    /// where the emitter was at the last step that emitted, while it keeps emitting
+    emitted_from: Option<Vec3>,
 }
 
 /// Quad meshes by quad count; position.xy is the quad corner, position.z the quad index.
@@ -316,6 +318,7 @@ fn sync_emitters(
                     scene_root: container_entity.root,
                     material,
                     pending_prewarm,
+                    emitted_from: None,
                 });
             }
         }
@@ -360,6 +363,7 @@ fn tick_emitters(
             ring,
             scene_root,
             pending_prewarm,
+            emitted_from,
             ..
         } = &mut *emitter;
         steps.clear();
@@ -374,14 +378,31 @@ fn tick_emitters(
         params.emitter_inv_rotation = Vec4::from(rotation.inverse());
         params.capacity = *capacity;
 
-        let mut push = |dt: f32, spawn: u32| {
-            let (first, alive, spawned) = ring.step(dt, spawn, config.sim.lifetime, *capacity);
+        // the way the emitter came since the step before, for the particles its rate spawns on
+        // the way; an emitter that starts emitting here has no way to leave them on
+        let translation = transform.translation();
+        let travel = match (emitting, emitted_from.take()) {
+            (true, Some(from)) => translation - from,
+            _ => Vec3::ZERO,
+        };
+        if emitting {
+            *emitted_from = Some(translation);
+        }
+
+        let mut push = |dt: f32, spawn: Spawn, travel: Vec3| {
+            let (first, alive, spawned) =
+                ring.step(dt, spawn.count, config.sim.lifetime, *capacity);
             steps.push(SimParams {
                 dt,
                 seed: rand::random(),
                 first_slot: first,
                 slot_count: alive,
                 spawn_count: spawned,
+                emitter_travel: travel,
+                spread_first: spawn.first,
+                spread_step: spawn.step,
+                // over capacity the ring drops the newest
+                spread_count: spawn.rate_count.min(spawned),
                 ..params
             });
         };
@@ -392,7 +413,8 @@ fn tick_emitters(
                 ((config.sim.lifetime / PREWARM_STEP).ceil() as usize).clamp(1, MAX_PREWARM_STEPS);
             let step = config.sim.lifetime / count as f32;
             for _ in 0..count {
-                push(step, spawner.tick(step, config));
+                // prewarmed particles are as if emitted where the emitter is now
+                push(step, spawner.tick(step, config), Vec3::ZERO);
             }
         }
 
@@ -400,9 +422,9 @@ fn tick_emitters(
             let spawn = if emitting {
                 spawner.tick(dt, config)
             } else {
-                0
+                Spawn::default()
             };
-            push(dt, spawn);
+            push(dt, spawn, travel);
         }
 
         let alive = ring.alive();
@@ -427,5 +449,157 @@ fn tick_emitters(
                 mesh.0 = handle;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dcl_component::proto_components::sdk::components::pb_particle_system::SimulationSpace;
+
+    use super::*;
+
+    const RATE: f32 = 140.;
+    const SPEED: f32 = 15.;
+
+    fn app_with_emitter(particle_system: PbParticleSystem) -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<ActiveScenes>()
+            .init_resource::<ParticleMeshes>()
+            .init_resource::<Assets<Mesh>>()
+            .add_systems(Update, tick_emitters);
+        let scene_root = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<ActiveScenes>()
+            .insert(scene_root);
+        let config = EmitterConfig::from_proto(&particle_system);
+        let capacity = config.max_particles;
+        let emitter = app
+            .world_mut()
+            .spawn((
+                ParticleEmitter {
+                    buffer: Handle::default(),
+                    capacity,
+                    features: config.features,
+                    spawner: Spawner::new(&config),
+                    config,
+                    steps: Vec::new(),
+                    ring: ParticleRing::default(),
+                    scene_root,
+                    material: Handle::default(),
+                    pending_prewarm: false,
+                    emitted_from: None,
+                },
+                GlobalTransform::default(),
+                MeshTag(0),
+                Mesh3d::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+        (app, emitter)
+    }
+
+    fn trail() -> PbParticleSystem {
+        PbParticleSystem {
+            rate: Some(RATE),
+            lifetime: Some(0.35),
+            max_particles: Some(1000),
+            simulation_space: Some(SimulationSpace::PssWorld as i32),
+            ..Default::default()
+        }
+    }
+
+    /// One frame of `dt` seconds with the emitter at `x`; returns its step.
+    fn frame(app: &mut App, emitter: Entity, dt: f32, x: f32) -> SimParams {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(dt));
+        *app.world_mut().get_mut::<GlobalTransform>(emitter).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(x, 0., 0.));
+        app.update();
+        let steps = &app.world().get::<ParticleEmitter>(emitter).unwrap().steps;
+        assert_eq!(steps.len(), 1);
+        steps[0]
+    }
+
+    /// Where the simulation shader starts each particle of a step, along x (`spawn` in
+    /// simulate.wgsl, for a particle with no speed).
+    fn spawned_at(step: &SimParams) -> Vec<f32> {
+        let emitter = step.emitter_transform.w_axis.x;
+        (0..step.spawn_count)
+            .map(|n| {
+                let left = if n >= step.spread_count {
+                    0.
+                } else {
+                    1. - (step.spread_first + n as f32 * step.spread_step).clamp(0., 1.)
+                };
+                emitter - step.emitter_travel.x * left
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_moving_emitter_leaves_its_particles_evenly_along_its_path() {
+        let (mut app, emitter) = app_with_emitter(trail());
+        let mut x = 0.;
+        let mut positions = Vec::new();
+        // the first frame starts the emission; uneven frames after it
+        for dt in [0.016, 0.017, 0.033, 0.009, 0.016, 0.05, 0.0167, 0.02] {
+            x += SPEED * dt;
+            positions.extend(spawned_at(&frame(&mut app, emitter, dt, x)));
+        }
+        assert!(positions.len() >= 20, "{} particles", positions.len());
+        // from the second frame on, neighbours are one particle's travel apart, across frames too
+        let first_frame = (RATE * 0.016) as usize;
+        for pair in positions[first_frame..].windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!((gap - SPEED / RATE).abs() < 2e-3, "gap {gap}");
+        }
+        // and none is ahead of the emitter
+        assert!(positions.iter().all(|position| *position <= x + 1e-4));
+    }
+
+    #[test]
+    fn an_emitter_that_starts_emitting_leaves_no_trail_to_where_it_was() {
+        let mut particle_system = trail();
+        particle_system.active = Some(false);
+        let (mut app, emitter) = app_with_emitter(particle_system);
+        frame(&mut app, emitter, 0.016, 0.);
+        // moved 30 m while off, and switched on there
+        app.world_mut()
+            .get_mut::<ParticleEmitter>(emitter)
+            .unwrap()
+            .config
+            .active = true;
+        let step = frame(&mut app, emitter, 0.016, 30.);
+        assert!(step.spawn_count > 0);
+        assert!(spawned_at(&step).iter().all(|position| *position == 30.));
+        // switched off and on again later, it does not reach back to where it last emitted
+        app.world_mut()
+            .get_mut::<ParticleEmitter>(emitter)
+            .unwrap()
+            .config
+            .active = false;
+        frame(&mut app, emitter, 0.016, 60.);
+        app.world_mut()
+            .get_mut::<ParticleEmitter>(emitter)
+            .unwrap()
+            .config
+            .active = true;
+        let step = frame(&mut app, emitter, 0.016, 60.);
+        assert!(spawned_at(&step).iter().all(|position| *position == 60.));
+    }
+
+    #[test]
+    fn particles_dropped_over_capacity_are_not_spread() {
+        let mut particle_system = trail();
+        particle_system.max_particles = Some(3);
+        let (mut app, emitter) = app_with_emitter(particle_system);
+        frame(&mut app, emitter, 0.016, 0.);
+        // the second frame owes 4 particles to a ring with 1 slot free
+        let step = frame(&mut app, emitter, 0.03, 0.45);
+        assert_eq!((step.spawn_count, step.spread_count), (1, 1));
     }
 }
