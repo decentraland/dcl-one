@@ -125,6 +125,22 @@ pub struct ActiveAvatarArea {
 }
 
 impl PlayerModifiers {
+    /// Sets every field to its default and keeps the capacity of the lists.
+    pub fn reset_preserving_capacity(&mut self) {
+        let mut areas = std::mem::take(&mut self.areas);
+        let mut hide_scenes = std::mem::take(&mut self.hide_scenes);
+        let mut locomotion_scenes = std::mem::take(&mut self.locomotion_scenes);
+        areas.clear();
+        hide_scenes.clear();
+        locomotion_scenes.clear();
+        *self = Self {
+            areas,
+            hide_scenes,
+            locomotion_scenes,
+            ..Default::default()
+        };
+    }
+
     pub fn combine(&self, user: &PrimaryUser) -> PrimaryUser {
         PrimaryUser {
             walk_speed: self.walk_speed.unwrap_or(user.walk_speed),
