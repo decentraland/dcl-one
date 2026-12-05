@@ -10,8 +10,10 @@ import {
   sitesLanguage,
 } from "@dcl/one-ui";
 import { parseCookies } from "@/core/lib/telemetry/session";
+import { parseReferrer, withReferrer } from "@/core/lib/referrer";
 import { installerUrl } from "@/data/lib/download/installers";
 import { installerSelection } from "@/features/download/installers";
+import { useDownloadReferrer } from "@/features/download/useDownloadReferrer";
 import {
   detectDownloadBrowser,
   stepImages,
@@ -52,13 +54,14 @@ export function loader({ request }: Route.LoaderArgs) {
     url,
     locale,
     year: new Date().getUTCFullYear(),
+    queryReferrer: parseReferrer(params.get("referrer")),
   };
 }
 
 export default function DownloadSuccessRoute({
   loaderData,
 }: Route.ComponentProps) {
-  const { os, url: href, locale, year } = loaderData;
+  const { os, url: href, locale, year, queryReferrer } = loaderData;
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
@@ -74,18 +77,23 @@ export default function DownloadSuccessRoute({
       detectDownloadBrowser(navigator.userAgent, "brave" in navigator),
     );
   }, []);
+  // The installer's URL names the invite's referrer, for the launcher to pass on to the Explorer, which registers the
+  // new account. The download starts once the tab's stored invite has been read.
+  const { referrer, ready } = useDownloadReferrer(queryReferrer);
+  const installer = withReferrer(href, referrer);
   useEffect(() => {
+    if (!ready) return;
     // Locale changes keep this attempt; a different artifact or a new mount starts another.
     const visit = href;
     if (started.current === visit) return;
     started.current = visit;
     const link = document.createElement("a");
-    link.href = href;
+    link.href = installer;
     link.hidden = true;
     document.body.append(link);
     link.click();
     link.remove();
-  }, [href]);
+  }, [href, installer, ready]);
   const steps = success.steps[os === "windows" ? "windows" : "macOS"];
   return (
     <>
@@ -101,7 +109,7 @@ export default function DownloadSuccessRoute({
         footerLines={[
           {
             text: (link) => linkText(success.footer_retry, link),
-            link: { label: success.footer_retry_link, href },
+            link: { label: success.footer_retry_link, href: installer },
           },
           {
             text: (link) => linkText(success.footer_help, link),

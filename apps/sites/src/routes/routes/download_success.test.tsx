@@ -121,6 +121,35 @@ describe("Download success", () => {
       ]);
     });
   });
+  describe("when the visit carries an invite's referrer", () => {
+    const REFERRER = `0x${"ab".repeat(20)}`;
+    const EXE = "https://explorer-artifacts.decentraland.org/launcher-rust/Decentraland_installer.exe";
+    afterEach(() => {
+      window.history.replaceState(null, "", "/");
+      window.sessionStorage.clear();
+    });
+
+    it("should name it on the installer's URL, for the launcher to hand to the Explorer", () => {
+      window.history.replaceState(null, "", `/download_success?os=windows&referrer=${REFERRER}`);
+      show(`?os=windows&referrer=${REFERRER}`);
+      expect(requests).toEqual([`${EXE}?referrer=${REFERRER}`]);
+      expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe(`${EXE}?referrer=${REFERRER}`);
+    });
+
+    it("should use the invite's referrer kept for the tab when the query lost it", () => {
+      window.sessionStorage.setItem("dcl_referrer", REFERRER);
+      window.history.replaceState(null, "", "/download_success?os=windows");
+      show("?os=windows");
+      expect(requests).toEqual([`${EXE}?referrer=${REFERRER}`]);
+    });
+
+    it("should name none for an invalid one, nor fall back to the kept one", () => {
+      window.sessionStorage.setItem("dcl_referrer", REFERRER);
+      window.history.replaceState(null, "", "/download_success?os=windows&referrer=bad");
+      show("?os=windows&referrer=bad");
+      expect(requests).toEqual([EXE]);
+    });
+  });
   describe("when parameters are invalid", () => {
     it("should choose the source macOS defaults without accepting a download host", () => {
       show("?os=https://evil.test&arch=invalid&url=https://evil.test");

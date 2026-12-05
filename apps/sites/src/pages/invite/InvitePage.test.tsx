@@ -2,7 +2,7 @@
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { docsUrl } from "@web-core/docs";
 
 import { InvitePage } from "./InvitePage";
@@ -41,6 +41,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  window.sessionStorage.clear();
   cleanup();
   layout.mockReset();
 });
@@ -61,6 +62,27 @@ describe("when the invite page renders", () => {
       const expected = referralUrl(ADDRESS.toLowerCase());
       expect(screen.getByRole("link", { name: "JOIN NOW" }).getAttribute("href")).toBe(expected);
       expect(screen.getByRole("link", { name: "JOIN FREE" }).getAttribute("href")).toBe(expected);
+    });
+
+    it("should send the calls to action straight to the download under the direct-download rollout", () => {
+      render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} inviteDirectDownload directDownload />);
+      const expected = `/download?referrer=${ADDRESS.toLowerCase()}`;
+      expect(screen.getByRole("link", { name: "JOIN NOW" }).getAttribute("href")).toBe(expected);
+      expect(screen.getByRole("link", { name: "JOIN FREE" }).getAttribute("href")).toBe(expected);
+    });
+
+    describe("and the tab kept an earlier invite", () => {
+      beforeEach(() => window.sessionStorage.setItem("dcl_referrer", `0x${"9".repeat(40)}`));
+
+      it("should clear it without the rollout", () => {
+        render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} />);
+        expect(window.sessionStorage.getItem("dcl_referrer")).toBeNull();
+      });
+
+      it("should keep this inviter for the tab's download under the rollout", () => {
+        render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} inviteDirectDownload />);
+        expect(window.sessionStorage.getItem("dcl_referrer")).toBe(ADDRESS.toLowerCase());
+      });
     });
 
     it("should draw the inviter's avatar, without controls, once mounted in the browser", async () => {

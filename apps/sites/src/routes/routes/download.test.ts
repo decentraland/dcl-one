@@ -29,6 +29,14 @@ beforeEach(() => vi.stubEnv("EXPLORER_INSTALLERS_URL", INSTALLERS));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("/download", () => {
+  it("carries a valid referrer with a deep link to /play, and drops an invalid one", async () => {
+    const referrer = `0x${"ab".repeat(20)}`;
+    const valid = await thrown(() => downloadLoader(args(`/download?position=10,20&referrer=${referrer}`)));
+    expect(valid.headers.get("Location")).toBe(`/play/?position=10%2C20&referrer=${referrer}`);
+    const invalid = await thrown(() => downloadLoader(args("/download?position=10,20&referrer=bad")));
+    expect(invalid.headers.get("Location")).toBe("/play/?position=10%2C20");
+  });
+
   it("opens a deep link at /play with its position and realm", async () => {
     const response = await thrown(() => downloadLoader(args("/download?position=10,20&realm=main&utm=x")));
     expect(response.status).toBe(302);

@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { data } from "react-router";
 
 import { loadInviteReferral } from "@/data/lib/catalyst/landings/referral.server";
+import { dappsFlags } from "@/data/lib/feature-flags.server";
+import { detectPlatform } from "@/features/download/options";
 import { ETH_ADDRESS_RE } from "@/data/lib/catalyst/format/address";
 import type { ReferrerVM } from "@/data/lib/catalyst/landings/referral";
 import { sidLoader } from "@/core/lib/telemetry/page-loader";
@@ -23,6 +25,9 @@ import type { Route } from "./+types/invite.($referrer)";
 import type { StoryId } from "@/core/lib/telemetry/story-id";
 
 const STORY: StoryId = "landings/invite-referral";
+
+/** The rollout of the invite that downloads instead of signing in. */
+const INVITE_DIRECT_DOWNLOAD_FLAG = "dapps-invite-direct-download";
 
 // The card names the referrer when the node knows the name, with their face as a small image.
 export function meta({ loaderData, matches, location }: Route.MetaArgs) {
@@ -48,23 +53,41 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
 
   // An invite is someone's: no referrer, or one that names no wallet, is not a page.
   if (!referrerParam) throw data(null, { status: 404, statusText: "Not Found" });
+  // Read beside the lookup; an unread flag is off.
+  const flags = dappsFlags();
   // A lookup that fails keeps the page, without a referrer; the log is what shows the node could not answer.
   const load = await loadInviteReferral(referrerParam, request.signal).catch((err: unknown) => {
     if (!request.signal.aborted) console.error(`[invite] referrer lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
   if (load && !load.referrer.address) throw data(null, { status: 404, statusText: "Not Found" });
+  const inviteDirectDownload = (await flags)[INVITE_DIRECT_DOWNLOAD_FLAG] === true;
   return wrap({
     sid,
     referrerParam,
     referrer: load?.referrer ?? null,
+    inviteDirectDownload,
+    // Only a desktop goes straight to the installer; a phone signs in as before.
+    directDownload: inviteDirectDownload && detectPlatform(request.headers.get("user-agent")).kind !== "mobile",
   });
 }
 
+// The page differs for a phone and a desktop.
+export function headers() {
+  return { Vary: "User-Agent" };
+}
+
 export default function InviteReferral({ loaderData }: Route.ComponentProps) {
-  const { sid, referrerParam, referrer } = loaderData;
+  const { sid, referrerParam, referrer, inviteDirectDownload, directDownload } = loaderData;
   useInviteTelemetry(sid, Boolean(referrerParam), referrer);
-  return <InvitePage referrerName={referrer?.name ?? null} referrerAddress={referrer?.address ?? null} />;
+  return (
+    <InvitePage
+      referrerName={referrer?.name ?? null}
+      referrerAddress={referrer?.address ?? null}
+      inviteDirectDownload={inviteDirectDownload}
+      directDownload={directDownload}
+    />
+  );
 }
 
 function useInviteTelemetry(sid: string, hasReferrer: boolean, referrer: ReferrerVM | null) {

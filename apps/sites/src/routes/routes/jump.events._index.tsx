@@ -17,6 +17,7 @@ import { cardProps, eventActionState } from "@/features/jump/view";
 import { EVENTS_SECTION, destinationMeta, eventCard, jumpCanonicalPath, sectionCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/jump.events._index";
+import { parseReferrer } from "@/core/lib/referrer";
 
 /** The card of the event the link opens; an unknown one redirects to the invalid page before this renders. */
 export function meta({ loaderData, location, matches }: Route.MetaArgs) {
@@ -64,6 +65,8 @@ export async function loader({ request }: Route.LoaderArgs) {
       : null,
     shareText: { title: card.title, text: card.description },
     launch: mobileLaunch(detectPlatform(request.headers.get("user-agent")), card),
+    // a share link's sharer, for the web explorer's Jump In
+    referrer: parseReferrer(new URL(request.url).searchParams.get("referrer")),
   };
 }
 
@@ -73,7 +76,7 @@ export function headers() {
 }
 
 export default function JumpEvents({ loaderData }: Route.ComponentProps) {
-  const { eventId, card, state, shareUrl, calendarHref, shareText, launch } = loaderData;
+  const { eventId, card, state, shareUrl, calendarHref, shareText, launch, referrer } = loaderData;
   const { identity } = useAuth();
   const remind = useRemindMe(identity, eventId, () => openSignIn(), state === "upcoming");
   const [shareNotice, setShareNotice] = useState<string>();
@@ -113,7 +116,7 @@ export default function JumpEvents({ loaderData }: Route.ComponentProps) {
   return (
     <SitesLayout active="play" overlayNav>
       <JumpPage>
-        <JumpCard {...card} {...jumpInFor(card.jumpInHref, launch)} when={when} actions={actions} />
+        <JumpCard {...card} {...jumpInFor(card.jumpInHref, launch, referrer)} when={when} actions={actions} />
       </JumpPage>
     </SitesLayout>
   );
