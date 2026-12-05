@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::super::Shared;
-use super::http_cache;
+use super::{TileStore, http_cache};
 use crate::casts;
 
 /// Tile bodies built at once. A build holds the projected grid as JSON
@@ -303,10 +303,7 @@ const VALID_FIELDS: &[&str] = &[
 
 /// The tiles inside the query's bbox, unprojected. A bbox smaller than the
 /// grid is walked coordinate by coordinate; otherwise the grid is.
-fn filter_tiles<'a>(
-    tiles: &'a HashMap<String, Tile>,
-    tq: &TileQuery,
-) -> Vec<(&'a String, &'a Tile)> {
+fn filter_tiles<'a>(tiles: &'a TileStore, tq: &TileQuery) -> Vec<(&'a String, &'a Tile)> {
     let bbox = tq.bbox;
     let use_bbox = match bbox {
         Some((min_x, max_x, min_y, max_y)) => {
@@ -325,20 +322,23 @@ fn filter_tiles<'a>(
         let mut out = Vec::new();
         for x in min_x..=max_x {
             for y in min_y..=max_y {
-                if let Some(entry) = tiles.get_key_value(&coords_to_id(x, y)) {
-                    out.push(entry);
+                if let Some(idx) = tiles.get_index_at(x, y) {
+                    let (id, tile) = &tiles.entries()[idx];
+                    out.push((id, tile));
                 }
             }
         }
         return out;
     }
     tiles
+        .entries()
         .iter()
         .filter(|(_, t)| {
             bbox.is_none_or(|(min_x, max_x, min_y, max_y)| {
                 t.x >= min_x && t.x <= max_x && t.y >= min_y && t.y <= max_y
             })
         })
+        .map(|(id, t)| (id, t))
         .collect()
 }
 
@@ -421,7 +421,7 @@ fn legacy_value(tile: &Tile, fields: &Option<Vec<&'static str>>) -> Value {
 
 /// The `{ok, data}` body of a tiles answer over the query's tiles, in the
 /// route's shape.
-fn tiles_body(tiles: &HashMap<String, Tile>, tq: &TileQuery, legacy: bool) -> Vec<u8> {
+fn tiles_body(tiles: &TileStore, tq: &TileQuery, legacy: bool) -> Vec<u8> {
     let mut map = Map::new();
     for (id, tile) in filter_tiles(tiles, tq) {
         let value = if legacy {
@@ -453,7 +453,7 @@ pub struct DefaultBodies {
 
 impl DefaultBodies {
     /// Walks and serializes every tile twice: run it off the async workers.
-    pub(super) fn build(tiles: &HashMap<String, Tile>) -> Self {
+    pub(super) fn build(tiles: &TileStore) -> Self {
         // For the ~92k-tile grid: 1.40 MB for v1 and 2.73 MB for v2, about
         // 0.5 s to serialize both and 0.13 s to compress them. The best level
         // takes twice as long for a v1 no smaller and a v2 3% smaller.
@@ -785,48 +785,40 @@ fn type_name(t: TileType) -> &'static str {
     }
 }
 
-/// The first 16 hex digits of the SHA-1 of the parts joined by `;`, fed to
-/// the hasher one part at a time rather than joined into one string.
-fn short_sha1<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
-    use sha1::{Digest as _, Sha1};
-    let mut hasher = Sha1::new();
-    for (i, part) in parts.into_iter().enumerate() {
-        if i > 0 {
-            hasher.update(b";");
-        }
-        hasher.update(part.as_bytes());
-    }
-    hex::encode(&hasher.finalize()[..8])
-}
-
 /// `/v2/tiles/info`'s `landVersion`, the atlas's `getLandVersion`: a hash of
 /// what draws the land (each tile's type, `top`/`left`/`topLeft` joins and
 /// estate), over the ids sorted as strings, as
 /// `id|type|{top}{left}{topLeft}|estateId` parts. It moves only when the
-/// land does, not when a price or rental listing does.
+/// land does, not when a price or rental listing does. `entries` are the
+/// grid's, sorted by id ([`super::TileStore`]).
 ///
 /// The atlas hashes its tiles before trades price them; this hashes the
 /// built grid, after [`super::build`]'s trades. The two inputs agree because
 /// applying a trade sets only a tile's `price`, `expiresAt` and `updatedAt`,
 /// never its type, joins or estate.
-pub fn land_version(tiles: &HashMap<String, Tile>) -> String {
-    let mut ids: Vec<&String> = tiles.keys().collect();
-    ids.sort_unstable();
-    let parts: Vec<String> = ids
-        .into_iter()
-        .map(|id| {
-            let t = &tiles[id];
-            format!(
-                "{id}|{}|{}{}{}|{}",
-                type_name(t.tile_type),
-                u8::from(t.top),
-                u8::from(t.left),
-                u8::from(t.top_left),
-                t.estate_id.as_deref().unwrap_or("")
-            )
-        })
-        .collect();
-    short_sha1(parts.iter().map(String::as_str))
+pub(super) fn land_version(entries: &[(String, Tile)]) -> String {
+    use sha1::{Digest as _, Sha1};
+    let mut hasher = Sha1::new();
+    for (i, (id, t)) in entries.iter().enumerate() {
+        if i > 0 {
+            hasher.update(b";");
+        }
+        hasher.update(id.as_bytes());
+        hasher.update(b"|");
+        hasher.update(type_name(t.tile_type).as_bytes());
+        hasher.update(b"|");
+        let joins = [
+            b'0' + u8::from(t.top),
+            b'0' + u8::from(t.left),
+            b'0' + u8::from(t.top_left),
+            b'|',
+        ];
+        hasher.update(joins);
+        if let Some(eid) = &t.estate_id {
+            hasher.update(eid.as_bytes());
+        }
+    }
+    hex::encode(&hasher.finalize()[..8])
 }
 
 /// `/v2/tiles/info`'s `overlayVersion`, the atlas's `getOverlayVersion`: a
@@ -836,9 +828,10 @@ pub fn land_version(tiles: &HashMap<String, Tile>) -> String {
 /// listing does. A price prints as Rust's shortest `f64` form, which is
 /// JavaScript's for the whole-MANA prices the build sets below 1e21 (where
 /// JavaScript turns to exponent form).
-pub fn overlay_version(land_version: &str, tiles: &HashMap<String, Tile>) -> String {
+pub(super) fn overlay_version(land_version: &str, entries: &[(String, Tile)]) -> String {
+    use sha1::{Digest as _, Sha1};
     let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
-    let mut parts: Vec<String> = tiles
+    let mut parts: Vec<String> = entries
         .iter()
         .filter(|(_, t)| t.price.is_some() || t.rental_listing.is_some())
         .map(|(id, t)| {
@@ -852,7 +845,16 @@ pub fn overlay_version(land_version: &str, tiles: &HashMap<String, Tile>) -> Str
         .collect();
     parts.sort_unstable();
     // `${landVersion};${parts}`: the separator stays when no tile is listed.
-    short_sha1([format!("{land_version};{}", parts.join(";")).as_str()])
+    let mut hasher = Sha1::new();
+    hasher.update(land_version.as_bytes());
+    hasher.update(b";");
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            hasher.update(b";");
+        }
+        hasher.update(part.as_bytes());
+    }
+    hex::encode(&hasher.finalize()[..8])
 }
 
 /// `/v2/tiles/info`'s body: the grid's content stamp (`lastUpdatedAt`), its
@@ -933,14 +935,12 @@ mod tests {
     }
 
     /// The selected tiles, projected as `/v2/tiles` serves them.
-    fn filtered<'a>(
-        tiles: &'a HashMap<String, Tile>,
-        q: &HashMap<String, String>,
-    ) -> Vec<(&'a String, Value)> {
+    fn filtered(tiles: &HashMap<String, Tile>, q: &HashMap<String, String>) -> Vec<(String, Value)> {
+        let store = TileStore::from_map(tiles.clone());
         let tq = TileQuery::parse(q);
-        filter_tiles(tiles, &tq)
+        filter_tiles(&store, &tq)
             .into_iter()
-            .map(|(id, t)| (id, project(t, &tq.fields)))
+            .map(|(id, t)| (id.clone(), project(t, &tq.fields)))
             .collect()
     }
 
@@ -1595,6 +1595,16 @@ mod tests {
                     && line.ends_with(" 3")),
             "{scrape}"
         );
+    }
+
+    /// [`super::land_version`] of `tiles` as a grid holds them.
+    fn land_version(tiles: &HashMap<String, Tile>) -> String {
+        super::land_version(TileStore::from_map(tiles.clone()).entries())
+    }
+
+    /// [`super::overlay_version`] of `tiles` as a grid holds them.
+    fn overlay_version(land_version: &str, tiles: &HashMap<String, Tile>) -> String {
+        super::overlay_version(land_version, TileStore::from_map(tiles.clone()).entries())
     }
 
     /// Two tiles whose ids sort differently as strings and as numbers.
