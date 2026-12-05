@@ -326,10 +326,7 @@ impl State {
             )),
             move |_job| {
                 let ctx = community_context.clone();
-                async move {
-                    ctx.poll_community_voice_notifications().await;
-                    Ok(())
-                }
+                async move { ctx.poll_community_voice_notifications().await }
             },
         );
         jobs.spawn_periodic_leased(

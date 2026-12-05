@@ -203,6 +203,8 @@ mod metrics_tests {
             "comms_cluster_work_queued 0",
             "comms_cluster_work_rejected_total{reason=\"wallet_full\"} 0",
             "worlds_allowance_read_failures_total 0",
+            "worlds_access_log_rows_dropped_total{reason=\"queue_closed\"} 0",
+            "worlds_access_log_rows_dropped_total{reason=\"insert_error\"} 0",
             "dcl_content_server_sync_state 0",
         ] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
