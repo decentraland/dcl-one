@@ -405,10 +405,13 @@ fn tune_for_server(args: &Args) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // two malloc arenas instead of up to eight per core: the engine's threads mostly wait,
-        // and every extra arena keeps its own free memory
-        // SAFETY: mallopt takes integers and changes no memory we hold
-        if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
-            eprintln!("[headless] could not limit malloc arenas");
+        // and every extra arena keeps its own free memory. An operator's MALLOC_ARENA_MAX,
+        // which glibc read at startup, stands
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            // SAFETY: mallopt takes integers and changes no memory we hold
+            if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
+                eprintln!("[headless] could not limit malloc arenas");
+            }
         }
         // glibc keeps freed memory inside its arenas: a scene that finished loading or was
         // removed leaves its peak behind until it is trimmed back to the OS. Started after the
