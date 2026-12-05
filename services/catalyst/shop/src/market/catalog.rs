@@ -889,7 +889,8 @@ fn item_order_checks_sql(sent_contract: &str, item_num: &str) -> String {
 /// one row per trade with its sent asset resolved to `(contract, item_id,
 /// token_id)` and its received amount, asset type and token contract. Open = effective, not expired at
 /// `now_p` (a bound timestamp, never `now()`), not in `trade_cancellations`,
-/// and listable on chain (`trade_events::listable_on_chain_sql`: its
+/// and listable on chain (`trade_events::listable_on_cursors_sql` over the
+/// statement's `unified_trade_cursors`: its
 /// network's trade-events index is current and no verdict sold, cancelled
 /// or left it unverifiable; a trade of a network whose index is behind is
 /// left out, never listed on a stale verdict); and counted at

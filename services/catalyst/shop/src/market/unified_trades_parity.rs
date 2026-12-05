@@ -14,9 +14,63 @@ use std::time::Duration;
 
 /// The CTE as main built it before each trade kind was read apart and the
 /// cursors were read once: one reads predicate over both kinds, and the
-/// listable check reading each trade's cursor. Kept verbatim as the oracle.
+/// listable check reading each trade's cursor. Kept verbatim as the oracle,
+/// the listable check included ([`listable`]), so an edit to the builder's
+/// listable check changes one side only. Both sides still share the helpers
+/// the change left as they were: the venue list, the verdicts' readiness, the
+/// caught-up check and the other predicates the CTE calls.
 mod previous {
     use super::super::*;
+
+    /// The listable check of trade `t` as main built it, reading its
+    /// network's cursor once per trade.
+    fn listable(t: &str, now_p: &str) -> String {
+        let watched = crate::market::trade_events::DEPLOYMENTS
+            .iter()
+            .flat_map(|(chain, deployments)| {
+                deployments
+                    .iter()
+                    .map(move |(address, _, requires_digest)| {
+                        format!("({chain}::bigint, '{address}', {requires_digest})")
+                    })
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "EXISTS (SELECT FROM shop.chain_cursor c
+                 JOIN (VALUES {watched}) AS venue(chain_id, address, requires_digest)
+                   ON venue.chain_id = c.chain_id AND venue.address = lower({t}.contract)
+                 JOIN shop.trade_chain_state s ON s.trade_id = {t}.id AND s.network = c.network
+                 WHERE c.indexer = 'trade_events' AND c.network = lower({t}.network)
+                   AND c.chain_id = {t}.chain_id AND {ready}
+                   AND s.status = 'open' AND s.digest_failed_at IS NULL
+                   AND s.folded_block BETWEEN 0 AND c.folded_block
+                   AND (NOT venue.requires_digest OR s.digest IS NOT NULL)
+                   AND ({caught_up} OR (
+                   NOT EXISTS (
+                       SELECT FROM shop.trade_event e
+                       WHERE e.network = c.network AND e.marketplace_address = venue.address
+                         AND e.block_number > c.folded_block
+                         AND e.hashed_signature IN ({t}.hashed_signature, s.digest)
+                         AND ((e.kind = 'traded' AND e.signer = {t}.signer)
+                           OR (e.kind = 'signature_cancelled' AND e.caller = {t}.signer))
+                   )
+                   AND NOT EXISTS (
+                       SELECT FROM shop.trade_event e
+                       WHERE e.network = c.network AND e.marketplace_address = venue.address
+                         AND e.block_number > c.folded_block AND e.new_index IS NOT NULL
+                         AND e.kind = 'signer_index_increased' AND e.caller = {t}.signer
+                   )
+                   AND NOT EXISTS (
+                       SELECT FROM shop.trade_event e
+                       WHERE e.network = c.network AND e.marketplace_address = venue.address
+                         AND e.block_number > c.folded_block AND e.new_index IS NOT NULL
+                         AND e.kind = 'contract_index_increased'
+                   ))))",
+            ready = crate::market::trade_events::verdicts_ready_sql("c", now_p),
+            caught_up = crate::market::trade_events::caught_up_sql("c"),
+        )
+    }
 
     pub(super) fn cte(
         now_p: &str,
@@ -112,7 +166,7 @@ mod previous {
                  AND {item_checks}",
             served = served_chain_sql("t"),
             shift = ITEM_ID_SHIFT,
-            listable = crate::market::trade_events::listable_on_chain_sql("t", now_p),
+            listable = listable("t", now_p),
             backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
             counted = crate::market::trades::counted_sql("t.", since_p),
             item_checks = item_order_checks_sql("sent.contract_address", &item_num),
@@ -156,7 +210,7 @@ mod previous {
                  AND (t.type <> 'public_nft_order' OR {backed}) \
                  AND {item_checks}",
             served = served_chain_sql("t"),
-            listable = crate::market::trade_events::listable_on_chain_sql("t", now_p),
+            listable = listable("t", now_p),
             backed = nft_leg_backed_sql(now_p, eth, matic),
             counted = crate::market::trades::counted_sql("t.", since_p),
             item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
