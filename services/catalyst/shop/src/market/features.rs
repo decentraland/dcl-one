@@ -135,7 +135,11 @@ impl DappsFlags {
     }
 
     pub fn set_variant_for_tests(&self, feature: &str, value: Value) {
-        self.set_variant_object_for_tests(feature, true, json!({ "payload": { "value": value } }));
+        self.set_variant_object_for_tests(
+            feature,
+            true,
+            json!({ "enabled": true, "payload": { "value": value } }),
+        );
     }
 
     /// Sets a flag and its whole variant object, as the service answers them.
