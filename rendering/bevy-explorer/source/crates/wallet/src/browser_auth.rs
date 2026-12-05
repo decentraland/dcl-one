@@ -194,16 +194,26 @@ pub async fn init_remote_ephemeral_request() -> Result<RemoteEphemeralRequest, a
     })
 }
 
+/// The sign-in page for a request. `bridgeOnly`: an installed launcher must relay the link to us
+/// rather than start unity. `referrer`, the launch's validated inviter: an account Decentraland's
+/// own sign-in page sets up registers its referral there.
+fn signin_url(auth_front: &str, request_id: &str, referrer: Option<&str>) -> String {
+    let mut url =
+        format!("{auth_front}/{request_id}?targetConfigId=alternative&flow=deeplink&bridgeOnly");
+    if let Some(referrer) = referrer {
+        url.push_str("&referrer=");
+        url.push_str(referrer);
+    }
+    url
+}
+
 pub async fn finish_remote_ephemeral_request(
     request: RemoteEphemeralRequest,
+    referrer: Option<&str>,
 ) -> Result<(Address, PrivateKeySigner, Vec<ChainLink>, u64), anyhow::Error> {
     let RemoteEphemeralRequest { request_id } = request;
 
-    // `bridgeOnly`: an installed launcher must relay the link to us rather than start unity
-    let url = format!(
-        "{}/{request_id}?targetConfigId=alternative&flow=deeplink&bridgeOnly",
-        auth_front_url()
-    );
+    let url = signin_url(&auth_front_url(), &request_id, referrer);
     info!("opening {url} for sign-in");
     opener::open_browser(url)?;
 
@@ -333,4 +343,26 @@ pub fn parse_auth_identity(payload: &str) -> Result<AuthIdentity, anyhow::Error>
         .decode(payload.trim())
         .map_err(|e| anyhow!("bad identity base64: {e}"))?;
     serde_json::from_slice(&json).map_err(|e| anyhow!("bad identity json: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signin_url;
+
+    #[test]
+    fn the_signin_url_carries_the_launch_referrer() {
+        let front = "https://decentraland.org/auth/requests";
+        assert_eq!(
+            signin_url(front, "id", None),
+            "https://decentraland.org/auth/requests/id?targetConfigId=alternative&flow=deeplink&bridgeOnly"
+        );
+        assert_eq!(
+            signin_url(
+                front,
+                "id",
+                Some("0xabcdef0123456789abcdef0123456789abcdef01")
+            ),
+            "https://decentraland.org/auth/requests/id?targetConfigId=alternative&flow=deeplink&bridgeOnly&referrer=0xabcdef0123456789abcdef0123456789abcdef01"
+        );
+    }
 }

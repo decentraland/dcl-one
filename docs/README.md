@@ -45,6 +45,7 @@
 - [Referral Slack effect budget (proposed)](adr/2026-11-04-referral-slack-effect-budget.md)
 - [Social schema v3 activation (proposed)](adr/2026-11-04-social-schema-v3-activation.md)
 - [Referral reward recovery (proposed)](adr/2026-11-04-social-runtime-boundaries.md)
+- [Referral attribution in the Explorer (proposed)](adr/2026-12-04-referral-attribution-at-sign-in.md)
 - [Scene proxy for browser scenes (proposed)](adr/2026-11-14-scene-proxy.md)
 - [library/ui is the single source of UI components (proposed)](adr/2026-11-24-library-ui-single-source.md)
 - [The Explorer HUD imports the shared UI entry (proposed)](adr/2026-11-24-explorer-hud-shared-entry.md)

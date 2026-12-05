@@ -163,3 +163,35 @@ replacing each other’s pending records; the shared capacity policy discards th
 
 This producer covers the owned Bevy Explorer, including its imported web identity path.
 Website-only sign-ins and external Explorer clients do not emit this event through this code.
+
+## Referral registration
+
+A new account registers its referral once its first profile is published. New means the catalyst
+answered that the account has no profile, and Decentraland's peer answers `GET
+/lambdas/profiles/{address}` with its profile not-found: a 404 whose `message` or `error` contains
+"profile not found", as in `{"error":"Not Found","message":"Profile not found"}`. The peer is the
+one of the environment the referral requests go to: the `SocialApi` endpoint's
+(`https://peer.decentraland.zone` for an endpoint on `decentraland.zone`,
+`https://peer.decentraland.org` for one on `decentraland.org`); for an endpoint on another domain,
+such as a dcl-one node, the base domain's Decentraland environment, else `decentraland.org`. When
+the endpoint and the base domain are on different Decentraland domains, nothing is registered. A
+profile on the peer (a 200 with `avatars`), any other status, a bare `{"error":"Not Found"}`, a
+timeout (ten seconds), no answer at all (an offline stack) or any other body registers nothing: the
+catalyst that answered the login may not hold an established account's older profile. The login task
+asks the peer, only for an account the catalyst has no profile for and a launch with an inviter,
+before the login completes, so before the account's first profile can be published and reach the
+peer. A guest or guest account, and an account whose profile read failed, never registers. The
+inviter is the launch's `referrer`: `--referrer`, which the launcher forwards from the download
+link, or on web the entry url's; a `decentraland://` link carries none. Only `0x` and 40 hex digits
+count; anything else is no inviter, and the url sync never writes it back. The browser sign-in link
+carries it as `&referrer=0x…`, so an account set up on Decentraland's own sign-in page registers its
+referral there. With an inviter the engine sends a signed `POST` to `SocialApi`
+`/v1/referral-progress` with `{"referrer": "0x…"}`, then a signed empty `PATCH` to the same path,
+which marks the invited account signed up; the `PATCH` goes out only after the `POST` made the row,
+and not after the account signs out. Without one it sends nothing. Each request has a ten-second
+deadline and is sent once; failures are logged and never block onboarding. A confirmed new account
+with an inviter holds its client login report until its profile is published and both requests are
+answered, since a login reported before the referral exists counts no day. The debug panel's
+**Referral registration** section and `/referral_state` show whether an inviter is known, the wait,
+and each request's result.
+`source/crates/system_ui/src/referral.rs` holds the logic and its localhost tests.
