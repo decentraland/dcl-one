@@ -190,6 +190,74 @@ pub fn focus_imposters(
     debug!("focus: {focus:?}");
 }
 
+/// Tracks only the scene and LOD fields that feed `live_parcels` (`is_portable`, `content_shown`,
+/// `parcels`, `SceneLoading`, and `SceneLod::shown`), avoiding `Changed<RendererSceneContext>` /
+/// `Changed<SceneLod>` which are written every frame by unrelated lifecycle systems.
+#[derive(Default)]
+pub struct LiveParcelDirty {
+    scene_shown: HashMap<Entity, (bool, usize)>,
+    lod_shown: HashMap<Entity, (bool, usize)>,
+    pending: bool,
+}
+
+impl LiveParcelDirty {
+    fn poll(
+        &mut self,
+        resources_changed: bool,
+        scenes: &Query<(Entity, &RendererSceneContext), Without<SceneLoading>>,
+        lods: &Query<(Entity, &SceneLod)>,
+    ) {
+        let mut scenes_changed = false;
+        let mut scene_count = 0usize;
+        for (entity, ctx) in scenes.iter() {
+            scene_count += 1;
+            let state = (!ctx.is_portable && ctx.content_shown(), ctx.parcels.len());
+            if self.scene_shown.get(&entity) != Some(&state) {
+                scenes_changed = true;
+                break;
+            }
+        }
+        if scenes_changed || scene_count != self.scene_shown.len() {
+            self.scene_shown.clear();
+            self.scene_shown.extend(scenes.iter().map(|(entity, ctx)| {
+                (
+                    entity,
+                    (!ctx.is_portable && ctx.content_shown(), ctx.parcels.len()),
+                )
+            }));
+            self.pending = true;
+        }
+
+        let mut lods_changed = false;
+        let mut lod_count = 0usize;
+        for (entity, lod) in lods.iter() {
+            lod_count += 1;
+            let state = (lod.shown(), lod.parcels.len());
+            if self.lod_shown.get(&entity) != Some(&state) {
+                lods_changed = true;
+                break;
+            }
+        }
+        if lods_changed || lod_count != self.lod_shown.len() {
+            self.lod_shown.clear();
+            self.lod_shown.extend(
+                lods.iter()
+                    .map(|(entity, lod)| (entity, (lod.shown(), lod.parcels.len()))),
+            );
+            self.pending = true;
+        }
+
+        if resources_changed {
+            self.pending = true;
+        }
+    }
+
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_imposters(
     mut commands: Commands,
     config: Res<AppConfig>,
@@ -200,13 +268,22 @@ pub fn spawn_imposters(
     current_realm: Res<CurrentRealm>,
     ingredients: Res<BakingIngredients>,
     live_scenes: Res<LiveScenes>,
-    scenes: Query<&RendererSceneContext, Without<SceneLoading>>,
-    lods: Query<&SceneLod>,
+    scenes: Query<(Entity, &RendererSceneContext), Without<SceneLoading>>,
+    lods: Query<(Entity, &SceneLod)>,
+    mut live_dirty: Local<LiveParcelDirty>,
     current_imposter_scene: Res<CurrentImposterScene>,
     current_scene_loading: Res<CurrentSceneLoading>,
     mut manager: ImposterSpecManager,
     mut tiling: ResMut<ImposterTiling>,
 ) {
+    live_dirty.poll(
+        live_scenes.is_changed() || current_imposter_scene.is_changed(),
+        &scenes,
+        &lods,
+    );
+    if config.is_changed() {
+        *last_run_state = None;
+    }
     if current_realm.is_changed() || config.scene_imposter_distances.is_empty() {
         // no far LOD fits until the layout around the new realm's focus is published. Without
         // imposter distances there are no far LODs either (`AppConfig::far_lods_cap`), and the
@@ -266,6 +343,24 @@ pub fn spawn_imposters(
     // add baking requirements
     required.extend(ingredients.0.iter().map(|(p, l)| ((*p, *l), true)));
 
+    // skip rebuilding `live_parcels` on steady-state frames when no input to live-parcel
+    // membership or tile layout changed since the previous run.
+    let live_changed = live_dirty.take();
+    let pointers_min = manager.pointers.min();
+    let pointers_max = manager.pointers.max();
+    if required.is_empty()
+        && !live_changed
+        && last_run_state.as_ref().is_some_and(|prev| {
+            prev.0 == origin_parcel
+                && prev.1 == focus.min_distance
+                && prev.2 == focus.distance_scale
+                && prev.3 == pointers_min
+                && prev.4 == pointers_max
+        })
+    {
+        return;
+    }
+
     // record live parcels
     let current_imposter_scene = match &current_imposter_scene.0 {
         Some((PointerResult::Exists { hash, .. }, _)) => Some(hash),
@@ -276,7 +371,7 @@ pub fn spawn_imposters(
         .iter()
         .filter(|(hash, _)| Some(*hash) != current_imposter_scene)
         .flat_map(|(_, e)| {
-            let Ok(ctx) = scenes.get(*e) else {
+            let Ok((_, ctx)) = scenes.get(*e) else {
                 return None;
             };
             if ctx.is_portable || !ctx.content_shown() {
@@ -289,8 +384,8 @@ pub fn spawn_imposters(
         // a shown stand-in, near or far, covers its parcels too: imposters draw beyond them
         .chain(
             lods.iter()
-                .filter(|lod| lod.shown())
-                .flat_map(|lod| lod.parcels.iter().copied()),
+                .filter(|(_, lod)| lod.shown())
+                .flat_map(|(_, lod)| lod.parcels.iter().copied()),
         )
         .collect::<HashSet<_>>();
 
@@ -319,7 +414,23 @@ pub fn spawn_imposters(
         .last()
         .copied()
         .unwrap_or(0.0);
-    let mut level = config.scene_imposter_distances.len() - 1;
+    let max_level = config.scene_imposter_distances.len() - 1;
+    let mut level = max_level;
+
+    // Index occupied tiles per mip level for O(1) tile-intersection checks. Arithmetic right shift
+    // matches floor(p / 2^l) for negative parcel coordinates.
+    let occupied_tiles: Vec<HashSet<IVec2>> = (0..=max_level)
+        .map(|l| {
+            if l == 0 {
+                HashSet::new()
+            } else {
+                live_parcels
+                    .iter()
+                    .map(|p| IVec2::new(p.x >> l, p.y >> l))
+                    .collect()
+            }
+        })
+        .collect();
 
     let tile_size = 1 << level;
 
@@ -354,14 +465,7 @@ pub fn spawn_imposters(
             // check it's not too close
             render_tile &= layout.level_allowed(level, closest_distance);
             // ensure no live scenes intersect the tile
-            render_tile &= {
-                live_max.cmplt(tile_origin_parcel).any()
-                    || live_min.cmpge(tile_origin_parcel + tile_size).any()
-                    || live_parcels.iter().all(|p| {
-                        p.cmplt(tile_origin_parcel).any()
-                            || p.cmpge(tile_origin_parcel + tile_size).any()
-                    })
-            };
+            render_tile &= !occupied_tiles[level].contains(&tile);
 
             if render_tile {
                 trace!("adding {}:{} == {}", tile, level, tile_origin_parcel);
