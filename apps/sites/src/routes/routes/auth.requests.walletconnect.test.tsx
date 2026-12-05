@@ -5,6 +5,7 @@ import { encodeFunctionData, parseAbi, stringToHex, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import "@/data/lib/catalyst/social/profile.test-utils"; // The profile check every signed-in visit makes first: these accounts have a named profile.
 import { setIdentity } from "@/data/lib/auth/session";
 import type { WalletConnectAccount, WalletConnectPairing } from "@/data/lib/auth/walletconnect";
 

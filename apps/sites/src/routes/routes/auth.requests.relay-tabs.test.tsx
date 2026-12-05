@@ -6,6 +6,7 @@ import { createRoutesStub, type LoaderFunction } from "react-router";
 import { encodeFunctionData } from "viem";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import "@/data/lib/catalyst/social/profile.test-utils"; // The profile check every signed-in visit makes first: these accounts have a named profile.
 import { setIdentity } from "@/data/lib/auth/session";
 
 import { getDeepLinkTarget } from "../lib/auth-deeplink";

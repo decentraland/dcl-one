@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/data/lib/auth/sign-in-flags.server", () => ({ signInLayoutVariant: async () => null }));
+vi.mock("@/data/lib/auth/sign-in-flags.server", () => ({ signInLayoutVariant: async () => null, onboardingToExplorer: async () => false }));
+// The node's /about, which the sign-in loaders read for the network's peer: none, so no test reaches the network.
+vi.mock("@/data/lib/catalyst/node-network.server", () => ({ nodeAbout: async () => undefined, daoPeerUrl: () => null }));
 
 import { headers as callbackHeaders, loader as callbackLoader } from "./auth.callback";
 import { headers, loader, mobileBffFor } from "./auth.mobile";
@@ -49,7 +51,7 @@ describe("where a mobile sign-in posts its session", () => {
         const back = new Request(`https://${host}/auth/callback?state=x`);
         const args = (request: Request) => ({ request, params: {}, context: {} }) as never;
         expect((await loader(args(page))).authApiUrl, host).toBe("/auth-api");
-        expect(callbackLoader(args(back)).authApiUrl, host).toBe("/auth-api");
+        expect((await callbackLoader(args(back))).authApiUrl, host).toBe("/auth-api");
       }
     } finally {
       vi.unstubAllEnvs();

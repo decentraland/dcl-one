@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { stringToHex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The profile check every signed-in visit makes first: these accounts have a named profile.
+import { profileStateMock } from "@/data/lib/catalyst/social/profile.test-utils";
+
+import type { ProfileState } from "@/data/lib/catalyst/social/profile";
 import { setIdentity } from "@/data/lib/auth/session";
 import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { THIRDWEB_SESSION_KEY } from "@/data/lib/auth/thirdweb";
@@ -75,6 +79,7 @@ function open() {
     authRequestId: null,
     authApiUrl: "/auth-api",
     target: getDeepLinkTarget(new URLSearchParams()),
+    daoPeer: "https://peer.decentraland.org",
   };
   const Stub = createRoutesStub([
     { id: "request", path: "/auth/requests/:id", Component: AuthRequestRoute, loader: (() => loaded) as LoaderFunction },
@@ -93,10 +98,10 @@ function signInWithEmail() {
   localStorage.setItem(THIRDWEB_SESSION_KEY, JSON.stringify({ token: "tw-session-token", address: ACCOUNT }));
 }
 
-async function approve() {
+async function approve(name = "Approve") {
   const effects = await screen.findByRole("checkbox", { name: /I take full responsibility/ });
   fireEvent.click(effects);
-  const button = screen.getByRole("button", { name: "Approve" });
+  const button = screen.getByRole("button", { name });
   await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(button);
 }
@@ -199,4 +204,118 @@ describe("the session that authorized a page-signed approval", () => {
       expect((outcome?.body as { result?: unknown }).result).toBeUndefined();
     });
   }
+});
+
+describe("the signing account's profile, checked before the request loads or is signed", () => {
+  const setup = `/auth/quick-setup?redirectTo=%2Fauth%2Frequests%2F${REQUEST_ID}`;
+  const loads = (calls: Call[]) => calls.some((c) => c.url.endsWith(`/v2/requests/${REQUEST_ID}`));
+  function later() {
+    let answer: (state: ProfileState) => void = () => {};
+    profileStateMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    return (state: ProfileState) => answer(state);
+  }
+  const switches: ((accounts: string[]) => void)[] = [];
+  function wallet(accounts: string[]) {
+    const request = vi.fn(async ({ method }: { method: string }) => (method === "personal_sign" ? SIGNATURE : accounts));
+    const on = (_: string, listener: (accounts: string[]) => void) => switches.push(listener);
+    (window as { ethereum?: unknown }).ethereum = { request, on, removeListener: () => {} };
+    return request;
+  }
+  // The site's session, signed in with this browser's wallet as ACCOUNT.
+  const signInWithWallet = () => (signInWithEmail(), recordSignIn(ACCOUNT, "web3"));
+
+  it("loads nothing while the browser wallet's account is checked, and sends one without a profile to the setup", async () => {
+    const answer = later();
+    signInWithWallet();
+    wallet([ACCOUNT]);
+    const calls = serve({ method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] });
+    open();
+    await waitFor(() => expect(profileStateMock).toHaveBeenCalledWith(ACCOUNT, expect.anything()));
+    expect(loads(calls)).toBe(false);
+    answer("incomplete");
+    await waitFor(() => expect(location.replace).toHaveBeenCalledWith(setup));
+    expect(loads(calls)).toBe(false);
+  });
+
+  it("sends a wallet without a profile that isn't the session's to sign in as itself, once", async () => {
+    profileStateMock.mockResolvedValueOnce("incomplete");
+    wallet([ACCOUNT]);
+    const calls = serve({ method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] });
+    open();
+    await waitFor(() => expect(location.replace).toHaveBeenCalledExactlyOnceWith(`/auth/login?redirectTo=%2Fauth%2Frequests%2F${REQUEST_ID}`));
+    expect(profileStateMock).toHaveBeenCalledOnce();
+    expect(loads(calls)).toBe(false);
+  });
+
+  it("follows no account change once the request loads, and checks the new account before it signs", async () => {
+    const OTHER = `0x${"ef".repeat(20)}`;
+    switches.length = 0;
+    const request = wallet([OTHER]);
+    serve({ method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] });
+    const served = fetch;
+    let [asked, release] = [false, () => {}];
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(`/v2/requests/${REQUEST_ID}`)) await (asked = true, held);
+      return served(input, init);
+    });
+    open();
+    await waitFor(() => expect(asked).toBe(true));
+    act(() => switches.forEach((changed) => changed([ACCOUNT])));
+    request.mockImplementation(async ({ method }) => (method === "personal_sign" ? SIGNATURE : [ACCOUNT]));
+    release();
+    expect(await screen.findByRole("checkbox", { name: /I take full responsibility/ })).toBeTruthy();
+    expect(profileStateMock).not.toHaveBeenCalledWith(ACCOUNT, expect.anything());
+    await approve("Approve in wallet");
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(location.replace).not.toHaveBeenCalled();
+    expect(profileStateMock.mock.calls.filter(([account]) => account === ACCOUNT)).toHaveLength(1);
+    const signed = request.mock.calls.findIndex(([call]) => call.method === "personal_sign");
+    expect(profileStateMock.mock.invocationCallOrder.at(-1)).toBeLessThan(request.mock.invocationCallOrder[signed]!);
+  });
+
+  it("signs nothing for a wallet connected at approval until its account is checked", async () => {
+    signInWithWallet();
+    const accounts: string[] = [];
+    const request = wallet(accounts);
+    const calls = serve({ method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] });
+    open();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I take full responsibility/ }));
+    const answer = later();
+    accounts.push(ACCOUNT);
+    const button = screen.getByRole("button", { name: "Approve in wallet" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(profileStateMock).toHaveBeenCalledWith(ACCOUNT, expect.anything()));
+    expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ method: "personal_sign" }));
+    answer("incomplete");
+    await waitFor(() => expect(location.replace).toHaveBeenCalledWith(setup));
+    expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ method: "personal_sign" }));
+    expect(calls.some((c) => c.url.endsWith("/outcome"))).toBe(false);
+  });
+
+  it("signs on the first press when the wallet connected at approval reports its account", async () => {
+    signInWithWallet();
+    const accounts: string[] = [];
+    wallet(accounts).mockImplementation(async ({ method }) => {
+      if (method === "eth_requestAccounts") (accounts.push(ACCOUNT), switches.forEach((changed) => changed([ACCOUNT])));
+      return method === "personal_sign" ? SIGNATURE : accounts;
+    });
+    serve({ method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] });
+    open();
+    await approve("Approve in wallet");
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(profileStateMock).toHaveBeenCalledExactlyOnceWith(ACCOUNT, expect.anything());
+  });
+
+  it("offers a retry when the profile can't be read, and loads the request once it is", async () => {
+    profileStateMock.mockResolvedValueOnce("unknown");
+    signInWithEmail();
+    const calls = serve({ method: "personal_sign", params: [stringToHex(MESSAGE), ACCOUNT] });
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(loads(calls)).toBe(true);
+    expect(profileStateMock).toHaveBeenCalledTimes(2);
+  });
 });

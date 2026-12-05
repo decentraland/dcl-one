@@ -11,7 +11,14 @@ export function safeRedirectTarget(redirectTo: string | null, here: URL): string
   return sitePath(redirectTo, here.origin) ?? HOME;
 }
 
-/** The sign-in page's URL for a reader who should come back to `returnTo` (a path on this site). */
-export function loginPath(returnTo: string, { walletSwitch = false } = {}): string {
-  return `/auth/login?redirectTo=${encodeURIComponent(returnTo)}${walletSwitch ? "&walletSwitch=1" : ""}`;
+/**
+ * The sign-in page's URL for a reader who should come back to `returnTo` (a path on this site), with an invite's
+ * `referrer` for the profile setup a new account goes through.
+ */
+export function loginPath(
+  returnTo: string,
+  { walletSwitch = false, referrer = null }: { walletSwitch?: boolean; referrer?: string | null } = {},
+): string {
+  const extra = `${walletSwitch ? "&walletSwitch=1" : ""}${referrer ? `&referrer=${encodeURIComponent(referrer)}` : ""}`;
+  return `/auth/login?redirectTo=${encodeURIComponent(returnTo)}${extra}`;
 }

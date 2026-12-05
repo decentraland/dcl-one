@@ -7,6 +7,8 @@ import { getIdentity } from "@/data/lib/auth/session";
 import { magicApiKey } from "@/data/lib/auth/magic-config";
 import { hasMagicSession, magicClient } from "@/data/lib/auth/magic-session";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
+import type { AuthIdentity } from "@/data/lib/auth/types";
+import { daoPeerUrl, nodeAbout } from "@/data/lib/catalyst/node-network.server";
 import { getThirdwebSession, makeInAppSigner } from "@/data/lib/auth/thirdweb";
 import { MetaTransactionError, RelayRefusedError } from "@/data/lib/creators/chain/metaTransaction";
 import {
@@ -43,6 +45,10 @@ import {
   type DeepLinkTarget,
 } from "../lib/auth-deeplink";
 import { isFramed, NO_FRAMES } from "../lib/auth-framing";
+import { signInReferrer } from "@/core/lib/referrer";
+import { onboardingToExplorer } from "@/data/lib/auth/sign-in-flags.server";
+import { PROFILE_UNKNOWN_MESSAGE, PROFILE_UNKNOWN_TITLE } from "@/features/auth/setup/profile-gate";
+import { ownPageTarget, useProfileGate, type ProfileGate } from "@/features/auth/setup/use-profile-gate";
 import { OPTION_TITLES, requestedOption } from "@/features/auth/login/options";
 import { runExclusive } from "../lib/auth-reentrancy";
 import { hasWalletConnect, pairWalletConnectForApproval } from "@/data/lib/auth/walletconnect";
@@ -141,11 +147,16 @@ type LoadedRequest = {
   authRequestId: string | null;
   authApiUrl: string;
   target: DeepLinkTarget;
+  /** The `dapps-onboarding-to-explorer` rollout: the Explorer's own sign-ins leave the profile to its onboarding. */
+  onboardingToExplorer: boolean;
+  /** The Decentraland peer of this node's network (`daoPeerUrl`), for the profile check. */
+  daoPeer: string | null;
 };
 
 export async function loader({ request, params }: Route.LoaderArgs) {
   const url = new URL(request.url);
   const id = params.id ?? "";
+  const [onboarding, about] = await Promise.all([onboardingToExplorer(), nodeAbout()]);
   const loaded: LoadedRequest = {
     id,
     valid: ID_RE.test(id),
@@ -157,6 +168,8 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     authRequestId: getAuthRequestId(url.searchParams),
     authApiUrl: resolveAuthApiUrl(process.env.AUTH_API_URL, url.host),
     target: getDeepLinkTarget(url.searchParams),
+    onboardingToExplorer: onboarding,
+    daoPeer: daoPeerUrl(about?.networkId),
   };
   return data(loaded, NO_STORE);
 }
@@ -294,7 +307,51 @@ const DECLINED: Settlement = { outcome: { error: { code: RPC_USER_REJECTED, mess
 
 export default function AuthRequestRoute() {
   const loaded = useLoaderData<typeof loader>() as LoadedRequest;
-  return <AuthRequestPage key={loaded.id} loaded={loaded} />;
+  return <RequestProfileGate key={loaded.id} loaded={loaded} />;
+}
+
+/**
+ * Before the page acts for an account, an account without a named profile sets one up first, unless the app asking
+ * makes it: a deep link's is the site session's (a visitor without one is sent to sign in, which checks it); any other
+ * request's is the account that signs it: the site's email or social account, or this browser wallet's connected one,
+ * checked before the request loads and on each change until then, and at signing the one that signs (a wallet
+ * connected or paired then). Only the site session's account goes to the setup: a signing account without a session
+ * signs in as itself first, and one beside another account's session is told so. A framed page shows its own view.
+ */
+const OTHER_ACCOUNT_TITLE = "Set up this account first";
+const OTHER_ACCOUNT_MESSAGE = "The account that signs this request has no profile yet, and this site is signed in with another one. Sign out, sign in with the account that signs, then try again.";
+
+function RequestProfileGate({ loaded }: { loaded: LoadedRequest }) {
+  const gate = useProfileGate(loaded);
+  const { check } = gate;
+  // Once the profile clears, the request loads: a wallet's account change then waits for the check at approval.
+  const following = useRef(true);
+  useEffect(() => void (gate.state === "ready" && (following.current = false)), [gate.state]);
+  useEffect(() => {
+    if (!loaded.valid || (loaded.isDeepLink && !loaded.deepLinkIdValid) || isFramed()) return void check(null);
+    if (loaded.isDeepLink) {
+      const identity = getIdentity();
+      return void check(identity && !isIdentityExpired(identity) ? identity.signer : null);
+    }
+    const signer = approvalSignerFor(null, sessionFacts());
+    if (signer.kind !== "browser") return void check(signer.account);
+    let live = true;
+    const follow = (account: string | null) => void (live && following.current && check(account));
+    void getConnectedAddress().catch(() => null).then(follow);
+    const wallet = hasWallet() ? walletProvider() : null;
+    const changed = (accounts: unknown) => follow(Array.isArray(accounts) && typeof accounts[0] === "string" ? accounts[0] : null);
+    wallet?.on?.("accountsChanged", changed);
+    return () => {
+      live = false;
+      wallet?.removeListener?.("accountsChanged", changed);
+    };
+  }, [check, loaded.valid, loaded.isDeepLink, loaded.deepLinkIdValid]);
+  if (gate.state === "unknown" || gate.state === "other_account") {
+    const [title, message] = gate.state === "unknown" ? [PROFILE_UNKNOWN_TITLE, PROFILE_UNKNOWN_MESSAGE] : [OTHER_ACCOUNT_TITLE, OTHER_ACCOUNT_MESSAGE];
+    return <Terminal title={title} action={<TerminalAction onClick={gate.retry}>Try again</TerminalAction>}>{message}</Terminal>;
+  }
+  // The page paints as it always does; it starts no request and no hand-over until the profile is confirmed.
+  return <AuthRequestPage loaded={loaded} profileReady={gate.state === "ready"} profile={gate} />;
 }
 
 /** The site's session when it is `account`'s own: the credits ledger answers a purchase's charge only to its buyer. */
@@ -345,7 +402,13 @@ function sessionChanged(): WalletError {
   return new WalletError("Your sign-in on this site changed before signing. Sign in again, then reopen this link.", 4100);
 }
 
-function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
+/** `profile`: the account the profile gate checked, and its check of another one. */
+function AuthRequestPage({ loaded, profileReady, profile }: { loaded: LoadedRequest; profileReady: boolean; profile: Pick<ProfileGate, "account" | "check"> }) {
+  const { account: profileChecked, check: checkProfile } = profile;
+  // Only the request's first load waits for the profile check: an account changed once it started is checked again at
+  // approval, before it signs, and never cancels the load.
+  const [profileCleared, setProfileCleared] = useState(profileReady);
+  if (profileReady && !profileCleared) setProfileCleared(true);
   const [phase, setPhase] = useState<Phase>(() => {
     if (loaded.isDeepLink) {
       return loaded.deepLinkIdValid ? "deeplink_checking" : "client_login_error";
@@ -466,7 +529,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
   });
 
   useEffect(() => {
-    if (framed !== false || !startsRequestRecovery(loaded) || startedRef.current) return;
+    if (!profileCleared || framed !== false || !startsRequestRecovery(loaded) || startedRef.current) return;
     startedRef.current = true;
     let cancelled = false;
 
@@ -572,7 +635,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     return () => {
       cancelled = true;
     };
-  }, [framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, attempt, followSubmission, followRelay]);
+  }, [profileCleared, framed, loaded.id, loaded.valid, authApi, rpc, relayChainId, attempt, followSubmission, followRelay]);
 
   useEffect(() => {
     if (!request) return;
@@ -756,6 +819,12 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         if (request.sender && !isSameAccount(request.sender, sender)) {
           setExpectedAccount(request.sender);
           setPhase("different_account");
+          return;
+        }
+        // The account that signs, known only now when a wallet connected or paired for it, has its profile checked
+        // first: one without a named profile leaves for the setup, and one that can't be read stops here.
+        if (!(await checkProfile(sender))) {
+          if (mountedRef.current) setPhase("ready");
           return;
         }
 
@@ -1015,6 +1084,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
     authApi,
     rpc,
     walletConnectReady,
+    checkProfile,
   ]);
 
   const onDeny = useCallback(async () => {
@@ -1042,6 +1112,10 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
       if (sender) await authApi.postOutcome(loaded.id, { sender, ...DECLINED.outcome }).then(authApi.discardBody, () => null);
     });
   }, [request, route, loaded.id, authApi, followSubmission, answerRequest]);
+
+  // A session of another account than the one the profile gate checked (signed in from another tab since) is checked
+  // again before it is handed over.
+  const uncheckedAccount = useCallback((identity: AuthIdentity) => identity.signer.toLowerCase() !== profileChecked, [profileChecked]);
 
   // A deep-link sign-in hands the app this browser's own session, whatever it signed in with (a wallet, email or a
   // social provider), as upstream's page posts the identity its login made. Only a visitor without a live session is
@@ -1075,29 +1149,33 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         }
       }
       window.location.replace(
-        deepLinkLoginPath(window.location.pathname + window.location.search, loaded.loginMethod),
+        deepLinkLoginPath(ownPageTarget(window.location), loaded.loginMethod, signInReferrer(new URLSearchParams(window.location.search))),
       );
     },
     [disconnect, loaded.loginMethod],
   );
 
   useEffect(() => {
-    if (phase !== "deeplink_checking" || framed !== false) return;
+    if (!profileReady || phase !== "deeplink_checking" || framed !== false) return;
     const step = checkSession();
     if (step.kind === "sign_in") {
       void goToSignIn(false);
       return;
     }
+    if (uncheckedAccount(step.identity)) {
+      void checkProfile(step.identity.signer);
+      return;
+    }
     setSessionStep(step);
     setPhase("deeplink_ready");
-  }, [phase, framed, checkSession, goToSignIn]);
+  }, [profileReady, phase, framed, checkSession, goToSignIn, uncheckedAccount, checkProfile]);
 
   const onDeepLinkContinue = useCallback(async () => {
     if (sessionStep?.kind !== "continue") return;
     // The card may have been open for a while: the session this browser holds now, against the clock now, is the one
     // handed over, and only the one the visitor confirmed. Anything else is shown again for a fresh decision.
     const step = checkSession();
-    if (step.kind !== "continue" || !isSameHandoff(step.identity, sessionStep.identity)) {
+    if (step.kind !== "continue" || !isSameHandoff(step.identity, sessionStep.identity) || uncheckedAccount(step.identity)) {
       setSessionStep(null);
       setError(null);
       setPhase("deeplink_checking");
@@ -1128,7 +1206,7 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
         setPhase("client_login_error");
       }
     });
-  }, [sessionStep, checkSession, loaded]);
+  }, [sessionStep, checkSession, uncheckedAccount, loaded]);
 
   const onRetryClientLogin = useCallback(() => {
     if (sessionStep?.kind === "continue") {

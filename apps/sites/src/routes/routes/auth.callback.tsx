@@ -1,19 +1,25 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 
 import {
   clearVerifiedWalletCookie,
   serializeVerifiedWalletCookie,
 } from "@/core/lib/telemetry/session";
+import { signInReferrer } from "@/core/lib/referrer";
 import { useAuth } from "@/data/lib/auth/context";
+import { onboardingToExplorer } from "@/data/lib/auth/sign-in-flags.server";
+import { daoPeerUrl, nodeAbout } from "@/data/lib/catalyst/node-network.server";
+import type { AuthIdentity } from "@/data/lib/auth/types";
 import { postAuthCallback } from "@/data/lib/auth/session-change";
 import { getWalletForToken } from "@/data/lib/auth/thirdweb/index";
 import MagicCallback from "@/features/auth/login/MagicCallback";
 import { safeRedirectTarget } from "@/features/auth/login/redirect";
 import { mobilePath } from "@/features/auth/mobile/mobile-flow";
+import { nextAfterSignIn, PROFILE_UNKNOWN_MESSAGE, PROFILE_UNKNOWN_TITLE } from "@/features/auth/setup/profile-gate";
 
 import { resolveAuthApiUrl } from "../lib/auth-deeplink";
 import { MobileHandoff } from "../lib/auth-mobile-handoff";
+import { Terminal, TerminalAction } from "../lib/auth-request-views";
 
 import type { Route } from "./+types/auth.callback";
 
@@ -33,9 +39,13 @@ export function headers(): Record<string, string> {
   };
 }
 
-export function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request }: Route.LoaderArgs) {
+  const [onboarding, about] = await Promise.all([onboardingToExplorer(), nodeAbout()]);
   // Magic's publishable key: public by design, but deployment configuration, so it comes from the environment.
   return {
+    onboardingToExplorer: onboarding,
+    // the Decentraland peer of this node's network, which holds profiles this node may not
+    daoPeer: daoPeerUrl(about?.networkId),
     magicApiKey: process.env.MAGIC_API_KEY || null,
     // where a mobile app's social sign-in posts its session for the app
     authApiUrl: resolveAuthApiUrl(process.env.AUTH_API_URL, new URL(request.url).host),
@@ -105,14 +115,16 @@ function extractToken(authResultRaw: string): string | null {
  * the in-app wallet's, so a cancelled one keeps its own message and page.
  */
 export default function AuthCallbackRoute() {
-  const { magicApiKey, authApiUrl } = useLoaderData<typeof loader>();
+  const { magicApiKey, authApiUrl, onboardingToExplorer, daoPeer } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
   const inApp = params.has("authResult") || params.has("next");
   return inApp ? (
-    <InAppCallback />
+    <InAppCallback onboardingToExplorer={onboardingToExplorer} daoPeer={daoPeer} />
   ) : (
     <MagicCallback
       magicApiKey={magicApiKey}
+      onboardingToExplorer={onboardingToExplorer}
+      daoPeer={daoPeer}
       mobileHandoff={(identity, signIn, onHandedOff) => (
         <MobileHandoff
           identity={identity}
@@ -126,19 +138,61 @@ export default function AuthCallbackRoute() {
   );
 }
 
-function InAppCallback() {
+function InAppCallback({ onboardingToExplorer, daoPeer }: { onboardingToExplorer: boolean; daoPeer: string | null }) {
   const auth = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [error, setError] = useState<string | null>(null);
+  // A signed-in account whose profile couldn't be read: the sign-in stops here until a retry reads it.
+  const [unread, setUnread] = useState<AuthIdentity | null>(null);
   const ran = useRef(false);
+  // The running profile check: a newer one drops its answer.
+  const check = useRef<AbortController | null>(null);
+  // Aborted once the view is gone, so a sign-in that finishes after it never navigates. Made on mount, so StrictMode's
+  // second mount gets a live one.
+  const mounted = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mounted.current = controller;
+    return () => {
+      controller.abort();
+      check.current?.abort();
+    };
+  }, []);
+
+  // An account without a named profile sets one up first, unless its app makes it; then on to `next`.
+  const goOn = useCallback(
+    async (identity: AuthIdentity) => {
+      const view = mounted.current;
+      if (!view || view.signal.aborted) return;
+      check.current?.abort();
+      const run = new AbortController();
+      check.current = run;
+      setUnread(null);
+      const redirectTo = params.get("next");
+      const gate = await nextAfterSignIn(identity.signer, {
+        redirectTo,
+        referrer: signInReferrer(params),
+        onboardingToExplorer,
+        daoPeer,
+        signal: run.signal,
+      });
+      if (run.signal.aborted || view.signal.aborted) return;
+      if (gate.kind === "unknown") {
+        setUnread(identity);
+        return;
+      }
+      // Only a path on this site: a crafted `next` must not carry the new session away, nor read as another host.
+      const next = safeRedirectTarget(redirectTo, new URL(window.location.href));
+      navigate(gate.kind === "setup" ? gate.href : next, { replace: true });
+    },
+    [navigate, params, onboardingToExplorer, daoPeer],
+  );
 
   useEffect(() => {
     if (ran.current) return;
     ran.current = true;
 
-    // Only a path on this site: a crafted `next` must not carry the new session away, nor read as another host.
-    const next = safeRedirectTarget(params.get("next"), new URL(window.location.href));
     const authResultRaw = params.get("authResult");
     if (!authResultRaw) {
       setError("Sign-in didn't return a result. Please try again.");
@@ -163,16 +217,20 @@ function InAppCallback() {
       if (identity) {
         // Sets the verified-wallet cookie; the navigation that follows reloads root's data with it.
         await postAuthCallback({ token });
-        navigate(next, { replace: true });
+        await goOn(identity);
       } else {
         setError(auth.error ?? "Couldn't finish signing you in.");
       }
     })();
-  }, [auth, navigate, params]);
+  }, [auth, goOn, params]);
 
   return (
     <main style={wrap}>
-      {error ? (
+      {unread ? (
+        <Terminal title={PROFILE_UNKNOWN_TITLE} action={<TerminalAction onClick={() => (daoPeer ? void goOn(unread) : window.location.reload())}>Try again</TerminalAction>}>
+          {PROFILE_UNKNOWN_MESSAGE}
+        </Terminal>
+      ) : error ? (
         <>
           <h1 style={{ fontSize: 22, margin: 0 }}>Sign-in failed</h1>
           <p style={{ color: "rgba(232,232,240,0.7)" }}>{error}</p>

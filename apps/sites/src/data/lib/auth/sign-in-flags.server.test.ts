@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resetSignInLayoutVariant, signInLayoutVariant } from "./sign-in-flags.server";
+import { onboardingToExplorer, resetSignInLayoutVariant, signInLayoutVariant } from "./sign-in-flags.server";
+
+const dapps = vi.hoisted(() => ({ flags: vi.fn<typeof import("../feature-flags.server").dappsFlags>() }));
+vi.mock("../feature-flags.server", () => ({ dappsFlags: dapps.flags }));
 
 const fetchMock = vi.fn();
 
@@ -67,5 +70,14 @@ describe("the sign-in layout rollout", () => {
     vi.setSystemTime(Date.now() + 61_000);
     answer({ variants: { "dapps-sign-in-primary-option": { name: "one-option", enabled: true } } });
     expect(await signInLayoutVariant()).toBe("one-option");
+  });
+});
+
+describe("the Explorer onboarding rollout", () => {
+  it("is on only where the dapps flags turn it on", async () => {
+    dapps.flags.mockResolvedValueOnce({ "dapps-onboarding-to-explorer": true });
+    expect(await onboardingToExplorer()).toBe(true);
+    dapps.flags.mockResolvedValueOnce({});
+    expect(await onboardingToExplorer()).toBe(false);
   });
 });

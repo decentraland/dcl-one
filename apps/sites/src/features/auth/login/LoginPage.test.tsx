@@ -5,6 +5,9 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The profile check after a sign-in: a named profile unless a test says otherwise.
+import { profileStateMock } from "@/data/lib/catalyst/social/profile.test-utils";
+
 import { beginShellBrowserSignIn } from "@/data/lib/auth/native-shell";
 import { getIdentity, setBrowserWalletIdentity, setIdentity, suspendWalletIdentity } from "@/data/lib/auth/session";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -34,13 +37,14 @@ vi.mock("@/data/lib/auth/native-shell", async (original) => ({
   ...(await original<typeof import("@/data/lib/auth/native-shell")>()),
   beginShellBrowserSignIn: vi.fn(),
 }));
-const magic = vi.hoisted(() => ({ start: vi.fn(async (_key: string, _option: string, _returnTo: string) => {}) }));
+const magic = vi.hoisted(() => ({ start: vi.fn<typeof import("./magic").startMagicSignIn>(async () => {}) }));
 vi.mock("./magic", async (original) => ({
   ...(await original<typeof import("./magic")>()),
   startMagicSignIn: magic.start,
 }));
 
 const SIGNER = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
+const REFERRER = `0x${"ab".repeat(20)}`;
 const assign = vi.fn();
 const replace = vi.fn();
 
@@ -114,6 +118,114 @@ describe("the sign-in page", () => {
       page("https://evil.example/x");
     });
     expect(replace).toHaveBeenCalledWith("/");
+  });
+
+  describe("once signed in, checks the profile", () => {
+    const identity = (): AuthIdentity => ({
+      signer: SIGNER,
+      ephemeral: { address: `0x${"c".repeat(40)}`, privateKey: `0x${"12".repeat(32)}` },
+      expiration: new Date(Date.now() + 86_400_000).toISOString(),
+      authChain: [],
+    });
+    const setup = (redirectTo: string) => `/auth/quick-setup?${new URLSearchParams({ redirectTo, referrer: REFERRER })}`;
+
+    it("sends an account with no named profile to the setup, carrying the target and the invite's referrer", async () => {
+      profileStateMock.mockResolvedValueOnce("incomplete");
+      setIdentity(identity());
+      const daoPeer = "https://peer.decentraland.org";
+      render(<LoginPage redirectTo="/download" referrer={REFERRER} daoPeer={daoPeer} layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      expect(screen.getByRole("progressbar")).toBeTruthy();
+      await waitFor(() => expect(replace).toHaveBeenCalledWith(setup("/download")));
+      expect(profileStateMock).toHaveBeenCalledWith(SIGNER, { signal: expect.any(AbortSignal), daoPeer });
+    });
+
+    it("sends a return to the setup straight to that setup, never to a setup inside it", async () => {
+      profileStateMock.mockResolvedValueOnce("incomplete");
+      setIdentity(identity());
+      render(<LoginPage redirectTo={setup("/download")} referrer={REFERRER} layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await waitFor(() => expect(replace).toHaveBeenCalledWith(setup("/download")));
+      expect(replace).toHaveBeenCalledOnce();
+    });
+
+    it("goes on to the setup it returns to once the profile is named, which goes on by itself", async () => {
+      setIdentity(identity());
+      render(<LoginPage redirectTo={setup("/download")} referrer={REFERRER} layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await waitFor(() => expect(replace).toHaveBeenCalledWith(setup("/download")));
+      expect(profileStateMock).toHaveBeenCalledOnce();
+    });
+
+    it("checks a wallet sign-in's profile before returning the reader", async () => {
+      profileStateMock.mockResolvedValueOnce("incomplete");
+      let approvedAccounts: string[] = [];
+      installWallet((req) => {
+        if (req.method === "eth_accounts") return approvedAccounts;
+        if (req.method === "eth_requestAccounts") return (approvedAccounts = [SIGNER]);
+        if (req.method === "personal_sign") return `0x${"11".repeat(65)}`;
+        return null;
+      });
+      render(<LoginPage redirectTo="/download?referrer=x" referrer={REFERRER} layoutVariant="two-options" magicApiKey={MAGIC_KEY} />);
+      await userEvent.click(screen.getByRole("button", { name: "Continue with MetaMask" }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith(setup("/download?referrer=x")));
+      expect(assign).toHaveBeenCalledOnce();
+    });
+
+    it("stops with an error when the profile can't be read, and Try Again checks it again", async () => {
+      profileStateMock.mockResolvedValueOnce("unknown");
+      setIdentity(identity());
+      render(<LoginPage redirectTo="/download" loginMethod="google" daoPeer="https://peer.decentraland.org" layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      expect(await screen.findByText(/couldn't check your profile/)).toBeTruthy();
+      expect(replace).not.toHaveBeenCalled();
+      expect(magic.start).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/download"));
+      expect(profileStateMock).toHaveBeenCalledTimes(2);
+      expect(magic.start).not.toHaveBeenCalled();
+    });
+
+    it("drops a check the reader left by closing its wait", async () => {
+      let answer: (state: "complete") => void = () => {};
+      profileStateMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      setIdentity(identity());
+      render(<LoginPage redirectTo="/download" layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await userEvent.click(await screen.findByRole("button", { name: "close" }));
+      await act(async () => answer("complete"));
+      expect(replace).not.toHaveBeenCalled();
+      expect(screen.getByTestId("email-input")).toBeTruthy();
+    });
+
+    it("never starts the requested sign-in for a visitor who arrived signed in", async () => {
+      profileStateMock.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce("unknown");
+      setIdentity(identity());
+      const { unmount } = render(<LoginPage redirectTo="/download" loginMethod="google" layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await userEvent.click(await screen.findByRole("button", { name: "close" }));
+      expect(screen.getByTestId("email-input")).toBeTruthy();
+      unmount();
+      render(<LoginPage redirectTo="/download" loginMethod="google" layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      expect(await screen.findByText(/couldn't check your profile/)).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "close" }));
+      expect(screen.getByTestId("email-input")).toBeTruthy();
+      expect(magic.start).not.toHaveBeenCalled();
+    });
+
+    it("leaves an Explorer sign-in to the Explorer's onboarding under the rollout", async () => {
+      setIdentity(identity());
+      render(<LoginPage redirectTo={`/auth/requests/${"1".repeat(8)}`} onboardingToExplorer layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await waitFor(() => expect(replace).toHaveBeenCalledWith(`/auth/requests/${"1".repeat(8)}`));
+      expect(profileStateMock).not.toHaveBeenCalled();
+    });
+
+    it("still sets up a web sign-in under the rollout", async () => {
+      setIdentity(identity());
+      render(<LoginPage redirectTo="/shop" onboardingToExplorer layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/shop"));
+      expect(profileStateMock).toHaveBeenCalled();
+    });
+
+    it("carries the referrer through the social provider", async () => {
+      render(<LoginPage redirectTo="/download" referrer={REFERRER} layoutVariant={null} magicApiKey={MAGIC_KEY} />);
+      await userEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
+      expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "google", "/download", null, REFERRER);
+    });
   });
 
   it("stays put for a reader whose session expired", async () => {
@@ -508,7 +620,7 @@ describe("the sign-in page", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
     });
-    expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "google", "/", null);
+    expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "google", "/", null, null);
     expect(screen.getByTestId("connection-status").textContent).toBe("Redirecting...");
   });
 
@@ -517,7 +629,7 @@ describe("the sign-in page", () => {
       render(<LoginPage redirectTo="/play" layoutVariant="two-options" magicApiKey={MAGIC_KEY} loginMethod="discord" />);
     });
     expect(magic.start).toHaveBeenCalledTimes(1);
-    expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "discord", "/play", null);
+    expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "discord", "/play", null, null);
   });
 
   it("leaves a requested method the page does not offer to the page's own options", async () => {
@@ -890,7 +1002,7 @@ describe("the mobile app's sign-in (handoff)", () => {
     await act(async () => {
       mobilePage(vi.fn(), "google");
     });
-    expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "google", `/auth/mobile?authRequestId=${REQUEST}`, MOBILE);
+    expect(magic.start).toHaveBeenCalledWith(MAGIC_KEY, "google", `/auth/mobile?authRequestId=${REQUEST}`, MOBILE, null);
   });
 });
 

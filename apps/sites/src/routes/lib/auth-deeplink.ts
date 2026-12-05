@@ -253,9 +253,12 @@ export function isSameHandoff(a: AuthIdentity, b: AuthIdentity): boolean {
   );
 }
 
-/** The sign-in page for a deep-link visitor: it comes back to `returnTo` and starts the app's chosen method. */
-export function deepLinkLoginPath(returnTo: string, loginMethod: string): string {
-  const path = loginPath(returnTo);
+/**
+ * The sign-in page for a deep-link visitor: it comes back to `returnTo`, starts the app's chosen method and carries the
+ * invite's `referrer`, so a new account's profile setup registers it.
+ */
+export function deepLinkLoginPath(returnTo: string, loginMethod: string, referrer: string | null = null): string {
+  const path = loginPath(returnTo, { referrer });
   const method = normalizeLoginMethod(loginMethod);
   return method ? `${path}&loginMethod=${encodeURIComponent(method)}` : path;
 }

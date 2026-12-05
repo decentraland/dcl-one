@@ -246,6 +246,14 @@ describe("isSameHandoff", () => {
 });
 
 describe("deepLinkLoginPath", () => {
+  it("names the invite's referrer to the sign-in, which registers a new account", () => {
+    const referrer = `0x${"ab".repeat(20)}`;
+    const returnTo = `/auth/requests/${REQUEST_ID}?flow=deeplink&referrer=${referrer}`;
+    expect(deepLinkLoginPath(returnTo, "metamask", referrer)).toBe(
+      `/auth/login?redirectTo=${encodeURIComponent(returnTo)}&referrer=${referrer}&loginMethod=metamask`,
+    );
+  });
+
   it("comes back to the request and starts the app's method, named as the sign-in page names it", () => {
     const returnTo = `/auth/requests/${REQUEST_ID}?targetConfigId=alternative&flow=deeplink&bridgeOnly`;
     expect(deepLinkLoginPath(returnTo, "")).toBe(`/auth/login?redirectTo=${encodeURIComponent(returnTo)}`);

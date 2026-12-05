@@ -7,10 +7,13 @@
 // depends on the request: one read a minute, and a failed or slow one counts as no variant (upstream's full layout)
 // for that minute too, so a stalled service delays one page load, not every one.
 
+import { dappsFlags } from "../feature-flags.server";
 import { withDeadline } from "../request-deadline";
 import { ttlMemo } from "../ttl-memo";
 
 export const SIGN_IN_PRIMARY_OPTION = "dapps-sign-in-primary-option";
+/** The rollout that leaves the Explorer's own sign-ins to its in-app onboarding. */
+export const ONBOARDING_TO_EXPLORER_FLAG = "dapps-onboarding-to-explorer";
 const DEFAULT_SERVICE = "https://feature-flags.decentraland.org";
 const DEFAULT_SITE = "https://decentraland.org";
 const TIMEOUT_MS = 1_500;
@@ -49,3 +52,8 @@ export function signInLayoutVariant(): Promise<string | null> {
 }
 
 export const resetSignInLayoutVariant = (): void => readVariant.reset();
+
+/** Whether the Explorer's own sign-ins leave the profile to its in-app onboarding; an unread flag is off. */
+export async function onboardingToExplorer(): Promise<boolean> {
+  return (await dappsFlags())[ONBOARDING_TO_EXPLORER_FLAG] === true;
+}

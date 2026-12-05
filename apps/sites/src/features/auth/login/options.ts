@@ -48,11 +48,18 @@ function isIpadOnDesktopUserAgent(userAgent: string, maxTouchPoints: number): bo
   return /Macintosh/i.test(userAgent) && maxTouchPoints > 1;
 }
 
+function isIosDevice(userAgent: string, maxTouchPoints: number): boolean {
+  return /iPhone|iPad|iPod/i.test(userAgent) || isIpadOnDesktopUserAgent(userAgent, maxTouchPoints);
+}
+
+/** A phone or tablet, whose own sign-in comes first and whose app makes the profile. */
+export function isMobileDevice(userAgent: string, maxTouchPoints = 0): boolean {
+  return isIosDevice(userAgent, maxTouchPoints) || /Android|webOS|BlackBerry|IEMobile|Opera Mini/i.test(userAgent);
+}
+
 export function optionSetFor(userAgent: string, maxTouchPoints = 0): OptionSet {
-  const ipad = isIpadOnDesktopUserAgent(userAgent, maxTouchPoints);
-  if (/iPhone|iPad|iPod/i.test(userAgent) || ipad) return IOS_SET;
-  if (/Android|webOS|BlackBerry|IEMobile|Opera Mini/i.test(userAgent)) return ANDROID_SET;
-  return DEFAULT_SET;
+  if (isIosDevice(userAgent, maxTouchPoints)) return IOS_SET;
+  return isMobileDevice(userAgent, maxTouchPoints) ? ANDROID_SET : DEFAULT_SET;
 }
 
 /** The rollout's variant: none is the full layout, `two-options` is Google and MetaMask, any other is MetaMask alone. */

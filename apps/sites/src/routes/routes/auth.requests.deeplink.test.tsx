@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createRoutesStub, type LoaderFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The profile check every signed-in visit makes first: these accounts have a named profile.
+import { profileStateMock } from "@/data/lib/catalyst/social/profile.test-utils";
 
 import { getIdentity, setIdentity } from "@/data/lib/auth/session";
 import { recordSignIn, type SignInKind } from "@/data/lib/auth/signin-kind";
@@ -32,6 +36,8 @@ import {
   isValidUuidV4,
 } from "../lib/auth-deeplink";
 
+import { quickSetupPath } from "@/features/auth/setup/profile-gate";
+
 import AuthRequestRoute from "./auth.requests.$id";
 
 const REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000";
@@ -53,7 +59,7 @@ function signIn(identity: AuthIdentity, kind: SignInKind) {
   recordSignIn(identity.signer, kind);
 }
 
-async function open(query: string) {
+async function open(query: string, extra: Record<string, unknown> = {}) {
   const path = `/auth/requests/${REQUEST_ID}?${query}`;
   vi.stubGlobal("location", {
     href: `http://localhost${path}`,
@@ -79,6 +85,7 @@ async function open(query: string) {
     authRequestId: getAuthRequestId(params),
     authApiUrl: "/auth-api",
     target: getDeepLinkTarget(params),
+    ...extra,
   };
   const Stub = createRoutesStub([
     { id: "request", path: "/auth/requests/:id", Component: AuthRequestRoute, loader: (() => loaded) as LoaderFunction },
@@ -99,6 +106,60 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+describe("a deep-link sign-in checks the account's profile first", () => {
+  const REFERRER = `0x${"ab".repeat(20)}`;
+
+  it("sends an account without a named profile to the setup, which comes back here with the invite's referrer", async () => {
+    profileStateMock.mockResolvedValueOnce("incomplete");
+    signIn(session(7 * DAY), "web3");
+    await open(`flow=deeplink&referrer=${REFERRER}`);
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith(quickSetupPath(`/auth/requests/${REQUEST_ID}?flow=deeplink`, REFERRER)),
+    );
+    expect(profileStateMock).toHaveBeenCalledWith(SIGNER, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(handoff.post).not.toHaveBeenCalled();
+  });
+
+  it("stops with a retry when the profile can't be read", async () => {
+    profileStateMock.mockResolvedValueOnce("unknown");
+    signIn(session(7 * DAY), "web3");
+    await open("flow=deeplink", { daoPeer: "https://peer.decentraland.org" });
+    expect(await screen.findByText("We couldn't load your profile")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("checks again the profile of another account signed in since, before handing it over", async () => {
+    const OTHER = `0x${"cd".repeat(20)}`;
+    signIn(session(7 * DAY), "web3");
+    await open("flow=deeplink");
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeTruthy();
+    profileStateMock.mockResolvedValueOnce("incomplete");
+    signIn({ ...session(7 * DAY), signer: OTHER }, "web3");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(profileStateMock).toHaveBeenLastCalledWith(OTHER, expect.objectContaining({ signal: expect.any(AbortSignal) })));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(quickSetupPath(`/auth/requests/${REQUEST_ID}?flow=deeplink`, null)));
+    expect(handoff.post).not.toHaveBeenCalled();
+  });
+
+  it("leaves the profile to the Explorer under the onboarding rollout", async () => {
+    signIn(session(7 * DAY), "web3");
+    await open("flow=deeplink", { onboardingToExplorer: true });
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeTruthy();
+    expect(profileStateMock).not.toHaveBeenCalled();
+  });
+
+  it("names the invite's referrer to the sign-in of a visitor without a session", async () => {
+    await open(`flow=deeplink&referrer=${REFERRER}`);
+    await waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
+    const target = new URL(replace.mock.calls[0]![0] as string, "http://localhost");
+    expect(target.searchParams.get("referrer")).toBe(REFERRER);
+    expect(target.searchParams.get("redirectTo")).toBe(`/auth/requests/${REQUEST_ID}?flow=deeplink`);
+    expect(profileStateMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("a deep-link sign-in never signs anyone out on its own", () => {

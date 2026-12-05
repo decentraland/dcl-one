@@ -4,6 +4,7 @@ import { createRoutesStub, type LoaderFunction } from "react-router";
 import { encodeAbiParameters, encodeFunctionData } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "@/data/lib/catalyst/social/profile.test-utils"; // The profile check every signed-in visit makes first: these accounts have a named profile.
 import { setIdentity } from "@/data/lib/auth/session";
 import { recordSignIn } from "@/data/lib/auth/signin-kind";
 import { THIRDWEB_SESSION_KEY } from "@/data/lib/auth/thirdweb";
