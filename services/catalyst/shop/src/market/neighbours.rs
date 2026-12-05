@@ -588,13 +588,13 @@ async fn rebuild_locked(
         )
     })
     .await?;
-    type Columns = (
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
+    type Columns<'a> = (
+        Vec<&'a str>,
+        Vec<&'a str>,
+        Vec<&'a str>,
+        Vec<&'a str>,
+        Vec<&'a str>,
+        Vec<&'a str>,
         Vec<f32>,
         Vec<i32>,
         Vec<i16>,
@@ -612,17 +612,17 @@ async fn rebuild_locked(
         .await?;
     let mut rank: HashMap<usize, i16> = HashMap::new();
     for chunk in neighbours.chunks(5000) {
-        let mut cols: Columns = Default::default();
+        let mut cols: Columns<'_> = Default::default();
         for row in chunk {
             let r = rank.entry(row.item).or_insert(0);
             *r += 1;
             let (a, b) = (&keys[row.item], &keys[row.neighbor]);
-            cols.0.push(a.0.clone());
-            cols.1.push(a.1.clone());
-            cols.2.push(a.2.clone());
-            cols.3.push(b.0.clone());
-            cols.4.push(b.1.clone());
-            cols.5.push(b.2.clone());
+            cols.0.push(a.0.as_str());
+            cols.1.push(a.1.as_str());
+            cols.2.push(a.2.as_str());
+            cols.3.push(b.0.as_str());
+            cols.4.push(b.1.as_str());
+            cols.5.push(b.2.as_str());
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "a similarity in (0, 1], stored as real"
