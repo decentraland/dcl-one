@@ -284,6 +284,8 @@ More switches of the same kind are about memory, not scheduling:
 - `SHARE_SCALED_COLLIDERS`: without a renderer, a scene's glTF colliders of one mesh at one
   scale share one rescaled collision shape. Off, each collider scales its own copy, as the
   clients do.
+- `LAZY_ENTITY_TABLE`: without a renderer, a scene's entity tables grow to the highest id
+  written. Off, they are built whole, as the clients build them.
 
 ## Content request scheduling
 
