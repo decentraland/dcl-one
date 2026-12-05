@@ -108,25 +108,26 @@ impl From<sqlx::Error> for LandMarketError {
     }
 }
 
-/// The `shop.nft_order` rows the build reads: the registries `contracts_p`'
-/// legacy orders on Ethereum. [`marks_sql`] counts and positions the same
-/// rows.
-fn orders_filter(contracts_p: &str) -> String {
-    format!("network = 'ethereum' AND contract_address = ANY({contracts_p})")
+/// The `shop.nft_order` rows (as `alias`) the build reads: the legacy orders
+/// on Ethereum of the registries `registry` matches (`= ANY($1)`, both
+/// registries, for the build; `= a.addr`, one registry, for [`marks_sql`],
+/// which positions the same rows one registry at a time).
+fn orders_filter(alias: &str, registry: &str) -> String {
+    format!("{alias}.network = 'ethereum' AND {alias}.contract_address {registry}")
 }
 
-/// The `shop.land_data` rows (as `alias`) the build reads: the registries
-/// `contracts_p`' names. [`marks_sql`] counts and positions the same rows.
-fn data_filter(alias: &str, contracts_p: &str) -> String {
-    format!("{alias}.token_address = ANY({contracts_p})")
+/// The `shop.land_data` rows (as `alias`) the build reads: the names of the
+/// registries `registry` matches, as in [`orders_filter`].
+fn data_filter(alias: &str, registry: &str) -> String {
+    format!("{alias}.token_address {registry}")
 }
 
 fn orders_sql() -> String {
     format!(
-        "SELECT contract_address, token_id::text AS token_id, status = 'open' AS open, seller, price::text AS price, \
-                expires_at, created_at, updated_at \
-         FROM shop.nft_order WHERE {}",
-        orders_filter("$1")
+        "SELECT o.contract_address, o.token_id::text AS token_id, o.status = 'open' AS open, o.seller, o.price::text AS price, \
+                o.expires_at, o.created_at, o.updated_at \
+         FROM shop.nft_order o WHERE {}",
+        orders_filter("o", "= ANY($1)")
     )
 }
 
@@ -137,7 +138,7 @@ fn data_sql() -> String {
          LEFT JOIN shop.nft_event e \
            ON e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log \
          WHERE {}",
-        data_filter("d", "$1")
+        data_filter("d", "= ANY($1)")
     )
 }
 
@@ -202,21 +203,58 @@ pub struct LandMarketMarks {
     pub marks: String,
 }
 
+/// The newest write of the rows of `table` (as `t`) that `filter` selects for
+/// one registry `a.addr`, as `block.log`, over the registries `contracts_p`,
+/// or `-`: one backward seek per registry of an index that leads with the
+/// registry and ends with the position (`nft_order_position_idx`,
+/// `land_data_position_idx`), so it reads a few pages however many rows the
+/// registries hold.
+fn newest_position(table: &str, filter: &str, contracts_p: &str) -> String {
+    format!(
+        "coalesce((SELECT p.b || '.' || p.l FROM unnest({contracts_p}::text[]) a(addr) \
+           CROSS JOIN LATERAL (SELECT t.updated_block AS b, t.updated_log AS l FROM {table} t WHERE {filter} \
+                               ORDER BY t.updated_block DESC, t.updated_log DESC LIMIT 1) p \
+           ORDER BY p.b DESC, p.l DESC LIMIT 1), '-')"
+    )
+}
+
+/// The second at which the build next drops a live order of the registries
+/// `contracts_p`, or `-`. An order is live at `now_s` (now in seconds
+/// rounded half up) while its expiry, rounded half up to seconds, is past
+/// it: `floor((expires_at + 500) / 1000) > now_s`, which for whole
+/// milliseconds is `expires_at >= now_s * 1000 + 500`. That form is a range
+/// of `nft_order_open_idx`, so the earliest live expiry is one seek per
+/// registry, and saturated expiries round without overflow as numeric.
+fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
+    format!(
+        "coalesce((SELECT min(x.s)::text FROM unnest({contracts_p}::text[]) a(addr) \
+           CROSS JOIN LATERAL (SELECT floor((o.expires_at::numeric + 500) / 1000) AS s FROM shop.nft_order o \
+                               WHERE {orders} AND o.status = 'open' AND o.expires_at >= {now_s_p}::bigint * 1000 + 500 \
+                               ORDER BY o.expires_at LIMIT 1) x), '-')",
+        orders = orders_filter("o", "= a.addr"),
+    )
+}
+
 /// [`land_market_marks`]' one statement: `$1` now, `$2` now in seconds rounded
 /// half up (as the map build rounds it), `$3` the
 /// two registries, `$4` the trades floor, `$5` the MANA token, `$6` the
-/// chain, `$7` its Rentals contract. The nft index's orders and names are
-/// marked by the cursor's rewrite counts (`reorg_rewinds`, `rebuilds`, each
-/// raised in the transaction that rewrites rows in place: a rewind, a
-/// rebuild, the estate repair's refold) and their newest
-/// positions and counts: between two rewrites the walk only appends events
-/// and the fold stamps each row with the event it applies, so a change moves
-/// a position or a count. The live orders are counted with the build's
-/// expiry rule, `round(expires_at / 1000) > round(now / 1000)` in seconds
-/// rounded half up (saturated expiries included), so the count moves at the
-/// very instant the build drops an expired order. The trades and rentals are small sets, marked by a
-/// digest of the very rows [`land_market`] reads at `$1`. Trade rows have
-/// both an open verdict and published LAND or Estate ownership.
+/// chain, `$7` its Rentals contract.
+///
+/// The nft index's orders and names are marked by the cursor's rewrite
+/// counts and their newest positions. `reorg_rewinds` and `rebuilds` are
+/// raised in the transaction of every rewrite in place: a rewind, the
+/// rebuild that clears the projection, and the estate repair's refold, the
+/// only writes that delete these rows or set an older position. Between two
+/// raises the walk only appends events and the fold stamps each row it
+/// writes with the event it applies, which is newer than every row's, so
+/// any change moves a registry's newest position. The clock alone changes
+/// which orders are live: [`next_expiry`] is the second it next does, so the
+/// marks move at the very instant the build drops an expired order. Each of
+/// these reads a few index pages, not the registries' rows.
+///
+/// The trades and rentals are small sets, marked by a digest of the very
+/// rows [`land_market`] reads at `$1`. Trade rows have both an open verdict
+/// and published LAND or Estate ownership.
 fn marks_sql() -> String {
     format!(
         "WITH {cte} \
@@ -224,18 +262,16 @@ fn marks_sql() -> String {
            EXISTS (SELECT 1 FROM shop.chain_cursor c WHERE c.indexer = 'trade_events' AND c.network = 'ethereum' AND {verdicts_ready}) AS verdicts_ready, \
            concat_ws('|', \
              coalesce((SELECT c.reorg_rewinds || '.' || c.rebuilds FROM shop.chain_cursor c WHERE c.indexer = 'nft' AND c.network = 'ethereum'), '-'), \
-             (SELECT count(*) FILTER (WHERE status = 'open' AND floor((expires_at::numeric + 500) / 1000) > $2) FROM shop.nft_order WHERE {orders}), \
-             coalesce((SELECT updated_block || '.' || updated_log FROM shop.nft_order WHERE {orders} \
-                       ORDER BY updated_block DESC, updated_log DESC LIMIT 1), '-'), \
-             (SELECT count(*) FROM shop.land_data d WHERE {data}), \
-             coalesce((SELECT d.updated_block || '.' || d.updated_log FROM shop.land_data d WHERE {data} \
-                       ORDER BY d.updated_block DESC, d.updated_log DESC LIMIT 1), '-'), \
+             {next_expiry}, \
+             {orders}, \
+             {data}, \
              {trades}, \
              {rentals}) AS marks",
         cte = super::catalog::unified_trades_cte_of("$1", "$4", Some("$3")),
         nft_ready = chain_walk::ready_sql("c", "$1"),
-        orders = orders_filter("$3"),
-        data = data_filter("d", "$3"),
+        next_expiry = next_expiry("$3", "$2"),
+        orders = newest_position("shop.nft_order", &orders_filter("t", "= a.addr"), "$3"),
+        data = newest_position("shop.land_data", &data_filter("t", "= a.addr"), "$3"),
         verdicts_ready = super::trade_events::verdicts_ready_sql("c", "$1"),
         trades = rows_digest(
             &format!(
@@ -1359,6 +1395,41 @@ mod tests {
             half.marks, at_expiry.marks,
             "and nothing moves at the raw expiry"
         );
+        // An expiry on a half second rounds up: still live in the second it
+        // falls in, dropped from the next one on, never earlier.
+        let half_s = later.timestamp() + 7200;
+        sqlx::query(
+            "INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             VALUES ('ethereum', $1, 78, '0x78', $1, 'open', $1, 1, $2, 1, 1, 998, 1)",
+        )
+        .bind(ESTATE)
+        .bind(half_s * 1000 + 500)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let folded_at = |at: DateTime<Utc>| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query("UPDATE shop.chain_cursor SET folded_at = $1::timestamp WHERE indexer IN ('nft', 'trade_events')")
+                    .bind(at.naive_utc())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        folded_at(DateTime::from_timestamp(half_s, 0).unwrap()).await;
+        let (earlier, within, after) = (
+            at_ms((half_s - 1) * 1000).await,
+            at_ms(half_s * 1000).await,
+            at_ms((half_s + 1) * 1000).await,
+        );
+        folded_at(later).await;
+        assert!(earlier.ready && within.ready && after.ready);
+        assert_eq!(
+            earlier.marks, within.marks,
+            "live through the second its expiry falls in"
+        );
+        assert_ne!(within.marks, after.marks, "and dropped in the next");
 
         // The map's build job reads them in snapshots of its own and in the
         // build's, and compares the two: equal rows at an equal clock read

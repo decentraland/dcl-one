@@ -8692,16 +8692,30 @@ builds it from its own indexes.
     readiness; the Ethereum nft cursor's `reorg_rewinds` and `rebuilds`
     (`shop.chain_cursor`, raised in the transaction of a rewind, of the
     rebuild that clears the projection and of the estate repair's refold);
-    the two registries' live orders at that clock (expiry compared in
-    seconds rounded half up, as the build compares it) and their newest order
-    event; their names' count and newest document; and the SHA-256 of the
-    open MANA trades and of the open rental listings exactly as the build
-    reads them at the clock. The trade digest uses the published open
-    verdicts and the signer's published LAND/Estate ownership. It drops
-    trades with same-token transfers past that publication.
-    The counts and digests are taken at the clock, so an expiry moves them
-    too. Digesting every order and name instead would cost about 170 ms a
-    read on the synthetic database below.
+    the second at which the build next drops one of the two registries'
+    live orders (expiry compared in seconds rounded half up, as the build
+    compares it); each registry's newest order write and newest name
+    document; and the SHA-256 of the open MANA trades and of the open rental
+    listings exactly as the build reads them at the clock. The trade digest
+    uses the published open verdicts and the signer's published LAND/Estate
+    ownership. It drops trades with same-token transfers past that
+    publication. Orders and names leave, or take an older position, only in
+    a rewind, the rebuild's clear or the estate repair's refold, each of
+    which raises a counter above in its transaction; otherwise the fold
+    stamps every row it writes with a newer event, so the newest positions
+    stand for the rows. The next expiry and the digests are taken at the
+    clock, so an expiry moves them too. The expiry is one seek per registry
+    of `nft_order_open_idx` (`expires_at >= now_s * 1000 + 500` is the
+    build's rounded rule), and the positions one backward seek per registry
+    of `shop.nft_order_position_idx` (Ethereum orders by contract and
+    position, partial on `network = 'ethereum'`) and
+    `shop.land_data_position_idx` (names by registry and position): a few
+    pages each (about 20 buffers for the three), where the counts and
+    sorts they replace read 2,232 buffers a poll on the dev deployment
+    (14,190 orders, 12,467 names; `METRICS.md`). The two indexes cost one
+    entry per Ethereum order and per name, written by the nft fold that
+    writes the row. Digesting every order and name instead would cost about
+    170 ms a read on the synthetic database below.
   - With nothing moving and every source ready, the job records the
     revision the last pass left current checked again: an `UPDATE` of
     `explore_api.map_grid.checked_at` guarded on that revision's stamp and
