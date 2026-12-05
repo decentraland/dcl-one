@@ -18918,6 +18918,232 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER nft_listing_truncate AFTER TRUNCATE ON shop.nft
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 
+-- The LAND on-sale offers (`market::land_listing`): every offer today's
+-- on-sale predicate could admit for an owned LAND or Estate token, decided
+-- without the clock or a trade publication. `legacy`: the token's open
+-- `nft_order` sold by its owner, one per token. `v3`: one row per candidate
+-- (trade, sent leg, received leg) of an open NFT trade its owner signed.
+-- The reader applies the clock (expiry, `effective_since`, the trades
+-- floor), the trade-events publication (`verdict_block`, `chain_id`) and
+-- the LAND fold's freshness, then takes each token's winner as the live
+-- read does. Published by the refresh, with its state: `generation` is the
+-- publication that wrote the row as it stands (a row the refresh stages
+-- unchanged keeps its row and its generation).
+CREATE SEQUENCE shop.land_listing_generation AS bigint;
+CREATE TABLE shop.land_listing (
+    kind text NOT NULL,
+    token_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    category text NOT NULL,
+    estate_size integer,
+    owner varchar(42) NOT NULL,
+    order_id text,
+    marketplace_address varchar(42),
+    legacy_price numeric(78,0),
+    legacy_expires_at bigint,
+    legacy_created_at bigint,
+    legacy_updated_at bigint,
+    trade_id uuid,
+    sent_asset_id uuid,
+    received_asset_id uuid,
+    chain_id bigint,
+    created_at timestamp(3) without time zone,
+    expires_at timestamp(3) without time zone,
+    effective_since timestamp(3) without time zone,
+    mirrored_from text,
+    mirrored_at timestamp without time zone,
+    amount numeric(78,0),
+    beneficiary varchar(42),
+    verdict_block bigint,
+    generation bigint NOT NULL,
+    CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
+    CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
+    CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
+    CONSTRAINT land_listing_v3_columns CHECK ((kind = 'v3') = (trade_id IS NOT NULL AND sent_asset_id IS NOT NULL
+        AND received_asset_id IS NOT NULL AND verdict_block IS NOT NULL AND expires_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX land_listing_legacy_key ON shop.land_listing (token_address, token_id) WHERE kind = 'legacy';
+CREATE UNIQUE INDEX land_listing_v3_key ON shop.land_listing (trade_id, sent_asset_id, received_asset_id) WHERE kind = 'v3';
+-- The journal's mapping of a sent or received leg to the offer it fed.
+CREATE INDEX land_listing_sent_asset ON shop.land_listing (sent_asset_id) WHERE kind = 'v3';
+CREATE INDEX land_listing_received_asset ON shop.land_listing (received_asset_id) WHERE kind = 'v3';
+-- A consumer's rows written since the generation it last read.
+CREATE INDEX land_listing_generation_idx ON shop.land_listing (generation);
+
+-- Each token that lost an offer row (removed or rewritten), with the latest
+-- generation that did. With `shop.land_listing.generation`, every token
+-- whose offers changed since a generation. One row per token ever listed.
+CREATE TABLE shop.land_listing_removed (
+    token_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    generation bigint NOT NULL,
+    PRIMARY KEY (token_address, token_id)
+);
+CREATE INDEX land_listing_removed_generation_idx ON shop.land_listing_removed (generation);
+
+-- The one state row of `shop.land_listing`, written with its rows: the
+-- refresh's version, the LAND registries and served Ethereum chain it built
+-- for, the LAND cursor's `rewrites` and published `folded_block` it read
+-- (`land_stamp`), and `cutoff`, at or before which expired offers were left
+-- out. A reader whose clock precedes `cutoff` reads live. `generation`: the
+-- latest publication that changed a row (from
+-- `shop.land_listing_generation`, so it never goes back); `base_generation`:
+-- the publication that created this state row. A consumer that read at a
+-- generation below `base_generation` reads the whole set again.
+CREATE TABLE shop.land_listing_state (
+    network text PRIMARY KEY,
+    version integer NOT NULL,
+    land_registry varchar(42) NOT NULL,
+    estate_registry varchar(42) NOT NULL,
+    served_chain_id bigint NOT NULL,
+    land_rewrites bigint NOT NULL,
+    land_stamp bigint NOT NULL,
+    cutoff timestamp(3) without time zone NOT NULL,
+    built_at timestamp without time zone NOT NULL,
+    generation bigint NOT NULL,
+    base_generation bigint NOT NULL,
+    CONSTRAINT land_listing_state_network_known CHECK (network = 'ethereum')
+);
+
+-- What `shop.land_listing` owes, written in the writer's own transaction:
+-- `trade` and `asset` name identities the listing-legs drain consumed (it
+-- copies them unfiltered), or a trade whose Ethereum verdict changed;
+-- `order` a statement that touched an Ethereum LAND/Estate legacy order;
+-- `rebuild` a legs rebuild, a cancellation, a verdict statement past 10,000
+-- rows, or an offline TRUNCATE. Consumed only by the refresh, which decides
+-- whether they change the offers. While a relevant entry is visible, the
+-- reads it could change read live.
+CREATE TABLE shop.land_listing_dirty (
+    id bigserial PRIMARY KEY,
+    kind text NOT NULL,
+    trade_id uuid,
+    asset_id uuid,
+    at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT land_listing_dirty_kind_known CHECK (kind IN ('trade', 'asset', 'order', 'rebuild')),
+    CONSTRAINT land_listing_dirty_trade CHECK ((kind = 'trade') = (trade_id IS NOT NULL)),
+    CONSTRAINT land_listing_dirty_asset CHECK ((kind = 'asset') = (asset_id IS NOT NULL))
+);
+
+-- `shop.trade_chain_state` written: the trade of each Ethereum row (old or
+-- new), or one `rebuild` past 10,000 of them (a refold or a rewind).
+CREATE FUNCTION shop.note_land_listing_verdicts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM old_rows o WHERE o.network = 'ethereum'
+                              UNION ALL SELECT 1 FROM new_rows n WHERE n.network = 'ethereum'
+                              LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.land_listing_dirty (kind, trade_id)
+        SELECT 'trade', k.trade_id FROM (
+            SELECT o.trade_id FROM old_rows o WHERE o.network = 'ethereum'
+            UNION SELECT n.trade_id FROM new_rows n WHERE n.network = 'ethereum'
+        ) k;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.trade_chain_state` inserted or deleted: its rows on one side.
+CREATE FUNCTION shop.note_land_listing_verdicts_written() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM (SELECT 1 FROM written w WHERE w.network = 'ethereum' LIMIT 10001) x) > 10000 THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    ELSE
+        INSERT INTO shop.land_listing_dirty (kind, trade_id)
+        SELECT DISTINCT 'trade', w.trade_id FROM written w WHERE w.network = 'ethereum';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.trade_cancellations` written (admin only, keyed by signature, not
+-- trade): any row recomputes the offers whole.
+CREATE FUNCTION shop.note_land_listing_cancellations() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM written) THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.nft_order` written: one `order` entry when a row on either side is
+-- an Ethereum order of a LAND or Estate registry (mainnet and Sepolia), a
+-- move out of a registry included.
+CREATE FUNCTION shop.note_land_listing_orders() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM old_rows o WHERE o.network = 'ethereum' AND o.contract_address IN (
+                   '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d', '0x959e104e1a4db6317fa58f8295f586e1a978c297',
+                   '0x42f4ba48791e2de32f5fbf553441c2672864bb33', '0x369a7fbe718c870c79f99fb423882e8dd8b20486'))
+       OR EXISTS (SELECT 1 FROM new_rows n WHERE n.network = 'ethereum' AND n.contract_address IN (
+                   '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d', '0x959e104e1a4db6317fa58f8295f586e1a978c297',
+                   '0x42f4ba48791e2de32f5fbf553441c2672864bb33', '0x369a7fbe718c870c79f99fb423882e8dd8b20486')) THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('order');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- `shop.nft_order` inserted or deleted: [`note_land_listing_orders`] on one side.
+CREATE FUNCTION shop.note_land_listing_orders_written() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM written w WHERE w.network = 'ethereum' AND w.contract_address IN (
+                   '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d', '0x959e104e1a4db6317fa58f8295f586e1a978c297',
+                   '0x42f4ba48791e2de32f5fbf553441c2672864bb33', '0x369a7fbe718c870c79f99fb423882e8dd8b20486')) THEN
+        INSERT INTO shop.land_listing_dirty (kind) VALUES ('order');
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- An offline TRUNCATE of one of these sources (`refuse_online_truncate`
+-- refuses it online): the offers are recomputed.
+CREATE FUNCTION shop.note_land_listing_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_land_listing_insert AFTER INSERT ON shop.trade_chain_state
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_verdicts_written();
+CREATE TRIGGER trade_chain_state_land_listing_delete AFTER DELETE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_verdicts_written();
+CREATE TRIGGER trade_chain_state_land_listing_update AFTER UPDATE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_verdicts();
+CREATE TRIGGER trade_chain_state_land_listing_offline_truncate BEFORE TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER trade_chain_state_land_listing_truncate AFTER TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+CREATE TRIGGER trade_cancellations_land_listing_insert AFTER INSERT ON shop.trade_cancellations
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_cancellations();
+CREATE TRIGGER trade_cancellations_land_listing_delete AFTER DELETE ON shop.trade_cancellations
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_cancellations();
+CREATE TRIGGER trade_cancellations_land_listing_update AFTER UPDATE ON shop.trade_cancellations
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_cancellations();
+CREATE TRIGGER trade_cancellations_land_listing_offline_truncate BEFORE TRUNCATE ON shop.trade_cancellations
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER trade_cancellations_land_listing_truncate AFTER TRUNCATE ON shop.trade_cancellations
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+CREATE TRIGGER nft_order_land_listing_insert AFTER INSERT ON shop.nft_order
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_orders_written();
+CREATE TRIGGER nft_order_land_listing_delete AFTER DELETE ON shop.nft_order
+REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_orders_written();
+CREATE TRIGGER nft_order_land_listing_update AFTER UPDATE ON shop.nft_order
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_orders();
+CREATE TRIGGER nft_order_land_listing_offline_truncate BEFORE TRUNCATE ON shop.nft_order
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER nft_order_land_listing_truncate AFTER TRUNCATE ON shop.nft_order
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
 -- Commit-ordered publication marker for this owner's display cache.
 CREATE TABLE shop.picks_revision (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),

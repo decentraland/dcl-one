@@ -379,6 +379,41 @@ From outside, the request answered 503 at the 10 s bound when cold, and 4–6 s 
 
 As the fold runs them, `the_rank_maintenance_of_a_changed_fold_is_bounded` measures the estate sizes at 36 buffers and the rank upsert with both counts at 453. That's on 20,000 parcels, one owner each, and 400 estates. A fold with nothing to fold writes only the rank row's height. On the dev database, 240 LAND events fell in 48 blocks over about seven days, so changed folds cost on the order of 48 × 3.5k ≈ 170k buffers a week.
 
+
+### LAND on-sale page and prices (2026-12-05)
+
+The LAND page's on-sale read, `/v1/nfts?isLand=true&isOnSale=true&minEstateSize=1&sortBy=recently_listed&first=24`, and `/v1/prices?category=land`.
+
+**Before, on the dev database.** The route builder's statements, run twice as read-only prepared statements; the second run is shown. Legs off is what the dev database serves (`TRADE_LISTING_LEGS_READS` unset).
+
+| Statement | Legs off | Legs on |
+| --- | ---: | ---: |
+| page and total | 96,072 | 27,512 |
+| page and total, best direct rewrite | 57,906 | 9,018 |
+| `/v1/prices?category=land` | 73,654 | |
+
+The direct rewrite computes each listed token's sort keys once, then counts and pages from that set. It returns the same 24 rows and total (221). It still verifies every unexpired LAND listing (781 of the 5,506 in history): their verdicts alone cost 3.1k buffers. `idx_trades_type_expires` ranges over all 19,615 unexpired NFT orders to find LAND's.
+
+**After: the LAND on-sale offers** (DATABASE.md, "The LAND on-sale offers"). Measured by `the_offers_read_a_bounded_number_of_buffers` on 1,000 offers (500 by trade, 500 by legacy order) over 1,000 parcels, the pages cached:
+
+| Read | Buffers |
+| --- | ---: |
+| the gate | 14 |
+| the gate, right after consuming 1,000 trades' journal entries | 64 |
+| the first page of 24 and its total | 403 |
+| a page at 500 | 400 |
+| the price histogram | 64 |
+| today's page and total on the same fixture (legs on) | 3,085,978 |
+| the refresh's staging statement (the index job, not a request) | 23,131 |
+
+**Refresh workload.** Last week on the dev database:
+- 146 Ethereum trades were created, 41 of them selling LAND or Estates;
+- 19 Ethereum trade events;
+- LAND authorization events in 43 blocks;
+- no cancellations and no LAND legacy order events.
+
+That is on the order of 130 refreshes a week. It is an estimate: asset edits, verdict retries and takeovers aren't counted. A refresh that changes no offer writes only the state row; one that does rewrites only the offers that changed, at a new generation.
+
 ## Ethereum collections-v1 first walk
 
 On 2026-11-26 the Ethereum `collections` walk (`shop::market::collections_v1`) ran its first history over `rpc.decentraland.org/mainnet`, which takes at most 10,000 blocks per `eth_getLogs`, with the default settings (10,000-block windows, a budget of 100 `eth_getLogs` per pass) and an empty scratch database. It walked from block 8,828,687 to the head, 17,671,095 blocks, in 18 passes run back to back, with 7,108 HTTP requests in all: `eth_getLogs` plus the headers of each window's bracket and of the blocks holding logs. That run recorded only the total. A two-pass rerun over the same start counted the requests by kind. Each pass spent its 100-request budget on `eth_getLogs`, about one per 10,000-block window: 989,704 and 1,000,000 blocks. Each pass also sent about 300 other requests, for the chain, the head, each window's bracket and the blocks holding logs: 299 and 302. So the full walk's `eth_getLogs` came to about 1,770, one per window, and the rest were headers. It took 2,198 s, plus the pause between passes a job adds (`MARKETPLACE_INDEX_INTERVAL_SECS`, 5 s, or 30 s under the mirror posture). It kept 438 `add_item`, 73,506 `issue` and 52 `ownership_transferred` rows. The 438 items and the 73,506 mints equal the collections subgraph's v1 items and their total supply at block 26,499,473. After the catch-up, each pass reads the same 42-address filter over the new blocks only. The command is in the `measure_the_first_walk` test, which prints each pass's `eth_getLogs` and other requests (`COLLECTIONS_V1_MEASURE_PASSES` stops it early).
