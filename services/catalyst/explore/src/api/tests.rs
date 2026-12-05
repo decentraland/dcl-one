@@ -531,11 +531,11 @@ async fn every_replica_reloads_the_shared_denylist() {
     let wallet = "0x00000000000000000000000000000000000000fe";
     assert!(!replica.state.denylist.contains(wallet));
     let jobs = Jobs::new();
-    denylist::spawn_reload(
+    projection_reload::spawn(
         &replica.state,
         &jobs,
         std::time::Duration::from_millis(20),
-        denylist::RELOAD_TIMEOUT,
+        projection_reload::RELOAD_TIMEOUT,
     );
     denylist::set_local(&db.pool, wallet, true).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -657,7 +657,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     let started = tokio::time::Instant::now();
     // Observe the SQL lock wait before the reload pass times out.
     let timeout = Duration::from_secs(3);
-    denylist::spawn_reload(&replica.state, &jobs, Duration::from_millis(100), timeout);
+    projection_reload::spawn(&replica.state, &jobs, Duration::from_millis(100), timeout);
     tokio::time::timeout(timeout - Duration::from_millis(500), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
@@ -676,22 +676,28 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     })
     .await
     .expect("the real snapshot query must reach PostgreSQL and wait for the table lock");
-    assert_eq!(jobs.report()[0].passes, 0);
+    let report = || {
+        jobs.report()
+            .into_iter()
+            .find(|job| job.name == "explorer-denylist-reload")
+            .unwrap()
+    };
+    assert_eq!(report().passes, 0);
 
     tokio::time::timeout_at(started + timeout + Duration::from_secs(3), async {
-        while jobs.report()[0].passes == 0 {
+        while report().passes == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the reload deadline must finish a pass despite the SQL lock");
     assert!(started.elapsed() >= timeout);
-    let failed = &jobs.report()[0];
+    let failed = &report();
     assert!(
         failed
             .last_error
             .as_deref()
-            .is_some_and(|error| { error.contains("denylist snapshot reload timed out") }),
+            .is_some_and(|error| { error.contains("Explorer projection reload timed out") }),
         "expected the reload deadline, not a PostgreSQL/pool failure: {failed:?}"
     );
     assert!(Arc::ptr_eq(&previous, &replica.state.denylist.list()));
@@ -704,7 +710,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     blocker.rollback().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let report = &jobs.report()[0];
+            let report = &report();
             if report.passes >= 2
                 && report
                     .progress
@@ -727,9 +733,9 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
 }
 
 #[test]
-fn production_denylist_reload_has_five_second_interval_and_budget() {
-    assert_eq!(denylist::RELOAD_INTERVAL, Duration::from_secs(5));
-    assert_eq!(denylist::RELOAD_TIMEOUT, Duration::from_secs(5));
+fn production_projection_reload_has_five_second_interval_and_budget() {
+    assert_eq!(projection_reload::RELOAD_INTERVAL, Duration::from_secs(5));
+    assert_eq!(projection_reload::RELOAD_TIMEOUT, Duration::from_secs(5));
 }
 
 async fn job_ctx() -> (Jobs, crate::jobs::JobContext) {
@@ -1623,7 +1629,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
         // with normal time so no query budget can auto-expire in paused time.
         tokio::task::yield_now().await;
         tokio::time::pause();
-        tokio::time::advance(denylist::RELOAD_INTERVAL + Duration::from_millis(1)).await;
+        tokio::time::advance(projection_reload::RELOAD_INTERVAL + Duration::from_millis(1)).await;
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -5321,6 +5327,9 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
     replica
         .state
         .spawn_projection_reload(&jobs, Duration::from_millis(20));
+    denylist::set_local(&db.pool, "0xprojection", true)
+        .await
+        .unwrap();
     feature_flags::set_local_flag(&db.pool, "explorer", "fleet-test", true)
         .await
         .unwrap();
@@ -5339,7 +5348,8 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
         .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&db.pool).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if replica.state.flags.document()["flags"]["fleet-test"] == true
+            if replica.state.denylist.contains("0xprojection")
+                && replica.state.flags.document()["flags"]["fleet-test"] == true
                 && replica.state.satellite.region_count() == 1
                 && replica
                     .state
