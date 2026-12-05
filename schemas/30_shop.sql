@@ -18234,6 +18234,90 @@ CREATE INDEX collection_event_tx_unchecked_idx
     ON shop.collection_event_tx (network, attempts, block_number, log_index)
     WHERE resolved AND curator IS NULL AND NOT strict;
 
+-- Published unsettled curations for the Polygon walk. A collection with an
+-- outstanding invalidation is read directly from its events until refreshed.
+CREATE TABLE shop.curation_repair_projection (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    rescue_start bigint NOT NULL
+);
+-- Each source transaction owns its marks. A publisher can delete all marks
+-- in its snapshot while another writer marks the same key and commits.
+CREATE TABLE shop.curation_repair_dirty (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    contract_address varchar(42) NOT NULL,
+    PRIMARY KEY (writer, contract_address)
+);
+CREATE TABLE shop.curation_repair_dirty_receipt (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    PRIMARY KEY (writer, block_number, log_index)
+);
+CREATE TABLE shop.curation_repair_debt (
+    contract_address varchar(42) NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('rowless', 'unresolved', 'unchecked')),
+    PRIMARY KEY (contract_address, block_number, log_index)
+);
+CREATE INDEX curation_repair_rowless_position_idx ON shop.curation_repair_debt (block_number, log_index)
+    WHERE reason = 'rowless';
+
+-- Repeated touches of a key in one transaction share its mark.
+CREATE FUNCTION shop.invalidate_curation_repair() RETURNS trigger AS $$
+DECLARE
+    source_rows text;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        -- TRUNCATE can empty a source even for an older snapshot, and can
+        -- remove rows inserted after its own snapshot. Coverage must have
+        -- the same visibility in both directions.
+        TRUNCATE shop.curation_repair_projection;
+        RETURN NULL;
+    END IF;
+    source_rows := CASE WHEN TG_OP = 'UPDATE' THEN
+        '(SELECT * FROM previous_rows UNION ALL SELECT * FROM changed_rows)'
+        ELSE 'changed_rows' END;
+    IF TG_TABLE_NAME = 'collection_event' THEN
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty (contract_address)
+            SELECT DISTINCT contract_address FROM %s e
+            WHERE network = ''matic'' AND kind IN (''set_approved'', ''rescue_item'', ''add_item'')
+            ON CONFLICT DO NOTHING', source_rows);
+    ELSE
+        -- The resolver locks the receipt first and a rewind locks its parent
+        -- first. Resolve the parent on the reader's snapshot, including moves.
+        IF TG_OP = 'UPDATE' THEN
+            -- Retry bookkeeping leaves the repair state and position intact.
+            source_rows := '(SELECT network, block_number, log_index
+                FROM previous_rows p FULL JOIN changed_rows n USING (network, block_number, log_index)
+                WHERE p.network IS NULL OR n.network IS NULL
+                   OR (p.resolved, p.curator, p.strict) IS DISTINCT FROM (n.resolved, n.curator, n.strict))';
+        END IF;
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty_receipt (block_number, log_index)
+            SELECT DISTINCT block_number, log_index FROM %s x WHERE network = ''matic''
+            ON CONFLICT DO NOTHING', source_rows);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER collection_event_curation_insert AFTER INSERT ON shop.collection_event
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_delete AFTER DELETE ON shop.collection_event
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_update AFTER UPDATE ON shop.collection_event
+    REFERENCING OLD TABLE AS previous_rows NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_truncate AFTER TRUNCATE ON shop.collection_event
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_insert AFTER INSERT ON shop.collection_event_tx
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_delete AFTER DELETE ON shop.collection_event_tx
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_update AFTER UPDATE ON shop.collection_event_tx
+    REFERENCING OLD TABLE AS previous_rows NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_truncate AFTER TRUNCATE ON shop.collection_event_tx
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+
 -- What the gate's check of `shop.collection_event_tx` rows resolved with a
 -- NULL curator before the strict rule has done, cumulative across restarts:
 -- `checked` rows read and classified, `kept` those that call no committee
