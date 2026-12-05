@@ -659,7 +659,29 @@ impl Jobs {
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let task = fixed_periodic_body(cfg.interval, task);
-        self.spawn_periodic_boxed(name.into(), cfg, task)
+        self.spawn_periodic_boxed(name.into(), cfg, task, None)
+    }
+
+    /// Run on a shared monotonic schedule. A missed tick never builds an unbounded queue.
+    pub fn spawn_periodic_at<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        start: tokio::time::Instant,
+        interval: Duration,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        let mut ticks = tokio::time::interval_at(start, interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.spawn_periodic_boxed(
+            name.into(),
+            PeriodicCfg::every(interval),
+            fixed_periodic_body(interval, task),
+            Some(ticks),
+        )
     }
 
     fn spawn_periodic_boxed(
@@ -667,11 +689,14 @@ impl Jobs {
         name: String,
         cfg: PeriodicCfg,
         task: JobBody<Duration>,
+        ticks: Option<tokio::time::Interval>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
-        self.spawn(name, move |ctx| run_periodic(ctx, log_name, cfg, task))
+        self.spawn(name, move |ctx| {
+            run_periodic(ctx, log_name, cfg, task, ticks)
+        })
     }
 
     /// [`Jobs::spawn_periodic`] under `parent` (see [`Jobs::spawn_scoped`]).
@@ -701,7 +726,7 @@ impl Jobs {
         let cfg = self.periodic_cfg(cfg);
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn_with_token(name, parent.cancel.child_token(), false, move |ctx| {
-            run_periodic(ctx, log_name, cfg, task)
+            run_periodic(ctx, log_name, cfg, task, None)
         })
     }
 
@@ -748,7 +773,9 @@ impl Jobs {
         let task = Arc::new(tokio::sync::Mutex::new(task));
         self.spawn_leased_boxed(
             name,
-            boxed_body(move |ctx| run_periodic(ctx, log_name.clone(), cfg.clone(), task.clone())),
+            boxed_body(move |ctx| {
+                run_periodic(ctx, log_name.clone(), cfg.clone(), task.clone(), None)
+            }),
         )
     }
 
@@ -836,6 +863,7 @@ async fn run_periodic(
     log_name: String,
     cfg: PeriodicCfg,
     task: Arc<tokio::sync::Mutex<JobBody<Duration>>>,
+    mut ticks: Option<tokio::time::Interval>,
 ) -> anyhow::Result<()> {
     let metrics = instrumentation::PeriodicJob::new(&log_name);
     let first_delay = cfg.first_delay(&log_name);
@@ -844,7 +872,7 @@ async fn run_periodic(
         first_pass_in_ms = millis(first_delay),
         "periodic job armed"
     );
-    if !sleep_or_cancel(&ctx.cancel, first_delay).await {
+    if ticks.is_none() && !sleep_or_cancel(&ctx.cancel, first_delay).await {
         return Ok(());
     }
     tracing::info!(
@@ -855,6 +883,9 @@ async fn run_periodic(
     let mut pass: u64 = 0;
     let mut failures: u32 = 0;
     loop {
+        if let Some(ticks) = ticks.as_mut() {
+            tokio::select! { biased; _ = ctx.cancel.cancelled() => return Ok(()), _ = ticks.tick() => {} }
+        }
         pass += 1;
         let started = tokio::time::Instant::now();
         let version = ctx.trace.lock().progress_version;
@@ -909,7 +940,7 @@ async fn run_periodic(
             }
         };
         ctx.pass_done();
-        if !sleep_or_cancel(&ctx.cancel, wait).await {
+        if ticks.is_none() && !sleep_or_cancel(&ctx.cancel, wait).await {
             return Ok(());
         }
     }
@@ -2091,6 +2122,39 @@ mod tests {
             stamps.push(rx.recv().await.expect("the loop must keep firing"));
         }
         stamps.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn aligned_periodic_jobs_rejoin_the_schedule_after_a_slow_pass() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let interval = Duration::from_secs(5);
+        for (name, delay) in [("slow", Duration::from_secs(7)), ("fast", Duration::ZERO)] {
+            let tx = tx.clone();
+            let mut first = true;
+            jobs.spawn_periodic_at(name, start, interval, move |_| {
+                let tx = tx.clone();
+                let slow = std::mem::take(&mut first);
+                async move {
+                    tx.send((name, start.elapsed())).unwrap();
+                    if slow {
+                        tokio::time::sleep(delay).await;
+                    }
+                    Ok(())
+                }
+            });
+        }
+        let mut aligned = Vec::new();
+        for _ in 0..6 {
+            let (name, elapsed) = rx.recv().await.unwrap();
+            if elapsed == 2 * interval {
+                aligned.push(name);
+            }
+        }
+        aligned.sort_unstable();
+        assert_eq!(aligned, ["fast", "slow"]);
+        jobs.shutdown(Duration::from_secs(1)).await;
     }
 
     #[tokio::test(start_paused = true)]

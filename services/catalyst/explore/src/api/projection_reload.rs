@@ -10,8 +10,13 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use super::{Shared, denylist, feature_flags};
-use crate::jobs::{Jobs, PeriodicCfg};
+#[cfg(test)]
+use super::denylist;
+use super::{Shared, feature_flags};
+use crate::jobs::Jobs;
+
+pub(super) const RELOAD_INTERVAL: Duration = Duration::from_secs(5);
+pub(super) const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Projection {
@@ -90,17 +95,22 @@ impl Batch {
         }
         // Leave most of the per-job deadline available for an independent query if a
         // table referenced by the shared statement is locked.
+        let was_failing = matches!(last.as_ref(), Some((_, None)));
         let heads = match tokio::time::timeout(Duration::from_millis(500), Heads::read(pool)).await
         {
             Ok(Ok(heads)) => Some(Arc::new(heads)),
             Ok(Err(error)) => {
-                tracing::debug!(%error, "Explorer followers falling back to independent reads");
+                if !was_failing {
+                    tracing::warn!(%error, "Explorer followers falling back to independent reads");
+                }
                 None
             }
             Err(_) => {
-                tracing::debug!(
-                    "Explorer projection observation timed out; using independent reads"
-                );
+                if !was_failing {
+                    tracing::warn!(
+                        "Explorer projection observation timed out; using independent reads"
+                    );
+                }
                 None
             }
         };
@@ -144,7 +154,12 @@ impl Batch {
     }
 }
 
-pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration) {
+pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration, timeout: Duration) {
+    let start = if jobs.first_pass_now() {
+        Instant::now()
+    } else {
+        Instant::now() + every
+    };
     let batch = Arc::new(Batch::default());
     // Share closely scheduled probes, without reusing a result for another full polling cycle.
     let window = Duration::from_millis(250).min(every / 2);
@@ -155,21 +170,14 @@ pub(super) fn spawn(state: &Shared, jobs: &Jobs, every: Duration) {
         (Projection::Denylist, "explorer-denylist-reload"),
     ] {
         let (state, batch) = (state.clone(), batch.clone());
-        jobs.spawn_periodic(
-            name,
-            PeriodicCfg::every(every).after_first_interval(),
-            move |_| {
-                let (state, batch) = (state.clone(), batch.clone());
-                async move {
-                    tokio::time::timeout(
-                        denylist::RELOAD_TIMEOUT,
-                        batch.follow(&state, projection, window),
-                    )
+        jobs.spawn_periodic_at(name, start, every, move |_| {
+            let (state, batch) = (state.clone(), batch.clone());
+            async move {
+                tokio::time::timeout(timeout, batch.follow(&state, projection, window))
                     .await
                     .context("Explorer projection reload timed out")?
-                }
-            },
-        );
+            }
+        });
     }
 }
 

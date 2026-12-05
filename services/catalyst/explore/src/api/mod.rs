@@ -652,13 +652,13 @@ impl State {
     /// maintenance, the denylist snapshot reload and the tile grid reload
     /// (`explorer-map-grid-reload`, every 10 s) run on every process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
-        projection_reload::spawn(self, jobs, every);
+        projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::spawn_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
-        self.spawn_projection_reload(jobs, denylist::RELOAD_INTERVAL);
+        self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
         jobs.spawn_periodic_leased(
             "opensea-cache-expiry",

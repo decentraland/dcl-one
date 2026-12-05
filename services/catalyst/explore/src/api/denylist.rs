@@ -7,7 +7,6 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::shared::routing::get;
 use anyhow::Context as _;
@@ -21,15 +20,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::PgPool;
 
 use super::{Shared, mirror};
-use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::jobs::JobContext;
 
 pub const MIRROR: &str = "denylist";
 const BODY_CAP: usize = 4 << 20;
-/// Delay between refresh passes; failures retain the last snapshot.
-pub const RELOAD_INTERVAL: Duration = Duration::from_secs(5);
-/// Budget of one refresh pass.
-pub const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Denylist {
     pub users: Vec<UserEntry>,
@@ -277,28 +271,6 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         })
     })
     .await
-}
-
-/// Every process reloads its served set from the tables the leased mirror and
-/// the local overlay write, so replicas that never hold the mirror lease
-/// follow the shared denylist. Referral actions use the direct SQL check. Each pass has
-/// a `timeout` budget ([`RELOAD_TIMEOUT`]) and failed passes retry after the
-/// same interval.
-pub fn spawn_reload(state: &Shared, jobs: &Jobs, every: Duration, timeout: Duration) {
-    let state = state.clone();
-    jobs.spawn_periodic(
-        "explorer-denylist-reload",
-        PeriodicCfg::every(every).after_first_interval(),
-        move |_ctx| {
-            let state = state.clone();
-            async move {
-                tokio::time::timeout(timeout, state.denylist.reload(&state.pool))
-                    .await
-                    .context("denylist snapshot reload timed out")?
-                    .context("reloading the denylist")
-            }
-        },
-    );
 }
 
 pub fn routes() -> Router<Shared> {

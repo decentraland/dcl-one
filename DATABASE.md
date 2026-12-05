@@ -926,7 +926,7 @@ Additions use the `place_positions_path_gin` index. Routine removal checks use
 the primary keys of previously tagged places observed during derivation. The
 first pass under a lease, recovery after failure, passes with more than 4,096
 tagged candidates, and the daily repair check the whole table for stale tags.
-Both statements update only changed rows, so a settled pass writes nothing. While `explore_api.lists` holds no
+A tag added after its page was read can survive until the next pass if the list changes again. Both statements update only changed rows, so a settled pass writes nothing. While `explore_api.lists` holds no
 `pois` rows the removal is skipped, so the overlay alone only adds. The
 derive upsert keeps a `poi` a row holds and never takes it from scene tags.
 
@@ -11290,7 +11290,7 @@ denylist and Explorer wallet denylist
 each have a row in `meta.projection_revisions`. Statement triggers advance the
 generation when the selected columns change, including directly issued SQL and
 TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
-Explorer followers that wake together share one SQL statement for the flags,
+Explorer followers start on a shared monotonic schedule. Slow followers skip missed ticks and rejoin the schedule. Followers that wake together share one SQL statement for the flags,
 satellite and denylist generations and the manifest CID, counts and publication
 time. Each replica reuses this observation for up to 250 ms. Independently
 scheduled probes outside that window read again. A change hint triggers the

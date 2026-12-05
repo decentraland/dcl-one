@@ -705,6 +705,22 @@ fn apply_scene_file(place: &mut DerivedPlace, scene: &Value, metadata: &Value) {
     );
 }
 
+fn record_poi_candidate(tagged: &mut Option<Vec<String>>, id: &str) {
+    if let Some(ids) = tagged {
+        if ids.len() < 4096 {
+            ids.push(id.to_owned());
+        } else {
+            *tagged = None;
+        }
+    }
+}
+
+type FullPass = Result<(PassSummary, Result<super::poi::SyncSummary>)>;
+
+fn needs_poi_repair(previous: Option<&FullPass>) -> bool {
+    !matches!(previous, Some(Ok((_, Ok(_)))))
+}
+
 /// One full pass as the job runs it: the derive pass, then the
 /// points-of-interest list applied ([`super::poi::sync`]), since a newly
 /// derived row carries no `poi` until then. The sync's outcome is returned
@@ -716,7 +732,7 @@ async fn run_full_pass(
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
     full_repair: bool,
-) -> Result<(PassSummary, Result<super::poi::SyncSummary>)> {
+) -> FullPass {
     let mut tagged = (!full_repair).then(Vec::new);
     let pass = derive_catalogue(
         pool,
@@ -817,13 +833,8 @@ async fn derive_catalogue(
         .await?;
         let mut cached = HashMap::with_capacity(previous.len());
         for (id, raw, has_poi) in previous {
-            if has_poi && let Some(tagged_ids) = tagged {
-                // Bound memory and the eventual primary-key probe for unusually large lists.
-                if tagged_ids.len() == 4096 {
-                    *tagged = None;
-                } else {
-                    tagged_ids.push(id.clone());
-                }
+            if has_poi {
+                record_poi_candidate(tagged, &id);
             }
             cached.insert(id, raw);
         }
@@ -1150,16 +1161,17 @@ pub fn spawn_job(
             tokio::pin!(next_full, next_update);
             let mut failures: u32 = 0;
             let mut update_delay = WORLD_UPDATE_INTERVAL;
-            let mut full_poi_repair = true;
+            let mut full_poi_repair = needs_poi_repair(None);
             loop {
                 tokio::select! {
                     biased;
                     _ = ctx.cancel.cancelled() => return Ok(()),
                     _ = &mut next_full => {
-                        let wait = match run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair).await {
+                        let result = run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair).await;
+                        full_poi_repair = needs_poi_repair(Some(&result));
+                        let wait = match result {
                             Ok((out, poi)) => {
                                 failures = 0;
-                                full_poi_repair = poi.is_err();
                                 let poi = match poi {
                                     Ok(poi) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
                                     Err(error) => {
@@ -1173,7 +1185,6 @@ pub fn spawn_job(
                             }
                             Err(error) => {
                                 failures = failures.saturating_add(1);
-                                full_poi_repair = true;
                                 tracing::warn!(%error, "place catalogue reconciliation failed");
                                 ctx.error(error.to_string());
                                 if notices.is_some()
@@ -1223,6 +1234,30 @@ pub fn spawn_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poi_repair_follows_failed_passes_and_overflow_discards_the_candidates() {
+        assert!(needs_poi_repair(None));
+        assert!(needs_poi_repair(Some(&Err(anyhow::anyhow!("derive")))));
+        assert!(needs_poi_repair(Some(&Ok((
+            PassSummary::default(),
+            Err(anyhow::anyhow!("poi"))
+        )))));
+        assert!(!needs_poi_repair(Some(&Ok((
+            PassSummary::default(),
+            Ok(super::super::poi::SyncSummary {
+                added: 0,
+                removed: 0
+            })
+        )))));
+        let mut ids = Some(Vec::new());
+        for _ in 0..4096 {
+            record_poi_candidate(&mut ids, "place");
+        }
+        assert_eq!(ids.as_ref().unwrap().len(), 4096);
+        record_poi_candidate(&mut ids, "one more");
+        assert!(ids.is_none());
+    }
 
     fn wrapped() -> Value {
         json!({ "v": {
