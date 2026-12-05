@@ -6,6 +6,7 @@ import { productionBrowser } from './production-browser.helpers'
 const browser = productionBrowser('apps/hud/test/browser/event-actions.tsx')
 
 type Row = { row: number; buttons: { label: string; height: number; width: number }[] }
+type Rows = Record<'card' | 'detail' | 'live' | 'small', Row>
 
 async function rows() {
   await browser.session.send('Emulation.setDeviceMetricsOverride', {
@@ -26,7 +27,7 @@ async function rows() {
     () => browser.evaluate('new Promise(resolve=>requestAnimationFrame(()=>resolve(null)))'),
     () => browser.session.runtimeErrors.slice(errorStart)
   )
-  return browser.evaluate<Record<string, Row>>(
+  return browser.evaluate<Rows>(
     `Object.fromEntries(Array.from(document.querySelectorAll('[data-row]'), el => {
       const row = el.firstElementChild
       return [el.dataset.row, { row: row.offsetHeight, buttons: Array.from(row.querySelectorAll(':scope > button'), b => ({ label: b.getAttribute('aria-label') ?? b.textContent.trim(), height: b.offsetHeight, width: b.offsetWidth })) }]
@@ -37,7 +38,7 @@ async function rows() {
 describe('when the Explorer HUD draws an event action row', () => {
   it('should give a large row the toggle buttons lg height, with the labelled buttons stretched to it', async () => {
     const measured = await rows()
-    for (const name of ['card', 'detail', 'live']) {
+    for (const name of ['card', 'detail', 'live'] as const) {
       const { row, buttons } = measured[name]
       expect(row, name).toBe(48)
       expect(buttons.length, name).toBeGreaterThanOrEqual(2)

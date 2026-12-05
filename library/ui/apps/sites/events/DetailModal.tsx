@@ -81,7 +81,7 @@ function CopyLink({ url, responsive = false }: { url: string; responsive?: boole
       <CardActionButton
         appearance="toggle"
         size={responsive ? 'md' : 'lg'}
-        viewport="responsive"
+        viewport={responsive ? 'responsive' : 'desktop'}
         aria-label={text('Copy link')}
         icon={<GeneralCopy aria-hidden="true" />}
         onClick={copy}
@@ -110,7 +110,7 @@ function CalendarLink({ href, responsive }: { href: string; responsive: boolean 
       aria-label={text('Add to calendar')}
       appearance="toggle"
       size={responsive ? 'md' : 'lg'}
-      viewport="responsive"
+      viewport={responsive ? 'responsive' : 'desktop'}
       icon={<GeneralAddToCalendar aria-hidden="true" />}
     />
   )

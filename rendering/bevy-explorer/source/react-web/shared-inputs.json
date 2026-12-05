@@ -18602,7 +18602,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.tsx",
-      "sha256": "02c5a5853d7ab814b188fc96632f42d03967ca7944536c576ca6808738f02a5e"
+      "sha256": "fe28ad7535d2f1da93a8a8b92cec11321324b067ce4aa97631c005b78bd3eedb"
     },
     {
       "path": "library/ui/apps/sites/events/EventsPage.module.css",

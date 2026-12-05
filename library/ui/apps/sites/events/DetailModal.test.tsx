@@ -121,7 +121,7 @@ describe('when an event does not offer a reminder', () => {
     )
   })
 
-  it('should use the large responsive toggle appearance beside Jump In', () => {
+  it('should keep the large toggles at the desktop size of the Jump In beside them', () => {
     const calendar = screen.getByRole('link', { name: 'Add to calendar' })
     const copy = screen.getByRole('button', { name: 'Copy link' })
     expect(calendar).toHaveAttribute('href', 'https://example.com/calendar')
@@ -130,7 +130,7 @@ describe('when an event does not offer a reminder', () => {
     for (const control of [calendar, copy]) {
       expect(control).toHaveAttribute('data-appearance', 'toggle')
       expect(control).toHaveAttribute('data-size', 'lg')
-      expect(control).toHaveAttribute('data-viewport', 'responsive')
+      expect(control).toHaveAttribute('data-viewport', 'desktop')
     }
   })
 })
