@@ -10398,7 +10398,7 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 **What the folds keep:**
 - On `land_authz.token_right`:
-  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. The page reads the time through `authz_event_pkey`, because the block-time repair rewrites times, never positions.
+  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. They are a position because the block-time repair rewrites times, never positions. The ranked page orders by `minted_block` (ties by address and numeric id, never by `minted_log`) and still reads the time from the first `Transfer` itself, sought by token and position; the reads don't use `minted_log`.
   - `estate_size`: an estate's member count, 0 with none, NULL on parcels.
 - `land_authz.token_rank`, one row per network:
   - the registries and `rewrites` of the history it describes, and the folded block (`ranked_through`);
@@ -10407,9 +10407,9 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 **When they change:**
 - Each fold that changes rights or memberships recomputes every active estate's size and both counts in its transaction. A fold with nothing to fold only moves `ranked_through`.
 - A fold whose row doesn't name the cursor's registries, its `rewrites` and its own `since` recomputes every right's first transfer as well. That happens after an older writer folded, a rewind, or a fold left unpublished.
-- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A rewind or a walk can move the cursor while the fold runs; the row then names the history the fold started from, and readers don't match it.
+- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A walk, a replay rewind or the block-time repair can move the cursor while the fold runs (a reorg rewind locks the row `FOR UPDATE` and waits for the fold); the row then names the history the fold started from, and readers don't match it.
 - Nothing is ranked until the history's block times are repaired.
-- The fold never writes `index_cursor`, whose writers don't wait on a fold.
+- The fold never writes `index_cursor`, whose walk, publication and block-time repair don't wait on a fold.
 
 **When a read ranks.** Only when, on its snapshot:
 - `token_rank` names the cursor's registries, its `rewrites` and its published `folded_block`;
