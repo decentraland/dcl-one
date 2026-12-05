@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 use super::alerts::{self, Delivery, PassOutcome};
 use super::store::{Credits, now};
-use super::tests::{FakeMarket, MockBroker, OwnDatabase, scratch_wallet, seed_wallet};
+use super::tests::{FakeMarket, MockPayments, OwnDatabase, scratch_wallet, seed_wallet};
 use super::usage_tests::{
     auth_status, authorization, one_used_credit_index, salt, used_credit_index,
 };
@@ -372,10 +372,9 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
         Outbound::for_tests(),
         Settings::for_tests(),
         Arc::new(FakeMarket::default()),
-        Arc::new(MockBroker::configured()),
+        Arc::new(MockPayments::default()),
         None,
     );
-    let worker = state.outbox_worker();
     let (wallet, other) = (scratch_wallet().address, scratch_wallet().address);
     let contract = format!("0x{}", "a".repeat(40));
     let minutes = chrono::Duration::minutes;
@@ -398,7 +397,7 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     attempt(&pool, &slow, &contract, 9, "released", minutes(45)).await;
     let slow_newest = attempt(&pool, &slow, &contract, 9, "authorized", minutes(35)).await;
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&state.credits).await.unwrap();
     let of = async |address: &str| -> Vec<(String, Value, String)> {
         alerts_of(&pool, alerts::REPEATED_EXPIRY)
             .await
@@ -433,10 +432,10 @@ async fn a_wallet_whose_purchases_of_one_item_keep_expiring_is_alerted() {
     assert_eq!(published[0].1["item"], collection);
     assert_eq!(published[0].1["attempts"], 3);
 
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&state.credits).await.unwrap();
     assert_eq!(of(&wallet).await.len(), 1);
     attempt(&pool, &wallet, &contract, 7, "authorized", minutes(1)).await;
-    worker.run_once().await.unwrap();
+    super::maintenance::run_once(&state.credits).await.unwrap();
     let repeated = of(&wallet).await;
     assert_eq!(repeated.len(), 2, "{repeated:?}");
     assert_eq!(repeated[1].1["attempts"], 4);
@@ -923,7 +922,6 @@ fn the_alerts_webhook_must_be_a_public_https_endpoint() {
     let parse = |url: &str| {
         Settings::parse(RawSettings {
             writes_enabled: true,
-            require_purchase_intent: false,
             mana_price_max_staleness_secs: 3600,
             credits_usd_pegged_feed_max_age_secs: 3_600,
             alerts_slack_webhook: Some(url.into()),
