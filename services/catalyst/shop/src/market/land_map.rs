@@ -122,23 +122,53 @@ fn data_filter(alias: &str, registry: &str) -> String {
     format!("{alias}.token_address {registry}")
 }
 
+/// The columns the build reads of an order (as `o`).
+const ORDER_COLUMNS: &str = "o.contract_address, o.token_id::text AS token_id, o.status = 'open' AS open, o.seller, \
+    o.price::text AS price, o.expires_at, o.created_at, o.updated_at";
+
+/// Every order of the registries `$1`.
 fn orders_sql() -> String {
     format!(
-        "SELECT o.contract_address, o.token_id::text AS token_id, o.status = 'open' AS open, o.seller, o.price::text AS price, \
-                o.expires_at, o.created_at, o.updated_at \
-         FROM shop.nft_order o WHERE {}",
+        "SELECT {ORDER_COLUMNS} FROM shop.nft_order o WHERE {}",
         orders_filter("o", "= ANY($1)")
     )
 }
 
+/// The orders of the registries `$1` written past the position (`$2`
+/// block, `$3` log): one range of `nft_order_position_idx` per registry.
+fn orders_since_sql() -> String {
+    format!(
+        "SELECT {ORDER_COLUMNS} FROM unnest($1::text[]) a(addr) \
+         JOIN shop.nft_order o ON {} AND (o.updated_block, o.updated_log) > ($2::bigint, $3::int)",
+        orders_filter("o", "= a.addr")
+    )
+}
+
+/// The columns the build reads of a name (as `d`), and its time from the
+/// log that wrote it (`e`).
+const DATA_COLUMNS: &str = "d.token_address, d.token_id::text AS token_id, d.name, e.block_time";
+
+/// The log of a name `d` (`shop.nft_event` by primary key), for its time.
+const DATA_EVENT_JOIN: &str = "LEFT JOIN shop.nft_event e \
+    ON e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log";
+
+/// Every name of the registries `$1`.
 fn data_sql() -> String {
     format!(
-        "SELECT d.token_address, d.token_id::text AS token_id, d.name, e.block_time \
-         FROM shop.land_data d \
-         LEFT JOIN shop.nft_event e \
-           ON e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log \
-         WHERE {}",
+        "SELECT {DATA_COLUMNS} FROM shop.land_data d {DATA_EVENT_JOIN} WHERE {}",
         data_filter("d", "= ANY($1)")
+    )
+}
+
+/// The names of the registries `$1` written past the position (`$2`
+/// block, `$3` log): one range of `land_data_position_idx` per registry,
+/// and a log probe for each name found.
+fn data_since_sql() -> String {
+    format!(
+        "SELECT {DATA_COLUMNS} FROM unnest($1::text[]) a(addr) \
+         JOIN shop.land_data d ON {} AND (d.updated_block, d.updated_log) > ($2::bigint, $3::int) \
+         {DATA_EVENT_JOIN}",
+        data_filter("d", "= a.addr")
     )
 }
 
@@ -204,17 +234,25 @@ pub struct LandMarketMarks {
 }
 
 /// The newest write of the rows of `table` (as `t`) that `filter` selects for
-/// one registry `a.addr`, as `block.log`, over the registries `contracts_p`,
-/// or `-`: one backward seek per registry of an index that leads with the
-/// registry and ends with the position (`nft_order_position_idx`,
-/// `land_data_position_idx`), so it reads a few pages however many rows the
-/// registries hold.
-fn newest_position(table: &str, filter: &str, contracts_p: &str) -> String {
+/// one registry `a.addr`, over the registries `contracts_p`: columns `b`
+/// (block) and `l` (log), and no row when they have none. One backward seek
+/// per registry of an index that leads with the registry and ends with the
+/// position (`nft_order_position_idx`, `land_data_position_idx`), so it
+/// reads a few pages however many rows the registries hold.
+fn newest_row(table: &str, filter: &str, contracts_p: &str) -> String {
     format!(
-        "coalesce((SELECT p.b || '.' || p.l FROM unnest({contracts_p}::text[]) a(addr) \
+        "SELECT p.b, p.l FROM unnest({contracts_p}::text[]) a(addr) \
            CROSS JOIN LATERAL (SELECT t.updated_block AS b, t.updated_log AS l FROM {table} t WHERE {filter} \
                                ORDER BY t.updated_block DESC, t.updated_log DESC LIMIT 1) p \
-           ORDER BY p.b DESC, p.l DESC LIMIT 1), '-')"
+           ORDER BY p.b DESC, p.l DESC LIMIT 1"
+    )
+}
+
+/// [`newest_row`] as `block.log`, or `-`.
+fn newest_position(table: &str, filter: &str, contracts_p: &str) -> String {
+    format!(
+        "coalesce((SELECT n.b || '.' || n.l FROM ({}) n), '-')",
+        newest_row(table, filter, contracts_p)
     )
 }
 
@@ -347,6 +385,110 @@ pub async fn land_market(
     read(state, conn, chain_id, land, estate, now).await
 }
 
+/// What a read covered of the nft index's LAND and Estate orders and names:
+/// the Ethereum cursor's rewrite counts (`reorg_rewinds`, `rebuilds`) and
+/// the newest position of each, `None` when there is no row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LandMarketGeneration {
+    pub rewrites: (i32, i32),
+    pub orders: Option<(i64, i32)>,
+    pub data: Option<(i64, i32)>,
+}
+
+/// A [`land_market_since`] read.
+#[derive(Debug, Clone)]
+pub struct LandMarketDelta {
+    /// `rows` is every row, as [`land_market`] reads them: no generation was
+    /// held, or the nft index rewrote rows in place since it.
+    pub complete: bool,
+    /// Otherwise, the orders and names written past the held generation,
+    /// each the current row of its token, and every trade and rental.
+    pub rows: LandMarket,
+    /// What these rows cover, for the next read.
+    pub generation: LandMarketGeneration,
+}
+
+/// [`LandMarketGeneration`] in one statement: `$1` the two registries.
+fn generation_sql() -> String {
+    format!(
+        "SELECT c.reorg_rewinds, c.rebuilds, o.b AS order_block, o.l AS order_log, d.b AS data_block, d.l AS data_log \
+         FROM (SELECT 1) one \
+         LEFT JOIN shop.chain_cursor c ON c.indexer = 'nft' AND c.network = 'ethereum' \
+         LEFT JOIN LATERAL ({orders}) o ON true \
+         LEFT JOIN LATERAL ({data}) d ON true",
+        orders = newest_row("shop.nft_order", &orders_filter("t", "= a.addr"), "$1"),
+        data = newest_row("shop.land_data", &data_filter("t", "= a.addr"), "$1"),
+    )
+}
+
+/// [`land_market`] continued from `held`, the generation of an earlier read
+/// of the same registries and chain whose rows the caller keeps.
+///
+/// While the nft index has not rewritten rows in place since `held` (its
+/// rewrite counts are equal), every order or name that changed was written
+/// with a position past the held one: the fold stamps each row it writes
+/// with the newer event it applies, and only a rewind, the rebuild's clear
+/// or the estate repair's refold delete a row or set an older position,
+/// each raising a count in its transaction. So those rows, written over the
+/// held ones by token, give what [`land_market`] reads now. They are read
+/// by range of the position indexes, a few pages plus the rows. Trades and
+/// rentals are read whole: they carry no such position. With no `held`, or
+/// with the counts moved, every row is read (`complete`).
+///
+/// Readiness is checked as in [`land_market`], and every read runs on
+/// `conn`, the caller's snapshot, so the generation is the rows'.
+pub async fn land_market_since(
+    state: &MarketplaceState,
+    conn: &mut PgConnection,
+    chain_id: i64,
+    land: &str,
+    estate: &str,
+    now: DateTime<Utc>,
+    held: Option<&LandMarketGeneration>,
+) -> Result<LandMarketDelta, LandMarketError> {
+    check_ready(state, conn, chain_id, now).await?;
+    let contracts = vec![land.to_ascii_lowercase(), estate.to_ascii_lowercase()];
+    let row = sqlx::query(sqlx::AssertSqlSafe(generation_sql()))
+        .bind(&contracts)
+        .fetch_one(&mut *conn)
+        .await?;
+    let position = |block: &str, log: &str| -> Option<(i64, i32)> {
+        Some((
+            row.get::<Option<i64>, _>(block)?,
+            row.get::<Option<i32>, _>(log)?,
+        ))
+    };
+    let generation = LandMarketGeneration {
+        // `check_ready` found the cursor published, so the row exists.
+        rewrites: (
+            row.get::<Option<i32>, _>("reorg_rewinds").unwrap_or(-1),
+            row.get::<Option<i32>, _>("rebuilds").unwrap_or(-1),
+        ),
+        orders: position("order_block", "order_log"),
+        data: position("data_block", "data_log"),
+    };
+    let Some(held) = held.filter(|h| h.rewrites == generation.rewrites) else {
+        return Ok(LandMarketDelta {
+            complete: true,
+            rows: read(state, conn, chain_id, land, estate, now).await?,
+            generation,
+        });
+    };
+    // With no held row, every row is past it.
+    let past = |p: Option<(i64, i32)>| Some(p.unwrap_or((-1, -1)));
+    let rows = LandMarket {
+        orders: read_orders(conn, &contracts, past(held.orders)).await?,
+        data: read_data(conn, &contracts, past(held.data)).await?,
+        trades: read_trades(state, conn, chain_id, &contracts, now).await?,
+        rentals: read_rentals(conn, chain_id, &contracts, now).await?,
+    };
+    Ok(LandMarketDelta {
+        complete: false,
+        rows,
+        generation,
+    })
+}
+
 /// A LAND token's own data document (`shop.land_data`), as its metadata
 /// documents name and describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,11 +601,39 @@ async fn read(
     now: DateTime<Utc>,
 ) -> Result<LandMarket, LandMarketError> {
     let contracts = vec![land.to_ascii_lowercase(), estate.to_ascii_lowercase()];
-    let naive_now = now.naive_utc();
-    let orders = sqlx::query(sqlx::AssertSqlSafe(orders_sql()))
-        .bind(&contracts)
-        .fetch_all(&mut *conn)
-        .await?
+    Ok(LandMarket {
+        orders: read_orders(conn, &contracts, None).await?,
+        data: read_data(conn, &contracts, None).await?,
+        trades: read_trades(state, conn, chain_id, &contracts, now).await?,
+        rentals: read_rentals(conn, chain_id, &contracts, now).await?,
+    })
+}
+
+/// The orders of `contracts` on `conn`: every one, or with `since` only
+/// those written past that position (`(updated_block, updated_log)`), one
+/// range of `nft_order_position_idx` per registry.
+async fn read_orders(
+    conn: &mut PgConnection,
+    contracts: &[String],
+    since: Option<(i64, i32)>,
+) -> Result<Vec<LandOrder>, LandMarketError> {
+    let rows = match since {
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(orders_sql()))
+                .bind(contracts)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        Some((block, log)) => {
+            sqlx::query(sqlx::AssertSqlSafe(orders_since_sql()))
+                .bind(contracts)
+                .bind(block)
+                .bind(log)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+    };
+    Ok(rows
         .iter()
         .map(|r| LandOrder {
             contract_address: r.get("contract_address"),
@@ -475,11 +645,32 @@ async fn read(
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
         })
-        .collect();
-    let data = sqlx::query(sqlx::AssertSqlSafe(data_sql()))
-        .bind(&contracts)
-        .fetch_all(&mut *conn)
-        .await?
+        .collect())
+}
+
+/// The names of `contracts` on `conn`, as [`read_orders`] reads orders.
+async fn read_data(
+    conn: &mut PgConnection,
+    contracts: &[String],
+    since: Option<(i64, i32)>,
+) -> Result<Vec<LandData>, LandMarketError> {
+    let rows = match since {
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(data_sql()))
+                .bind(contracts)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+        Some((block, log)) => {
+            sqlx::query(sqlx::AssertSqlSafe(data_since_sql()))
+                .bind(contracts)
+                .bind(block)
+                .bind(log)
+                .fetch_all(&mut *conn)
+                .await?
+        }
+    };
+    Ok(rows
         .iter()
         .map(|r| LandData {
             contract_address: r.get("token_address"),
@@ -487,36 +678,62 @@ async fn read(
             name: r.get("name"),
             updated_at: r.get::<Option<i64>, _>("block_time").filter(|t| *t > 0),
         })
-        .collect();
-    let trades = match super::listings::mana_token(chain_id) {
+        .collect())
+}
+
+/// The open trades of `contracts` priced in the chain's MANA at `now`.
+async fn read_trades(
+    state: &MarketplaceState,
+    conn: &mut PgConnection,
+    chain_id: i64,
+    contracts: &[String],
+    now: DateTime<Utc>,
+) -> Result<Vec<LandTrade>, LandMarketError> {
+    let naive_now = now.naive_utc();
+    let rows = match super::listings::mana_token(chain_id) {
         Some(mana) => {
             sqlx::query(sqlx::AssertSqlSafe(trades_sql()))
                 .bind(naive_now)
                 .bind(super::trades::mirrored_since(&state.settings, naive_now))
-                .bind(&contracts)
+                .bind(contracts)
                 .bind(mana)
                 .fetch_all(&mut *conn)
                 .await?
         }
         // No MANA on this chain: no trade can be priced in it.
         None => Vec::new(),
-    }
-    .iter()
-    .map(|r| LandTrade {
-        id: r.get("id"),
-        contract_address: r.get("contract_address_sent"),
-        token_id: r.get("token_id"),
-        signer: r.get("signer"),
-        price: r.get("price"),
-        created_at_ms: r.get("created_at_ms"),
-    })
-    .collect();
-    let rentals = match rentals_contract(
-        crate::market::casts::to_u64(chain_id).map_err(sqlx::Error::from)?,
-    ) {
-        Some(venue) => sqlx::query(sqlx::AssertSqlSafe(rentals_sql("$1", "$2", "$3", "$4")))
-            .bind(&contracts)
-            .bind(naive_now)
+    };
+    Ok(rows
+        .iter()
+        .map(|r| LandTrade {
+            id: r.get("id"),
+            contract_address: r.get("contract_address_sent"),
+            token_id: r.get("token_id"),
+            signer: r.get("signer"),
+            price: r.get("price"),
+            created_at_ms: r.get("created_at_ms"),
+        })
+        .collect())
+}
+
+/// The open, unexpired rental listings of `contracts` at `now` signed for
+/// chain `chain_id` and its Rentals contract.
+async fn read_rentals(
+    conn: &mut PgConnection,
+    chain_id: i64,
+    contracts: &[String],
+    now: DateTime<Utc>,
+) -> Result<Vec<LandRental>, LandMarketError> {
+    let Some(venue) =
+        rentals_contract(crate::market::casts::to_u64(chain_id).map_err(sqlx::Error::from)?)
+    else {
+        // No Rentals contract on this chain: no listing can be signed for it.
+        return Ok(Vec::new());
+    };
+    Ok(
+        sqlx::query(sqlx::AssertSqlSafe(rentals_sql("$1", "$2", "$3", "$4")))
+            .bind(contracts)
+            .bind(now.naive_utc())
             .bind(crate::market::casts::to_i32(chain_id).map_err(sqlx::Error::from)?)
             .bind(venue)
             .fetch_all(&mut *conn)
@@ -551,15 +768,7 @@ async fn read(
                 }
             })
             .collect(),
-        // No Rentals contract on this chain: no listing can be signed for it.
-        None => Vec::new(),
-    };
-    Ok(LandMarket {
-        orders,
-        trades,
-        rentals,
-        data,
-    })
+    )
 }
 
 #[cfg(test)]
@@ -1508,5 +1717,248 @@ mod tests {
 
         assert_eq!(unready(market(&state, 1).await), Source::NftIndex);
         db.drop().await;
+    }
+
+    /// `held` with the orders and names of `changes` written over it by
+    /// token, and its trades and rentals: what the map does with a read
+    /// that is not complete.
+    fn patched(held: &LandMarket, changes: LandMarket) -> LandMarket {
+        let key = |c: &str, t: &str| (c.to_string(), t.to_string());
+        let mut orders: std::collections::BTreeMap<_, _> = held
+            .orders
+            .iter()
+            .map(|o| (key(&o.contract_address, &o.token_id), o.clone()))
+            .collect();
+        orders.extend(
+            changes
+                .orders
+                .into_iter()
+                .map(|o| (key(&o.contract_address, &o.token_id), o)),
+        );
+        let mut data: std::collections::BTreeMap<_, _> = held
+            .data
+            .iter()
+            .map(|d| (key(&d.contract_address, &d.token_id), d.clone()))
+            .collect();
+        data.extend(
+            changes
+                .data
+                .into_iter()
+                .map(|d| (key(&d.contract_address, &d.token_id), d)),
+        );
+        LandMarket {
+            orders: orders.into_values().collect(),
+            trades: changes.trades,
+            rentals: changes.rentals,
+            data: data.into_values().collect(),
+        }
+    }
+
+    type SortedMarket = (
+        Vec<LandOrder>,
+        Vec<LandData>,
+        Vec<LandTrade>,
+        Vec<LandRental>,
+    );
+
+    fn sorted(m: &LandMarket) -> SortedMarket {
+        let mut orders = m.orders.clone();
+        orders.sort_by(|a, b| {
+            (&a.contract_address, &a.token_id).cmp(&(&b.contract_address, &b.token_id))
+        });
+        let mut data = m.data.clone();
+        data.sort_by(|a, b| {
+            (&a.contract_address, &a.token_id).cmp(&(&b.contract_address, &b.token_id))
+        });
+        let mut trades = m.trades.clone();
+        trades.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut rentals = m.rentals.clone();
+        rentals.sort_by(|a, b| {
+            (&a.contract_address, &a.token_id).cmp(&(&b.contract_address, &b.token_id))
+        });
+        (orders, data, trades, rentals)
+    }
+
+    /// A read continued from the last read's generation
+    /// ([`land_market_since`]), written over the held rows, gives what a
+    /// whole read gives: random order and name writes at newer positions,
+    /// of the two registries and of another contract, orders expiring with
+    /// no event, and a rewind and a rebuild, after which the read is whole.
+    #[tokio::test]
+    async fn a_continued_map_market_read_is_a_whole_read() {
+        let Some(db) = OwnDb::create("land_map_since").await else {
+            return;
+        };
+        let state = state_over(&db.pool, local_trades());
+        publish_nft(&db.pool).await;
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, fold_through, folded_block, folded_at, full_history, chain_id) \
+             VALUES ('trade_events', 'ethereum', 1, 10, 10, 10, timezone('UTC', now()), true, 1)",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut below = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i64::try_from(seed % n).unwrap()
+        };
+        let other = addr('3');
+        let contracts = [LAND, ESTATE, other.as_str()];
+        let mut block = 1_000_i64;
+        let mut clock = Utc::now();
+        let mut held: Option<(LandMarket, LandMarketGeneration)> = None;
+        let (mut continued, mut whole) = (0, 0);
+        for step in 0..80 {
+            let rewrite = step % 30 == 29;
+            if step == 29 {
+                // A rewind: the rows past a block go, the count raised in
+                // the same transaction.
+                let mut tx = db.pool.begin().await.unwrap();
+                for sql in [
+                    "DELETE FROM shop.nft_order WHERE network = 'ethereum' AND updated_block > $1",
+                    "DELETE FROM shop.land_data WHERE updated_block > $1",
+                ] {
+                    sqlx::query(sql)
+                        .bind(block - 12)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                }
+                sqlx::query("UPDATE shop.chain_cursor SET reorg_rewinds = reorg_rewinds + 1 WHERE indexer = 'nft'")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                block -= 12;
+            } else if step == 59 {
+                // A rebuild: the projection folded again, rows rewritten at
+                // older positions, the count raised.
+                let mut tx = db.pool.begin().await.unwrap();
+                sqlx::query("UPDATE shop.nft_order SET status = 'cancelled', updated_block = updated_block - 500 WHERE token_id % 2 = 0")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE shop.land_data SET name = name || ' (rebuilt)', updated_block = updated_block - 500")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "UPDATE shop.chain_cursor SET rebuilds = rebuilds + 1 WHERE indexer = 'nft'",
+                )
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            } else {
+                for _ in 0..1 + below(3) {
+                    block += 1 + below(2);
+                    let log = i32::try_from(below(4)).unwrap();
+                    let contract = contracts[usize::try_from(below(3)).unwrap()];
+                    let token = 1 + below(6);
+                    if below(2) == 0 {
+                        // An order event folded: open, sold or cancelled,
+                        // expiring around the clock.
+                        let status = ["open", "open", "sold", "cancelled"]
+                            [usize::try_from(below(4)).unwrap()];
+                        let expires =
+                            clock.timestamp_millis() + (below(7) - 3) * 60_000 + below(1000);
+                        sqlx::query(
+                            "INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, price, expires_at, created_at, updated_at, updated_block, updated_log) \
+                             VALUES ('ethereum', $1, $2, 'o' || $5, $1, $3, $1, $5 * 1000, $4, $5, $5, $5, $6) \
+                             ON CONFLICT (network, contract_address, token_id) DO UPDATE SET order_id = EXCLUDED.order_id, status = EXCLUDED.status, \
+                               price = EXCLUDED.price, expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at, \
+                               updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log",
+                        )
+                        .bind(contract)
+                        .bind(token)
+                        .bind(status)
+                        .bind(expires)
+                        .bind(block)
+                        .bind(log)
+                        .execute(&db.pool)
+                        .await
+                        .unwrap();
+                    } else {
+                        // A name document folded, with the log that wrote it.
+                        sqlx::query(
+                            "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, contract_address, token_id) \
+                             VALUES ('ethereum', $1, $2, 1700000000 + $1, 'land_data', $3, $3, $4) ON CONFLICT DO NOTHING",
+                        )
+                        .bind(block)
+                        .bind(log)
+                        .bind(contract)
+                        .bind(token)
+                        .execute(&db.pool)
+                        .await
+                        .unwrap();
+                        sqlx::query(
+                            "INSERT INTO shop.land_data (token_address, token_id, name, description, updated_block, updated_log) \
+                             VALUES ($1, $2, 'name ' || $3, NULL, $3, $4) \
+                             ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name, updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log",
+                        )
+                        .bind(contract)
+                        .bind(token)
+                        .bind(block)
+                        .bind(log)
+                        .execute(&db.pool)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+            // The clock moves on, past some expiries, with no event.
+            clock += chrono::Duration::minutes(1);
+            sqlx::query("UPDATE shop.chain_cursor SET folded_at = $1::timestamp WHERE indexer IN ('nft', 'trade_events')")
+                .bind(clock.naive_utc())
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            let mut tx = snapshot(&db.pool).await;
+            let whole_rows = land_market(&state, &mut tx, 1, LAND, ESTATE, clock)
+                .await
+                .unwrap();
+            let read = land_market_since(
+                &state,
+                &mut tx,
+                1,
+                LAND,
+                ESTATE,
+                clock,
+                held.as_ref().map(|(_, generation)| generation),
+            )
+            .await
+            .unwrap();
+            drop(tx);
+            assert_eq!(
+                read.complete,
+                held.is_none() || rewrite,
+                "step {step}: whole only without a held read or after a rewrite"
+            );
+            let next = match (&held, read.complete) {
+                (Some((rows, _)), false) => {
+                    continued += 1;
+                    patched(rows, read.rows)
+                }
+                _ => {
+                    whole += 1;
+                    read.rows
+                }
+            };
+            assert_eq!(
+                sorted(&next),
+                sorted(&whole_rows),
+                "step {step}: the continued rows are the whole read's"
+            );
+            held = Some((next, read.generation));
+        }
+        assert_eq!((continued, whole), (77, 3));
+        let (rows, _) = held.unwrap();
+        assert!(
+            rows.orders.len() > 4 && rows.data.len() > 4,
+            "the history reached both tables"
+        );
     }
 }

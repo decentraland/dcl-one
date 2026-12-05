@@ -8694,8 +8694,8 @@ builds it from its own indexes.
     rebuild that clears the projection and of the estate repair's refold);
     the second at which the build next drops one of the two registries'
     live orders (expiry compared in seconds rounded half up, as the build
-    compares it); each registry's newest order write and newest name
-    document; and the SHA-256 of the open MANA trades and of the open rental
+    compares it); the newest order write and the newest name document across
+    both registries; and the SHA-256 of the open MANA trades and of the open rental
     listings exactly as the build reads them at the clock. The trade digest
     uses the published open verdicts and the signer's published LAND/Estate
     ownership. It drops trades with same-token transfers past that
@@ -8706,8 +8706,8 @@ builds it from its own indexes.
     stand for the rows. The next expiry and the digests are taken at the
     clock, so an expiry moves them too. The expiry is one seek per registry
     of `nft_order_open_idx` (`expires_at >= now_s * 1000 + 500` is the
-    build's rounded rule), and the positions one backward seek per registry
-    of `shop.nft_order_position_idx` (Ethereum orders by contract and
+    build's rounded rule), and each position the greater of one backward
+    seek per registry of `shop.nft_order_position_idx` (Ethereum orders by contract and
     position, partial on `network = 'ethereum'`) and
     `shop.land_data_position_idx` (names by registry and position): a few
     pages each (about 20 buffers for the three), where the counts and
@@ -8753,19 +8753,51 @@ builds it from its own indexes.
   index cursors and Shop's rows are therefore one state of the database: a
   rewind committed during the build, a withdrawn publication or deleted
   rows, is invisible to it, and the next pass sees it whole.
-- **LAND reads** (`explore/src/api/map/build.rs`): every LAND `token_right`
-  row with coordinates, its `estate_land` row and the `authz_event` row its
-  `(updated_block, updated_log)` names, by primary key, for the time of its
-  last rights event. Every Estate `token_right` row that holds LAND, with
-  the same event join and the name of its latest `estate_data_event` at or
-  before the snapshot cursor's `folded_block` (`estate_data_event_estate_idx`,
-  one probe per estate), the bound the marks read it with: a document the
-  walk committed past the fold shows once it is folded.
-- **Shop reads** (`shop/src/market/land_map.rs`): the Ethereum
+- **Whole and continued reads:** a process's first pass reads every input
+  below. Each pass then keeps what it read in memory (`PassInputs`), with
+  what it covers: the land-authz network, registries, `rewrites` and
+  published block, and Shop's generation (the nft cursor's `reorg_rewinds`
+  and `rebuilds`, and the newest order and name positions). The next pass
+  reads only what changed since, applies it, and composes the whole grid
+  from the result in memory, so the rules stay one function (`compose`).
+  A rewrite of either index (a moved counter), other registries or a new
+  process reads everything again. Nothing is stored for this: a process
+  that takes the job over starts with a whole read. The held rows are about
+  92,600 LAND, 3,200 estates and 26,700 orders and names in memory, copied
+  once per pass while it applies the changes.
+- **LAND reads** (`explore/src/api/map/build.rs`): whole, every LAND
+  `token_right` row with coordinates, its `estate_land` row and the
+  `authz_event` row its `(updated_block, updated_log)` names, by primary
+  key, for the time of its last rights event. Every Estate `token_right` row
+  that holds LAND, with the same event join and the name of its latest
+  `estate_data_event` at or before the snapshot cursor's `folded_block`
+  (`estate_data_event_estate_idx`, one probe per estate), the bound the
+  marks read it with: a document the walk committed past the fold shows
+  once it is folded. Continued (`read_land_since`): the `authz_event` rows
+  past the held published block, with no upper bound, as the fold applies
+  every event past the published block before it publishes
+  (`authz_event_pkey` range), and the `estate_data_event` rows in (held,
+  published] (primary-key range). The LAND tokens those rights and
+  memberships name, and the estates they name or the touched LAND held
+  before, are read again by primary key with the same joins; the rest
+  stand. On the dev deployment on 2026-12-05, the whole read took 375,937
+  buffers for the LAND rows (2.5 s) and 21,833 for the estates. The
+  continued one took 3 buffers for an empty range, 9 for a day's 15
+  events, 6 for the documents, and about 12 per LAND and 11 per estate it
+  reads again.
+- **Shop reads** (`shop/src/market/land_map.rs`): whole, the Ethereum
   `shop.nft_order` rows of the LAND and Estate registries, whatever their
-  status (primary-key range). The `shop.land_data` rows of both registries,
-  with the `shop.nft_event` row their `(updated_block, updated_log)` names,
-  by primary key. The open `public_nft_order` trades that sell a token of
+  status (primary-key range), and the `shop.land_data` rows of both
+  registries, with the `shop.nft_event` row their `(updated_block,
+  updated_log)` names, by primary key. Continued (`land_market_since`),
+  while the nft cursor's counters are the held ones: the orders and names
+  written past the held positions, one range per registry of
+  `nft_order_position_idx` and `land_data_position_idx`, each the token's
+  current row, written over the held one. The newest positions themselves
+  are one backward seek per registry of the same indexes. A row changes
+  only with a newer position or a raised counter, as the marks below rely
+  on, and an order's expiry is the build's to apply, so no order is read
+  for the clock alone. The trades and rentals are read whole every pass. The open `public_nft_order` trades that sell a token of
   either registry (`catalog::unified_trades_cte_of` scoped to the two
   contracts, `idx_trade_assets_sent_contract`), priced in MANA: received
   as an ERC-20 (asset type 1) whose token is the chain's MANA
