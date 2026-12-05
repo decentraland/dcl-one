@@ -29,8 +29,10 @@ use super::chain_walk::ChainNet;
 
 /// The version of the predicate the legs are built for: a reader of another
 /// version reads the network live, and the drain rebuilds a network built by
-/// an older one.
-pub const PREDICATE_VERSION: i32 = 1;
+/// an older one. Version 2's Ethereum drain also copies what it consumes into
+/// the LAND on-sale offers' journal (`land_listing`), whose readers require
+/// it.
+pub const PREDICATE_VERSION: i32 = 2;
 
 /// Past this many journal entries, a network is rebuilt (and read live
 /// meanwhile). The triggers apply the same bound to one statement.
@@ -246,6 +248,11 @@ struct Built {
 /// whatever the batch accounted for is in the recompute; an entry committed
 /// after it stays for readers and the next drain. A failure rolls the whole
 /// drain back.
+///
+/// On Ethereum, the same transaction copies what it consumed into the LAND
+/// on-sale offers' journal (`land_listing::copy_consumed`): the trades the
+/// batch names and its leg ids, or one `rebuild` for a rebuild, whatever
+/// its reason. Every identity is then visible in one journal or the other.
 pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
     let network = net.db_name();
     let started = std::time::Instant::now();
@@ -369,6 +376,9 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         .bind(served_chain(net))
         .execute(&mut *tx)
         .await?;
+        if net == ChainNet::Ethereum {
+            super::land_listing::copy_consumed(&mut tx, &[], &[], true).await?;
+        }
         Drained::Rebuilt { entries, legs }
     } else {
         let mut trades = 0;
@@ -422,6 +432,15 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
             .execute(&mut *tx)
             .await?;
             trades = affected.len();
+            if net == ChainNet::Ethereum {
+                let legs: Vec<Uuid> = kinds
+                    .iter()
+                    .zip(&asset_ids)
+                    .filter(|(kind, _)| kind.as_str() == "asset")
+                    .filter_map(|(_, id)| *id)
+                    .collect();
+                super::land_listing::copy_consumed(&mut tx, &affected, &legs, false).await?;
+            }
         }
         note_pass(&mut *tx, network).await?;
         if entries == 0 {
@@ -563,6 +582,14 @@ async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
         if let Ok(depth) = owed_depth(pool, net).await {
             #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
             OWED_ENTRIES.handle([network]).set(depth as f64);
+        }
+        if net == ChainNet::Ethereum && !backoff.waiting(network, std::time::Instant::now()) {
+            // The LAND on-sale offers, after the drain that copies into their
+            // journal. A failure leaves the journal for the next pass, and
+            // readers read live meanwhile; the drain is not held back.
+            if let Err(e) = super::land_listing::refresh(pool).await {
+                tracing::warn!(error = %format!("{e:#}"), "land listing: the refresh failed");
+            }
         }
     }
     pass
