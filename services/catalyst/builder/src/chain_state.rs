@@ -427,6 +427,17 @@ pub async fn for_read(
     Ok(ReadView { source, now })
 }
 
+/// Admit the catalogue and return its transaction for the rows that decision covers.
+pub(crate) async fn read_catalogue(
+    pool: &sqlx::PgPool,
+    clock: &Clock,
+    chain: i64,
+) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, ReadView), ApiError> {
+    let mut tx = catalogue::read_snapshot(pool).await?;
+    let view = for_read(&mut tx, clock, chain).await?;
+    Ok((tx, view))
+}
+
 /// Whether the catalogue holds `contract` on Polygon, by an answer of any
 /// age: for a read whose answer that fact alone decides.
 pub async fn holds(

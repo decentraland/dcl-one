@@ -116,7 +116,9 @@ pub struct ResponseContext {
 
 #[derive(Serialize, Deserialize)]
 pub enum IpcMessage {
-    Data(Vec<u8>),
+    /// An encoded message, as one binary value: as a sequence, each of its bytes from 0x80 up
+    /// would take two in the frame around it.
+    Data(#[serde(with = "serde_bytes")] Vec<u8>),
     Closed,
 }
 
@@ -519,7 +521,8 @@ pub struct ReadFileResponse {
 /// still get a list of numbers (the native scene host copies the bytes into a buffer, without
 /// serde). As a sequence on the IPC every byte is a msgpack integer: a file costs up to twice its
 /// size encoded and grows the buffer by doubling, so a large `readFile` briefly holds several
-/// times the file.
+/// times the file. The encoded reply crosses inside [`IpcMessage::Data`], a binary value too, so
+/// neither layer spends more than a byte on a byte.
 mod binary_bytes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

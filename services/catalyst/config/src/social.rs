@@ -377,11 +377,12 @@ pub struct SocialConfig {
     #[arg(long, env = "WS_IDLE_TIMEOUT_IN_SECONDS", default_value_t = 300, value_parser = source_idle_timeout, allow_hyphen_values = true)]
     pub ws_idle_timeout_in_seconds: u64,
 
-    /// A private call not accepted within this many ms expires.
+    /// Lifetime of an unanswered private call in milliseconds. Zero expires it immediately.
     #[arg(
         long,
         env = "PRIVATE_VOICE_CHAT_EXPIRATION_TIME",
-        default_value_t = 60_000
+        default_value_t = 60_000,
+        value_parser = clap::value_parser!(i64).range(0..)
     )]
     pub private_voice_chat_expiration_ms: i64,
 
@@ -1225,6 +1226,17 @@ mod tests {
 
     fn social(pairs: &[(&str, &str)]) -> Result<super::SocialConfig, clap::Error> {
         Config::parse_env_for_tests(BASE.iter().chain(pairs).copied()).map(|c| c.social)
+    }
+
+    #[test]
+    fn private_call_lifetime_accepts_only_nonnegative_milliseconds() {
+        let parse = |value| {
+            social(&[("PRIVATE_VOICE_CHAT_EXPIRATION_TIME", value)])
+                .map(|config| config.private_voice_chat_expiration_ms)
+        };
+        assert_eq!(parse("0").unwrap(), 0);
+        assert_eq!(parse("120000").unwrap(), 120_000);
+        assert!(parse("-1").is_err());
     }
 
     #[test]

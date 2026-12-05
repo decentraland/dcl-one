@@ -43,8 +43,9 @@ use wallet::{
     sign_request, Wallet,
 };
 
-// On linux-gnu the server runs on glibc's malloc (see `configure_allocators`): with mimalloc it
-// held about twice its live heap and kept the load-time peak.
+// On linux-gnu the engine runs on glibc's malloc: with mimalloc it held about twice its live heap
+// and kept the load-time peak. The choice is per build, so every run there has it; the settings
+// that go with it on a server are `tune_for_server`'s.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -85,6 +86,11 @@ struct Args {
     #[arg(long, help_heading = HEADLESS)]
     orchestrated: bool,
 
+    /// Open the Pulse listener only with a scene-listener grant from `add-scene`, and announce
+    /// only the scene it covers; --orchestrated only
+    #[arg(long, help_heading = HEADLESS)]
+    require_pulse_grant: bool,
+
     /// Exit cleanly after this many seconds
     #[arg(long, value_name = "secs", help_heading = HEADLESS)]
     timeout: Option<f32>,
@@ -96,15 +102,6 @@ struct Args {
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..), help_heading = HEADLESS
     )]
     scene_threads: Option<usize>,
-
-    /// Threads running the engine's systems (Bevy's compute pool); absent = sized for the scenes a
-    /// server runs, else what the core count gives
-    #[arg(
-        long,
-        value_name = "n",
-        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..), help_heading = HEADLESS
-    )]
-    compute_threads: Option<usize>,
 
     /// Scene tick rate
     #[arg(
@@ -199,6 +196,9 @@ fn parse_args() -> Args {
     if args.storage_delegation.is_none() {
         args.storage_delegation = std::env::var("PROCESS_STORAGE_DELEGATION").ok();
     }
+    if args.require_pulse_grant && !args.orchestrated {
+        usage_error("--require-pulse-grant is an --orchestrated flag");
+    }
     if args.pulse_realm.is_some() && args.orchestrated {
         usage_error(
             "--pulse-realm is a --server-mode flag; orchestrated scenes carry their own realm",
@@ -273,6 +273,9 @@ enum ControlCommand {
         /// its parcels from 0,0, so this is what tells two cohosted worlds' `0,0` apart — and
         /// getting it wrong is silent, not loud, which is why it is not optional.
         realm: String,
+        /// Pulse scene-listener grant; required for the engine's listener in orchestrated mode.
+        #[serde(rename = "pulseGrant")]
+        pulse_grant: Option<dcl_component::proto_components::pulse::SceneListenerGrant>,
     },
     RemoveScene {
         #[serde(rename = "sceneId")]
@@ -287,6 +290,13 @@ enum ControlCommand {
         #[serde(rename = "sceneId")]
         scene_id: Option<String>,
         delegation: Option<String>,
+    },
+    /// Answers `pulse-grant-request` with a new grant for that scene.
+    #[serde(rename = "pulse-grant-response")]
+    PulseGrantResponse {
+        #[serde(rename = "sceneId")]
+        scene_id: Option<String>,
+        grant: Option<dcl_component::proto_components::pulse::SceneListenerGrant>,
     },
     /// Credits-delegation renewal: the answer to `credits-delegation-request`. The orchestrator
     /// renews only scenes whose room it still holds.
@@ -379,15 +389,22 @@ fn disable_transparent_huge_pages() {
     }
 }
 
-/// Two malloc arenas instead of one per core: the engine's threads mostly wait, and every extra
-/// arena keeps its own free memory. The JS sidecar keeps mimalloc (it is the desktop client's
-/// too) and is told to hand freed pages back at once instead of after a delay.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn configure_allocators() {
-    // SAFETY: called before any thread starts, as mallopt requires
-    if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
-        eprintln!("[headless] could not limit malloc arenas");
+/// The allocator settings of a production server, which is always orchestrated: they spend CPU
+/// to hold less memory, which pays on a packed node and not in a local run. Called before any
+/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
+/// environment.
+fn tune_for_server() {
+    // two malloc arenas instead of up to eight per core: the engine's threads mostly wait, and
+    // every extra arena keeps its own free memory
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallopt takes integers and changes no memory we hold
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
+            eprintln!("[headless] could not limit malloc arenas");
+        }
     }
+    // the JS sidecar keeps mimalloc (it is the desktop client's too): it hands freed pages back
+    // at once instead of after a delay
     if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
         std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
     }
@@ -400,7 +417,7 @@ fn scene_threads(args: &Args) -> usize {
 }
 
 /// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
-/// leaves its peak behind until it is trimmed back to the OS.
+/// leaves its peak behind until it is trimmed back to the OS. An orchestrated server's system.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim_freed_memory(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) {
     const INTERVAL: Duration = Duration::from_secs(MALLOC_TRIM_SECS);
@@ -416,8 +433,6 @@ fn trim_freed_memory(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) {
 fn main() -> AppExit {
     #[cfg(target_os = "linux")]
     disable_transparent_huge_pages();
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    configure_allocators();
 
     let session_time: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(
         web_time::SystemTime::now()
@@ -440,13 +455,17 @@ fn main() -> AppExit {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let args = parse_args();
     TIMEOUT.set(args.timeout).ok();
+    if args.orchestrated {
+        tune_for_server();
+    }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
     // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
-    // semi-spaces in full while idle
+    // semi-spaces in full while idle. Every headless run has the server's, so a scene runs
+    // locally with the heap it has there
     if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
         std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
     }
@@ -461,10 +480,6 @@ fn main() -> AppExit {
                 MALLOC_TRIM_SECS.to_string(),
             );
         }
-    }
-    // one V8 background thread: idle scene isolates need little GC help
-    if std::env::var_os(dcl_deno::SCENE_V8_PLATFORM_THREADS_ENV).is_none() {
-        std::env::set_var(dcl_deno::SCENE_V8_PLATFORM_THREADS_ENV, "1");
     }
     init_runtime().unwrap();
 
@@ -490,11 +505,16 @@ fn main() -> AppExit {
         ..default()
     });
 
-    // a pod sees the node's cores, not its share of them: size the pools for the scenes it runs
+    // a pod sees the node's cores, not its share of them: size the pools for the scenes it
+    // runs, which the scene threads bound
     let mut task_pools = TaskPoolPlugin::default();
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("BOUNDED_POOLS") {
-        let one_scene = scene_threads(&args) <= 2;
-        let (compute, async_compute, io) = if one_scene { (1, 1, 2) } else { (2, 1, 4) };
+        let few_scene_threads = scene_threads(&args) <= 2;
+        let (compute, async_compute, io) = if few_scene_threads {
+            (1, 1, 2)
+        } else {
+            (2, 1, 4)
+        };
         let options = &mut task_pools.task_pool_options;
         for (policy, threads) in [
             (&mut options.compute, compute),
@@ -505,7 +525,8 @@ fn main() -> AppExit {
             policy.max_threads = threads;
         }
     }
-    if let Some(threads) = args.compute_threads {
+    if let Some(threads) = args.launch.compute_threads {
+        let threads = threads.max(1);
         task_pools.task_pool_options.compute.min_threads = threads;
         task_pools.task_pool_options.compute.max_threads = threads;
     }
@@ -542,6 +563,7 @@ fn main() -> AppExit {
         wallet.is_guest(),
         "orchestrated engine must run with a guest wallet"
     );
+    let starting = webgpu_build::headless::starting_event(&args.realm, &wallet);
 
     webgpu_build::headless::assemble(
         &mut app,
@@ -616,7 +638,11 @@ fn main() -> AppExit {
 
     app.add_systems(PreUpdate, supervisor);
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    app.add_systems(Last, trim_freed_memory);
+    {
+        if args.orchestrated {
+            app.add_systems(Last, trim_freed_memory);
+        }
+    }
     #[cfg(unix)]
     {
         shutdown_signal::install();
@@ -641,6 +667,7 @@ fn main() -> AppExit {
                     reap_terminal_scene_rooms,
                     report_disconnected_scene_rooms,
                     project_server_scene_rooms,
+                    emit_pulse_grant_events,
                 ),
             )
             .add_systems(
@@ -651,7 +678,11 @@ fn main() -> AppExit {
                     emit_failed_scene_status,
                 ),
             );
-        ctl_emit(&serde_json::json!({"type": "starting", "realm": args.realm}));
+        if args.require_pulse_grant {
+            // the Pulse listener opens a session only with a grant from the orchestrator
+            app.insert_resource(comms::pulse::grant::PulseListenerGrants::required());
+        }
+        ctl_emit(&starting);
     } else if args.server_mode {
         // before the scene loads: the lifecycle spawns the SceneHash, loading starts next frame
         app.add_systems(
@@ -1067,6 +1098,7 @@ fn drain_control_commands(
     mut delegations: ResMut<StorageDelegations>,
     mut credits: ResMut<CreditsDelegations>,
     config: Res<AppConfig>,
+    mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>,
 ) {
     let report_credits =
         |scene_id: &str, result: Result<(), CreditsRefusal>, stored: bool| match result {
@@ -1119,9 +1151,15 @@ fn drain_control_commands(
                 credits_assignment,
                 credits_delegation,
                 realm,
+                pulse_grant,
             } => {
                 if let Some(encoded) = &storage_delegation {
                     store_delegation(&scene_id, encoded, &mut delegations);
+                }
+                if let Some(event) =
+                    webgpu_build::headless::add_scene_grant(&mut grants, &scene_id, pulse_grant)
+                {
+                    ctl_emit(&event);
                 }
                 // every add-scene ends the previous Credits assignment, even one refused below
                 let credits_dropped = credits.remove(&scene_id);
@@ -1176,6 +1214,7 @@ fn drain_control_commands(
                 orch.wanted.remove(&scene_id);
                 orch.removed.insert(scene_id.clone());
                 delegations.by_scene.remove(&scene_id);
+                grants.remove(&scene_id);
                 credits.remove(&scene_id);
                 scene_realms.0.remove(&scene_id);
                 // the crdt context is NOT despawned here: the scene tears down over the
@@ -1199,6 +1238,15 @@ fn drain_control_commands(
                     store_delegation(scene_id, encoded, &mut delegations);
                 }
             }
+            ControlCommand::PulseGrantResponse { scene_id, grant } => {
+                if let Some(event) =
+                    webgpu_build::headless::grant_response(&mut grants, scene_id, grant, |scene| {
+                        orch.wanted.contains_key(scene)
+                    })
+                {
+                    ctl_emit(&event);
+                }
+            }
             ControlCommand::CreditsDelegationResponse {
                 scene_id,
                 assignment,
@@ -1211,6 +1259,18 @@ fn drain_control_commands(
                 }
             }
         }
+    }
+}
+
+/// Tell the orchestrator what the Pulse listener needs from it: a new grant, a refused one, or
+/// a scene whose fresh grant was refused too.
+fn emit_pulse_grant_events(mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>) {
+    if !grants.has_events() {
+        return;
+    }
+    // draining events changes no grant, so it must not wake the listener's AoI rebuild
+    for event in grants.bypass_change_detection().drain_events() {
+        ctl_emit(&webgpu_build::headless::grant_control_event(&event));
     }
 }
 
@@ -1432,6 +1492,7 @@ fn emit_scene_log(hash: &str, log: &SceneLogMessage) {
 fn emit_scene_status(
     time: Res<Time>,
     scenes: Query<&RendererSceneContext>,
+    mut removed: RemovedComponents<RendererSceneContext>,
     mut last: Local<f64>,
     mut live: Local<std::collections::HashSet<String>>,
     mut broken: Local<std::collections::HashSet<String>>,
@@ -1440,10 +1501,13 @@ fn emit_scene_status(
     // and later re-added (same hash, fresh entity) re-emits scene-live / scene-broken.
     // Without this the orchestrator's remove+re-add recovery works only once per scene
     // per engine lifetime — a re-broken scene would silently stay broken while the
-    // orchestrator still believes it is live.
-    let exists = |hash: &String| scenes.iter().any(|ctx| *ctx.hash == **hash);
-    live.retain(exists);
-    broken.retain(exists);
+    // orchestrator still believes it is live. An entry only goes stale when a scene goes away.
+    if removed.read().count() > 0 {
+        let current: std::collections::HashSet<&str> =
+            scenes.iter().map(|ctx| &*ctx.hash).collect();
+        live.retain(|hash| current.contains(hash.as_str()));
+        broken.retain(|hash| current.contains(hash.as_str()));
+    }
 
     for ctx in scenes.iter() {
         if ctx.tick_number >= 1 && !live.contains(&*ctx.hash) {

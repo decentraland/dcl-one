@@ -21,8 +21,9 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopQuery } from "@dcl/one-ui";
 import { t } from "@shop/discovery/intl";
 import { localized, shopCampaignQuery, toContentfulLocale } from "@web-core/shop-campaign";
-import { MarketAnnouncementBar, MarketFooter } from "./MarketChrome";
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { MarketFooter } from "./MarketChrome";
+import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { useIsCreator } from "@/features/shop/seller/useIsCreator";
 import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
 import "./shoptheme.css";
@@ -31,7 +32,7 @@ import "./shopchrome.css";
 const COLLECTIBLES = /^\/shop\/(items|item|token|collection|names)(\/|$)/;
 const TOKEN_ACTION = /^\/shop\/(token|item)\/[^/]+\/[^/]+\/(transfer|bid|bids|sell|cancel|manage|rent)\/?$/;
 const TOKEN = /^\/shop\/token\/([^/]+)\/[^/]+(\/|$)/;
-const MARKETPLACE_ONLY = /^\/shop\/(lands|rankings|accounts?)(\/|$)/;
+const MARKETPLACE_ONLY = /^\/shop\/(rankings|accounts?)(\/|$)/;
 
 export function isLandTokenPath(pathname: string): boolean {
   const c = TOKEN.exec(pathname)?.[1]?.toLowerCase();
@@ -43,8 +44,12 @@ export function isLandPath(pathname: string): boolean {
   return /^\/shop\/lands(\/|$)/.test(pathname) || isLandTokenPath(pathname);
 }
 
+/** LAND is one of the Shop's own sections (its tab in the Shop's row), its browse and its token pages alike; a token
+ *  action (a LAND's included), rankings and accounts keep the Marketplace's row. */
 export function navSetFor(pathname: string): ShopNavSet {
-  return MARKETPLACE_ONLY.test(pathname) || TOKEN_ACTION.test(pathname) || isLandTokenPath(pathname) ? "marketplace" : "shop";
+  if (TOKEN_ACTION.test(pathname)) return "marketplace";
+  if (isLandPath(pathname)) return "shop";
+  return MARKETPLACE_ONLY.test(pathname) ? "marketplace" : "shop";
 }
 
 export function sectionFor(pathname: string, signedIn = true): ShopSection | undefined {
@@ -57,11 +62,31 @@ export function sectionFor(pathname: string, signedIn = true): ShopSection | und
   if (/^\/shop\/overview(\/|$)/.test(pathname) || pathname === SHOP_BASE) return "overview";
   if (/^\/shop\/event(\/|$)/.test(pathname)) return "event";
   if (/^\/shop\/my-items(\/|$)/.test(pathname)) return "my-items";
+  if (/^\/shop\/my-store(\/|$)/.test(pathname)) return "my-store";
   if (/^\/shop\/activity(\/|$)/.test(pathname)) return "activity";
   return undefined;
 }
 
-export function shopTabs({ iap, eventLabel, set = "shop" }: { iap: boolean; eventLabel: string | null; set?: ShopNavSet }): ShopNavTab[] {
+/**
+ * The Shop's sections, as the design's tabs bar: Overview, the running event, Collectibles, LAND (for a visitor with
+ * the Marketplace, whose page it is), My Items and My Store (for a creator, as upstream). `set: "marketplace"` is the
+ * Marketplace pages' own row.
+ */
+export function shopTabs({
+  iap,
+  eventLabel,
+  set = "shop",
+  marketplace = false,
+  myStore = false,
+}: {
+  iap: boolean;
+  eventLabel: string | null;
+  set?: ShopNavSet;
+  marketplace?: boolean;
+  /** The creator's dashboard: signed in, with its rollout on and something published. */
+  myStore?: boolean;
+}): ShopNavTab[] {
+  const store: ShopNavTab[] = myStore && !iap ? [{ id: "my-store", label: t("nav.myStore"), href: `${SHOP_BASE}/my-store` }] : [];
   const tabs: ShopNavTab[] = [];
   if (set === "shop" || !iap) tabs.push({ id: "overview", label: t("nav.overview"), href: `${SHOP_BASE}/overview` });
   const label = eventLabel?.trim();
@@ -73,12 +98,15 @@ export function shopTabs({ iap, eventLabel, set = "shop" }: { iap: boolean; even
         { id: "lands", label: t("nav.lands"), href: `${SHOP_BASE}/lands` },
         { id: "names", label: t("nav.names"), href: `${SHOP_BASE}/names` },
         { id: "my-items", label: t("nav.myAssets"), href: `${SHOP_BASE}/my-items` },
+        ...store,
         { id: "activity", label: t("nav.activity"), href: `${SHOP_BASE}/activity`, mobileOnly: true },
       );
     }
     return tabs;
   }
+  if (marketplace && !iap) tabs.push({ id: "lands", label: t("nav.lands"), href: `${SHOP_BASE}/lands` });
   if (!iap) tabs.push({ id: "my-items", label: t("nav.myAssets"), href: `${SHOP_BASE}/my-items` });
+  tabs.push(...store);
   return tabs;
 }
 
@@ -90,7 +118,8 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
   const market = set === "marketplace";
   const FavoriteIcon = favActive ? GeneralFavoritesFilled : GeneralFavorites;
   const CartIcon = count > 0 ? ShopCartFilled : ShopCart;
-  const creditsCta = !iap && !market && !isLandPath(pathname);
+  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA.
+  const creditsCta = !iap && !market;
   return (
     <ShopNavigation
       tabs={tabs}
@@ -152,15 +181,19 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   // Shop's, and its pages send them to the overview anyway.
   const marketplace = useMarketplace();
   const set = marketplace ? navSetFor(pathname) : "shop";
-  const tabs = useMemo(() => shopTabs({ iap, eventLabel, set }), [iap, eventLabel, set]);
   const signedIn = wallet.session.kind !== "signedOut";
+  // The creator's own dashboard, behind its rollout and behind having published something: to a buyer the page is
+  // an empty room, and a tab that leads to one is worse than none.
+  const storeAccess = useMyStoreAccess(wallet.account, wallet.resolving);
+  const creator = useIsCreator(signedIn && storeAccess === "on" ? wallet.account : null);
+  const myStore = signedIn && storeAccess === "on" && creator;
+  const tabs = useMemo(() => shopTabs({ iap, eventLabel, set, marketplace, myStore }), [iap, eventLabel, set, marketplace, myStore]);
 
   return (
     <ShopChrome
       topbar={topbar}
       tools={
         <>
-          {set === "marketplace" && !iap ? <MarketAnnouncementBar /> : null}
           <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} />
         </>
       }

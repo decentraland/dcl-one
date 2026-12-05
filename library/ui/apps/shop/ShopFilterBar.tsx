@@ -9,7 +9,7 @@ import { Button } from '../../components/Button/Button'
 import { Dropdown } from '../../components/Dropdown/Dropdown'
 import { Chip } from '../../components/Chip/Chip'
 import { Skeleton } from '../../components/Skeleton/Skeleton'
-import { GeneralFilters } from '../../foundations/icons/general'
+import { GeneralClose, GeneralFilters } from '../../foundations/icons/general'
 import styles from './ShopFilterBar.module.css'
 
 export type ShopFilterChip = { key: string; label: string; onRemove: () => void }
@@ -63,7 +63,9 @@ export function ShopFilterBar({
           {chips.map((c) => (
             <Chip
               key={c.key}
+              variant="filter"
               clearOnly
+              clearIcon={<GeneralClose size={16} aria-hidden="true" />}
               label={c.label}
               onClear={c.onRemove}
               clearLabel={t('filterBar.removeFilter', { filter: c.label })}

@@ -4,20 +4,21 @@
 
 import { useLayoutEffect, useRef } from 'react'
 import { getHudScale, notifyHudScaleSubscribers, subscribeHudScale } from '@explorer-core/lib/hudScale'
-import { Close, HeaderButton } from '../../design'
+import closeIcon from '../../assets/events/close-icn-thin.png'
 import { useSession } from '../session/SessionContext'
 import { holeClip } from '@explorer-core/lib/holeClip'
 import { useFocusTrap } from '../../lib/useFocusTrap'
 import styles from './BackpackModal.module.css'
+import { Button, MaskIcon } from '@dcl/one-ui'
 
-/** `page`: the Backpack's 1600×1000 frame. `wide`: the Shop's, 1740×910, as wide as its header needs, under the lobby's top bar. */
+/** `page`: the Backpack's 1600×1000 frame. `wide`: the Shop's, 1740×1000, as wide as its header needs and as tall as the lobby's other modals (Events). */
 export type LobbyModalSize = 'page' | 'wide'
 
-const WIDE = { width: 1740, height: 910 }
+const WIDE = { width: 1740, height: 1000 }
 
 /**
  * The wide frame's own scale (`--frame-scale`, written on the frame) where the viewport can't hold it at the HUD's: a
- * window under 435px wide or 227.5px tall, the frame's size at the scale's 0.25 floor. The whole frame then shrinks to
+ * window under 435px wide or 250px tall, the frame's size at the scale's 0.25 floor. The whole frame then shrinks to
  * fit, laid out as ever, so its header and pages stay whole and on screen.
  *
  * What measures the scaled layout (the engine's viewports, the Shop's stage) hears of the HUD's scale and of its own box,
@@ -99,9 +100,10 @@ export function BackpackModal({ label = 'Backpack', size = 'page', onClose, chil
         tabIndex={-1}
       >
         {children}
-        <HeaderButton className={styles.close} aria-label="Close" onClick={onClose}>
-          <Close size={12} />
-        </HeaderButton>
+        {/* The lobby's modals' own close (ExploreSectionModal's, as on Events). */}
+        <Button appearance="hud" size="bare" radius="md" variant="shade" className={styles.close} aria-label="Close" onClick={onClose}>
+          <MaskIcon src={closeIcon} size={14} />
+        </Button>
       </div>
     </div>
   )
