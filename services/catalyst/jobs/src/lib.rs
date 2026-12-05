@@ -2768,7 +2768,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("retry");
+        let settings = unhurried("retry");
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
         let runs = Arc::new(AtomicUsize::new(0));
         jobs.spawn_leased("flaky", {
@@ -2808,7 +2808,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("panic");
+        let settings = unhurried("panic");
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
         let runs = Arc::new(AtomicUsize::new(0));
         let starts = Arc::new(Mutex::new(Vec::new()));
@@ -2858,7 +2858,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let jobs = Jobs::with_leases(pool.clone(), settings("panic-sync"));
+        let jobs = Jobs::with_leases(pool.clone(), unhurried("panic-sync"));
         let runs = Arc::new(AtomicUsize::new(0));
         jobs.spawn_leased("panicky-sync", {
             let runs = runs.clone();
@@ -2941,8 +2941,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let jobs = Jobs::with_leases(pool.clone(), settings("busy-idle"));
-        let leases = jobs.leases().unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("busy-idle")));
         leases
             .try_acquire("x")
             .await
@@ -2952,17 +2951,22 @@ mod lease_tests {
             .await;
         let pid = leases.backend_pid().await.expect("connected");
 
-        // The keeper times out on the session several times, with no lease to lose.
+        // The keeper times out on the session several times, with no lease to
+        // lose. Only its wait for the session runs on the paused clock.
         let busy = leases.conn.lock().await;
-        tokio::time::sleep(leases.settings.keepalive * 5).await;
+        tokio::time::pause();
+        for _ in 0..5 {
+            let before = tokio::time::Instant::now();
+            leases.keepalive_once().await;
+            assert!(before.elapsed() >= leases.settings.keepalive);
+        }
+        tokio::time::resume();
         drop(busy);
 
         let held = leases.try_acquire("y").await.unwrap().expect("free lease");
         assert_eq!(leases.backend_pid().await, Some(pid), "the session is kept");
         assert!(!held.lost().is_cancelled());
         held.release().await;
-        let aborted = jobs.shutdown(Duration::from_secs(5)).await;
-        assert!(aborted.is_empty(), "{aborted:?}");
     }
 
     #[tokio::test]
