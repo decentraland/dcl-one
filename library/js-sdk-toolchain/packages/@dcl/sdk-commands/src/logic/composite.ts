@@ -6,7 +6,7 @@ import type { EditorComponentsTypes } from '@dcl/inspector'
 import { EditorComponentNames, dumpEngineToCrdtCommands } from '@dcl/inspector'
 
 import type { CliComponents } from '../components'
-import { printError } from './beautiful-logs'
+import { printError, printWarning } from './beautiful-logs'
 
 type CompositeComponents = Pick<CliComponents, 'logger' | 'fs'>
 type ScriptComponent = LastWriteWinElementSetComponentDefinition<EditorComponentsTypes['Script']>
@@ -17,9 +17,10 @@ export type Script = ScriptItem & {
 
 const COMPOSITE_FILE_MAX_BYTES = 16 * 1024 * 1024 // 16 MB — sanity cap on hand-authored composites; rejects DoS-shaped inputs without bothering legitimate ones.
 /**
- * The editor's save writes a composite in place, and the watcher rebuilds as soon as the file
- * changes, so a read can catch it half-written. Such a read fails to parse; wait this long and
- * read it once more before reporting the composite as broken.
+ * The watcher rebuilds as soon as a composite changes. The editor's data layer replaces the file
+ * in one rename, but an older data layer or another program can write it in place, so a read can
+ * catch it half-written. Such a read fails to parse; wait this long and read it once more before
+ * reporting the composite as broken.
  */
 const PARTIAL_READ_RETRY_MS = 100
 
@@ -138,10 +139,15 @@ export async function getAllComposites(
     }
   }
 
-  // generate CRDT binary
-  const crdtFilePath = path.join(workingDirectory, 'main.crdt')
-  const crdtData = dumpEngineToCrdtCommands(engine as any)
-  await components.fs.writeFile(crdtFilePath, crdtData)
+  // generate CRDT binary. The scene loads its editor entities from main.crdt, so a dump that is
+  // missing a composite would remove them from the scene: keep the last good main.crdt instead.
+  if (withErrors) {
+    printWarning(components.logger, 'main.crdt was not updated because a composite failed to build.')
+  } else {
+    const crdtFilePath = path.join(workingDirectory, 'main.crdt')
+    const crdtData = dumpEngineToCrdtCommands(engine as any)
+    await components.fs.writeFile(crdtFilePath, crdtData)
+  }
 
   return {
     compositeLines,

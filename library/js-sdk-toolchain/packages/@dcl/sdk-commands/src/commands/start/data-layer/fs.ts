@@ -10,6 +10,47 @@ export function pathToPosix(value: string): string {
   return value.replace(/\\/g, '/')
 }
 
+/** Errors Windows gives a rename while another program briefly holds the target file open. */
+const RENAME_BUSY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const RENAME_ATTEMPTS = 5
+const RENAME_RETRY_MS = 20
+let tempFileCounter = 0
+
+/**
+ * Writes `content` to a temporary file beside `filePath`, then renames it over `filePath`, so a
+ * reader sees either the old file or the new one, never a half-written one. The build watcher
+ * rebuilds as soon as a scene file changes and would otherwise read the composite mid-write.
+ * The temporary name starts with a dot and ends in `.tmp`, so `.dclignore`, the preview's file
+ * notifier and the bundle watcher all skip it.
+ */
+export async function writeFileAtomically(
+  fs: CliComponents['fs'],
+  filePath: string,
+  content: Uint8Array
+): Promise<void> {
+  const tempPath = path.join(
+    path.dirname(filePath),
+    `.${path.basename(filePath)}.${process.pid}.${tempFileCounter++}.tmp`
+  )
+  await fs.writeFile(tempPath, content)
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await fs.rename(tempPath, filePath)
+        return
+      } catch (err: any) {
+        if (!RENAME_BUSY_CODES.has(err?.code)) throw err
+        if (attempt === RENAME_ATTEMPTS) break
+        await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS * attempt))
+      }
+    }
+    // The target stayed locked: write it in place rather than lose the save.
+    await fs.writeFile(filePath, content)
+  } finally {
+    await fs.rm(tempPath, { force: true }).catch(() => {})
+  }
+}
+
 export function createFileSystemInterfaceFromFsComponent(
   { fs }: Pick<CliComponents, 'fs'>,
   projectWorkingDirectory: string = process.cwd()
@@ -38,7 +79,7 @@ export function createFileSystemInterfaceFromFsComponent(
       if (!(await fs.directoryExists(folder))) {
         await fs.mkdir(folder, { recursive: true })
       }
-      await fs.writeFile(resolvedPath, content as Uint8Array)
+      await writeFileAtomically(fs, resolvedPath, content as Uint8Array)
     },
     async rm(filePath: string) {
       const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectWorkingDirectory, filePath)
