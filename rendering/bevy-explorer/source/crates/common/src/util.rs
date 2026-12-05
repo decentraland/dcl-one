@@ -73,6 +73,58 @@ impl<T> TaskExt for Task<T> {
     }
 }
 
+/// One item held inline, or a list of them: the value of a map whose keys mostly hold one item.
+#[derive(Debug)]
+pub enum OneOrMany<T> {
+    One([T; 1]),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMany<T> {
+    #[inline]
+    pub fn as_slice(&self) -> &[T] {
+        match self {
+            Self::One(single) => single.as_slice(),
+            Self::Many(many) => many.as_slice(),
+        }
+    }
+
+    /// Adds `item` at the end. It does not look for a duplicate: a caller that can add an item
+    /// twice uses `push_unique`, or removes the item before it adds it again.
+    pub fn push(&mut self, item: T) {
+        match self {
+            Self::Many(many) => many.push(item),
+            Self::One(_) => {
+                if let Self::One([first]) = std::mem::replace(self, Self::Many(Vec::new())) {
+                    *self = Self::Many(vec![first, item]);
+                }
+            }
+        }
+    }
+
+    /// Adds `item` at the end unless the list holds it.
+    pub fn push_unique(&mut self, item: T)
+    where
+        T: PartialEq,
+    {
+        if !self.as_slice().contains(&item) {
+            self.push(item);
+        }
+    }
+
+    /// Removes the items that `matches` accepts and returns `true` if none remains. A single
+    /// item that matches stays in place: the caller removes the whole value on `true`.
+    pub fn remove(&mut self, matches: impl Fn(&T) -> bool) -> bool {
+        match self {
+            Self::One([single]) => matches(single),
+            Self::Many(many) => {
+                many.retain(|item| !matches(item));
+                many.is_empty()
+            }
+        }
+    }
+}
+
 // convert string -> Address
 pub trait AsH160 {
     fn as_h160(&self) -> Option<Address>;

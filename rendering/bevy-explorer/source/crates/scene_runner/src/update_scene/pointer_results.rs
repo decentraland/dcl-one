@@ -788,6 +788,7 @@ fn collect_proximity_candidates(
             player_center,
             entity_id,
             ColliderLayer::ClPointer as u32,
+            max_threshold,
         ) else {
             continue;
         };

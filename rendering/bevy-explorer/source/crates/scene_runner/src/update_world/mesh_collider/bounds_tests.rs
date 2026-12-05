@@ -330,12 +330,12 @@ fn a_collider_outside_its_scene_is_no_proximity_target() {
 
     place(&mut colliders, &id, Vec3::new(8.0, 1.0, -8.0), size);
     assert!(colliders
-        .closest_point_to_entity(player, id.entity, MASK)
+        .closest_point_to_entity(player, id.entity, MASK, f32::INFINITY)
         .is_some());
 
     place(&mut colliders, &id, Vec3::new(24.0, 1.0, -8.0), size);
     assert!(colliders
-        .closest_point_to_entity(player, id.entity, MASK)
+        .closest_point_to_entity(player, id.entity, MASK, f32::INFINITY)
         .is_none());
 }
 
