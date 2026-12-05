@@ -603,8 +603,7 @@ State, in every build:
 - `/landscape [ground|trees|grass|impostors] [true|false]`: the landscape layers as JSON:
   `ground`, `trees` and `grass` (each layer's toggle; `grass` covers the grass, flowers and
   reeds), `treeCount` (the trees, bushes and stones drawing a model or an impostor), `treeLods`
-  (those in range by what they draw: model, with its impostor while one fades into the other,
-  impostor alone, nothing), `grassParcels` (empty parcels
+  (those in range by what they draw: model, impostor, nothing), `grassParcels` (empty parcels
   carrying grass), `grassTufts` (grass tufts in their meshes), `loadDistance` (the scene load
   distance), `landscapeDistance` (how far the landscape reaches, in m), `treeWind` (whether the
   landscape sways, as `/tree_wind` sets it), `impostors` (whether distant trees and bushes draw
@@ -614,10 +613,10 @@ State, in every build:
   shows or hides that layer, or switches the impostors, in preview mode only. The debug panel's
   "Landscape" section binds it.
 - `/bake_landscape_impostors <out_dir>` (native, outside preview mode): bakes the trees' and
-  bushes' impostors into `<out_dir>/<model>.colour.webp` and `<out_dir>/<model>.normal.webp`, as
-  the embedded ones were made, replacing the old files, and answers with the files written, or
-  fails if one was not written, the views changed while they were taken or the bake took over
-  300 s. The trees hold still while it runs.
+  bushes' impostors into `<out_dir>/<model>.boimp` with the embedded ones' settings, replacing
+  the old files, and answers with the files written, or fails if one was not written or the bake
+  took over 300 s. The trees hold still while it runs. It reads the client's textures, which carry
+  mips, so the embedded files come from the test `crates/assets/LANDSCAPE_NOTICE.md` names.
 - `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
   [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
   first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the
