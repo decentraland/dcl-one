@@ -206,7 +206,8 @@ const EVENTS: &str = "events AS NOT MATERIALIZED (SELECT * FROM shop.collection_
 const DIRTY_COLLECTIONS: &str = "dirty AS MATERIALIZED (
     SELECT contract_address FROM shop.curation_repair_dirty
     UNION
-    SELECT e.contract_address FROM shop.curation_repair_dirty_receipt r
+    SELECT e.contract_address FROM (SELECT DISTINCT block_number, log_index
+        FROM shop.curation_repair_dirty_receipt) r
     CROSS JOIN LATERAL (SELECT contract_address FROM events e
         WHERE e.network = 'matic' AND (e.block_number, e.log_index) = (r.block_number, r.log_index)
         LIMIT 1) e)";
@@ -222,7 +223,8 @@ static DIRTY_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 // Each reader sees the publication, source changes and the corresponding dirty
 // marks in one statement, even on an autocommit connection. Declare the event
 // source and full replay before coverage so planned and prepared reads lock
-// both source relations before the marker, in source-truncation order.
+// both source relations before the marker, in source-truncation order. A
+// change in PostgreSQL lock acquisition order could deadlock with TRUNCATE.
 static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "{EVENTS}, history AS NOT MATERIALIZED ({all}),
@@ -238,8 +240,8 @@ static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 });
 
 /// Publish all heights in the status job's repeatable-read transaction.
-/// A writer updates its collection's mark even if already present. A conflict
-/// consuming that mark rolls back the publication along with the status write.
+/// The publisher consumes only the marks in its snapshot. A concurrent
+/// writer inserts its own mark, even for the same key.
 pub async fn refresh_repair_debt(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     chain_id: i64,

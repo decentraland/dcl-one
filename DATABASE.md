@@ -7403,8 +7403,10 @@ correctly indexed view of the same Polygon deployment.
     own snapshot. Settlement therefore needs only its receipt lock. A change
     to an earlier add or rescue can change the eligibility
     of a later rescue. The job replaces the debt of the whole marked collection
-    using the item history in chain order. An existing dirty mark is updated so
-    a concurrent writer conflicts with a refresh consuming an older snapshot.
+    using the item history in chain order. Each source transaction inserts its
+    own mark per changed key. The publisher consumes the marks visible in its
+    snapshot, and a concurrent writer can commit a mark for the same key
+    throughout publication. Receipt retry bookkeeping leaves the marks alone.
   - **Coverage.** Each read combines the published positions for clean collections
     with live replay for marked collections on its snapshot. The first fill, a
     different rescue-start block, or truncation of either source requires full

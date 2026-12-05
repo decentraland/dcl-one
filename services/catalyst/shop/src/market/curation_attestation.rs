@@ -3171,6 +3171,13 @@ pub(super) async fn refresh_status(pool: &PgPool) -> anyhow::Result<bool> {
         })
 }
 
+fn refresh_conflict(error: &sqlx::Error) -> bool {
+    matches!(
+        error.as_database_error().and_then(|d| d.code()).as_deref(),
+        Some("40001" | "40P01")
+    )
+}
+
 async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<bool> {
     let net = ChainNet::Matic.db_name();
     let mut tx = pool.begin().await?;
@@ -3211,7 +3218,8 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
     {
         // A concurrent refresh or source write owns the newer snapshot. Its
         // dirty marks will also be visible to readers before the next refresh.
-        if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("40001") {
+        if refresh_conflict(&e) {
+            tx.rollback().await?;
             return Ok(false);
         }
         return Err(e.into());
@@ -3251,11 +3259,8 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
     // never at the commit.
     match written {
         Ok(_) => {}
-        Err(e)
-            if e.as_database_error()
-                .and_then(|d| d.code())
-                .is_some_and(|code| code == "40001") =>
-        {
+        Err(e) if refresh_conflict(&e) => {
+            tx.rollback().await?;
             return Ok(false);
         }
         Err(e) => return Err(e.into()),
@@ -3528,24 +3533,35 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let conflict =
-            curations::refresh_repair_debt(&mut publisher, 137, Instant::now() + SUMMARY_WITHIN)
-                .await
-                .unwrap_err();
-        assert_eq!(
-            conflict
-                .as_database_error()
-                .and_then(|e| e.code())
-                .as_deref(),
-            Some("40001")
-        );
-        publisher.rollback().await.unwrap();
+        curations::refresh_repair_debt(&mut publisher, 137, Instant::now() + SUMMARY_WITHIN)
+            .await
+            .unwrap();
+        // Another touch of the same key commits while the publisher still
+        // holds its DELETE locks. Both newer marks survive that publication.
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout='500ms'")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        sqlx::query(insert)
+            .bind(start - 1)
+            .bind(4)
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        writer.commit().await.unwrap();
+        publisher.commit().await.unwrap();
+        let marks: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_repair_dirty")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(marks, 2);
         assert_projection(
             &pool,
             137,
             start,
-            [3, 0, 0, 1],
-            &[(-1, 1), (-1, 2), (-1, 3)],
+            [4, 0, 0, 1],
+            &[(-1, 1), (-1, 2), (-1, 3), (-1, 4)],
         )
         .await;
     }
@@ -3570,6 +3586,69 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_allows_batched_writes_while_marks_are_consumed() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let block = curations::rescue_start(137) - 1;
+        seed_curation_receipt(&pool, block, false).await;
+        seed_curation_receipt(&pool, block - 1, false).await;
+        sqlx::query("UPDATE shop.collection_event SET contract_address='b' WHERE block_number=$1")
+            .bind(block)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut publisher = old_snapshot(&pool).await;
+        curations::refresh_repair_debt(&mut publisher, 137, Instant::now() + SUMMARY_WITHIN)
+            .await
+            .unwrap();
+
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout='500ms'")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        // The resolver can retry both receipts without disturbing their debt.
+        sqlx::query("UPDATE shop.collection_event_tx SET attempts=attempts+1")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let own_marks = "SELECT count(*) FROM shop.curation_repair_dirty_receipt WHERE writer=pg_current_xact_id()";
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(own_marks)
+                .fetch_one(&mut *writer)
+                .await
+                .unwrap(),
+            0
+        );
+        // Rewind both positions, including their receipts, then write one
+        // collection again while the old marks are still locked.
+        sqlx::query("DELETE FROM shop.collection_event")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.collection_event
+            (network,block_number,log_index,block_time,kind,contract_address)
+            VALUES ('matic',$1,1,1,'set_approved','a')",
+        )
+        .bind(block)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(own_marks)
+                .fetch_one(&mut *writer)
+                .await
+                .unwrap(),
+            2
+        );
+        writer.commit().await.unwrap();
+        publisher.commit().await.unwrap();
+        assert_projection(&pool, 137, block, [1, 0, 0, 1], &[(-1, 1)]).await;
     }
 
     async fn old_snapshot(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {

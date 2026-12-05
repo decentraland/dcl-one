@@ -18240,13 +18240,18 @@ CREATE TABLE shop.curation_repair_projection (
     singleton boolean PRIMARY KEY CHECK (singleton),
     rescue_start bigint NOT NULL
 );
+-- Each source transaction owns its marks. A publisher can delete all marks
+-- in its snapshot while another writer marks the same key and commits.
 CREATE TABLE shop.curation_repair_dirty (
-    contract_address varchar(42) PRIMARY KEY
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    contract_address varchar(42) NOT NULL,
+    PRIMARY KEY (writer, contract_address)
 );
 CREATE TABLE shop.curation_repair_dirty_receipt (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
     block_number bigint NOT NULL,
     log_index integer NOT NULL,
-    PRIMARY KEY (block_number, log_index)
+    PRIMARY KEY (writer, block_number, log_index)
 );
 CREATE TABLE shop.curation_repair_debt (
     contract_address varchar(42) NOT NULL,
@@ -18258,8 +18263,7 @@ CREATE TABLE shop.curation_repair_debt (
 CREATE INDEX curation_repair_rowless_position_idx ON shop.curation_repair_debt (block_number, log_index)
     WHERE reason = 'rowless';
 
--- Mark the keys in a batch once. Updating an existing mark makes a
--- repeatable-read publisher that missed the change retry when consuming it.
+-- Repeated touches of a key in one transaction share its mark.
 CREATE FUNCTION shop.invalidate_curation_repair() RETURNS trigger AS $$
 DECLARE
     source_rows text;
@@ -18278,15 +18282,20 @@ BEGIN
         EXECUTE format('INSERT INTO shop.curation_repair_dirty (contract_address)
             SELECT DISTINCT contract_address FROM %s e
             WHERE network = ''matic'' AND kind IN (''set_approved'', ''rescue_item'', ''add_item'')
-            ORDER BY contract_address ON CONFLICT (contract_address)
-            DO UPDATE SET contract_address = EXCLUDED.contract_address', source_rows);
+            ON CONFLICT DO NOTHING', source_rows);
     ELSE
         -- The resolver locks the receipt first and a rewind locks its parent
         -- first. Resolve the parent on the reader's snapshot, including moves.
+        IF TG_OP = 'UPDATE' THEN
+            -- Retry bookkeeping leaves the repair state and position intact.
+            source_rows := '(SELECT network, block_number, log_index
+                FROM previous_rows p FULL JOIN changed_rows n USING (network, block_number, log_index)
+                WHERE p.network IS NULL OR n.network IS NULL
+                   OR (p.resolved, p.curator, p.strict) IS DISTINCT FROM (n.resolved, n.curator, n.strict))';
+        END IF;
         EXECUTE format('INSERT INTO shop.curation_repair_dirty_receipt (block_number, log_index)
             SELECT DISTINCT block_number, log_index FROM %s x WHERE network = ''matic''
-            ORDER BY block_number, log_index ON CONFLICT (block_number, log_index)
-            DO UPDATE SET log_index = EXCLUDED.log_index', source_rows);
+            ON CONFLICT DO NOTHING', source_rows);
     END IF;
     RETURN NULL;
 END;

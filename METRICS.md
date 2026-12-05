@@ -1543,15 +1543,15 @@ dirty and left one row to repair.
 | Query | Published, empty | One dirty collection | Full replay, same dirty fixture |
 | --- | ---: | ---: | ---: |
 | Count and distinct unknown collections | 6 | 212 | 72,242 |
-| Ordered rowless positions and original event payload | 9 | 213 | 72,242 |
+| Ordered rowless positions and original event payload | 11 | 213 | 72,242 |
 
 Published empty reads touched no historical event or receipt. The dirty reads
 probed 31 receipts in the affected collection. Immediately after inserting
-and consuming the initial batch of 23,600 receipt marks, the empty reads
-touched 140 and 141 buffers. Marking all 800 collections dirty cost 156,574
-and 156,579 buffers to replay their histories separately.
+and consuming the initial 23,600 receipt marks and 2,400 collection marks,
+the empty reads touched 165 and 166 buffers. Marking all 800 collections
+dirty cost 156,600 and 156,605 buffers to replay their histories separately.
 
-A separate local database restart before each steady empty read gave 0.40 ms
-execution for counts and 0.17 ms for repair rows, with three shared reads
-each. The operating system retained its file cache. A first fill or chain
+A separate local database restart before each steady empty read gave 0.22 ms
+execution for counts and 0.21 ms for repair rows, with 3 and 3 shared reads
+respectively. The operating system retained its file cache. A first fill or chain
 switch still incurs a full replay.
