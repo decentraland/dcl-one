@@ -14862,6 +14862,78 @@ async fn item_routes_serve_only_the_proven_rows_of_the_served_chain() {
             );
         }
     }
+
+    // A search reads an item's collection name only from a served collection: on
+    // the item's chain and proven there. Every item below is a proven Amoy row.
+    // `named`'s collection is served, `retained`'s is left on Polygon mainnet
+    // and `unproven`'s is an Amoy one not yet verified; one item of `retained`
+    // matches by its own name.
+    let t = tag();
+    let (named, retained, unproven) = (contract_of(&t, 2), contract_of(&t, 3), contract_of(&t, 4));
+    for (c, item) in [
+        (&named, "1"),
+        (&retained, "1"),
+        (&retained, "2"),
+        (&unproven, "1"),
+    ] {
+        seed_item_row(pool, c, item, CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET chain_id = 80002, testnet_verified = true, search_is_collection_approved = true,
+           name = CASE WHEN contract_address = $2 AND item_id = 2 THEN 'Gala hat' ELSE 'Item' END
+         WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![named.clone(), retained.clone(), unproven.clone()])
+    .bind(&retained)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.collections c SET name = v.name, chain_id = v.chain, testnet_verified = v.proven
+         FROM (VALUES ($1, 'Alpha Gala', 80002, true), ($2, 'Beta Gala', 137, true),
+                      ($3, 'Gamma Gala', 80002, false)) AS v(contract, name, chain, proven)
+         WHERE c.network = 'matic' AND c.contract_address = v.contract",
+    )
+    .bind(&named)
+    .bind(&retained)
+    .bind(&unproven)
+    .execute(pool)
+    .await
+    .unwrap();
+    let expected = [format!("{named}-1"), format!("{retained}-2")];
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        let mut paged = Vec::new();
+        for query in [
+            "search=gala&first=10",
+            // A full page and the page past it: the count statement.
+            "search=gala&first=1",
+            "search=gala&first=1&skip=1",
+        ] {
+            let uri = format!("{route}?{query}");
+            let (code, body) = get(testnet.clone(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 2, "{uri}: {body}");
+            let mut ids: Vec<String> = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect();
+            if query.contains("first=1&") || query.ends_with("first=1") {
+                assert_eq!(ids.len(), 1, "{uri}: {body}");
+                paged.append(&mut ids);
+            } else {
+                ids.sort();
+                let mut all = expected.to_vec();
+                all.sort();
+                assert_eq!(ids, all, "{uri}: {body}");
+            }
+        }
+        paged.sort();
+        let mut all = expected.to_vec();
+        all.sort();
+        assert_eq!(paged, all, "{route}: the two one-row pages");
+    }
     own.drop().await;
 }
 
@@ -14870,7 +14942,7 @@ async fn item_routes_serve_only_the_proven_rows_of_the_served_chain() {
 /// keeps the newest by id. Of a 5 USD order and a newer 9 USD one the credit
 /// catalogue carries the 5, then a 100 MANA one (2 USD at the 0.02 spot) over
 /// both. Both routes repair a thumbnail stored as a bare Polygon collection URN,
-/// as the catalog does.
+/// as the catalog does, and keep a canonical one byte for byte, a port included.
 #[tokio::test]
 async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thumbnails() {
     let url = serve_empty_graph().await;
@@ -14880,7 +14952,7 @@ async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thu
     let pool = &state.pool;
     let contract = contract_of(&tag(), 1);
     let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
-    served_items_market(pool, &contract, &["1", "2"]).await;
+    served_items_market(pool, &contract, &["1", "2", "3"]).await;
     let usd = "5000000000000000000";
     let offers = vec![
         item_listing(pool, "MATIC", 137, &contract, "1", usd).await,
@@ -14947,28 +15019,40 @@ async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thu
         "{row}"
     );
 
+    // Item 2's thumbnail is a bare Polygon URN behind a host with a port; item
+    // 3's is already canonical behind the same host.
     let bare = contract.trim_start_matches("0x");
-    sqlx::query(
-        "UPDATE shop.items SET image = $2 WHERE contract_address = $1 AND item_id = 2",
-    )
-    .bind(&contract)
-    .bind(format!(
-        "https://peer.example/lambdas/collections/contents/urn:decentraland:polygon:collections-v2:{bare}/thumbnail"
-    ))
-    .execute(pool)
-    .await
-    .unwrap();
-    let repaired = format!(
-        "https://peer.example/lambdas/collections/contents/urn:decentraland:matic:collections-v2:0x{bare}:2/thumbnail"
-    );
+    let contents = "https://peer.example:443/lambdas/collections/contents";
+    let canonical =
+        format!("{contents}/urn:decentraland:matic:collections-v2:{contract}:3/thumbnail");
+    for (item, image) in [
+        (
+            "2",
+            format!("{contents}/urn:decentraland:polygon:collections-v2:{bare}/thumbnail"),
+        ),
+        ("3", canonical.clone()),
+    ] {
+        sqlx::query(
+            "UPDATE shop.items SET image = $3 WHERE contract_address = $1 AND item_id = $2::numeric",
+        )
+        .bind(&contract)
+        .bind(item)
+        .bind(image)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let repaired = format!("{contents}/urn:decentraland:matic:collections-v2:0x{bare}:2/thumbnail");
     for route in ["/v3/catalog/items", "/v1/items"] {
-        let row = item(route, "2").await;
-        assert_eq!(
-            row["thumbnail"].as_str(),
-            Some(repaired.as_str()),
-            "{route}: {row}"
-        );
-        assert_eq!(row["chainId"], 137, "{route}: {row}");
+        for (item_id, thumbnail) in [("2", &repaired), ("3", &canonical)] {
+            let row = item(route, item_id).await;
+            assert_eq!(
+                row["thumbnail"].as_str(),
+                Some(thumbnail.as_str()),
+                "{route}: {row}"
+            );
+            assert_eq!(row["chainId"], 137, "{route}: {row}");
+        }
     }
     own.drop().await;
 }

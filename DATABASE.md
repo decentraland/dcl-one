@@ -7658,6 +7658,11 @@ builder (`market::items::build_items_query`).
   This is the predicate the catalog's reads bind (`catalogue::membership_sql`).
   A row another chain's source left behind, or one not yet proven, is in
   neither. A row's `chainId` is its own `chain_id`.
+- **The collection:** an item's collection supplies its name for the search
+  and its minters for the open order's price. It is joined only where it is
+  served too: on the item's chain, and on a testnet proven there. The two
+  chains of a network share its label, so the address alone could name a
+  collection another chain's source left behind.
 - **The open item order:** `/v3/catalog/items` carries an item's cheapest open
   item order, compared by the value its credit price comes from: the
   USD-pegged amount, or the MANA amount at the read's rate. Ties go to the

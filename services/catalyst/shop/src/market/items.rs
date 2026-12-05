@@ -741,6 +741,14 @@ pub fn build_items_query(
     let trade_lateral = format!(
         "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY {offer_order} LIMIT 1) ut ON TRUE"
     );
+    // An item's collection, for its name (the search) and its minters (the
+    // open trade's price): the served one, on the item's chain and, on a
+    // testnet, proven there. The two chains of a network share its label.
+    let collection_join = format!(
+        "LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address \
+         AND c.chain_id = items.chain_id AND {served}",
+        served = served.sql("c"),
+    );
     let reads_trade = f.is_on_sale.is_some()
         || f.min_price.is_some()
         || f.max_price.is_some()
@@ -752,7 +760,7 @@ pub fn build_items_query(
         // served rows").
         let reads_collection = f.search.is_some() || reads_trade;
         let collection = if reads_collection {
-            "LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address"
+            collection_join.as_str()
         } else {
             ""
         };
@@ -801,7 +809,7 @@ pub fn build_items_query(
                  COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) AS first_listed_at, \
                  ut.beneficiary AS trade_beneficiary, ut.expires_at AS trade_expires_at, ut.trade_contract AS trade_contract, \
                  ut.amount_received::text AS trade_price{credits_column} \
-          {from} LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address {trade_lateral} {tail}",
+          {from} {collection_join} {trade_lateral} {tail}",
         v3 = v3_minter_expr()
     ));
     (b.sql, b.args)
