@@ -314,6 +314,8 @@ step, or a bound of the review, validator or outside-service areas).
 | Characters of one of those tags | 64 | `collections::listing::TAG_MAX` |
 | Rows a curation list answers | 20,000 | `curation::rows::MAX_ROWS` |
 | Items one third-party publication names | 20,000 | `collections::publish_third_party::MAX_ITEMS` |
+| Timeout for one warehouse terms delivery | 30 seconds | `terms::SEND_TIMEOUT` |
+| Reservation for one warehouse terms delivery | 1 minute | `terms::CLAIM_SECONDS` |
 | Hashes a terms acceptance names | 40,000 | `terms::MAX_HASHES` |
 | Characters of one of those hashes | 64 | `terms::MAX_HASH_LEN` |
 | Tags of a new item's save (an item the node holds may grow to it, or keep more) | 20 | `items::save::MAX_TAGS` |

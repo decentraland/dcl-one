@@ -293,15 +293,21 @@ impl State {
             });
         }
         let limiter_ctx = self.ctx.clone();
-        jobs.spawn_periodic_leased(
+        jobs.spawn_periodic_leased_with_delay(
             "friendship-mutation-limit-expiry",
             PeriodicCfg::every(Duration::from_secs(1)),
             move |_job| {
                 let ctx = limiter_ctx.clone();
                 async move {
-                    ctx.friendship_limiter().cleanup_expired().await?;
-                    ctx.profiles().cleanup_expired().await?;
-                    Ok(())
+                    let limits = ctx.friendship_limiter().cleanup_expired().await?;
+                    let profiles = ctx.profiles().cleanup_expired().await?;
+                    // A productive sweep may have more due rows. Reads enforce expiry
+                    // independently, so an empty sweep can wait longer.
+                    Ok(Duration::from_secs(if limits == 0 && profiles == 0 {
+                        30
+                    } else {
+                        1
+                    }))
                 }
             },
         );

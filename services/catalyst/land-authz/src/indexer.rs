@@ -1409,9 +1409,11 @@ pub(crate) async fn fold_in_tx(
         .bind(&settings.network)
         .execute(&mut **tx)
         .await?;
-    // The history this fold processes, read once under the lock: a rewind
-    // or a walk may move the cursor while the fold runs (they never wait on
-    // it), and the rank must carry the identity the fold started from.
+    // The history this fold processes, read once under the lock: a walk, a
+    // replay rewind or the block-time repair may move the cursor while the
+    // fold runs (they never wait on it; a reorg rewind locks the row `FOR
+    // UPDATE` and does), and the rank must carry the identity the fold
+    // started from.
     let history: (i64, i64, bool) = sqlx::query_as(
         "SELECT rewrites, last_block, history_timestamps_ready FROM land_authz.index_cursor WHERE network = $1",
     )

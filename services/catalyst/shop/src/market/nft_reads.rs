@@ -816,6 +816,19 @@ const LAND_MINT_JOIN: &str = "LEFT JOIN LATERAL (
     ORDER BY e.block_number, e.log_index LIMIT 1
 ) minted ON true";
 
+/// Which `land_authz.token_right` rows a LAND source reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LandRights<'a> {
+    /// Every owned right.
+    All,
+    /// The first `window` (a bound parameter) by first `Transfer` time,
+    /// ranked over every owned right before the details attach.
+    Newest(&'a str),
+    /// The keys of the named CTE, ranked from the maintained rank columns
+    /// ([`build_ranked_land_page`]).
+    Keys(&'a str),
+}
+
 /// Parcels and estates from land_authz: ownership from the latest
 /// Transfer, the mint time from the first, an estate's size from its
 /// current members, a parcel's estate from its membership row; with
@@ -833,19 +846,6 @@ const LAND_MINT_JOIN: &str = "LEFT JOIN LATERAL (
 /// cost follows LAND's order history rather than the window; the other parts
 /// look the order up per token. The `Sale` part walks the registries' own
 /// sales. Neither reads a budget: LAND's sales and orders are its own.
-/// Which `land_authz.token_right` rows a LAND source reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LandRights<'a> {
-    /// Every owned right.
-    All,
-    /// The first `window` (a bound parameter) by first `Transfer` time,
-    /// ranked over every owned right before the details attach.
-    Newest(&'a str),
-    /// The keys of the named CTE, ranked from the maintained rank columns
-    /// ([`build_ranked_land_page`]).
-    Keys(&'a str),
-}
-
 fn land_source(
     net: Option<LandNetwork>,
     geography: bool,
