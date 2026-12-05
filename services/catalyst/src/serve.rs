@@ -307,10 +307,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "general fleet jobs stand down on this API replica"
         );
     }
-    let mut jobs = crate::settings::jobs_from_config(&config, &pool)?;
-    if config.node.comms_cleanup_standby {
-        jobs = jobs.with_standby_jobs(comms::gatekeeper::CLEANUP_JOBS);
-    }
+    let jobs = crate::settings::jobs_from_config(&config, &pool)?.with_standby_jobs(
+        comms::gatekeeper::standby_cleanup_jobs(config.node.comms_cleanup_standby),
+    );
     let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());

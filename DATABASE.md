@@ -3058,7 +3058,8 @@ signatures: the claim is an index scan of
 `builder.collections` per candidate, under `LockRows`; the daily count an
 index-only scan of `validation_requests_collection_created_idx`; supersede,
 abandon and expire scan `validation_requests_open_key` (199 open rows);
-retention a bitmap scan of `validation_requests_settled_idx`; the
+retention selects up to 1,000 due requests per pass in settlement-time order
+using `validation_requests_settled_idx` and skips rows held by another writer; the
 seen-signature sweep an index scan of
 `validator_seen_signatures_expires_idx`.
 
@@ -3522,11 +3523,10 @@ A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
 The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
-pass. Each worker locks and claims one due receipt immediately before processing it. A separate every-serve compactor uses the completed
+pass. Each worker locks and claims one due receipt immediately before processing it. One serving replica per job lease namespace compacts receipts, including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
 stopping when a batch is partial. A nonempty batch commits its deletion and budget
-release together. An empty batch leaves the admission budget row untouched. Both jobs run every five seconds after their own preceding work,
-independently of fleet leases. Slow effects cannot hold up the cleanup callback;
+release together. An empty batch leaves the admission budget row untouched. Compaction, per-replica budget sampling and per-replica recovery each run every five seconds after their preceding pass. Slow effects cannot hold up the cleanup callback;
 continuous expiry cannot make one callback drain indefinitely. These are work
 bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
 for at most 40 seconds. `attempts` increments durably on an owned claim, including

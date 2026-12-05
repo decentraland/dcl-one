@@ -559,25 +559,31 @@ async fn handoff_event(state: &CommsState, receipt: &durable::Receipt) -> Result
 }
 
 pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    let cleanup_state = state.clone();
+    let pool = state.pool.clone();
+    let cadence = crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5));
+    let compact = move |ctx: crate::jobs::JobContext| {
+        let pool = pool.clone();
+        async move { durable::compact_pass(&pool, ctx.fence()).await }
+    };
+    if jobs.leases().is_some() {
+        jobs.spawn_periodic_leased(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), compact);
+    } else {
+        // Unleased reader-only deployments still need to reclaim their admission budget.
+        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), compact);
+    }
+    let pool = state.pool.clone();
     jobs.spawn_periodic(
-        "comms-webhook-compaction",
-        crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5)),
+        "comms-webhook-budget-sample",
+        cadence.clone(),
         move |_ctx| {
-            let state = cleanup_state.clone();
-            async move {
-                let compacted = durable::compact_pass(&state.pool).await;
-                let sampled = durable::sample_budget(&state.pool).await;
-                compacted?;
-                sampled?;
-                Ok(())
-            }
+            let pool = pool.clone();
+            async move { Ok(durable::sample_budget(&pool).await?) }
         },
     );
     let state = state.clone();
     jobs.spawn_periodic(
         "comms-webhook-recovery",
-        crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5)),
+        cadence,
         move |_ctx| {
             let state = state.clone();
             async move {
