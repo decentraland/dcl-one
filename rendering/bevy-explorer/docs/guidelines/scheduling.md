@@ -286,7 +286,6 @@ More switches of the same kind are about memory, not scheduling:
   clients do.
 - `LAZY_ENTITY_TABLE`: without a renderer, a scene's entity tables grow to the highest id
   written. Off, they are built whole, as the clients build them.
-- `SKIP_MEMORY_SAMPLER`: the headless binary starts no memory sampling thread.
 
 ## Content request scheduling
 
