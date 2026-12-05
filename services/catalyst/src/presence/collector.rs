@@ -506,7 +506,7 @@ async fn collect_and_maintain(
             }
         }
         Err(error) => {
-            let detail = format!("snapshot {snapshot_id} recorded; {error:#}");
+            let detail = format!("snapshot {snapshot_id} recorded at {now}; {error:#}");
             tracing::error!(snapshot_id, error = %format!("{error:#}"), "presence archive maintenance failed");
             if let Some(report) = report {
                 report.error(detail.clone());

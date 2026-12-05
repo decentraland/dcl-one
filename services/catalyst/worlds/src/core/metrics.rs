@@ -12,7 +12,7 @@ pub(super) fn metrics_builder() -> anyhow::Result<dcl_metrics::PrometheusBuilder
         .builder(dcl_metrics::PrometheusBuilder::new())
 }
 
-use crate::shared::casts::ApproxF64;
+use crate::shared::casts::{ApproxF64, len_u64};
 use std::time::{Duration, Instant};
 
 use axum::extract::{MatchedPath, Request};
@@ -65,7 +65,7 @@ pub fn register_series() {
 pub(super) fn access_log_rows_dropped(reason: &'static str, rows: usize) {
     ACCESS_LOG_ROWS_DROPPED
         .handle([reason])
-        .increment(rows as u64);
+        .increment(len_u64(rows));
 }
 
 pub(super) fn allowance_read_failed() {

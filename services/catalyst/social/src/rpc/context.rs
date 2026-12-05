@@ -509,35 +509,56 @@ impl Context {
     /// Shared scope survives restart. Each page is bounded; a generation compare-and-clear
     /// retires notification metadata only, without claiming atomicity with media teardown.
     pub async fn poll_community_voice_notifications(&self) -> anyhow::Result<()> {
-        let mut outcome = self
+        let mut failures = 0;
+        let mut first = None;
+        let mut record = |error: anyhow::Error| {
+            tracing::warn!(error = %format!("{error:#}"), "community voice notification sweep failed");
+            failures += 1;
+            first.get_or_insert(error);
+        };
+        if let Err(error) = self
             .db()
             .expire_social_event_payloads()
             .await
-            .map(|_| ())
-            .context("expire social event payloads");
+            .context("expire social event payloads")
+        {
+            record(error);
+        }
         let mut after = String::new();
         loop {
-            let page = self
+            let page = match self
                 .db()
                 .voice_notifications_page(&after)
                 .await
-                .context("read community voice notification page")?;
+                .context("read community voice notification page")
+            {
+                Ok(page) => page,
+                Err(error) => {
+                    record(error);
+                    break;
+                }
+            };
             for entry in &page {
                 after.clone_from(&entry.raw_community);
-                // Keep processing independent generations even after the first failure.
-                let result = self
+                if let Err(error) = self
                     .poll_community_voice_notification(entry)
                     .await
                     .with_context(|| {
                         format!("poll community voice notification {}", entry.raw_community)
-                    });
-                outcome = outcome.and(result);
+                    })
+                {
+                    record(error);
+                }
             }
             if page.len() < 64 {
-                return outcome;
+                break;
             }
             tokio::task::yield_now().await;
         }
+        if let Some(error) = first {
+            anyhow::bail!("{failures} community voice sweep failure(s); first: {error:#}");
+        }
+        Ok(())
     }
 
     async fn poll_community_voice_notification(

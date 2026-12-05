@@ -1081,10 +1081,11 @@ async fn community_voice_poll_reports_sql_failures_and_finishes_independent_work
     let mut communities = [
         seed_community(pool, true, &addr("first"), "owner").await,
         seed_community(pool, true, &addr("second"), "owner").await,
+        seed_community(pool, true, &addr("third"), "owner").await,
     ];
     communities.sort();
-    let [first, second] = communities.map(|id| id.to_string());
-    for (id, raw) in communities.into_iter().zip([&first, &second]) {
+    let [first, second, third] = communities.map(|id| id.to_string());
+    for (id, raw) in communities.into_iter().zip([&first, &second, &third]) {
         ctx.db()
             .record_voice_notification(id, raw, crate::rpc::fanout::Scope::All)
             .await
@@ -1094,22 +1095,29 @@ async fn community_voice_poll_reports_sql_failures_and_finishes_independent_work
         .execute(pool).await.unwrap();
     sqlx::query("CREATE TABLE social.protected_notification (id text REFERENCES social.community_voice_notifications(raw_community_id))")
         .execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO social.protected_notification VALUES ($1)")
+    sqlx::query("INSERT INTO social.protected_notification VALUES ($1), ($2)")
         .bind(&first)
+        .bind(&second)
         .execute(pool)
         .await
         .unwrap();
 
     let error = ctx.poll_community_voice_notifications().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("2 community voice sweep failure")
+    );
     assert!(error.to_string().contains(&first));
-    assert!(ctx.db().voice_notification(&first).await.unwrap().is_some());
     assert!(
         ctx.db()
             .voice_notification(&second)
             .await
             .unwrap()
-            .is_none()
+            .is_some()
     );
+    assert!(ctx.db().voice_notification(&first).await.unwrap().is_some());
+    assert!(ctx.db().voice_notification(&third).await.unwrap().is_none());
 
     sqlx::query("DROP TABLE social.protected_notification")
         .execute(pool)
