@@ -6,7 +6,7 @@ use std::{
 
 use alloy_core::primitives::Address;
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{AssetPath, RenderAssetUsages},
     ecs::system::SystemParam,
     image::{
         ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
@@ -19,7 +19,7 @@ use bevy::{
     render::primitives::Aabb,
 };
 use common::{structs::AppConfig, util::AsH160};
-use comms::profile::ProfileManager;
+use comms::profile::{ProfileCache, ProfileManager};
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
 use crate::{
@@ -342,10 +342,31 @@ pub struct RetryMaterial(pub Vec<Handle<Image>>);
 #[derive(Component)]
 pub struct MaterialSource(pub Entity);
 
-/// The avatar textures of the entity's material, each with the face url it was made with
-/// (empty for none), so it can be made again when the profile's face is another.
+/// The avatar textures of the entity's material, so it can be made again when a profile's
+/// face is another. Public only for being named in [`update_materials`]' queries.
 #[derive(Component)]
-struct AvatarMaterialSource(Vec<(Address, String)>);
+pub struct AvatarMaterialSource {
+    /// each avatar with the face url the material was made with: empty for none, and for a
+    /// face whose image waits while the entity keeps the material it had (`keeps`)
+    faces: Vec<(Address, String)>,
+    /// The material was made again for another face of the same avatars, its `PbMaterial`
+    /// unchanged. Should that face's image fail and wait to be asked for again, the entity
+    /// keeps the material it shows, with the face before, instead of one without a face.
+    keeps: bool,
+}
+
+impl AvatarMaterialSource {
+    /// Whether a material made again with `faces`, for an unchanged `PbMaterial`, shows
+    /// another face of the avatars this one was made for.
+    fn replaced_by(&self, faces: &[(Address, String)]) -> bool {
+        let pairs = || self.faces.iter().zip(faces);
+        self.faces.len() == faces.len()
+            && pairs().all(|(old, new)| old.0 == new.0)
+            && (self.keeps
+                || pairs()
+                    .any(|(old, new)| !old.1.is_empty() && !new.1.is_empty() && old.1 != new.1))
+    }
+}
 
 /// The addresses of the avatar textures a material names, in the texture fields a
 /// [`MaterialDefinition`] can take one from.
@@ -469,10 +490,6 @@ impl TextureResolver<'_, '_> {
                     .user_id
                     .as_h160()
                     .ok_or(TextureResolveError::AvatarNotFound)?;
-                // no face, or one whose image waits to be asked for again
-                if self.profiles.face_url(h160) == Some("") {
-                    return Err(TextureResolveError::AvatarNotFound);
-                }
                 let image = self
                     .profiles
                     .get_image(h160)
@@ -592,7 +609,7 @@ fn init_cache(
 /// avatars another face. Without such a record no entity is looked at.
 fn follow_avatar_faces(
     mut commands: Commands,
-    profiles: ProfileManager,
+    profiles: Res<ProfileCache>,
     sourced: Query<(Entity, &AvatarMaterialSource), With<PbMaterialComponent>>,
     mut seen: Local<u64>,
 ) {
@@ -602,7 +619,7 @@ fn follow_avatar_faces(
     }
     for (ent, source) in &sourced {
         let stale = source
-            .0
+            .faces
             .iter()
             .any(|(address, face)| profiles.face_url(*address).is_some_and(|held| held != face));
         if stale {
@@ -620,6 +637,7 @@ type MaterialData = (
     Option<&'static SceneEntity>,
     Option<&'static BaseMaterial>,
     Option<&'static ShadowCasterOverride>,
+    Option<&'static AvatarMaterialSource>,
     Has<PendingMaterial>,
     Has<MaterialPrepaid>,
     Has<PendingPrimitive>,
@@ -690,6 +708,7 @@ pub fn update_materials(
         maybe_scene_ent,
         base,
         shadow_override,
+        avatars,
         pending,
         prepaid,
         primitive_pending,
@@ -731,6 +750,8 @@ pub fn update_materials(
             faces.push((address, face.unwrap_or_default().to_owned()));
         }
         let hash = hasher.finish();
+        // made again for another face of the same avatars, and not for another `PbMaterial`
+        let keeps = !mat.is_changed() && avatars.is_some_and(|made| made.replaced_by(&faces));
 
         let cached_data = cache
             .0
@@ -806,6 +827,16 @@ pub fn update_materials(
                 .into_iter()
                 .map(
                     |(texture, is_srgb)| match texture.as_ref().and_then(|t| t.tex.as_ref()) {
+                        // No face, or one whose image waits to be asked for again: the
+                        // material is keyed as one without it, and is made so. Only this
+                        // caller follows the wait; the resolver's other callers ask as before.
+                        Some(Tex::AvatarTexture(avatar))
+                            if avatar.user_id.as_h160().is_some_and(|address| {
+                                resolver.profiles.face_url(address) == Some("")
+                            }) =>
+                        {
+                            Ok(None)
+                        }
                         Some(texture) => {
                             match resolver.resolve_texture_as(&scene, texture, is_srgb) {
                                 Ok(resolved) => Ok(Some(resolved)),
@@ -905,10 +936,10 @@ pub fn update_materials(
         commands
             .remove::<(RetryMaterial, PendingMaterial, MaterialPrepaid)>()
             .try_insert(MeshMaterial3dLoading(material));
-        if faces.is_empty() {
+        if !faces.is_empty() {
+            commands.try_insert(AvatarMaterialSource { faces, keeps });
+        } else if avatars.is_some() {
             commands.remove::<AvatarMaterialSource>();
-        } else {
-            commands.try_insert(AvatarMaterialSource(faces));
         }
         if shadow_override.map_or(shadow_caster, |shadows| shadows.0) {
             commands.remove::<NotShadowCaster>();
@@ -953,18 +984,34 @@ pub fn update_materials(
     gate.report("materials");
 }
 
+/// A face's image that is not there yet is asked for again: tells the profiles of `avatars`
+/// that the image at `path` failed to load. The material is made again when a profile reads
+/// as having its face.
+fn report_failed_face(
+    profiles: &mut ProfileManager,
+    avatars: Option<&AvatarMaterialSource>,
+    path: Option<&AssetPath>,
+) {
+    let (Some(avatars), Some(path)) = (avatars, path) else {
+        return;
+    };
+    for (address, _) in &avatars.faces {
+        profiles.face_failed(*address, path.path());
+    }
+}
+
 fn update_loading_materials(
     mut commands: Commands,
     mut mats: ResMut<Assets<SceneMaterial>>,
     asset_server: Res<AssetServer>,
-    q: Query<(
+    mut q: Query<(
         Entity,
         &MeshMaterial3dLoading,
-        Option<&AvatarMaterialSource>,
+        Option<&mut AvatarMaterialSource>,
     )>,
     mut profiles: ProfileManager,
 ) {
-    for (entity, loading, avatars) in q.iter() {
+    for (entity, loading, mut avatars) in q.iter_mut() {
         let h_mat = loading.0.id();
         let Some(mat) = mats.get(h_mat) else {
             continue;
@@ -977,6 +1024,9 @@ fn update_loading_materials(
             Pending,
         }
 
+        // An unlit material's alpha texture is in the extension. An avatar material's is
+        // waited for as the others are, so that a face's image that fails there is reported.
+        let face_alpha = avatars.as_ref().and(mat.extension.alpha_texture.as_ref());
         let state = [
             &mat.base.base_color_texture,
             &mat.base.normal_map_texture,
@@ -984,8 +1034,10 @@ fn update_loading_materials(
             &mat.base.emissive_texture,
         ]
         .into_iter()
+        .map(Option::as_ref)
+        .chain([face_alpha])
         .map(|maybe_texture| {
-            let Some(h_texture) = maybe_texture.as_ref() else {
+            let Some(h_texture) = maybe_texture else {
                 return State::Ok;
             };
             match asset_server.load_state(h_texture.id()) {
@@ -1018,27 +1070,50 @@ fn update_loading_materials(
                     if asset_server.load_state(h_texture.id()).is_failed() {
                         let path = asset_server.get_path(h_texture);
                         warn!("{:?} removing missing texture {:?}", h_mat, path);
-                        // a face's image that is not there yet is asked for again: the
-                        // material is made again when the profile reads as having it
-                        if let (Some(avatars), Some(path)) = (avatars, &path) {
-                            for (address, _) in &avatars.0 {
-                                profiles.face_failed(*address, path.path());
-                            }
-                        }
+                        report_failed_face(&mut profiles, avatars.as_deref(), path.as_ref());
                         *item = None;
                     }
+                }
+                // the alpha texture stays on the material, as it does on one with no avatar
+                if let Some(h_texture) = mat.extension.alpha_texture.as_ref().filter(|alpha| {
+                    avatars.is_some() && asset_server.load_state(alpha.id()).is_failed()
+                }) {
+                    let path = asset_server.get_path(h_texture);
+                    report_failed_face(&mut profiles, avatars.as_deref(), path.as_ref());
                 }
                 true
             }
         };
-
-        if ready {
-            if let Ok(mut commands) = commands.get_entity(entity) {
-                commands
-                    .remove::<MeshMaterial3dLoading>()
-                    .try_insert(MeshMaterial3d(loading.0.clone()));
-            }
+        if !ready {
+            continue;
         }
+        let Ok(mut commands) = commands.get_entity(entity) else {
+            continue;
+        };
+
+        // A material made for another face, whose image then failed and waits to be asked for
+        // again, is not put on the entity: it keeps the one it shows, with the face before.
+        // It is recorded as made with no face, which the end of the wait makes stale.
+        let waits =
+            |(address, face): &(Address, String)| !face.is_empty() && profiles.face_waits(*address);
+        if avatars
+            .as_deref()
+            .is_some_and(|avatars| avatars.keeps && avatars.faces.iter().any(waits))
+        {
+            if let Some(avatars) = avatars.as_deref_mut() {
+                for entry in &mut avatars.faces {
+                    if waits(entry) {
+                        entry.1.clear();
+                    }
+                }
+            }
+            commands.remove::<MeshMaterial3dLoading>();
+            continue;
+        }
+
+        commands
+            .remove::<MeshMaterial3dLoading>()
+            .try_insert(MeshMaterial3d(loading.0.clone()));
     }
 }
 
