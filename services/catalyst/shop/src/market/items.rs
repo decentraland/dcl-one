@@ -28,7 +28,8 @@ use sqlx::Row;
 
 use super::catalog::{
     Builder, FRAGMENT_SMART_WEARABLE_V1, FRAGMENT_WEARABLE_V1, FRAGMENT_WEARABLE_V2,
-    WEARABLE_ITEM_TYPES, escape_like, expand_urn_network_forms, unified_trades_cte, v3_minter_expr,
+    WEARABLE_ITEM_TYPES, escape_like, expand_urn_network_forms, push_item_id_filter,
+    push_item_ids_filter, unified_trades_cte, v3_minter_expr,
 };
 use super::catalogue::{self, Access, CatalogueRead, Purpose};
 use super::mirrors::Mirror;
@@ -578,14 +579,10 @@ pub fn build_items_query(
         wheres.push(format!("items.contract_address = ANY({p})"));
     }
     if let Some(it) = &f.item_id {
-        let p = b.bind_string(it.clone());
-        wheres.push(format!("items.item_id::text = {p}"));
+        push_item_id_filter(&mut b, &mut wheres, it);
     }
     if !f.ids.is_empty() {
-        let p = b.bind_strings(&f.ids);
-        wheres.push(format!(
-            "(items.contract_address || '-' || items.item_id::text) = ANY({p})"
-        ));
+        push_item_ids_filter(&mut b, &mut wheres, &f.ids);
     }
     if let Some(n) = f.network {
         let p = b.bind_string(n.db_name().to_string());
@@ -1699,7 +1696,7 @@ mod tests {
         );
         assert!(!sql.contains("price_credits"), "{sql}");
         assert!(
-            sql.contains("items.item_id::text = $3"),
+            sql.contains("items.item_id = $3::numeric"),
             "the clock is $1, the trades floor $2: {sql}"
         );
         let (sql, _) = build_items_query(
@@ -1768,6 +1765,82 @@ mod tests {
         );
         assert_eq!(sql.matches("ILIKE").count(), 4, "{sql}");
         assert!(sql.contains("items.item_type = ANY("), "{sql}");
+    }
+
+    #[test]
+    fn item_id_and_ids_predicates_stay_sargable_and_pair_exact() {
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let query = |f: ItemFilters| build_items_query(&f, None, None, now, None, true).0;
+
+        for canonical in ["0", "7", &"9".repeat(78)] {
+            let sql = query(ItemFilters {
+                item_id: Some(canonical.into()),
+                ..Default::default()
+            });
+            assert!(sql.contains("items.item_id = $3::numeric"), "{sql}");
+            assert!(!sql.contains("items.item_id::text"), "{sql}");
+        }
+        for bad in ["", "00", "07", "-1", "abc", &"1".repeat(79)] {
+            let sql = query(ItemFilters {
+                item_id: Some(bad.into()),
+                ..Default::default()
+            });
+            let tail = &sql[sql.find("SELECT COUNT").unwrap()..];
+            assert!(tail.contains("WHERE FALSE"), "{bad}: {tail}");
+            assert!(!tail.contains("::numeric"), "{bad}: {tail}");
+        }
+
+        let single_contract = query(ItemFilters {
+            ids: vec!["0xa-1".into(), "0xa-2".into()],
+            ..Default::default()
+        });
+        assert!(
+            single_contract.contains(
+                "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])"
+            ),
+            "{single_contract}"
+        );
+        assert!(
+            !single_contract.contains("unnest("),
+            "single contract needs no pair disambiguation: {single_contract}"
+        );
+
+        let single_item = query(ItemFilters {
+            ids: vec!["0xa-1".into(), "0xb-1".into()],
+            ..Default::default()
+        });
+        assert!(
+            single_item.contains(
+                "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])"
+            ),
+            "{single_item}"
+        );
+        assert!(
+            !single_item.contains("unnest("),
+            "single item_id needs no pair disambiguation: {single_item}"
+        );
+
+        let multi = query(ItemFilters {
+            ids: vec!["0xa-1".into(), "0xb-2".into(), "0xa-1".into()],
+            ..Default::default()
+        });
+        assert!(
+            !multi.contains("items.contract_address = ANY(")
+                && !multi.contains("items.item_id = ANY("),
+            "multi-contract multi-item avoids cartesian SAOP probes: {multi}"
+        );
+        assert!(
+            multi.contains("(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest($3::text[], $4::text[]) AS k(c, i))"),
+            "multi-contract multi-item rejects cross-pairs: {multi}"
+        );
+
+        let malformed = query(ItemFilters {
+            ids: vec!["0xa-00".into(), "no-num".into(), "-1".into(), "0xa-".into()],
+            ..Default::default()
+        });
+        assert!(malformed.contains("WHERE FALSE"), "{malformed}");
     }
 
     fn item(id: &str, price: &str, on_sale: bool) -> Item {
