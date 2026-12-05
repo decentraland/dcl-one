@@ -469,32 +469,37 @@ impl LogRequest {
     /// Halve one OR-list while keeping all the other constraints in both requests.
     /// Count values in each list. On a tie the later topic position wins.
     fn bisect(&self) -> Option<(Self, Self)> {
-        let lists = [
-            Some(self.address.as_slice()),
+        let topics = [
             self.topic0.as_deref(),
             self.topic1.as_deref(),
             self.topic2.as_deref(),
             self.topic3.as_deref(),
         ];
-        let (index, longest) = lists
-            .iter()
-            .enumerate()
-            .filter_map(|(i, list)| list.map(|values| (i, values)))
+        // None identifies the address list; Some(i) identifies topic i.
+        let (position, longest) = std::iter::once((None, self.address.as_slice()))
+            .chain(
+                topics
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, topic)| topic.map(|values| (Some(i), values))),
+            )
             .max_by_key(|(_, values)| values.len())?;
         if longest.len() < 2 {
             return None;
         }
         let half = |values: &[String]| {
-            let mut fields = lists;
-            fields[index] = Some(values);
-            let [address, topic0, topic1, topic2, topic3] =
-                fields.map(|field| field.map(<[_]>::to_vec));
+            let mut address = self.address.as_slice();
+            let mut topics = topics;
+            match position {
+                Some(i) => topics[i] = Some(values),
+                None => address = values,
+            }
             Self {
-                address: address.unwrap_or_default(),
-                topic0,
-                topic1,
-                topic2,
-                topic3,
+                address: address.to_vec(),
+                topic0: topics[0].map(<[_]>::to_vec),
+                topic1: topics[1].map(<[_]>::to_vec),
+                topic2: topics[2].map(<[_]>::to_vec),
+                topic3: topics[3].map(<[_]>::to_vec),
             }
         };
         let (left, right) = longest.split_at(longest.len() / 2);
