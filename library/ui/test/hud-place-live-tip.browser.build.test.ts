@@ -21,12 +21,6 @@ const resize = (width: number, height: number) =>
     deviceScaleFactor: 1,
     mobile: false
   })
-// Sets the HUD's --ui-scale as its host does (explorer-core/lib/hudScale.ts): the window against a 1920 by 1080 canvas.
-const fit = () =>
-  browser.evaluate(
-    `(()=>{document.documentElement.style.setProperty('--ui-scale', String(Math.min(innerWidth/1920, innerHeight/1080))); dispatchEvent(new Event('resize'))})()`
-  )
-
 const tip = () =>
   browser.evaluate<Tip>(`(async()=>{
     await new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))
@@ -57,19 +51,20 @@ describe('when the place detail of a live place opens in a HUD scaled to the win
     await browser.session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
     await resize(1280, 720)
     await browser.session.navigate(browser.origin)
-    await fit()
     await focusLive()
     const small = await tip()
     expect(small).not.toBeNull()
+    expect(small!.uiScale).toBeCloseTo(2 / 3, 3)
     expect(small!.anchorScale).toBeCloseTo(2 / 3, 1)
     expect(small!.height).toBeCloseTo(small!.ownHeight * small!.uiScale, 0)
     expect(Math.abs(small!.arrowCenter - small!.anchorCenter)).toBeLessThanOrEqual(1)
     expect(small!.onTop).toBe(true)
 
+    // One resize event: the host writes the new scale in its next frame, after which the tip must follow it.
     await resize(1920, 1080)
-    await fit()
     const full = await tip()
     expect(full!.anchorScale).toBeCloseTo(1, 1)
+    expect(full!.uiScale).toBe(1)
     expect(full!.height).toBeCloseTo(full!.ownHeight * full!.uiScale, 0)
     expect(Math.abs(full!.arrowCenter - full!.anchorCenter)).toBeLessThanOrEqual(1)
     expect(full!.onTop).toBe(true)

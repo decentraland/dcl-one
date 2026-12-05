@@ -422,8 +422,19 @@ export function Tooltip({
       )
     }
     measure()
+    // A host may scale the anchor on resize in the next frame, as the Explorer HUD writes --ui-scale
+    // (explorer-core/lib/hudScale.ts). A transform changes no layout box, so nothing else re-measures the tip:
+    // measure in the next frame, which runs after the one the host asked for, since the host installed its listener first.
+    let frame: number | null = null
+    const resized = () => {
+      if (frame != null) return
+      frame = requestAnimationFrame(() => {
+        frame = null
+        measure()
+      })
+    }
     window.addEventListener('scroll', measure, true)
-    window.addEventListener('resize', measure)
+    window.addEventListener('resize', resized)
     const resize =
       keepInViewport && tipRef.current && typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(measure)
@@ -431,7 +442,8 @@ export function Tooltip({
     if (resize && tipRef.current) resize.observe(tipRef.current)
     return () => {
       window.removeEventListener('scroll', measure, true)
-      window.removeEventListener('resize', measure)
+      window.removeEventListener('resize', resized)
+      if (frame != null) cancelAnimationFrame(frame)
       resize?.disconnect()
       if (keepInViewport) setPosition(UNPLACED)
     }

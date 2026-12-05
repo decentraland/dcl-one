@@ -16406,7 +16406,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
-      "sha256": "006b5c1d6656032280d5d164cf3d440b629e449406d35d1f67a25130058ba73e"
+      "sha256": "dd4c624ae72996d1780186111e48ababc46e5e14d3c38150937fda0875955202"
     },
     {
       "path": "library/ui/apps/hud/test/browser/saved-outfits.tsx",
@@ -19842,7 +19842,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "276bd934b2334bee09469c6a0cc06480452acd5e3784b8f3473103d690c0487e"
+      "sha256": "d331af49843687f4b7ffeee00e07f60950d004d4eda0be4f4af66d0fc69f57a3"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
@@ -49871,6 +49871,21 @@
     {
       "from": "library/ui/apps/hud/test/browser/hud-menus.tsx",
       "to": "library/ui/foundations/foundations.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/place-live-tip.tsx",
+      "to": "library/explorer-core/lib/hudScale.ts",
       "kind": "test:runtime"
     },
     {
