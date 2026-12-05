@@ -499,6 +499,20 @@ pub struct SocialConfig {
     #[arg(long, env = "LIVEKIT_API_SECRET", hide_env_values = true)]
     pub livekit_api_secret: Option<String>,
 
+    /// Dedicated voice RoomService with room.auto_create=false and live participant reads enabled.
+    #[arg(long, env = "VOICE_LIVEKIT_API_HOST")]
+    pub voice_livekit_api_host: Option<String>,
+
+    /// Public signalling URL of the dedicated voice server.
+    #[arg(long, env = "VOICE_LIVEKIT_WS_URL")]
+    pub voice_livekit_ws_url: Option<String>,
+
+    #[arg(long, env = "VOICE_LIVEKIT_API_KEY", hide_env_values = true)]
+    pub voice_livekit_api_key: Option<String>,
+
+    #[arg(long, env = "VOICE_LIVEKIT_API_SECRET", hide_env_values = true)]
+    pub voice_livekit_api_secret: Option<String>,
+
     /// Start on the devkey/devsecret placeholders (tokens parse locally, no real SFU accepts them).
     #[arg(long, env = "LIVEKIT_ALLOW_DEV_CREDS", default_value_t = false, action = clap::ArgAction::Set)]
     pub livekit_allow_dev_creds: bool,

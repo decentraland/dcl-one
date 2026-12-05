@@ -168,7 +168,13 @@ async fn observation_if_needed(
     if !needs_observation(event, &guard) {
         return Ok(None);
     }
-    state.require_live_participant_reads()?;
+    let service = if crate::rooms::is_voice_media_room(&p.room) {
+        // VOICE_LIVEKIT_API_HOST declares the dedicated provider's live participant reader.
+        state.voice_room_service()?
+    } else {
+        state.require_live_participant_reads()?;
+        state.room_service()
+    };
     // The signed event links this exact PA SID to its RM SID. A provider's
     // persisted ListRooms snapshot cannot establish that historical binding.
     let room_sid = event.room_sid.clone().ok_or_else(|| {
@@ -179,8 +185,7 @@ async fn observation_if_needed(
     })?;
     let unavailable = || ApiError::http(503, "Current LiveKit session is unavailable");
     let read = async {
-        let participants = state
-            .room_service()
+        let participants = service
             .participant_observations(&p.room)
             .await
             .map_err(|_| unavailable())?;

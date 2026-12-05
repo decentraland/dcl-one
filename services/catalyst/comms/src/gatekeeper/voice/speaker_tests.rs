@@ -50,10 +50,12 @@ async fn exercise(
         Arc::new(crate::presence::Presence::new()),
         Arc::new(StubDirectory::default()),
     );
-    state.livekit.api_url = host;
-    state.livekit.api_key = "key".into();
-    state.livekit.api_secret = "secret".into();
-    let result = set_speaker(&state, CommunityId::new(), "wallet", speaker).await;
+    let mut provider = state.livekit.clone();
+    provider.api_url = host;
+    provider.api_key = "key".into();
+    provider.api_secret = "secret".into();
+    state.settings.voice_livekit = Some(provider);
+    let result = set_speaker(&state, "voice-test-room", "wallet", speaker).await;
     server.abort();
     let bodies = updates.lock().clone();
     (result, bodies)

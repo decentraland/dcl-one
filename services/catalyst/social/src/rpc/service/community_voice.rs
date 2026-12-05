@@ -55,6 +55,9 @@ fn runtime(
     match outcome {
         Ok(()) => Ok(()),
         Err(VoiceUnavailable::NotFound) => Err(resource_not_found(community_id)),
+        Err(VoiceUnavailable::Ending) => {
+            Err(Refusal::Conflict(VoiceUnavailable::Ending.to_string()))
+        }
         Err(e) => Err(Refusal::Internal(e.to_string())),
     }
 }
@@ -287,6 +290,7 @@ pub(crate) async fn start_community_voice_chat(
         .await
         .map_err(|error| match error {
             VoiceUnavailable::NotFound => resource_not_found(raw),
+            VoiceUnavailable::Ending => Refusal::Conflict(error.to_string()),
             other => internal("community voice credentials")(other),
         })?;
     announce_started(ctx, me, cid, raw, &gate).await?;
@@ -316,6 +320,7 @@ pub(crate) async fn join_community_voice_chat(
         .await
         .map_err(|error| match error {
             VoiceUnavailable::NotFound => resource_not_found(raw),
+            VoiceUnavailable::Ending => Refusal::Conflict(error.to_string()),
             other => internal("community voice credentials")(other),
         })?;
     if ctx.db().is_member_banned(&cid.to_string(), me).await? {
@@ -608,6 +613,9 @@ macro_rules! respond {
     };
     (@conflict start_community_voice_chat_response, $c:ident, $internal:ident) => {
         start_community_voice_chat_response::Response::ConflictingError($c)
+    };
+    (@conflict end_community_voice_chat_response, $c:ident, $internal:ident) => {
+        $internal($c.message)
     };
     (@conflict $module:ident, $c:ident, $internal:ident) => {{
         let _ = $c;

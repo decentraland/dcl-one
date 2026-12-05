@@ -22,6 +22,8 @@ struct Deletion {
 #[derive(Debug, Deserialize, Serialize)]
 struct Plan {
     id: Uuid,
+    #[serde(default)]
+    media_room: Option<String>,
     community: bool,
     scopes: Vec<Uuid>,
     members: Vec<Member>,
@@ -128,7 +130,7 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
     let Some(p) = event.participant() else {
         return Ok(());
     };
-    let Some(_session) = session else {
+    let Some(session) = session else {
         return Ok(());
     };
     let reason = match event.kind {
@@ -143,11 +145,41 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
     let Some(target) = community.map(|id| id.as_uuid()).or(private) else {
         return Ok(());
     };
+    // The logical ID in a delayed room name can identify a newer call.
+    // Compare the physical target under the same lock as the presence write.
+    let scopes = if private.is_some() && event.joined() {
+        // Lock calls before participants in the same order as direct admission.
+        let limit = durable::MAX_PAYLOAD_BYTES / 36 + 1;
+        let calls:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM social.private_voice_chats WHERE id=$1 OR id IN(SELECT call_id FROM social.private_voice_chat_participants WHERE address=$2) ORDER BY id LIMIT $3 FOR UPDATE")
+            .bind(target).bind(&p.voice_address).bind(crate::casts::len_i64(limit)).fetch_all(&mut *conn).await?;
+        if calls.len() == limit {
+            return Err(ApiError::http(503, "Private call snapshot too large"));
+        }
+        calls
+    } else {
+        lock_scopes(conn, community.is_some(), &[target]).await?;
+        vec![target]
+    };
+    let mapped: Option<(String,Option<String>)> = sqlx::query_as(
+        "SELECT room_name,room_sid FROM social.voice_rooms WHERE kind=$1 AND logical_id=$2 AND retired_at IS NULL")
+        .bind(if community.is_some() {"community"} else {"private"}).bind(target).fetch_optional(&mut *conn).await?;
+    if let Some((name, sid)) = &mapped {
+        if *name != p.room
+            || sid
+                .as_ref()
+                .is_some_and(|s| session.room_sid.as_ref() != Some(s))
+        {
+            return Ok(());
+        }
+    } else if p.room.contains('.') {
+        return Ok(());
+    }
     let mut deletion_rooms = Vec::new();
     let mut plan = Plan {
         id: Uuid::new_v4(),
+        media_room: mapped.map(|(name, _)| name),
         community: community.is_some(),
-        scopes: vec![target],
+        scopes,
         members: Vec::new(),
         address: p.voice_address.clone(),
         target,
@@ -162,7 +194,6 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                 .bind(community).bind(&p.voice_address).bind(&p.sid).bind(now_utc()).execute(&mut *conn).await?;
             return Ok(());
         }
-        lock_scopes(conn, true, &[target]).await?;
         let mut rows = Vec::new();
         {
             let mut stream = sqlx::query_as::<_,(Option<String>,bool,String,chrono::NaiveDateTime,chrono::NaiveDateTime,Option<String>)>("SELECT CASE WHEN octet_length(address)+COALESCE(octet_length(sid),0)<=$2 THEN address END,is_moderator,status,joined_at,status_updated_at,CASE WHEN octet_length(sid)<=$2 THEN sid END FROM social.community_voice_chat_users WHERE community_id=$1 ORDER BY address FOR UPDATE")
@@ -227,14 +258,6 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
             return Ok(());
         }
     } else if event.joined() {
-        // Lock calls before participants in the same order as direct admission.
-        let limit = durable::MAX_PAYLOAD_BYTES / 36 + 1;
-        let calls:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM social.private_voice_chats WHERE id=$1 OR id IN(SELECT call_id FROM social.private_voice_chat_participants WHERE address=$2) ORDER BY id LIMIT $3 FOR UPDATE")
-            .bind(target).bind(&p.voice_address).bind(crate::casts::len_i64(limit)).fetch_all(&mut *conn).await?;
-        if calls.len() == limit {
-            return Err(ApiError::http(503, "Private call snapshot too large"));
-        }
-        plan.scopes = calls;
         plan.members = members_on(conn, false, &plan.scopes).await?;
         let (interrupted, initial) = state.voice_db.config().sql_cutoffs();
         let (active,old,belongs):(bool,Option<Uuid>,bool)=sqlx::query_as("WITH room AS(SELECT count(*)>=2 AND NOT bool_or(status='disconnected' OR(status='connection_interrupted' AND status_updated_at<$1) OR(status='not_connected' AND joined_at<$2)) AS active FROM social.private_voice_chat_participants WHERE call_id=$4),cur AS(SELECT call_id FROM social.private_voice_chat_participants WHERE address=$3 AND(status='connected' OR(status='connection_interrupted' AND status_updated_at>$1) OR(status='not_connected' AND joined_at>$2)) ORDER BY CASE status WHEN 'connected' THEN 1 WHEN 'connection_interrupted' THEN 2 WHEN 'not_connected' THEN 3 ELSE 4 END,status_updated_at DESC LIMIT 1) SELECT COALESCE((SELECT active FROM room),false),(SELECT call_id FROM cur),EXISTS(SELECT 1 FROM social.private_voice_chat_participants WHERE call_id=$4 AND address=$3)")
@@ -251,7 +274,10 @@ pub(in crate::gatekeeper) async fn prepare_webhook_on(
                 ));
             }
             if old != target {
-                deletion_rooms.push(private_voice_chat_room_name(&old));
+                let previous_name: Option<String> = sqlx::query_scalar("SELECT room_name FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND retired_at IS NULL")
+                    .bind(old).fetch_optional(&mut *conn).await?;
+                deletion_rooms
+                    .push(previous_name.unwrap_or_else(|| private_voice_chat_room_name(&old)));
             }
             plan.status = Some("connected".into());
             plan.scopes.retain(|id| *id == old || *id == target);
@@ -312,6 +338,9 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
     };
     let plan: Plan =
         serde_json::from_value(payload).map_err(|_| ApiError::internal("invalid voice plan"))?;
+    if let Some(name) = &plan.media_room {
+        return apply_managed(state, receipt, &plan, name).await;
+    }
     let mut teardown_superseded = false;
     for deletion in &plan.delete_rooms {
         let effect = "voice_delete";
@@ -462,5 +491,69 @@ pub(in crate::gatekeeper) async fn apply_webhook_plan(
             .community_voice_room_closed(CommunityId::from_uuid(plan.target))
             .await;
     }
+    Ok(())
+}
+
+/// Existing webhook snapshots retain their membership checks. For an
+/// incarnation-based call, accepting the transition creates the same teardown
+/// work item as expiry and explicit end, in the membership transaction.
+async fn apply_managed(
+    state: &CommsState,
+    receipt: &durable::Receipt,
+    plan: &Plan,
+    name: &str,
+) -> Result<(), ApiError> {
+    let mut tx = durable::begin(&state.pool).await?;
+    let session = receipt
+        .session
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("voice plan has no session"))?;
+    lock_scopes(&mut tx, plan.community, &plan.scopes).await?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE room_name=$1 AND retired_at IS NULL)",
+    )
+    .bind(name)
+    .fetch_one(&mut *tx)
+    .await?;
+    let current = if plan.delete_rows {
+        session.room_current_on(&mut tx).await?
+    } else {
+        session.is_current_on(&mut tx).await?
+    };
+    let applies = active && current && plan_current_on(&mut tx, plan).await?;
+    durable::ensure_owned_on(&mut tx, receipt).await?;
+    if applies {
+        let at = chrono::DateTime::from_timestamp_millis(plan.at)
+            .ok_or_else(|| ApiError::bad_request("voice event time out of range"))?
+            .naive_utc();
+        if plan.community && plan.delete_rows {
+            db::VoiceDb::retire_community_on(&mut tx, CommunityId::from_uuid(plan.target), at)
+                .await?;
+        } else if !plan.community {
+            let closes_target =
+                plan.delete_rows || plan.delete_rooms.iter().any(|d| d.room == name);
+            for deletion in &plan.delete_rooms {
+                if deletion.scope != plan.target {
+                    let still_matches: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE room_name=$1 AND retired_at IS NULL)")
+                        .bind(&deletion.room).fetch_one(&mut *tx).await?;
+                    if still_matches
+                        && members_match_on(&mut tx, false, &[deletion.scope], &plan.members, None)
+                            .await?
+                    {
+                        db::VoiceDb::retire_private_on(&mut tx, deletion.scope, at).await?;
+                    }
+                }
+            }
+            if closes_target {
+                db::VoiceDb::retire_private_on(&mut tx, plan.target, at).await?;
+            } else if let Some(status) = &plan.status {
+                sqlx::query("UPDATE social.private_voice_chat_participants SET status=CASE WHEN call_id=$1 THEN $3 ELSE 'disconnected' END,status_updated_at=$5 WHERE address=$2 AND call_id=ANY($4) AND webhook_version=ANY($6)")
+                    .bind(plan.target).bind(&plan.address).bind(status).bind(&plan.scopes).bind(now_utc()).bind(plan.members.iter().map(|m|m.version).collect::<Vec<_>>()).execute(&mut *tx).await?;
+            }
+        }
+    }
+    sqlx::query("UPDATE social.livekit_webhook_effects SET completed=true,superseded=$3 WHERE event_id=$1 AND effect='voice_plan' AND payload->>'id'=$2")
+        .bind(&receipt.event.id).bind(plan.id.to_string()).bind(!applies).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }

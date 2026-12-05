@@ -3207,6 +3207,23 @@ cannot be linked from exact creation facts can overlap with the first daily
 notice. This writer does not reconstruct missing timestamps or consolidate all
 historical duplicates.
 
+## Voice-room retirement
+
+Gatekeeper reserves a row in `social.voice_rooms` for each media call. Its physical room name includes a fresh UUID. Retirement captures the original target, end time and community participant count in the same transaction that removes presence. An ending private call holds both participants busy. A community holds its logical ID until media closure commits. A later call can proceed while Social finishes ranking. The event key uses the incarnation UUID, so replay after a lost accounting acknowledgment applies the original count once.
+
+The `comms-voice-expiration` lease owner drains retired rows, including on a sweep that finds no newly expired calls. To inspect pending work, run
+
+```sql
+SELECT kind, last_failure_stage, count(*) AS pending, min(retired_at) AS oldest_end,
+       count(*) FILTER (WHERE NOT media_closed) AS waiting_for_media,
+       count(*) FILTER (WHERE NOT accounted) AS waiting_for_accounting
+FROM social.voice_rooms
+WHERE retired_at IS NOT NULL
+GROUP BY kind, last_failure_stage;
+```
+
+A room whose create was dispatched but whose SID was never recorded needs provider evidence if the outcome is uncertain. Its physical name and retry stage remain queryable. If a provider restart erased that evidence, keep voice admission paused for the maintenance procedure in the Comms guide.
+
 ## Social realtime notification workload
 
 Social keeps each notification scope, generation UUID and 24-hour expiry in

@@ -609,6 +609,17 @@ impl RoomService {
         parse_rooms(&self.call("ListRooms", "", serde_json::json!({})).await?)
     }
 
+    /// Ask LiveKit to update the test participant and issue its usual refreshed SDK grant.
+    pub async fn rename_participant(&self, room: &str, identity: &str, name: &str) -> Result<()> {
+        self.call(
+            "UpdateParticipant",
+            room,
+            serde_json::json!({"room": room, "identity": identity, "name": name}),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn participants(&self, room: &str) -> Result<Vec<Participant>> {
         parse_participants(
             &self

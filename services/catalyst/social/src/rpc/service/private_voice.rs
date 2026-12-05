@@ -114,6 +114,9 @@ pub(crate) async fn start_private_voice_chat(
         .create_pending_private_call(me, callee, expiration_ms)
         .await
         .map_err(|e| Refusal::Internal(e.to_string()))?;
+    if outcome.ending {
+        return Err(Refusal::Conflict(VoiceUnavailable::Ending.to_string()));
+    }
     if outcome.started.is_some() {
         ctx.db()
             .note_private_voice_due(chrono::Utc::now().timestamp_millis() + expiration_ms);
@@ -284,7 +287,18 @@ pub(crate) async fn end_private_voice_chat_with_id(
         }
     }
 
-    let (chat, accepted) = match ctx.voice().end_private_voice_chat(Some(id), me).await? {
+    let end = ctx
+        .voice()
+        .end_private_voice_chat(Some(id), me)
+        .await
+        .map_err(|error| {
+            if matches!(error, VoiceUnavailable::Ending) {
+                Refusal::Conflict(error.to_string())
+            } else {
+                Refusal::from(error)
+            }
+        })?;
+    let (chat, accepted) = match end {
         Some(chat) => (chat, true),
         None => {
             let pending = PendingPrivateCall::Ended {
@@ -508,6 +522,14 @@ impl SocialServiceImpl {
                 end_private_voice_chat_response::Response::NotFound(NotFoundError {
                     message: Some(m),
                 })
+            }
+            // The existing END wire response has no conflict arm.
+            Err(Refusal::Conflict(message)) => {
+                end_private_voice_chat_response::Response::InternalServerError(
+                    InternalServerError {
+                        message: Some(message),
+                    },
+                )
             }
             Err(refusal) => end_private_voice_chat_response::Response::InternalServerError(
                 internal_err(refusal.message()),

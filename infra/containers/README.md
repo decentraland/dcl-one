@@ -556,6 +556,19 @@ the server mode and application declaration on every receiving replica, then
 exercise a reconnect against that endpoint. An unknown managed-server capability
 remains a deployment blocker.
 
+Private and community voice require a dedicated self-hosted LiveKit server. Configure
+`room.auto_create: false`, `api.enable_psrpc_for_get_list_participants: true`, an
+independent room store and an independent signing key and secret. Route its signed
+webhooks to `/comms-gatekeeper/voice-livekit-webhook`. On every issuer, receiver
+and cleanup worker set `VOICE_LIVEKIT_API_HOST` to its internal HTTP(S) endpoint
+and `VOICE_LIVEKIT_WS_URL` to its client-facing WS(S) endpoint. Supply
+`VOICE_LIVEKIT_API_KEY` and `VOICE_LIVEKIT_API_SECRET` (or their `_FILE`
+variants). The admin endpoint declares live participant reads on this server.
+Without these settings, private and community media admission returns unavailable.
+Scene, world, island, RTMP, and private-message traffic use the main server.
+Cut over in maintenance with all legacy calls and credentials drained. Verify
+that a closed voice room rejects a still-valid old grant before opening admissions.
+
 Pending webhook receipts retain the receiver set selected when admitted. To
 recover a stuck handoff, inspect `required_receivers`, `accepted_receivers`,
 `retry_at` and incomplete rows in `social.livekit_webhook_effects` for that event.

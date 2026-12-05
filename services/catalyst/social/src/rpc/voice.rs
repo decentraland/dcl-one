@@ -166,6 +166,9 @@ pub mod fake {
                 Err(crate::comms::gatekeeper::voice::db::DeleteRoomError::RoomDoesNotExist) => {
                     Ok(None)
                 }
+                Err(crate::comms::gatekeeper::voice::db::DeleteRoomError::Ending) => {
+                    Err(VoiceUnavailable::Ending)
+                }
                 Err(crate::comms::gatekeeper::voice::db::DeleteRoomError::Db(error)) => {
                     Err(error.into())
                 }

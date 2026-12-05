@@ -126,9 +126,9 @@ def ports_free(base, public_udp=()):
                      *((socket.SOCK_DGRAM, port, '0.0.0.0') for port in public_udp)])
 
 
-def livekit_credentials():
+def livekit_credentials(prefix='LIVEKIT'):
     # The stack's own LiveKit server holds no data, so a stack created before it gets a pair on its next start.
-    return {'LIVEKIT_API_KEY': 'API' + secrets.token_hex(6), 'LIVEKIT_API_SECRET': secrets.token_hex(32)}
+    return {f'{prefix}_API_KEY': 'API' + secrets.token_hex(6), f'{prefix}_API_SECRET': secrets.token_hex(32)}
 
 
 # The message router's metrics port, in the ingress block after the ingress's four.
@@ -160,6 +160,23 @@ def message_router_key():
     return base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'=').decode()
 
 
+def voice_ports_free(base, config):
+    reserved = {*range(config['port'], config['port'] + 10),
+                *range(config['ingress_port'], config['ingress_port'] + 5), *pulse_ports(config)}
+    return (1024 <= base <= 65533 and reserved.isdisjoint(range(base, base + 3)) and
+            bindable([(socket.SOCK_STREAM, base, '127.0.0.1'), (socket.SOCK_STREAM, base + 1, '0.0.0.0'),
+                      (socket.SOCK_DGRAM, base + 2, '0.0.0.0')]))
+
+
+def voice_port_block(config):
+    start = config['ingress_port'] + 5
+    for candidates in (range(start, 65534, 10), range(10005, min(start, 65534), 10)):
+        for port in candidates:
+            if voice_ports_free(port, config):
+                return port
+    raise RuntimeError('No free ports for voice LiveKit; set voice_port in .cache/dev/settings.json.')
+
+
 def missing_settings(config):
     """The generated settings `config` lacks: the LiveKit pair, the moderator token the API checks and Pulse
     polls its ban snapshots with (`catalyst secrets init` derives the same pair for a deployment), the
@@ -172,6 +189,10 @@ def missing_settings(config):
         added['MODERATOR_TOKEN'] = secrets.token_hex(32)
     if 'ingress_port' not in config:
         added['ingress_port'] = ingress_block(config['port'])
+    if 'VOICE_LIVEKIT_API_SECRET' not in config:
+        added.update(livekit_credentials('VOICE_LIVEKIT'))
+    if 'voice_port' not in config:
+        added['voice_port'] = voice_port_block({**config, **added})
     if 'VALKEY_PASSWORD' not in config:
         added['VALKEY_PASSWORD'] = secrets.token_hex(32)
     if 'MESSAGE_ROUTER_KEY' not in config:
@@ -350,16 +371,17 @@ def livekit_ports(config):
     return config['port'] + 4, config['port'] + 5, config['port'] + 6
 
 
-def livekit_yaml(config):
-    signaling, tcp, udp = livekit_ports(config)
-    valkey = ingress_ports(config)[0]
-    key = config['LIVEKIT_API_KEY']
+def livekit_yaml(config, *, voice=False):
+    signaling, tcp, udp = (range(config['voice_port'], config['voice_port'] + 3) if voice else livekit_ports(config))
+    prefix = 'VOICE_LIVEKIT' if voice else 'LIVEKIT'
+    key = config[f'{prefix}_API_KEY']
+    webhook = 'voice-livekit-webhook' if voice else 'livekit-webhook'
     # Signaling listens on loopback, as the rest of the stack. Media cannot: browsers gather no loopback
     # ICE candidates, so the server offers this machine's own interface addresses (no STUN); a session
     # still needs a token signed with the stack's secret. The webhook drives comms presence in the API.
     # The ingress reaches the server through Valkey; `rtmp_base_url` is the URL /scene-stream-access
     # hands a streamer, so behind a public origin it names the origin's host.
-    return textwrap.dedent(f'''\
+    shared = textwrap.dedent(f'''\
         port: {signaling}
         bind_addresses:
           - 127.0.0.1
@@ -370,18 +392,23 @@ def livekit_yaml(config):
         api:
           enable_psrpc_for_get_list_participants: true
         keys:
-          {key}: {config['LIVEKIT_API_SECRET']}
+          {key}: {config[f'{prefix}_API_SECRET']}
         webhook:
           api_key: {key}
           urls:
-            - http://127.0.0.1:{config['port']}/comms-gatekeeper/livekit-webhook
+            - http://127.0.0.1:{config['port']}/comms-gatekeeper/{webhook}
+        logging:
+          level: info
+        ''')
+    if voice:
+        # A standalone room store: participant tokens cannot provision a missing room.
+        return shared + 'room:\n  auto_create: false\n'
+    return shared + textwrap.dedent(f'''\
         redis:
-          address: 127.0.0.1:{valkey}
+          address: 127.0.0.1:{ingress_ports(config)[0]}
           password: {config['VALKEY_PASSWORD']}
         ingress:
           rtmp_base_url: {rtmp_base_url(config)}
-        logging:
-          level: info
         ''')
 
 
@@ -580,6 +607,10 @@ def runtime_env(config, refuse_exposed_relayer=True):
         'LIVEKIT_HOST': f'ws://127.0.0.1:{livekit_ports(config)[0]}',
         'LIVEKIT_LIVE_PARTICIPANTS_API_URL': f'http://127.0.0.1:{livekit_ports(config)[0]}',
         'LIVEKIT_API_KEY': config['LIVEKIT_API_KEY'], 'LIVEKIT_API_SECRET': config['LIVEKIT_API_SECRET'],
+        'VOICE_LIVEKIT_API_HOST': f"http://127.0.0.1:{config['voice_port']}",
+        'VOICE_LIVEKIT_WS_URL': f"ws://127.0.0.1:{config['voice_port']}",
+        'VOICE_LIVEKIT_API_KEY': config['VOICE_LIVEKIT_API_KEY'],
+        'VOICE_LIVEKIT_API_SECRET': config['VOICE_LIVEKIT_API_SECRET'],
         'MODERATOR_TOKEN': config['MODERATOR_TOKEN'],
         'SCENE_PROXY_HOSTS': ','.join(scene_proxy_hosts(config)),
         # The stack's own nats-server (the `nats` task). The API is the stack's one primary serve (FLEET_JOBS_ENABLED
@@ -626,6 +657,7 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'COMMS_FIXED_ADAPTER': f'archipelago:{ws}://{netloc}/ws',
             'COMMS_ADAPTER': f'fixed-adapter:archipelago:{ws}://{netloc}/ws',
             'LIVEKIT_WS_URL': f'{ws}://{netloc}',
+            'VOICE_LIVEKIT_WS_URL': f'{ws}://{netloc}/voice-media',
             # Vite refuses an unknown Host header; the front forwards the origin's, and a front that also
             # serves the node under subdomains (a leading dot allows them all).
             'DEV_ALLOWED_HOSTS': host if ip_literal(host) else f'.{host}',
@@ -982,6 +1014,9 @@ def project(config, postgres_only=False):
     livekit = process('livekit', {'valkey': 'process_healthy'})
     livekit['readiness_probe'] = {'http_get': {'host': '127.0.0.1', 'port': livekit_ports(config)[0], 'path': '/'},
                                   'period_seconds': 1, 'failure_threshold': 60}
+    voice = process('voice-livekit')
+    voice['readiness_probe'] = {'http_get': {'host': '127.0.0.1', 'port': config['voice_port'], 'path': '/'},
+                                'period_seconds': 1, 'failure_threshold': 60}
     # GStreamer scans its plugins on the first start, which takes a minute or two.
     ingress = process('ingress', {'livekit': 'process_healthy'})
     ingress['readiness_probe'] = {'http_get': {'host': '127.0.0.1', 'port': ingress_ports(config)[3], 'path': '/'},
@@ -996,7 +1031,7 @@ def project(config, postgres_only=False):
         'postgres': postgres,
         'api-build': process('api-build', {'postgres': 'process_healthy'}), 'api': api,
         'web-install': process('web-install'), 'sites': sites, 'valkey': valkey, 'livekit': livekit,
-        'ingress': ingress, 'pulse': pulse, 'nats': nats,
+        'voice-livekit': voice, 'ingress': ingress, 'pulse': pulse, 'nats': nats,
     }
     if message_router_bin(config):
         # The router exits when it cannot stay in the room (LiveKit or the API restarting); restart it as Pulse.
@@ -1142,7 +1177,7 @@ def seed_dev_flags(config):
 
 # Long-running tasks and the signal that stops each one cleanly.
 SERVICES = {'postgres': signal.SIGINT, 'api': signal.SIGTERM, 'sites': signal.SIGTERM, 'index': signal.SIGTERM,
-            'valkey': signal.SIGTERM, 'livekit': signal.SIGTERM, 'ingress': signal.SIGTERM,
+            'valkey': signal.SIGTERM, 'livekit': signal.SIGTERM, 'voice-livekit': signal.SIGTERM, 'ingress': signal.SIGTERM,
             'pulse': signal.SIGTERM, 'nats': signal.SIGTERM, 'message-router': signal.SIGTERM}
 
 
@@ -1212,10 +1247,10 @@ def task(name):
                   *watch('src', *sorted(p.parent.name for p in BACKEND.glob('*/Cargo.toml')),
                          '../../schemas', '../../library', 'Cargo.toml', 'Cargo.lock'),
                   '--exts', 'rs,toml,sql,lock', '--', sys.executable, str(ROOT / 'tooling/dev.py'), '_task', 'api-run'])
-    elif name == 'livekit':
+    elif name in ('livekit', 'voice-livekit'):
         # The config travels in the environment, so the secret never shows in ps.
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR') if key in os.environ}
-        os.execvpe('livekit-server', ['livekit-server'], {**env, 'LIVEKIT_CONFIG': livekit_yaml(config)})
+        os.execvpe('livekit-server', ['livekit-server'], {**env, 'LIVEKIT_CONFIG': livekit_yaml(config, voice=name == 'voice-livekit')})
     elif name == 'valkey':
         # Holds only LiveKit's routing state for this run: nothing is saved to disk.
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR') if key in os.environ}
@@ -1271,11 +1306,12 @@ def task(name):
 def status():
     config = settings()
     print(f"Sites: http://127.0.0.1:{config['port'] + 2}   API: http://127.0.0.1:{config['port']}   "
-          f"LiveKit: ws://127.0.0.1:{livekit_ports(config)[0]}   Pulse: https://127.0.0.1:{pulse_ports(config)[0]} (UDP)   "
+          f"LiveKit: ws://127.0.0.1:{livekit_ports(config)[0]}   Voice: ws://127.0.0.1:{config['voice_port']}   "
+          f"Pulse: https://127.0.0.1:{pulse_ports(config)[0]} (UDP)   "
           f"NATS: {nats_url(config)}   RTMP ingress: {rtmp_base_url(config)}")
     if origin := public(config):
         tls = tls_files(config)
-        print(f"Public: {config['public_origin']}   /ws and /rtc through the front; Pulse UDP {origin[1]}:{pulse_ports(config)[0]}, ENet {pulse_ports(config)[1]}"
+        print(f"Public: {config['public_origin']}   /ws, /rtc and /voice-media/rtc through the front; Pulse UDP {origin[1]}:{pulse_ports(config)[0]}, ENet {pulse_ports(config)[1]}"
               + (f'   TLS: {tls[0]}' if tls else ''))
     if (STATE / 'pulse/key.pem').exists() and not tls_files(config):
         # The generated certificate is self-signed: Chrome honours an SPKI exception for WebTransport only with
@@ -1329,7 +1365,8 @@ def prepare_supervisor(postgres_only=False):
         return None
     # Behind a public origin Pulse's UDP ports sit outside the block; they must be free too.
     if not ports_free(config['port'], pulse_ports(config)[:2] if public(config) else ()) \
-            or not ingress_ports_free(config['ingress_port'], router=bool(message_router_bin(config))):
+            or not ingress_ports_free(config['ingress_port'], router=bool(message_router_bin(config))) \
+            or not voice_ports_free(config['voice_port'], config):
         raise RuntimeError('Configured ports are occupied. Stop the conflicting service or edit .cache/dev/settings.json.')
     temporary = supervisor_temporary()
     save_json(STATE / 'process-compose.json', project(config, postgres_only))
@@ -1699,8 +1736,8 @@ def main():
         commands.add_parser(command)
     commands.add_parser('up').add_argument('--postgres-only', action='store_true',
                                           help='Start only PostgreSQL for backend tests')
-    commands.add_parser('logs').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'valkey', 'livekit', 'ingress', 'pulse', 'nats', 'message-router', 'service'))
-    commands.add_parser('restart').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'valkey', 'livekit', 'ingress', 'pulse', 'nats', 'message-router'))
+    commands.add_parser('logs').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'valkey', 'livekit', 'voice-livekit', 'ingress', 'pulse', 'nats', 'message-router', 'service'))
+    commands.add_parser('restart').add_argument('service', choices=('api', 'api-build', 'sites', 'postgres', 'web-install', 'index', 'valkey', 'livekit', 'voice-livekit', 'ingress', 'pulse', 'nats', 'message-router'))
     commands.add_parser('service', help='Run the stack as a per-user systemd unit or LaunchAgent').add_argument(
         'action', choices=('install', 'uninstall'))
     wait_parser = commands.add_parser('wait')
@@ -1714,7 +1751,7 @@ def main():
     commands.add_parser('trades-snapshot', help="Write the mirrored trades to a gzipped SQL file").add_argument('out')
     commands.add_parser('_task', help='Internal supervised process').add_argument('task', choices=(
         'postgres', 'database-ready', 'api-build', 'api', 'api-run', 'web-install', 'sites', 'index', 'valkey', 'valkey-ready',
-        'livekit', 'ingress', 'pulse', 'nats', 'message-router'))
+        'livekit', 'voice-livekit', 'ingress', 'pulse', 'nats', 'message-router'))
     args = parser.parse_args()
     if args.command == '_task':
         task(args.task)

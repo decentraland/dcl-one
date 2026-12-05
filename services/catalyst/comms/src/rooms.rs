@@ -150,13 +150,39 @@ pub fn private_voice_chat_room_name(call_id: &uuid::Uuid) -> String {
     format!("{PRIVATE_VOICE_CHAT_ROOM_PREFIX}{call_id}")
 }
 
+/// Incarnation-scoped room on the dedicated voice provider. Legacy single-ID
+/// rooms can only be drained through the original provider.
+pub fn is_voice_media_room(name: &str) -> bool {
+    let Some(suffix) = name
+        .strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)
+        .or_else(|| name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX))
+    else {
+        return false;
+    };
+    suffix.contains('.') && voice_logical_id(suffix).is_some()
+}
+
 pub fn is_private_voice_chat_room(room_name: &str) -> bool {
     room_name.starts_with(PRIVATE_VOICE_CHAT_ROOM_PREFIX)
 }
 
+// Legacy rooms carry a logical ID alone. New room names also carry a unique
+// incarnation. The durable voice mapping authorizes effects on either form.
+fn voice_logical_id(suffix: &str) -> Option<uuid::Uuid> {
+    let Some((logical, incarnation)) = suffix.split_once('.') else {
+        return uuid::Uuid::parse_str(suffix).ok();
+    };
+    let canonical = |id: &str| {
+        let parsed = uuid::Uuid::parse_str(id).ok()?;
+        (parsed.hyphenated().to_string() == id).then_some(parsed)
+    };
+    canonical(incarnation)?;
+    canonical(logical)
+}
+
 /// The call id a private room name carries, if it is one.
 pub fn private_call_id_from_room_name(room_name: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(room_name.strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)?).ok()
+    voice_logical_id(room_name.strip_prefix(PRIVATE_VOICE_CHAT_ROOM_PREFIX)?)
 }
 
 pub fn is_community_voice_chat_room(room_name: &str) -> bool {
@@ -169,7 +195,8 @@ pub fn community_voice_chat_room_name(community: &CommunityId) -> String {
 
 /// The community id carried by its room name.
 pub fn community_id_from_room_name(room_name: &str) -> Option<CommunityId> {
-    CommunityId::parse(room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?).ok()
+    voice_logical_id(room_name.strip_prefix(COMMUNITY_VOICE_CHAT_ROOM_PREFIX)?)
+        .map(CommunityId::from_uuid)
 }
 
 /// The room a Pulse cluster is published as; no other room shape here starts
@@ -693,6 +720,30 @@ mod tests {
             None
         );
         assert!(is_world_realm_name("foo.dcl.eth") && !is_world_realm_name("main"));
+    }
+
+    #[test]
+    fn dedicated_voice_rooms_carry_a_logical_and_a_physical_id() {
+        let logical = call();
+        let physical = uuid::Uuid::new_v4();
+        let community = CommunityId::from_uuid(logical);
+        let private = format!("{}.{physical}", private_voice_chat_room_name(&logical));
+        let group = format!("{}.{physical}", community_voice_chat_room_name(&community));
+        assert!(is_voice_media_room(&private));
+        assert!(is_voice_media_room(&group));
+        assert_eq!(private_call_id_from_room_name(&private), Some(logical));
+        assert_eq!(community_id_from_room_name(&group), Some(community));
+        assert!(!is_voice_media_room(&private_voice_chat_room_name(
+            &logical
+        )));
+        assert!(!is_voice_media_room(&format!("{group}.later")));
+        let alias = format!(
+            "{}.{physical}",
+            private_voice_chat_room_name(&logical).replace(CALL, &logical.simple().to_string())
+        );
+        assert!(!is_voice_media_room(&alias));
+        assert_eq!(private_call_id_from_room_name(&alias), None);
+        assert!(!is_voice_media_room(&format!("scene:{logical}.{physical}")));
     }
 
     #[test]

@@ -95,6 +95,101 @@ fn lazy_state(settings: Settings) -> SharedState {
     state_with(lazy_pool(), settings)
 }
 
+#[test]
+fn voice_provider_requires_all_settings_and_independent_credentials() {
+    let main = super::RawSettings {
+        livekit_host: "https://main.example.test".into(),
+        livekit_api_key: "main-key".into(),
+        livekit_api_secret: "main-secret".into(),
+        ..super::RawSettings::defaults()
+    };
+    assert!(
+        Settings::resolve(main.clone())
+            .unwrap()
+            .voice_livekit
+            .is_none()
+    );
+    let valid = super::RawSettings {
+        voice_livekit_api_host: Some("http://voice:7884".into()),
+        voice_livekit_ws_url: Some("wss://voice.example.test".into()),
+        voice_livekit_api_key: Some("voice-key".into()),
+        voice_livekit_api_secret: Some("independent-secret".into()),
+        ..main
+    };
+    let resolved = Settings::resolve(valid.clone()).unwrap();
+    assert_eq!(resolved.voice_livekit.unwrap().api_url, "http://voice:7884");
+    for rejected in [
+        super::RawSettings {
+            voice_livekit_ws_url: None,
+            ..valid.clone()
+        },
+        super::RawSettings {
+            voice_livekit_api_host: Some("https://main.example.test".into()),
+            ..valid.clone()
+        },
+        super::RawSettings {
+            voice_livekit_ws_url: Some("wss://main.example.test".into()),
+            ..valid.clone()
+        },
+        super::RawSettings {
+            voice_livekit_api_key: Some("main-key".into()),
+            ..valid.clone()
+        },
+        super::RawSettings {
+            voice_livekit_api_secret: Some("main-secret".into()),
+            ..valid
+        },
+    ] {
+        assert!(Settings::resolve(rejected).is_err());
+    }
+}
+
+#[tokio::test]
+async fn voice_webhook_binds_signature_and_physical_room_to_its_provider() {
+    let mut settings = Settings::for_tests();
+    let main = settings.livekit.clone();
+    let voice = super::LiveKit {
+        api_key: "voice-key".into(),
+        api_secret: "voice-secret".into(),
+        ..main.clone()
+    };
+    settings.voice_livekit = Some(voice.clone());
+    let state = lazy_state(settings);
+    let physical = format!("voice-chat-private-{}.{}", Uuid::new_v4(), Uuid::new_v4());
+    for (dedicated, signer, room, expected) in [
+        (true, &main, physical.as_str(), StatusCode::UNAUTHORIZED),
+        (false, &voice, physical.as_str(), StatusCode::UNAUTHORIZED),
+        (false, &main, physical.as_str(), StatusCode::OK),
+        (true, &voice, "private-messages", StatusCode::OK),
+        // The correctly bound receipt reaches the unavailable fixture database.
+        (
+            true,
+            &voice,
+            physical.as_str(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "id": Uuid::new_v4().to_string(), "event":"room_finished", "createdAt":100,
+            "room":{"name":room,"sid":"RM_voice"}
+        }))
+        .unwrap();
+        let signature =
+            super::webhook::test_support::webhook_jwt(&body, &signer.api_key, &signer.api_secret);
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_str(&signature).unwrap());
+        let response = if dedicated {
+            super::webhook::voice_livekit_webhook(State(state.clone()), headers, body.into()).await
+        } else {
+            super::webhook::livekit_webhook(State(state.clone()), headers, body.into()).await
+        };
+        assert_eq!(
+            response.map_or_else(|e| e.code, |r| r.status().as_u16()),
+            expected.as_u16()
+        );
+    }
+}
+
 async fn webhook_voice_settings() -> (Settings, tokio::task::JoinHandle<()>) {
     let fixture = axum::Router::new().route(
         "/twirp/livekit.RoomService/DeleteRoom",
@@ -105,6 +200,44 @@ async fn webhook_voice_settings() -> (Settings, tokio::task::JoinHandle<()>) {
     settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
     (settings, task)
+}
+
+/// One room for an admission test; the ordinary media endpoint remains unreachable.
+async fn provisioned_voice_settings() -> Settings {
+    let active = Arc::new(parking_lot::Mutex::new(None::<serde_json::Value>));
+    let created = active.clone();
+    let fixture = axum::Router::new()
+        .route(
+            "/twirp/livekit.RoomService/CreateRoom",
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                let room = serde_json::json!({"sid":"RM_admission", "name":body["name"]});
+                *created.lock() = Some(room.clone());
+                Json(room)
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/ListRooms",
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                let found: Vec<_> = active
+                    .lock()
+                    .iter()
+                    .filter(|room| room["name"] == body["names"][0])
+                    .cloned()
+                    .collect();
+                Json(serde_json::json!({"rooms":found}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = Settings::for_tests();
+    settings.voice_livekit = Some(super::LiveKit {
+        api_key: "voice-admission".into(),
+        api_secret: "test-voice-secret".into(),
+        api_url: format!("http://{}", listener.local_addr().unwrap()),
+        client_url: "wss://voice.example.test".into(),
+        configured: true,
+    });
+    tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    settings
 }
 
 /// The private-messages room as a Twirp fixture: GetParticipant answers
@@ -941,7 +1074,7 @@ async fn the_ban_status_route_reports_what_the_ban_matched_on() {
 #[tokio::test]
 async fn private_voice_credentials_are_refused_when_a_participant_is_platform_banned() {
     let Some(pool) = scratch().await else { return };
-    let state = state_with(pool.clone(), Settings::for_tests());
+    let state = state_with(pool.clone(), provisioned_voice_settings().await);
     let s = seed_device_ban(&state).await;
     let err = voice::get_private_voice_chat_room_credentials(
         &state,
@@ -968,9 +1101,11 @@ async fn private_voice_credentials_are_refused_when_a_participant_is_platform_ba
     assert_eq!(out.len(), 2);
     let url = out[s.clean.as_str()]["connection_url"].as_str().unwrap();
     let claims = super::livekit::decode_jwt_payload(url.split("access_token=").nth(1).unwrap());
+    let physical = claims["video"]["room"].as_str().unwrap();
+    assert!(crate::rooms::is_voice_media_room(physical));
     assert_eq!(
-        claims["video"]["room"],
-        format!("voice-chat-private-{call_id}")
+        crate::rooms::private_call_id_from_room_name(physical),
+        Some(call_id)
     );
     assert_eq!(claims["video"]["canUpdateOwnMetadata"], false);
     assert!(
@@ -1027,7 +1162,7 @@ async fn private_voice_credentials_are_refused_when_a_participant_is_platform_ba
 #[tokio::test]
 async fn community_voice_join_is_refused_when_the_named_wallet_is_platform_banned() {
     let Some(pool) = scratch().await else { return };
-    let state = state_with(pool.clone(), Settings::for_tests());
+    let state = state_with(pool.clone(), provisioned_voice_settings().await);
     let s = seed_device_ban(&state).await;
     let community = seed_community(&pool).await;
     let body = |address: &Address, role: &str, action: &str| -> CommunityVoiceChatBody {
@@ -4872,7 +5007,7 @@ async fn webhook_private_join_restart_reconstructs_old_room_after_delete_failure
 #[tokio::test]
 async fn community_voice_join_refuses_a_missing_or_unknown_action_before_any_read() {
     // Every store read fails: a refusal is the body check, not a later 500.
-    let state = lazy_state(Settings::for_tests());
+    let state = lazy_state(provisioned_voice_settings().await);
     let join = |action: Option<&str>| {
         let mut body = serde_json::json!({
             "community_id": Uuid::new_v4().to_string(),
