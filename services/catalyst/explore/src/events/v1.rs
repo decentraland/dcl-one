@@ -100,10 +100,18 @@ pub async fn get_v1_event(
         .ok_or_else(not_found)?;
     let destination_id = destination_id(&event);
     let destination = match &destination_id {
-        Some(id) => crate::places::v1::find_destination_for(&state, id, viewer.as_deref())
-            .await?
-            .map(crate::places::destinations::Destination::from)
-            .and_then(|d| serde_json::to_value(d).ok()),
+        Some(id) => {
+            match crate::places::v1::find_destination_for(&state, id, viewer.as_deref()).await? {
+                Some(mut row) => {
+                    crate::places::live::fill_user_counts(
+                        std::slice::from_mut(&mut row),
+                        &*state.live.live_user_counts().await,
+                    );
+                    serde_json::to_value(crate::places::destinations::Destination::from(row)).ok()
+                }
+                None => None,
+            }
+        }
         None => None,
     };
     Ok(Json(ApiData::ok(V1EventRecord {

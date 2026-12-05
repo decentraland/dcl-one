@@ -75,7 +75,6 @@ pub(super) fn place_columns() -> &'static str {
     {USER_FAVORITE_SQL} AS user_favorite,
     {USER_LIKE_SQL} AS user_like,
     {USER_DISLIKE_SQL} AS user_dislike,
-    user_count_num AS user_count,
     {USER_VISITS_SQL} AS user_visits,
     settings_version_num AS settings_version,
     CASE WHEN ic.imported > 0 THEN ic.like_rate ELSE COALESCE(ic.like_rate, like_rate_num) END AS like_rate,
@@ -318,15 +317,14 @@ impl From<PlaceRow> for WorldRow {
     }
 }
 
-/// The rows that lead `order_by=most_active`: on `GET /api/places` the base
-/// positions with players (`Place/model.ts:291-303,630`); without a presence
-/// snapshot, there and on the destinations, the mirrored headcount.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The rows that lead `order_by=most_active` on `GET /api/places`: the
+/// busiest first, the places with players (`Place/model.ts:291-303,630`)
+/// counted as every list counts them (`query::user_count_sql`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ActiveRows {
     #[default]
     All,
-    Live(Vec<String>),
-    Mirrored,
+    Busiest,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -373,6 +371,9 @@ pub struct PlaceListFilters {
     pub destinations_mode: bool,
     pub require_content_places: bool,
     pub require_content_worlds: bool,
+    /// The presence snapshot's headcounts by base position and by lowercase
+    /// world name (`live::LiveUserCounts`), which `query::user_count_sql`
+    /// orders on.
     pub place_user_counts: Vec<(String, i32)>,
     pub world_user_counts: Vec<(String, i32)>,
     /// Lowercased signer whose favorites/likes ride along in the page query.
@@ -421,16 +422,20 @@ impl PlaceOrderBy {
         }
     }
     /// The stored read of the raw key (schemas/10_explore.sql, both legs):
-    /// the `most_active` filter and the order of every value but the like
-    /// score, which `order_expr` renders. `user_visits` is the served value
-    /// (`USER_VISITS_SQL`), the mirrored figure before this node's count.
+    /// the order of every value but the like score, which `order_expr`
+    /// renders. `most_active` has no stored read: its headcount is the
+    /// presence snapshot's (`query::user_count_sql`), 0 without one, and
+    /// the mirrored `user_count_num` is never ordered on. `user_visits` is
+    /// the served value (`USER_VISITS_SQL`), the mirrored figure before this
+    /// node's count.
     pub(super) fn column(self) -> &'static str {
         match self {
             Self::LikeScore => "like_score_num",
             Self::UpdatedAt => "updated_at_ts",
             Self::CreatedAt => "created_at_ts",
             Self::UserVisits => USER_VISITS_SQL,
-            Self::MostActive => "COALESCE(user_count_num, 0)",
+            // A cast, not a bare `0`: ORDER BY reads that as a position.
+            Self::MostActive => "0::int",
         }
     }
 
@@ -612,7 +617,8 @@ pub(super) fn row_to_place(
         user_favorite,
         user_like,
         user_dislike,
-        user_count: r.try_get::<Option<i32>, _>("user_count").unwrap_or(None),
+        // Never the mirrored figure: `live::fill_user_counts` sets it.
+        user_count: None,
         user_visits: r.try_get::<i32, _>("user_visits").unwrap_or(0),
         like_rate: r.try_get::<Option<f64>, _>("like_rate").unwrap_or(None),
         like_score: r.try_get::<Option<f64>, _>("like_score").unwrap_or(None),

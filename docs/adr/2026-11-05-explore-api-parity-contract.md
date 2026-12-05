@@ -44,8 +44,11 @@ gaps; a failure there is a regression. The fixtures README documents the grammar
   value is `like_score`. `most_active` reads 100 places, those with players first and the
   rest best liked first, sorts them by headcount and pages that set; `total` is its size, at
   most 100. `order=asc` lists the least liked and the emptiest first. An `offset` past the
-  places with players answers an empty list, `total` 0. Without a presence snapshot the
-  mirrored headcount stands in for the live one.
+  places with players answers an empty list, `total` 0. The headcount is a stated
+  difference: the old service shows the players of its own network, and this one shows
+  the players of its own deployment, from a presence snapshot no older than two collector
+  intervals. Without such a snapshot every headcount is 0; the mirrored figure is never
+  served.
 - `owner` matches the row's own owner, lowercased, the creator address where the row has
   no owner, or a parcel the owner holds or operates. The creator fallback is dcl-one's
   (recorded below). `sdk` matches the major or a `major.` prefix as given.

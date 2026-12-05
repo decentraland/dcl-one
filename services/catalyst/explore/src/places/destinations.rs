@@ -3,9 +3,10 @@
 //! decorations. The old service asked the events service over HTTP for those;
 //! here they are one query over `explore.event` (`EventsComponent`).
 //!
-//! Live occupancy and connected wallets (`places::live`): `most_active`
-//! orders by the presence collector's latest headcounts, `user_count` is
-//! that headcount (the mirrored figure while no snapshot exists), and
+//! Live occupancy and connected wallets (`places::live`): `user_count` is
+//! the presence collector's latest headcount (0 while no fresh snapshot
+//! exists, never the mirrored figure), `most_active` orders by that same
+//! number, and
 //! `with_connected_users` lists the wallets in the room from the comms
 //! module (`null`, "unknown", without it; an empty array is an empty room).
 

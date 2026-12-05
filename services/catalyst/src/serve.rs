@@ -462,6 +462,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if let Some(warning) = catalyst_config::posture::unscored_votes(&config) {
         tracing::warn!("{warning}");
     }
+    if let Some(warning) = catalyst_config::posture::uncounted_players(&config) {
+        tracing::warn!("{warning}");
+    }
     let explore_settings = explore::Settings {
         content_public_url: content.settings.content_public_url.clone(),
         asset_rewrite_base: explore::Settings::asset_rewrite_base_for(
@@ -537,6 +540,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .filter(|r| !r.is_empty())
             .unwrap_or("main")
             .to_string(),
+        presence_snapshot_interval: presence::snapshot_interval(
+            config.presence.presence_snapshot_interval_secs,
+        ),
     };
     let explore_cors = explore::cors::Policy::upstream_with(&config.explore.explore_cors_origins)
         .map_err(|e| anyhow::anyhow!("EXPLORE_CORS_ORIGINS: {e}"))?;

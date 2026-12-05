@@ -208,6 +208,10 @@ pub struct Settings {
     /// This node's realm name, the `serverName` a place's `realms_detail`
     /// carries.
     pub realm_name: String,
+    /// `PRESENCE_SNAPSHOT_INTERVAL_SECS`: the presence collector's interval,
+    /// which bounds the age of the snapshot the live headcounts read
+    /// (`places::live::STALE_AFTER_INTERVALS`).
+    pub presence_snapshot_interval: Duration,
 }
 
 impl std::fmt::Debug for Settings {
@@ -299,6 +303,7 @@ impl Settings {
             public_url: "http://localhost".to_string(),
             trusted_proxy_cidrs: Vec::new(),
             realm_name: "main".to_string(),
+            presence_snapshot_interval: places::live::DEFAULT_SNAPSHOT_INTERVAL,
         }
     }
 }
@@ -373,7 +378,10 @@ impl ExploreState {
                 settings.events_asset_base_url.clone(),
             ),
             schedules: SchedulesComponent::new(pool.clone()),
-            live: Arc::new(places::live::Live::new(pool.clone())),
+            live: Arc::new(
+                places::live::Live::new(pool.clone())
+                    .with_snapshot_interval(settings.presence_snapshot_interval),
+            ),
             pass_markers: copies::Markers::new(copies::MARKER_TTL),
             local_rows: copies::LocalRows::new(copies::MARKER_TTL),
             pool,

@@ -1917,6 +1917,45 @@ fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
     );
 }
 
+/// The places' live headcounts ignore a snapshot older than two collector
+/// intervals; a node built without the configured interval assumes this one.
+#[test]
+fn the_places_live_counts_assume_the_collectors_default_interval() {
+    assert_eq!(
+        snapshot_interval(0),
+        crate::explore::places::live::DEFAULT_SNAPSHOT_INTERVAL
+    );
+    assert_eq!(snapshot_interval(60).as_secs(), 60);
+}
+
+/// The startup warning about player counts reading 0
+/// (`posture::uncounted_players`) is given exactly when the collector this
+/// module spawns is off.
+#[test]
+fn the_player_count_warning_follows_the_collector_switch() {
+    for collector in [None, Some("true"), Some("false")] {
+        for data_writes in ["true", "false"] {
+            let mut vars = vec![
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("DATA_WRITES_ENABLED", data_writes),
+            ];
+            if let Some(collector) = collector {
+                vars.push(("PRESENCE_COLLECTOR_ENABLED", collector));
+            }
+            let config = crate::config::Config::parse_env_for_tests(vars).unwrap();
+            let settings = Settings::from_switches(
+                config.presence.presence_collector_enabled,
+                config.writes.data_writes_enabled,
+            );
+            assert_eq!(
+                catalyst_config::posture::uncounted_players(&config).is_some(),
+                !settings.writes_enabled,
+                "{collector:?} {data_writes}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_schema_carries_the_snapshot_relations() {
     for table in [

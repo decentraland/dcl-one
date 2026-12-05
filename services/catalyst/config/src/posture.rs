@@ -1092,6 +1092,24 @@ pub fn unscored_votes(config: &Config) -> Option<&'static str> {
         .then_some(UNSCORED_VOTES)
 }
 
+const UNCOUNTED_PLAYERS: &str = "the presence collector is off on this node \
+     (PRESENCE_COLLECTOR_ENABLED, which follows DATA_WRITES_ENABLED while unset): unless another \
+     node on this database runs it, every place and world answers user_count 0 and most_active \
+     orders nothing; set PRESENCE_COLLECTOR_ENABLED=true";
+
+/// A place's or a world's live player count is the presence collector's
+/// latest snapshot and nothing else, so a node whose collector is off
+/// (`PRESENCE_COLLECTOR_ENABLED`, else `DATA_WRITES_ENABLED`) is warned
+/// about at startup: its counts read 0 unless another node on its database
+/// collects.
+pub fn uncounted_players(config: &Config) -> Option<&'static str> {
+    let collects = config
+        .presence
+        .presence_collector_enabled
+        .unwrap_or(config.writes.data_writes_enabled);
+    (!collects).then_some(UNCOUNTED_PLAYERS)
+}
+
 /// Wearable and emote ownership is read from the nft index alone, which a
 /// node walks with `MARKETPLACE_NFT_INDEX_ENABLED` for its catalogue pair. A node that
 /// names a collections subgraph and does not walk the index gets the

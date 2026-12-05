@@ -457,19 +457,28 @@ async fn capture(
     enqueue(tx, Channel::Places, place_id, kind, message, None).await
 }
 
-/// The row as the read routes serve it after the decision.
+/// The row as the read routes serve it after the decision, its headcount
+/// included.
 pub async fn answer(
-    places: &super::PlacesComponent,
+    state: &crate::ExploreState,
     target: &Target<'_>,
     id: &str,
 ) -> Result<Option<PlaceRow>, ApiError> {
-    match target {
-        Target::Place(_) => places.find_by_id_for(id, None).await,
-        Target::World(_) => Ok(places
+    let mut row = match target {
+        Target::Place(_) => state.places.find_by_id_for(id, None).await?,
+        Target::World(_) => state
+            .places
             .find_world_by_id_for(id, None)
             .await?
-            .filter(PlaceRow::is_world_catalogue_row)),
+            .filter(PlaceRow::is_world_catalogue_row),
+    };
+    if let Some(row) = row.as_mut() {
+        super::live::fill_user_counts(
+            std::slice::from_mut(row),
+            &*state.live.live_user_counts().await,
+        );
     }
+    Ok(row)
 }
 
 /// The override in force for `id`, as the mirror re-applies it (for the
