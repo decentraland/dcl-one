@@ -232,11 +232,66 @@ pub struct InputManager<'w, 's> {
     priorities: ResMut<'w, InputPriorities>,
 }
 
+/// Two-arm iterator for [`InputManager::inputs`], forwarding `fold`/`any`/`all` to preserve
+/// internal iteration without a crate dependency.
+enum ActionInputs<A, B> {
+    All(A),
+    One(B),
+}
+
+impl<T, A: Iterator<Item = T>, B: Iterator<Item = T>> Iterator for ActionInputs<A, B> {
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Self::All(it) => it.next(),
+            Self::One(it) => it.next(),
+        }
+    }
+
+    #[inline]
+    fn fold<Acc, F>(self, init: Acc, f: F) -> Acc
+    where
+        F: FnMut(Acc, T) -> Acc,
+    {
+        match self {
+            Self::All(it) => it.fold(init, f),
+            Self::One(it) => it.fold(init, f),
+        }
+    }
+
+    #[inline]
+    fn any<F>(&mut self, f: F) -> bool
+    where
+        F: FnMut(T) -> bool,
+    {
+        match self {
+            Self::All(it) => it.any(f),
+            Self::One(it) => it.any(f),
+        }
+    }
+
+    #[inline]
+    fn all<F>(&mut self, f: F) -> bool
+    where
+        F: FnMut(T) -> bool,
+    {
+        match self {
+            Self::All(it) => it.all(f),
+            Self::One(it) => it.all(f),
+        }
+    }
+}
+
 impl InputManager<'_, '_> {
     pub fn priorities(&mut self) -> &mut InputPriorities {
         &mut self.priorities
     }
 
+    /// A button or key changed in this frame, or an axis is away from rest (or returned to rest
+    /// this frame). An axis counts by its value and not by its entry: `update_deltas` writes an
+    /// entry for each stick and trigger of a connected gamepad in every frame, also at rest.
     pub fn any_just_acted(&self) -> bool {
         self.mouse_input.get_just_pressed().len() != 0
             || self.mouse_input.get_just_released().len() != 0
@@ -250,7 +305,8 @@ impl InputManager<'_, '_> {
                 .gamepads
                 .iter()
                 .any(|gp| gp.get_just_released().next().is_some())
-            || !self.axis_data.current.is_empty()
+            || self.axis_data.current.values().any(|v| *v != Vec2::ZERO)
+            || self.axis_data.prev.values().any(|v| *v != Vec2::ZERO)
     }
 
     /// A mouse button or key went down this frame. Unlike a gamepad press, such a press gives a
@@ -261,15 +317,17 @@ impl InputManager<'_, '_> {
     }
 
     fn inputs(&self, action: Action) -> impl Iterator<Item = &InputIdentifier> {
-        self.map
-            .inputs
-            .iter()
-            .filter(move |(a, _)| {
-                (**a == action)
-                    || (matches!(a, Action::Scene(_))
-                        && action == Action::Scene(CommonInputAction::IaAny))
-            })
-            .flat_map(|(_, v)| v.iter())
+        if action == Action::Scene(CommonInputAction::IaAny) {
+            ActionInputs::All(
+                self.map
+                    .inputs
+                    .iter()
+                    .filter(|(a, _)| matches!(a, Action::Scene(_)))
+                    .flat_map(|(_, v)| v),
+            )
+        } else {
+            ActionInputs::One(self.map.inputs.get(&action).into_iter().flatten())
+        }
     }
 
     pub fn check_priority(&self, input: &InputIdentifier, priority: InputPriority) -> bool {
@@ -967,6 +1025,10 @@ fn handle_system_input_stream(
 
     senders.retain(|s| !s.is_closed());
 
+    if pressed.is_empty() && !input_manager.any_just_acted() {
+        return;
+    }
+
     let new_pressed = SystemAction::iter()
         .filter(|a| {
             // an action ENTERS the set only on a fresh press edge, and STAYS while held.
@@ -1047,7 +1109,7 @@ mod tests {
 
     use super::*;
 
-    fn world() -> (World, RpcStreamReceiver<SystemActionEvent>) {
+    pub(super) fn world() -> (World, RpcStreamReceiver<SystemActionEvent>) {
         let mut world = World::new();
         world.init_resource::<InputMap>();
         world.init_resource::<ButtonInput<MouseButton>>();
@@ -1174,4 +1236,51 @@ mod tests {
         );
         assert_eq!(run_with_warp(true), Some(Vec2::new(100.0, 100.0)));
     }
+
+    /// A connected gamepad has an entry for each axis in every frame. At rest it is no input, so
+    /// `handle_system_input_stream` returns before it reads the bindings.
+    #[test]
+    fn a_gamepad_at_rest_has_not_just_acted_and_a_moved_stick_has() {
+        use bevy::{ecs::system::RunSystemOnce, input::gamepad::GamepadAxis};
+
+        fn just_acted(world: &mut World) -> bool {
+            world.run_system_once(update_deltas).unwrap();
+            world
+                .run_system_once(|input_manager: InputManager| input_manager.any_just_acted())
+                .unwrap()
+        }
+
+        let (mut world, _receiver) = world();
+        world.init_resource::<Events<MouseWheel>>();
+        assert!(!just_acted(&mut world));
+
+        let gamepad = world.spawn(Gamepad::default()).id();
+        assert!(!just_acted(&mut world));
+        assert!(!world.resource::<CumulativeAxisData>().current.is_empty());
+
+        let set = |world: &mut World, value: f32| {
+            let mut gamepad = world.get_mut::<Gamepad>(gamepad).unwrap();
+            gamepad.analog_mut().set(GamepadAxis::LeftStickX, value);
+        };
+        set(&mut world, 0.5);
+        assert!(just_acted(&mut world));
+        // held away from rest it still counts: a frame that holds an axis reads its bindings
+        assert!(just_acted(&mut world));
+        set(&mut world, 0.0);
+        // the release frame still counts so callers gating `just_up` observe the edge
+        assert!(just_acted(&mut world));
+        // the next frame at rest has no edge and no non-zero axis
+        assert!(!just_acted(&mut world));
+
+        world.send_event(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 1.0,
+            window: Entity::PLACEHOLDER,
+        });
+        assert!(just_acted(&mut world));
+    }
 }
+
+#[cfg(test)]
+mod bench;
