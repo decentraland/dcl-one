@@ -133,8 +133,192 @@ pub(crate) fn busy(what: &'static str) -> Response {
         .into_response()
 }
 
+/// Maximum dense cell count before coordinate lookups fall back to a hash map.
+const DENSE_COORD_MAX_CELLS: u64 = 1_048_576;
+const EMPTY_COORD_SLOT: u32 = u32::MAX;
+
+fn is_canonical_i32(s: &str, v: i32) -> bool {
+    if v == 0 {
+        s == "0"
+    } else if v > 0 {
+        !s.starts_with('+') && !s.starts_with('0')
+    } else {
+        s.starts_with('-') && !s[1..].starts_with('0')
+    }
+}
+
+fn parse_canonical_coord_id(id: &str) -> Option<(i32, i32)> {
+    let (xs, ys) = id.split_once(',')?;
+    let x: i32 = xs.parse().ok()?;
+    let y: i32 = ys.parse().ok()?;
+    (is_canonical_i32(xs, x) && is_canonical_i32(ys, y)).then_some((x, y))
+}
+
+#[derive(Clone)]
+enum CoordIndex {
+    Empty,
+    Dense {
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        width: usize,
+        slots: Vec<u32>,
+    },
+    Sparse(HashMap<(i32, i32), usize>),
+}
+
+impl CoordIndex {
+    fn build(entries: &[(String, Tile)]) -> Self {
+        let mut bounds: Option<(i32, i32, i32, i32)> = None;
+        let mut coord_count = 0usize;
+        for (id, _) in entries {
+            if let Some((x, y)) = parse_canonical_coord_id(id) {
+                coord_count += 1;
+                bounds = Some(match bounds {
+                    None => (x, x, y, y),
+                    Some((x1, x2, y1, y2)) => (x1.min(x), x2.max(x), y1.min(y), y2.max(y)),
+                });
+            }
+        }
+        let Some((min_x, max_x, min_y, max_y)) = bounds else {
+            return Self::Empty;
+        };
+        let width_u64 = u64::from(max_x.abs_diff(min_x)) + 1;
+        let height_u64 = u64::from(max_y.abs_diff(min_y)) + 1;
+        if let Some(cells) = width_u64.checked_mul(height_u64)
+            && cells <= DENSE_COORD_MAX_CELLS
+            && let (Ok(width), Ok(total)) = (usize::try_from(width_u64), usize::try_from(cells))
+            && u32::try_from(entries.len()).is_ok_and(|n| n < EMPTY_COORD_SLOT)
+        {
+            let mut slots = vec![EMPTY_COORD_SLOT; total];
+            for (idx, (id, _)) in entries.iter().enumerate() {
+                if let Some((x, y)) = parse_canonical_coord_id(id)
+                    && let (Ok(col), Ok(row), Ok(slot)) = (
+                        usize::try_from(i64::from(x) - i64::from(min_x)),
+                        usize::try_from(i64::from(y) - i64::from(min_y)),
+                        u32::try_from(idx),
+                    )
+                {
+                    slots[row * width + col] = slot;
+                }
+            }
+            return Self::Dense {
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                width,
+                slots,
+            };
+        }
+        let mut map = HashMap::with_capacity(coord_count);
+        for (idx, (id, _)) in entries.iter().enumerate() {
+            if let Some(coord) = parse_canonical_coord_id(id) {
+                map.insert(coord, idx);
+            }
+        }
+        Self::Sparse(map)
+    }
+
+    #[inline]
+    fn get_index(&self, x: i32, y: i32) -> Option<usize> {
+        match self {
+            Self::Empty => None,
+            Self::Dense {
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                width,
+                slots,
+            } => {
+                if x < *min_x || x > *max_x || y < *min_y || y > *max_y {
+                    return None;
+                }
+                let col = usize::try_from(i64::from(x) - i64::from(*min_x)).ok()?;
+                let row = usize::try_from(i64::from(y) - i64::from(*min_y)).ok()?;
+                let slot = slots[row * *width + col];
+                (slot != EMPTY_COORD_SLOT)
+                    .then(|| usize::try_from(slot).ok())
+                    .flatten()
+            }
+            Self::Sparse(map) => map.get(&(x, y)).copied(),
+        }
+    }
+}
+
+/// Tiles stored in lexicographic key order alongside a coordinate index so
+/// `(x, y)` lookups avoid string formatting and full-grid serialization walks
+/// sorted keys directly.
+#[derive(Clone)]
+pub struct TileStore {
+    entries: Vec<(String, Tile)>,
+    coords: CoordIndex,
+}
+
+impl TileStore {
+    pub fn from_map(tiles: HashMap<String, Tile>) -> Self {
+        let mut entries: Vec<(String, Tile)> = tiles.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let coords = CoordIndex::build(&entries);
+        Self { entries, coords }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    fn get_index_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.coords.get_index(x, y)
+    }
+
+    #[inline]
+    pub fn get_at(&self, x: i32, y: i32) -> Option<&Tile> {
+        let idx = self.coords.get_index(x, y)?;
+        Some(&self.entries[idx].1)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Tile> {
+        if let Some((x, y)) = parse_canonical_coord_id(key) {
+            return self.get_at(x, y);
+        }
+        let idx = self
+            .entries
+            .binary_search_by(|(k, _)| k.as_str().cmp(key))
+            .ok()?;
+        Some(&self.entries[idx].1)
+    }
+
+    fn entries(&self) -> &[(String, Tile)] {
+        &self.entries
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Tile> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_hash_map(&self) -> HashMap<String, Tile> {
+        self.entries.iter().cloned().collect()
+    }
+}
+
+impl std::ops::Index<&str> for TileStore {
+    type Output = Tile;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        self.get(key).expect("tile key not found in grid")
+    }
+}
+
 pub struct Grid {
-    pub tiles: HashMap<String, Tile>,
+    pub tiles: TileStore,
     /// The grid's stamp (`/v2/tiles/info`'s `lastUpdatedAt`, ms): it moves
     /// only when the body changes.
     pub last_updated_at: i64,
@@ -150,6 +334,9 @@ pub struct Grid {
     /// grid is built or loaded, so every process serving a revision answers
     /// the same pair; never stored in the row.
     pub land_version: String,
+    /// 64-bit numeric form of [`Self::land_version`], used to key caches that
+    /// depend only on parcel land/estate layout and not on prices or listings.
+    pub land_tag: u64,
     pub overlay_version: String,
     /// estate id -> coords of its owned parcels (estate map.png selection).
     pub estates_owned: HashMap<String, Vec<(i32, i32)>>,
@@ -246,8 +433,10 @@ impl Grid {
             content_tag ^= b as u64;
             content_tag = content_tag.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        let land_version = tiles::land_version(&tiles);
-        let overlay_version = tiles::overlay_version(&land_version, &tiles);
+        let tiles = TileStore::from_map(tiles);
+        let land_version = tiles::land_version_sorted(tiles.entries());
+        let land_tag = u64::from_str_radix(&land_version, 16).unwrap_or(0);
+        let overlay_version = tiles::overlay_version_entries(&land_version, tiles.entries());
         let default_tiles = tiles::DefaultBodies::build(&tiles);
         Self {
             tiles,
@@ -256,6 +445,7 @@ impl Grid {
             digest,
             content_tag,
             land_version,
+            land_tag,
             overlay_version,
             estates_owned,
             estates_all,
@@ -388,7 +578,7 @@ pub struct MapState {
     tiles_cache: ResponseCache,
     tiles_flights: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The tile bodies being built ([`tiles::MAX_CONCURRENT_BUILDS`]).
-    tile_builds: tokio::sync::Semaphore,
+    tile_builds: Arc<tokio::sync::Semaphore>,
     /// Parcel data documents Shop answered, by LAND token id (`None`: the
     /// token has none), so a document request rarely takes a connection.
     parcel_docs: crate::shared::cache::TtlMap<String, Option<ParcelData>>,
@@ -403,6 +593,9 @@ pub struct MapState {
     #[cfg(test)]
     pub(crate) observation_hook:
         parking_lot::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    /// Invoked once on the blocking pool before serializing a tiles response.
+    #[cfg(test)]
+    pub(crate) tiles_build_hook: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Default for MapState {
@@ -428,7 +621,7 @@ impl MapState {
                 TILES_CACHE_BYTES,
             ),
             tiles_flights: Default::default(),
-            tile_builds: tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS),
+            tile_builds: Arc::new(tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS)),
             parcel_docs: crate::shared::cache::TtlMap::bounded(PARCEL_DOC_TTL, PARCEL_DOC_ENTRIES),
             parcel_reads: tokio::sync::Semaphore::new(PARCEL_READS),
             parcel_refused_until: parking_lot::Mutex::new(None),
@@ -436,6 +629,8 @@ impl MapState {
             tiles_builds: Default::default(),
             #[cfg(test)]
             observation_hook: Default::default(),
+            #[cfg(test)]
+            tiles_build_hook: Default::default(),
         }
     }
 
@@ -489,7 +684,7 @@ impl MapState {
     }
 
     /// The slots a tiles miss builds its body in.
-    pub(super) fn tile_builds(&self) -> &tokio::sync::Semaphore {
+    pub(super) fn tile_builds(&self) -> &Arc<tokio::sync::Semaphore> {
         &self.tile_builds
     }
 
