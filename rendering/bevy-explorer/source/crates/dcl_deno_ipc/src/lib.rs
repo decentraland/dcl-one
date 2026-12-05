@@ -677,10 +677,7 @@ mod frame_tests {
             writer.write(&(1u64, vec![1u8])).await.unwrap();
             let bytes = std::mem::take(&mut writer.stream);
             let mut reader = FrameReader::with_buffering(bytes.as_slice(), true);
-            assert_eq!(
-                reader.next().await.unwrap().unwrap().len() > KEPT_BUFFER_BYTES,
-                true
-            );
+            assert!(reader.next().await.unwrap().unwrap().len() > KEPT_BUFFER_BYTES);
             reader.next().await.unwrap().unwrap();
             assert!(reader.frame.capacity() <= KEPT_BUFFER_BYTES);
         });
