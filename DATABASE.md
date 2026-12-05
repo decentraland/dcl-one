@@ -547,7 +547,8 @@ an error or a missed deadline the process's own bucket decides and
 `fleet_rate_limit_shared_denials_total{scope}` counts spends only the shared
 bucket refused.
 
-The leased `fleet-rate-limit-sweep` job, run by `serve` every 5 seconds, deletes
+The leased `fleet-rate-limit-sweep` job waits 30 seconds after an empty pass
+and 5 seconds after deleting rows. Each pass deletes
 at most 1,000 full buckets a pass in `full_at` order through
 `rate_limit_buckets_full_at_idx`, skipping rows a spend holds locked. The database
 clock supplies every time the statements compare, so processes need no
@@ -2679,8 +2680,13 @@ Tables and what they hold:
   warehouse already took and merges into the one it hasn't (its hashes, then
   the new ones it lacks, the newest kept up to the collection's item count
   and at most 40,000), so no acceptance is lost
-  before it is forwarded. A delivery marks the row forwarded only while its
-  body is still the one sent. Only the terms route inserts, updates and
+  before it is forwarded. Each send reserves its row with a UUID for 60
+  seconds. Settlement requires both the same reservation UUID and the sent body.
+  This also protects a changed body written by an older replica during an upgrade.
+  Reacceptance replaces the reservation even when the payload is identical.
+  An interrupted send can be retried after expiry without spending an
+  attempt. A warehouse response lost before settlement can cause repeat
+  delivery. Only the terms route inserts, updates and
   deletes its rows, and only its forward reads and updates them; no other
   statement reads it, no route answers it, and an operator reads it with
   SQL.
@@ -2701,8 +2707,8 @@ Statements:
 | delete | the collection row, then its items `FOR UPDATE ORDER BY id`; the decision; 503 when a standard collection's address differs from the one the RPC was asked about; the items' contents, the items and the row deleted; the upload records no item names any more | `collections_pkey`, `items_collection_created_idx`, `item_contents_pkey`, `item_contents_hash_idx` |
 | third-party publish | the collection row, then the provider's advisory lock, then the collection's named items `FOR UPDATE ORDER BY id`; the decision; the provider's submitted items counted against its allowance; the named items and their contents read; their files checked in one batch; the cheque inserted; one insert of the item curations; one of the collection curation | `collections_pkey`, `items_pkey`, `item_contents_pkey`, `collections_linked_contract_key`, `slot_usage_cheques_third_party_salt_key` |
 | publish | the collection's items in creation order, the copy's row and item ids for its contract; to assign ids, the rows locked as for a delete and one update per item | `items_collection_created_idx`, `shop.collections` and `shop.items` primary keys |
-| terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one update when the forward succeeds | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
-| terms forward pass | claims at most 50 due rows `FOR UPDATE SKIP LOCKED`, one update per delivered row | `terms_acceptances_due_idx` |
+| terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one conditional update when the send completes | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
+| terms forward pass | claims one due row at a time with `FOR UPDATE SKIP LOCKED`, up to 50 distinct rows per pass, and records each completed send | `terms_acceptances_due_idx` |
 
 Invariants:
 
@@ -2724,6 +2730,7 @@ Invariants:
 
 Upgrade: step `0087_builder_collection_lock` adds `collections.lock`; the
 schema's object pass creates `builder.terms_acceptances` and its indexes.
+Step `0118_builder_terms_forward_claim` adds the per-send reservation UUID.
 
 ## Builder third parties workload
 
@@ -3145,6 +3152,18 @@ a row can be claimed again while its first claim is still working.
   `credits.purchase_receipts` does. A pass counts each claimed row once: by its
   outcome, or as lost to another claim.
 
+Shop availability watching continues on fleet workers independently of mail credentials
+and the HTTP write gate. By default, only replicas with a configured HTML mailer
+register the delivery worker. With no capable replica, due rows retain their pending
+status and attempt count until a sender starts. A fleet that intentionally discards
+availability emails sets `SHOP_NOTIFY_SKIP_DELIVERY=true` on every worker. That mode
+records due rows as skipped and leaves subscriptions pending, even on a replica with
+credentials. Use a consistent policy across replicas sharing an outbox. When switching
+policy, stop workers using the previous policy before starting the replacement senders.
+During the first upgrade, drain or upgrade every older fleet worker without mail
+credentials before letting delivery resume. An older worker can still acquire the
+delivery lease and permanently skip pending alerts. Previously skipped rows remain terminal.
+
 The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
 that first takes `pg_advisory_xact_lock(hashtext('favorite-discount-caps'))`,
@@ -3433,8 +3452,9 @@ failed key does not prevent successful keys from being retained.
 The workload consists of indexed key/`ANY` reads, existing active-pointer/profile
 lookups on misses and bounded page writes. No external await occurs inside an SQL
 transaction. `registry_profile_cache_expiry_idx(expires_at,profile_key)` supports
-the existing one-second leased expiry job, selecting and deleting at most 1,000
-expired rows per pass. Delayed cleanup affects storage growth, not freshness.
+the leased expiry job, which selects and deletes at most 1,000 expired profiles
+per pass. It waits one second after removing any profiles or friendship counters
+and 30 seconds when both tables have no expired rows. Delayed cleanup affects storage growth, not freshness.
 Production new-key rates and sustained reclamation capacity remain unmeasured.
 An authoritative cutover must import cached values with their remaining TTL or
 drain the source cache before switching readers; this runtime procedure is not
@@ -8554,12 +8574,15 @@ per call it makes.
 
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
-`auth-api-identity-sweep` job runs on every replica every 30 seconds. It
-first ends stale relay claims, then deletes expired requests (a relayed one
-once past its `kept_until`), expired identities, tombstones older than 14
-days and, when Magic deletion is configured, Magic deletion attempts older
-than a day. Each row is deleted once across replicas. The request cleanup
-first locks the expired rows it would delete (`FOR UPDATE SKIP LOCKED`),
+`auth-api-identity-sweep` job runs every 30 seconds on the fleet lease
+holder. Keep at least one serving process with `FLEET_JOBS_ENABLED=true` in each
+active fleet so shared expiry runs. Each API replica pushes validation events
+and outcomes to its own connected sockets. The lease holder first ends stale relay claims, then
+deletes expired requests (a relayed one once past its `kept_until`),
+expired identities, tombstones older than 14 days and Magic deletion
+attempts older than a day. Cleanup covers attempts admitted by any replica
+with Magic credentials. The request cleanup first locks the expired rows
+it would delete (`FOR UPDATE SKIP LOCKED`),
 then reads in a second statement whether each has a relay row (by primary
 key), so a claim being taken has committed before that read; a row another
 transaction holds waits for the next sweep. It runs READ COMMITTED

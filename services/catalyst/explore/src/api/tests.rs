@@ -4360,7 +4360,8 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         ..Default::default()
     };
     let mut floored = Settings::for_tests(Sources::defaults());
-    floored.map_min_publish_interval = Duration::from_secs(2);
+    let floor = Duration::from_secs(24 * 3600);
+    floored.map_min_publish_interval = floor;
     let node = node_with_db(floored, db.pool.clone()).await;
     node.state.attach_land_authz(land_authz_on(&db.pool));
     let market = Arc::new(FixedLandMarket(Mutex::new(Ok(priced(1000)))));
@@ -4371,27 +4372,35 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         w.tick(&node.state, &ctx, Instant::now()).await,
         map::Tick::Built
     );
+    let before_floor = Instant::now();
     let first = stored_grid(&db.pool).await.unwrap();
     *market.0.lock() = Ok(priced(1500));
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Built
     );
     assert_eq!(stored_grid(&db.pool).await.unwrap(), first, "held back");
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Idle,
         "no check while a change waits"
     );
     *market.0.lock() = Ok(priced(1700));
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Idle,
         "another change waits for the floor too, without a build"
     );
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    // The watcher compares a monotonic deadline, while the builder checks the
+    // stored revision against PostgreSQL time. Move both past the same floor.
+    sqlx::query(
+        "UPDATE explore_api.map_grid SET fetched_at = fetched_at - interval '2 days' WHERE id = 1",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor + floor * 2).await,
         map::Tick::Built
     );
     assert!(

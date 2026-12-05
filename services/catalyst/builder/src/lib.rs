@@ -645,18 +645,20 @@ impl State {
     /// ([`terms::forward_due`]) and the validation requests' sweep every ten
     /// minutes ([`validator::sweep`]).
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
-        let state = self.clone();
-        jobs.spawn_periodic_leased(
-            "builder-terms-forward",
-            PeriodicCfg::every(Duration::from_secs(60)),
-            move |_ctx| {
-                let state = state.clone();
-                async move {
-                    terms::forward_due(&state).await?;
-                    Ok(())
-                }
-            },
-        );
+        if self.settings.warehouse.is_some() && self.settings.writes_enabled {
+            let state = self.clone();
+            jobs.spawn_periodic_leased(
+                "builder-terms-forward",
+                PeriodicCfg::every(Duration::from_secs(60)),
+                move |_ctx| {
+                    let state = state.clone();
+                    async move {
+                        terms::forward_due(&state).await?;
+                        Ok(())
+                    }
+                },
+            );
+        }
         let state = self.clone();
         jobs.spawn_periodic_leased(
             "builder-validation-requests",
