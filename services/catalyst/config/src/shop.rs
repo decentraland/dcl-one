@@ -759,6 +759,11 @@ pub struct ShopConfig {
     #[arg(long, env = "SHOP_NOTIFY_DELIVERY_INTERVAL_SECS", default_value_t = 30)]
     pub shop_notify_delivery_interval_secs: u64,
 
+    /// Fleet-wide policy for availability alerts. Set on every replica to record due alerts as
+    /// skipped. By default they stay queued until a replica with mail credentials can send them.
+    #[arg(long, env = "SHOP_NOTIFY_SKIP_DELIVERY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub shop_notify_skip_delivery: bool,
+
     /// Where the purchase receipt's images are served from; empty uses `SHOP_BASE_URL/email`, the
     /// Shop app's `public/email`.
     #[arg(long, env = "SHOP_EMAIL_ASSETS_URL", default_value = "")]

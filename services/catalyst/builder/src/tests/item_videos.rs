@@ -1269,7 +1269,8 @@ async fn hold(node: &Node, key: &str, ip: &str) -> (tokio::task::JoinHandle<()>,
     let video = mp4("held");
     let collection = smart_wearable_of(node, key, &video).await;
     let item = item_of(node, collection).await;
-    let before = node.state.videos.in_flight();
+    let videos = &node.state.videos;
+    let before = (videos.in_flight(), videos.places.receiving());
     let whole = video_form(&video);
     let (body, _) = counted(whole[..headers_end(&whole) + 40].to_vec(), 0, vec![], true);
     let app = node.app.clone();
@@ -1284,8 +1285,9 @@ async fn hold(node: &Node, key: &str, ip: &str) -> (tokio::task::JoinHandle<()>,
         .await;
         let _ = app.oneshot(request).await;
     });
+    // Held and no longer at no bytes, where a newcomer finds it behind.
     until("a held place", || {
-        node.state.videos.in_flight() == before + 1
+        (videos.in_flight(), videos.places.receiving()) == (before.0 + 1, before.1 + 1)
     })
     .await;
     (task, collection)

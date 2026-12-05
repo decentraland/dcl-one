@@ -110,8 +110,8 @@ CREATE TABLE land_authz.token_right (
     updated_log integer NOT NULL,
     -- The token's first Transfer (its mint), by position in the log: the
     -- LAND "newest" order. A position, not a time: the block-time repair
-    -- rewrites a time after the fold, never a position. Readers take the
-    -- time through authz_event_pkey.
+    -- rewrites a time after the fold, never a position. Readers still take
+    -- the time from the first Transfer itself, sought by token and position.
     minted_block bigint,
     minted_log integer,
     -- An estate's member count (estate_land), 0 for an estate with none and
@@ -222,7 +222,7 @@ CREATE TABLE land_authz.index_cursor (
 -- while the row names its cursor's registries, its `rewrites` and its
 -- published `folded_block` (`ranked_through`), and otherwise reads as before.
 -- A fold writes the row in its own transaction, never index_cursor, whose
--- writers do not wait on a fold.
+-- walk, publication and block-time repair do not wait on a fold.
 CREATE TABLE land_authz.token_rank (
     network text PRIMARY KEY,
     land_registry varchar(42) NOT NULL,
