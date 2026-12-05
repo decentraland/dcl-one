@@ -723,7 +723,8 @@ fn reads_trades(f: &OrderFilters) -> bool {
 }
 
 /// The v3 leg's predicates for `f` and their binds (from `$3`); `None` when
-/// the leg reads nothing (a status other than open, or a buyer).
+/// the leg reads nothing (a status other than open, a buyer, or an item id
+/// that is not a canonical decimal `uint256`).
 /// The trade leg's filters on `u`, their binds from `$3`, and the parameter
 /// naming the read's network when it filters one.
 fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>, Option<String>)> {
@@ -757,8 +758,11 @@ fn trades_filters(f: &OrderFilters) -> Option<(String, Vec<String>, Option<Strin
             .rsplit_once('-')
             .map(|(_, id)| id.to_string())
             .unwrap_or_else(|| v.clone());
+        if !super::listings::is_canonical_uint(&bare) {
+            return None;
+        }
         let p = next(&mut binds, bare);
-        extra.push_str(&format!(" AND u.item_id::text = {p}"));
+        extra.push_str(&format!(" AND u.item_id = {p}::numeric"));
     }
     let mut network = None;
     if let Some(n) = f.network {
@@ -992,16 +996,24 @@ fn book_from(
         }
         let contract = next(&mut binds, contract);
         let item = next(&mut binds, item);
-        sql.push_str(&format!(
-            " AND o.contract_address = {contract} AND ( \
-                (o.network = 'matic' AND div(o.token_id, {ITEM_ID_SHIFT}::numeric) = {item}::numeric) \
-                OR (o.network = 'ethereum' AND EXISTS ( \
-                    SELECT 1 FROM shop.collections c \
-                    JOIN shop.items i ON i.network = c.network AND i.contract_address = c.contract_address AND i.urn = c.urn || ':' || n.wearable_id \
-                    WHERE c.network = 'ethereum' AND c.contract_address = o.contract_address AND {catalogue} AND {item_proof} \
-                      AND i.item_id = {item}::numeric)))",
+        let matic_range = format!(
+            "o.token_id >= {item}::numeric * {ITEM_ID_SHIFT}::numeric AND o.token_id < ({item}::numeric + 1) * {ITEM_ID_SHIFT}::numeric"
+        );
+        let eth_exists = format!(
+            "EXISTS (SELECT 1 FROM shop.collections c JOIN shop.items i ON i.network = c.network AND i.contract_address = c.contract_address AND i.urn = c.urn || ':' || n.wearable_id WHERE c.network = 'ethereum' AND c.contract_address = o.contract_address AND {catalogue} AND {item_proof} AND i.item_id = {item}::numeric)",
             item_proof = served.item_proof_sql()
-        ));
+        );
+        match f.network {
+            Some(Network::Matic) => sql.push_str(&format!(
+                " AND o.contract_address = {contract} AND {matic_range}"
+            )),
+            Some(Network::Ethereum) => sql.push_str(&format!(
+                " AND o.contract_address = {contract} AND {eth_exists}"
+            )),
+            None => sql.push_str(&format!(
+                " AND o.contract_address = {contract} AND ((o.network = 'matic' AND {matic_range}) OR (o.network = 'ethereum' AND {eth_exists}))"
+            )),
+        }
     }
     Some((sql, binds))
 }
@@ -1993,7 +2005,13 @@ mod tests {
         // The subgraph's composite item, or a bare id beside the contract.
         let item = parse_filters(&pairs(&[("itemId", "0xC-3")])).unwrap();
         let (sql, binds) = book_from(&registries, &item, 0, false).unwrap();
-        assert!(sql.contains("div(o.token_id"), "{sql}");
+        assert!(
+            !sql.contains("div(o.token_id")
+                && sql.contains(&format!(
+                    "o.token_id >= $6::numeric * {ITEM_ID_SHIFT}::numeric AND o.token_id < ($6::numeric + 1) * {ITEM_ID_SHIFT}::numeric"
+                )),
+            "{sql}"
+        );
         assert!(
             sql.contains("c.contract_address = o.contract_address AND ((c.network = 'ethereum' AND c.chain_id = 1) OR (c.network = 'matic' AND c.chain_id = 137)) AND i.chain_id = 1 AND i.item_id = $6::numeric"),
             "{sql}"
@@ -2006,6 +2024,109 @@ mod tests {
         for bad in [("tokenId", "abc"), ("itemId", "0xc-x"), ("tokenId", "")] {
             let f = parse_filters(&pairs(&[bad])).unwrap();
             assert!(book_from(&registries, &f, 0, false).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn item_id_filter_is_sargable_on_both_legs() {
+        let registries = Served {
+            ethereum: 1,
+            matic: 137,
+            land: "0xland".to_string(),
+            estate: "0xestate".to_string(),
+            land_network: "ethereum-mainnet",
+            names: "0xnames".to_string(),
+        };
+        let f = parse_filters(&pairs(&[("contractAddress", "0xABC"), ("itemId", "42")])).unwrap();
+        let (sql, binds) = book_from(&registries, &f, 0, false).unwrap();
+        assert!(
+            !sql.contains("div(o.token_id")
+                && sql.contains("o.network = 'matic'")
+                && sql.contains("o.network = 'ethereum'")
+                && sql.contains(&format!(
+                    "o.token_id >= $7::numeric * {ITEM_ID_SHIFT}::numeric AND o.token_id < ($7::numeric + 1) * {ITEM_ID_SHIFT}::numeric"
+                )),
+            "{sql}"
+        );
+        assert!(binds.ends_with(&["0xabc".to_string(), "42".to_string()]));
+
+        let matic_only = parse_filters(&pairs(&[
+            ("network", "MATIC"),
+            ("contractAddress", "0xABC"),
+            ("itemId", "42"),
+        ]))
+        .unwrap();
+        let (msql, mbinds) = book_from(&registries, &matic_only, 0, false).unwrap();
+        let mtail = &msql[msql.find("AND o.contract_address = $7").unwrap()..];
+        assert!(
+            msql.contains("AND o.network = $6")
+                && mtail
+                    == format!(
+                        "AND o.contract_address = $7 AND o.token_id >= $8::numeric * {ITEM_ID_SHIFT}::numeric AND o.token_id < ($8::numeric + 1) * {ITEM_ID_SHIFT}::numeric"
+                    ),
+            "{msql}"
+        );
+        assert!(mbinds.ends_with(&["matic".to_string(), "0xabc".to_string(), "42".to_string()]));
+
+        let eth_only = parse_filters(&pairs(&[
+            ("network", "ETHEREUM"),
+            ("contractAddress", "0xABC"),
+            ("itemId", "42"),
+        ]))
+        .unwrap();
+        let (esql, ebinds) = book_from(&registries, &eth_only, 0, false).unwrap();
+        let etail = &esql[esql.find("AND o.contract_address = $7").unwrap()..];
+        assert!(
+            esql.contains("AND o.network = $6")
+                && etail.starts_with(
+                    "AND o.contract_address = $7 AND EXISTS (SELECT 1 FROM shop.collections c"
+                )
+                && etail.contains("n.wearable_id")
+                && !etail.contains("o.token_id >=")
+                && !etail.contains("o.network = 'matic'"),
+            "{esql}"
+        );
+        assert!(ebinds.ends_with(&[
+            "ethereum".to_string(),
+            "0xabc".to_string(),
+            "42".to_string()
+        ]));
+
+        let max_uint = alloy_primitives::U256::MAX.to_string();
+        for (item_id, expected_bind) in [
+            ("0", "0"),
+            ("42", "42"),
+            ("0xABC-7", "7"),
+            (max_uint.as_str(), max_uint.as_str()),
+        ] {
+            let f = parse_filters(&pairs(&[("contractAddress", "0xABC"), ("itemId", item_id)]))
+                .unwrap();
+            let (extra, binds, _) = trades_filters(&f).expect(item_id);
+            assert!(
+                !extra.contains("u.item_id::text")
+                    && extra.contains(" AND u.item_id = $4::numeric"),
+                "{item_id}: {extra}"
+            );
+            assert_eq!(binds, vec!["0xabc".to_string(), expected_bind.to_string()]);
+        }
+
+        let too_long = "1".repeat(79);
+        let over_u256 = "9".repeat(78);
+        for bad in [
+            "00",
+            "07",
+            "0xabc-07",
+            "abc",
+            "0xabc-x",
+            "",
+            "0xabc-",
+            "+1",
+            "1.0",
+            too_long.as_str(),
+            over_u256.as_str(),
+        ] {
+            let f = parse_filters(&pairs(&[("itemId", bad)])).unwrap();
+            assert!(trades_filters(&f).is_none(), "{bad:?}");
         }
     }
 
