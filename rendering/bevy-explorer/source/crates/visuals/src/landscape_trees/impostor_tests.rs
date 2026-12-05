@@ -808,7 +808,6 @@ fn tree_bake_shader_compiles() {
                 ..impostor_range(5, 1.0)
             },
             bevy::pbr::NotShadowCaster,
-            bevy::pbr::NotShadowReceiver,
             Transform::from_xyz(x, 1.5, 0.0),
         ));
     }

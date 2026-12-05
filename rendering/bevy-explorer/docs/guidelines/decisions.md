@@ -1366,12 +1366,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     parcel 100,100 with the Landscape Distance at 1000 m, against about 3,000 with the impostors
     off. The trees' own heights are above the floor, so they switch where Unity's do.
   - The impostors draw with boimp's own impostor material, the one the scene impostors use,
-    extended with the models' sky light, read four texels at a time and blended at their edges,
-    so they draw in the sorted transparent pass and write no depth: ambient occlusion sees what
-    stands behind them, and depth of field focuses on them at the depth of the surface they were
-    baked from, not of the box they are drawn on. They cast and receive no shadows. An impostor's
-    size lives in its material, so each prototype has 16 materials over its scale range and an
-    instance draws the nearest, at most a thirtieth of the range off its own scale.
+    extended with the models' sky light, read four texels at a time and blended at their edges, so
+    they draw in the sorted transparent pass and write no depth: ambient occlusion sees what stands
+    behind them, and depth of field focuses on them at the depth of the surface they were baked
+    from, not of the box they are drawn on. They cast no shadows, and receive the sun's softened
+    shadows at the baked surface, as the models do. An impostor's size lives in its material, so
+    each prototype has 16 materials over its scale range and an instance draws the nearest, at most
+    a thirtieth of the range off its own scale.
   - Over the last tenth of its model's range a model dithers out while its impostor dithers in,
     pixel for pixel, with bevy's visibility ranges, both measured from the instance's origin rather
     than the group's reference point, so the two fades agree wherever the camera is. A model's

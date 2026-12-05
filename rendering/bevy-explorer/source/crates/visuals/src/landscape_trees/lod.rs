@@ -14,10 +14,7 @@
 //! player camera's default field of view.
 
 use bevy::{
-    pbr::{NotShadowCaster, NotShadowReceiver},
-    platform::collections::HashMap,
-    prelude::*,
-    render::view::VisibilityRange,
+    pbr::NotShadowCaster, platform::collections::HashMap, prelude::*, render::view::VisibilityRange,
 };
 use common::structs::{PrimaryCamera, PLAYER_CAMERA_FOV};
 
@@ -621,8 +618,8 @@ fn switch_lod(
                 .get(step)
                 .cloned()
                 .unwrap_or_default();
-            // boimp's impostor shader has no shadow pass, and the scene impostors receive none
-            // either
+            // boimp's impostor shader has no shadow pass; the impostor receives the sun's
+            // shadows (`landscape_tree_impostor.wgsl`)
             let impostor = commands.spawn((
                 ChildOf(entity),
                 Mesh3d(draw.boxes[instance.prototype].clone()),
@@ -630,7 +627,6 @@ fn switch_lod(
                 transform,
                 impostor_range(instance.prototype, scale),
                 NotShadowCaster,
-                NotShadowReceiver,
             ));
             instance.impostor = Some(impostor.id());
         }

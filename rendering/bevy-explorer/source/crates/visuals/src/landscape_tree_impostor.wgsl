@@ -1,17 +1,29 @@
 // The landscape impostors' fragment stage: boimp's surface, dithered over the impostor's
-// visibility range as its model dithers out over its own, lit as the trees' surfaces are
-// (soft_shadows.wgsl), and focused by depth of field at the baked surface's depth. The impostors
-// receive no shadows, so of that shader's overrides only the ambient light's apply; they are
-// repeated here because an override only takes effect from the shader being built.
+// visibility range as its model dithers out over its own, lit at the baked surface as the trees'
+// surfaces are (soft_shadows.wgsl: the softened sun shadows and the sky's ambient light), and
+// focused by depth of field at the baked surface's depth. The overrides are repeated here because
+// an override only takes effect from the shader being built.
 #import bevy_pbr::{
     forward_io::FragmentOutput,
-    mesh_view_bindings::lights,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
+    mesh_view_bindings::{lights, view},
     pbr_functions,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT,
+    shadows,
     view_transformations::position_world_to_view,
 }
 #import boimp::{shared::ImposterVertexOut, fragment::imposter_surface}
+#import "embedded://shaders/shadow_softening.wgsl"::soften_directional_shadow
+
+override fn shadows::fetch_directional_shadow(light_id: u32, frag_position: vec4<f32>, surface_normal: vec3<f32>, view_z: f32) -> f32 {
+    let base = shadows::fetch_directional_shadow(light_id, frag_position, surface_normal, view_z);
+    // the far bound of the last cascade is the shadow distance for this light
+    let light = &lights.directional_lights[light_id];
+    let far = (*light).cascades[max((*light).num_cascades, 1u) - 1u].far_bound;
+    let to_frag = frag_position.xyz - view.world_position;
+    return soften_directional_shadow(base, far, dot(to_frag, to_frag));
+}
 
 #ifdef ENVIRONMENT_MAP
 #import bevy_pbr::{ambient, clustered_forward::ClusterableObjectIndexRanges, environment_map, lighting}
@@ -41,6 +53,10 @@ fn fragment(in: ImposterVertexOut) -> FragmentOutput {
     let surface = imposter_surface(in);
     var pbr_input = surface.pbr_input;
     pbr_input.material.flags |= STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+    // boimp's surface carries no mesh flags: the impostors receive the sun's shadows as their
+    // models do, looked up (and their cascade chosen) at the baked surface, not the box
+    pbr_input.flags |= MESH_FLAGS_SHADOW_RECEIVER_BIT;
+    pbr_input.world_position = vec4<f32>(surface.world_position, 1.0);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr_input, apply_pbr_lighting(pbr_input));
 #ifdef TRANSPARENT_FOCUS_OUTPUT

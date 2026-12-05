@@ -2984,7 +2984,7 @@ dependencies = [
 [[package]]
 name = "boimp"
 version = "0.1.1"
-source = "git+https://github.com/decentraland/dcl-one?rev=507d6bfcda9a9a43c9006b26b115430477143dca#507d6bfcda9a9a43c9006b26b115430477143dca"
+source = "git+https://github.com/decentraland/dcl-one?rev=bb5f22c848ccbb10d87c02dacaf586f447da9586#bb5f22c848ccbb10d87c02dacaf586f447da9586"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
