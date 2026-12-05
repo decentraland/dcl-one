@@ -6493,6 +6493,12 @@ async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
         )
         .await;
     }
+    // Item 0 can anchor recommendations, but its lack of approval excludes it as a neighbour.
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = false WHERE network = 'matic' AND contract_address = $1 AND item_id = 0")
+        .bind(c)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     // Four wallets hold items 0 and 1; two hold 0 and 2.
     let mut rows = Vec::new();
     for w in 0..6u64 {
@@ -6519,6 +6525,12 @@ async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
         .await
         .unwrap();
     assert_eq!((built.wallets, built.items), (6, 3), "{built:?}");
+    let published: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT item_id::bigint, neighbor_item_id::bigint FROM shop.item_neighbors")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(published, [(0, 1)]);
     let n = super::neighbours::neighbours_of(
         &db.pool,
         &[("matic".into(), c.into(), "0".into())],

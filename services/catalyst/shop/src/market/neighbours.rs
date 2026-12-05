@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use futures::TryStreamExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool, Row};
 
@@ -379,15 +380,8 @@ impl MatrixBuilder {
             }
             self.wallet = Some(wallet.to_string());
         }
-        self.scratch.clear();
-        for (i, part) in [network, contract, item].into_iter().enumerate() {
-            if i > 0 {
-                self.scratch.push('\0');
-            }
-            self.scratch.push_str(part);
-        }
-        let id = match self.index.get(self.scratch.as_str()) {
-            Some(id) => *id,
+        let id = match self.lookup_item(network, contract, item) {
+            Some(id) => id,
             None => {
                 let id = casts::len_i32(self.keys.len())?;
                 self.index.insert(self.scratch.clone(), id);
@@ -398,6 +392,18 @@ impl MatrixBuilder {
         };
         self.items.push(id);
         Ok(())
+    }
+
+    /// Leave the encoded key in scratch so push can insert it on a miss.
+    fn lookup_item(&mut self, network: &str, contract: &str, item: &str) -> Option<i32> {
+        self.scratch.clear();
+        for (i, part) in [network, contract, item].into_iter().enumerate() {
+            if i > 0 {
+                self.scratch.push('\0');
+            }
+            self.scratch.push_str(part);
+        }
+        self.index.get(self.scratch.as_str()).copied()
     }
 
     pub fn pairs(&self) -> usize {
@@ -445,6 +451,8 @@ pub fn build_matrix(
 /// The longest the holdings scan may stream before the rebuild gives up (the
 /// old loader's scan deadline; the statement's own timeout bounds the SQL).
 pub const HOLDINGS_SCAN_DEADLINE: Duration = Duration::from_secs(900);
+/// Wall-clock budget for reading and matching all candidate rows.
+const CANDIDATE_SCAN_DEADLINE: Duration = Duration::from_secs(900);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RebuildOutcome {
@@ -537,8 +545,7 @@ async fn rebuild_locked(
     matic_block: Option<i64>,
     ethereum_block: Option<i64>,
 ) -> anyhow::Result<RebuildOutcome> {
-    let builder = {
-        use futures::TryStreamExt;
+    let mut builder = {
         let started = std::time::Instant::now();
         let mut builder = MatrixBuilder::new();
         let mut tx = conn.begin().await?;
@@ -572,15 +579,30 @@ async fn rebuild_locked(
         tx.commit().await?;
         builder
     };
-    let candidates: std::collections::HashSet<ItemKey> = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
-        .fetch_all(&mut *conn)
-        .await?
-        .iter()
-        .map(|r| (r.get("network"), r.get("contract_address"), r.get("item_id")))
-        .collect();
+    let mut is_candidate = vec![false; builder.keys.len()];
+    tokio::time::timeout(CANDIDATE_SCAN_DEADLINE, async {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql("SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = '900s'")
+            .execute(&mut *tx)
+            .await?;
+        let mut candidates = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
+            .fetch(&mut *tx);
+        while let Some(row) = candidates.try_next().await? {
+            if let Some(id) = builder.lookup_item(
+                row.try_get("network")?,
+                row.try_get("contract_address")?,
+                row.try_get("item_id")?,
+            ) {
+                is_candidate[ix(id)] = true;
+            }
+        }
+        drop(candidates);
+        tx.commit().await
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the item-neighbours candidate scan timed out"))??;
     let (neighbours, keys, wallets) = tokio::task::spawn_blocking(move || {
         let (matrix, keys) = builder.finish();
-        let is_candidate: Vec<bool> = keys.iter().map(|k| candidates.contains(k)).collect();
         (
             build_co_ownership_neighbors(&matrix, &is_candidate, CoOwnershipOptions::default()),
             keys,
@@ -1016,6 +1038,18 @@ mod tests {
                 "{size}"
             );
         }
+    }
+
+    #[test]
+    fn candidate_lookup_matches_the_full_held_item_key_without_adding_items() {
+        let mut builder = MatrixBuilder::new();
+        builder.push("a", "matic", "0xc", "12").unwrap();
+        builder.push("a", "matic", "0xc1", "2").unwrap();
+        assert_eq!(builder.lookup_item("matic", "0xc", "12"), Some(0));
+        assert_eq!(builder.lookup_item("matic", "0xc1", "2"), Some(1));
+        assert_eq!(builder.lookup_item("ethereum", "0xc", "12"), None);
+        assert_eq!(builder.lookup_item("matic", "0xc", "3"), None);
+        assert_eq!(builder.keys.len(), 2);
     }
 
     #[test]
