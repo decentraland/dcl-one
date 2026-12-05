@@ -639,18 +639,30 @@ async fn notification_generation_survives_context_restart_and_expires_like_sourc
     // A new process sees the persisted public scope and emits ENDED once.
     let restarted = replica(&pool);
     let mut rx = restarted.ctx.pubsub().subscribe(&public);
-    restarted.ctx.poll_community_voice_notifications().await;
+    restarted
+        .ctx
+        .poll_community_voice_notifications()
+        .await
+        .unwrap();
     assert!(
         matches!(&*receive(&mut rx).await,SocialEvent::CommunityVoice(u) if u.status==CommunityVoiceChatStatus::CommunityVoiceChatEnded as i32)
     );
-    restarted.ctx.poll_community_voice_notifications().await;
+    restarted
+        .ctx
+        .poll_community_voice_notifications()
+        .await
+        .unwrap();
     silent(&mut rx).await;
     db.record_voice_notification(community, &community.to_string(), Scope::All)
         .await
         .unwrap();
     sqlx::query("UPDATE social.community_voice_notifications SET expires_at=now()-interval '1 second' WHERE community_id=$1")
         .bind(community).execute(&pool).await.unwrap();
-    restarted.ctx.poll_community_voice_notifications().await;
+    restarted
+        .ctx
+        .poll_community_voice_notifications()
+        .await
+        .unwrap();
     silent(&mut rx).await;
     assert!(
         db.voice_notification(&community.to_string())

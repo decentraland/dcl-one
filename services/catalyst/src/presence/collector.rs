@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::model::{self, HotScene, Island, Peer};
 use super::sources::Sources;
 use super::{PARTICIPANT_FANOUT, PresenceState, RETENTION_SWEEP_LIMIT};
-use crate::jobs::Fence;
+use crate::jobs::{Fence, JobContext};
 use crate::shared::casts::len_i32 as count;
 
 /// The error of a pass cancelled before it recorded its snapshot.
@@ -448,6 +448,21 @@ pub async fn run_leased_pass(
     cancel: &CancellationToken,
     fence: Option<&Fence>,
 ) -> Result<SnapshotSummary> {
+    collect_and_maintain(state, now, cancel, fence, None).await
+}
+
+pub(super) async fn scheduled_pass(state: &PresenceState, ctx: &JobContext) -> Result<()> {
+    collect_and_maintain(state, Utc::now(), &ctx.cancel, ctx.fence(), Some(ctx)).await?;
+    Ok(())
+}
+
+async fn collect_and_maintain(
+    state: &PresenceState,
+    now: DateTime<Utc>,
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
+    report: Option<&JobContext>,
+) -> Result<SnapshotSummary> {
     if !state.settings.writes_enabled {
         anyhow::bail!(
             "the presence collector records nothing while {}=false",
@@ -477,40 +492,65 @@ pub async fn run_leased_pass(
         tracing::warn!(error = %e, "presence: current memo refresh failed; serving on demand");
     }
 
-    // The rollup and the sweep belong to the process that holds the lease.
-    if cancel.is_cancelled() {
-        return Ok(summary);
-    }
-    let yesterday = (now - chrono::Duration::days(1)).date_naive();
-    if *state.last_aggregated.lock() != Some(yesterday) {
-        match backfill_days(&state.pool, yesterday, fence).await {
-            Ok(false) => return Ok(summary),
-            Ok(true) => *state.last_aggregated.lock() = Some(yesterday),
-            Err(e) => {
-                tracing::error!(error = %e, date = %yesterday, "presence: daily aggregation failed");
-                return Ok(summary);
+    // Once the snapshot commits, maintenance failures must leave the next
+    // sample on schedule. Report them separately from fetch/write failures.
+    let maintenance = if cancel.is_cancelled() {
+        Ok("maintenance cancelled")
+    } else {
+        maintain_archive(state, now, fence).await
+    };
+    match maintenance {
+        Ok(detail) => {
+            if let Some(report) = report {
+                report.progress(format!("snapshot {snapshot_id} recorded; {detail}"));
             }
         }
+        Err(error) => {
+            let detail = format!("snapshot {snapshot_id} recorded; {error:#}");
+            tracing::error!(snapshot_id, error = %format!("{error:#}"), "presence archive maintenance failed");
+            if let Some(report) = report {
+                report.error(detail.clone());
+                report.progress(detail);
+            }
+        }
+    }
+    Ok(summary)
+}
+
+async fn maintain_archive(
+    state: &PresenceState,
+    now: DateTime<Utc>,
+    fence: Option<&Fence>,
+) -> Result<&'static str> {
+    let yesterday = (now - chrono::Duration::days(1)).date_naive();
+    if *state.last_aggregated.lock() != Some(yesterday) {
+        if !backfill_days(&state.pool, yesterday, fence)
+            .await
+            .with_context(|| format!("daily aggregation through {yesterday} failed"))?
+        {
+            return Ok("daily aggregation catching up; retention deferred");
+        }
+        *state.last_aggregated.lock() = Some(yesterday);
     }
 
     if let Some(days) = state.settings.retention_days {
         let cutoff = (now - chrono::Duration::days(i64::from(days))).naive_utc();
-        let sweep = async {
+        let deleted = async {
             let mut tx = state.pool.begin().await?;
             let count = sweep_retention(&mut *tx, cutoff, RETENTION_SWEEP_LIMIT).await?;
             crate::jobs::check_fence(fence, &mut tx).await?;
             tx.commit().await?;
             anyhow::Ok(count)
-        };
-        match sweep.await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(
-                deleted = n,
+        }
+        .await
+        .with_context(|| format!("retention sweep before {cutoff} failed"))?;
+        if deleted > 0 {
+            tracing::info!(
+                deleted,
                 retention_days = days,
                 "presence: expired snapshots deleted"
-            ),
-            Err(e) => tracing::error!(error = %e, "presence: retention sweep failed"),
+            );
         }
     }
-    Ok(summary)
+    Ok("archive maintenance complete")
 }
