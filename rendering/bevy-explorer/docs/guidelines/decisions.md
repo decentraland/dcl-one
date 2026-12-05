@@ -1365,13 +1365,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     those heights most of the entities in range on open land would be bushes: about 49,000 at
     parcel 100,100 with the Landscape Distance at 1000 m, against about 3,000 with the impostors
     off. The trees' own heights are above the floor, so they switch where Unity's do.
-  - The impostors draw with boimp's own impostor material, the one the scene impostors use, read
-    four texels at a time and blended at their edges, so they draw in the sorted transparent pass
-    and write no depth: ambient occlusion and depth of field see what stands behind them. They
-    cast and receive no shadows. They are lit by bevy's standard lighting, without the sky light
-    and softened sun shadows the models' material adds. An impostor's size lives in its material,
-    so each prototype has 16 materials over its scale range and an instance draws the nearest, at
-    most a thirtieth of the range off its own scale.
+  - The impostors draw with boimp's own impostor material, the one the scene impostors use,
+    extended with the models' sky light, read four texels at a time and blended at their edges,
+    so they draw in the sorted transparent pass and write no depth: ambient occlusion sees what
+    stands behind them, and depth of field focuses on them at the depth of the surface they were
+    baked from, not of the box they are drawn on. They cast and receive no shadows. An impostor's
+    size lives in its material, so each prototype has 16 materials over its scale range and an
+    instance draws the nearest, at most a thirtieth of the range off its own scale.
+  - Over the last tenth of its model's range a model dithers out while its impostor dithers in,
+    pixel for pixel, with bevy's visibility ranges, both measured from the instance's origin rather
+    than the group's reference point, so the two fades agree wherever the camera is. A model's
+    range is taken at its impostor's scale step, so the renderer's table of ranges, which keeps
+    every range it has seen (bevy patch 0127), holds about two hundred. Each child is spawned a
+    little past its range, by the reference point's offset and how late its class may be worked
+    out. The model casts its full shadow until its range ends, and the impostor none.
+  - A model's sway fades out over the fifth of its range before its impostor starts to dither
+    in, so the impostor, baked at rest, takes over a model at rest. The fade is measured from each
+    view: the sun's shadow cascades, whose view is not the camera's, keep the full sway, so near
+    the switch a tree's shadow may sway while the tree stands still.
   - The stones draw their one model down to the screen height of the last of Unity's three
     meshes, and nothing below it; they have no impostor in Unity either.
   - An instance that draws nothing has no entity and no colliders. Unity keeps the colliders

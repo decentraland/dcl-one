@@ -603,7 +603,8 @@ State, in every build:
 - `/landscape [ground|trees|grass|impostors] [true|false]`: the landscape layers as JSON:
   `ground`, `trees` and `grass` (each layer's toggle; `grass` covers the grass, flowers and
   reeds), `treeCount` (the trees, bushes and stones drawing a model or an impostor), `treeLods`
-  (those in range by what they draw: model, impostor, nothing), `grassParcels` (empty parcels
+  (those in range by what they draw: model, impostor, nothing; one drawing both around its
+  switch counts as each), `grassParcels` (empty parcels
   carrying grass), `grassTufts` (grass tufts in their meshes), `loadDistance` (the scene load
   distance), `landscapeDistance` (how far the landscape reaches, in m), `treeWind` (whether the
   landscape sways, as `/tree_wind` sets it), `impostors` (whether distant trees and bushes draw

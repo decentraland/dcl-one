@@ -25,10 +25,11 @@ use super::{
     bake::{bake_radius, baked_prototypes, check_written, ImpostorBake, Stage, TILE_SIZE},
     layout::{TreeLayout, TreeLayouts},
     lod::{
-        impostor_step_scale, impostor_transform, lod_for, screen_height, switch_distance,
-        ImpostorDraw, ImpostorsEnabled, Lod, IMPOSTOR_FLOOR, IMPOSTOR_SCALES,
+        impostor_centre, impostor_range, impostor_step_scale, impostor_transform, lod_for,
+        model_range, screen_height, switch_distance, ImpostorDraw, ImpostorsEnabled, Lod,
+        IMPOSTOR_FLOOR, IMPOSTOR_SCALES,
     },
-    material::{StoneMaterial, TreeMaterial},
+    material::{StoneMaterial, TreeImpostor, TreeMaterial},
     prototypes::PROTOTYPES,
     spawn_tests::{layout, open_land, settle},
     LandscapeTreeAssets, LandscapeTreesPlugin, Tree, ASSET_DIR, IMPOSTOR_DIR,
@@ -344,7 +345,7 @@ fn drawn(app: &mut App, key: (IVec2, u32)) -> Option<(Entity, bool, Vec<Drawn>)>
             if world.get::<SceneRoot>(child).is_some() {
                 Drawn::Model
             } else {
-                assert!(world.get::<MeshMaterial3d<Imposter>>(child).is_some());
+                assert!(world.get::<MeshMaterial3d<TreeImpostor>>(child).is_some());
                 Drawn::Impostor
             }
         })
@@ -398,6 +399,80 @@ fn impostors_off_culls_past_the_mesh() {
     assert_eq!(drawn(&mut app, key).expect("impostor").2, [Drawn::Impostor]);
 }
 
+/// Walking out past a tree's switch and back, a step at a time, the tree has spawned each child
+/// wherever that child's range shows it, measured from the tree's origin as the renderer measures
+/// it: the model through its fade, the impostor from the start of its own. The two fades are the
+/// same distances, the impostor's a little nearer, the model's sway still before either, and both
+/// children carry their ranges.
+#[test]
+fn the_children_are_spawned_wherever_their_ranges_show() {
+    use super::lod::{ModelRange, FADE};
+    use bevy::render::view::VisibilityRange;
+
+    let mut app = open_land(6, Vec3::ZERO);
+    settle(&mut app);
+    let (key, position) = a_tree01(&mut app);
+    let scale = super::spawn_tests::spawned(&mut app)
+        .into_iter()
+        .find(|tree| (tree.parcel, tree.index) == key)
+        .unwrap()
+        .transform
+        .scale
+        .y;
+    let (model, impostor) = (model_range(5, scale), impostor_range(5, scale));
+    let fade = model.end_margin.end - model.end_margin.start;
+    assert!((fade - model.end_margin.end * FADE).abs() < 1e-3);
+    assert!((impostor.start_margin.end - impostor.start_margin.start - fade).abs() < 1e-3);
+    assert!(impostor.start_margin.end < model.end_margin.end);
+    assert!(impostor.start_margin.start < model.end_margin.start);
+    // the model's sway is still by where the impostor starts to dither in
+    let (fading, still) = super::lod::wind_rest();
+    assert!((still * model.end_margin.end - impostor.start_margin.start).abs() < 1e-3);
+    assert!(fading < still);
+
+    let far = model.end_margin.end * 1.5;
+    let steps = (10..far as i32).chain((10..far as i32).rev());
+    let mut both = 0;
+    for x in steps.map(|x| x as f32) {
+        let camera = position + Vec3::new(x, 2.0, 0.0);
+        look_from(&mut app, camera);
+        let distance = camera.distance(position);
+        let (_, _, drawn) = drawn(&mut app, key).expect("drawn in range");
+        let shows_model = distance < model.end_margin.end;
+        let shows_impostor = distance >= impostor.start_margin.start;
+        assert!(
+            !shows_model || drawn.contains(&Drawn::Model),
+            "model at {distance}"
+        );
+        assert!(
+            !shows_impostor || drawn.contains(&Drawn::Impostor),
+            "impostor at {distance}"
+        );
+        if drawn.len() == 2 {
+            both += 1;
+        }
+    }
+    assert!(both > 0, "both drew somewhere");
+
+    // at the switch both children carry their ranges, the impostor at the tree's origin
+    look_from(
+        &mut app,
+        position + Vec3::new(model.end_margin.start, 0.0, 0.0),
+    );
+    let entity = drawn(&mut app, key).unwrap().0;
+    let world = app.world();
+    let children = world.get::<Children>(entity).unwrap().to_vec();
+    for child in children {
+        if let Some(range) = world.get::<ModelRange>(child) {
+            assert!(range.0 == model);
+        } else {
+            assert!(world.get::<VisibilityRange>(child) == Some(&impostor));
+            let transform = world.get::<Transform>(child).unwrap();
+            assert_eq!(transform.translation, Vec3::ZERO);
+        }
+    }
+}
+
 /// Zooming the camera changes no instance's class and works nothing out again: the switches are
 /// measured under the player camera's default field of view.
 #[test]
@@ -448,6 +523,7 @@ fn impostor_materials_follow_the_scale() {
     .init_asset::<TreeMaterial>()
     .init_asset::<StoneMaterial>()
     .init_asset::<Imposter>()
+    .init_asset::<TreeImpostor>()
     .register_asset_loader(ImposterLoader)
     .init_resource::<TreeWind>()
     .add_systems(Startup, setup)
@@ -471,6 +547,7 @@ fn impostor_materials_follow_the_scale() {
     let assets = app.world().resource::<LandscapeTreeAssets>();
     let draw = app.world().resource::<ImpostorDraw>();
     let imposters = app.world().resource::<Assets<Imposter>>();
+    let scaled_materials = app.world().resource::<Assets<TreeImpostor>>();
     for (prototype, base) in assets.impostors.iter().enumerate() {
         let materials = &draw.materials[prototype];
         let Some(base) = base else {
@@ -480,9 +557,14 @@ fn impostor_materials_follow_the_scale() {
         assert_eq!(materials.len(), IMPOSTOR_SCALES);
         let radius = imposters.get(base).unwrap().data.center_and_scale.w;
         for (step, material) in materials.iter().enumerate() {
-            let scaled = imposters.get(material).expect("a scaled material");
+            let scaled = &scaled_materials
+                .get(material)
+                .expect("a scaled material")
+                .base;
             let expected = radius * impostor_step_scale(prototype, step);
             assert!((scaled.data.center_and_scale.w - expected).abs() < 1e-4);
+            let centre = scaled.data.center_and_scale.truncate();
+            assert!(centre.distance(impostor_centre(prototype)) < 1e-6);
         }
     }
 }
@@ -514,6 +596,7 @@ fn gpu_app() -> App {
         ImposterBakePlugin,
         MaterialPlugin::<TreeMaterial>::default(),
         ImposterBakeMaterialPlugin::<TreeMaterial>::default(),
+        MaterialPlugin::<TreeImpostor>::default(),
     ));
     super::embed_shaders(&mut app);
     app
@@ -536,10 +619,60 @@ fn landscape_trees_plugin_finishes_outside_preview_mode() {
     app.cleanup();
 }
 
+/// A range keeps its place in the renderer's table of ranges while other ranges come and go. The
+/// renderer copies that place into a mesh's instance data only when the mesh itself changes, so
+/// a range that moved would leave every tree standing by to fade over another tree's distances:
+/// trees vanish and return as the camera walks. Needs a GPU, so `#[ignore]`d:
+///
+/// ```text
+/// cargo test -p visuals a_range_keeps_its_place -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs a GPU; run with --ignored"]
+fn a_range_keeps_its_place_as_others_come_and_go() {
+    use bevy::render::{view::RenderVisibilityRanges, RenderApp};
+
+    let mut app = windowless_renderer();
+    app.finish();
+    app.cleanup();
+    let place = |app: &App, entity: Entity| {
+        app.sub_app(RenderApp)
+            .world()
+            .resource::<RenderVisibilityRanges>()
+            .lod_index_for_entity(entity.into())
+    };
+
+    // three trees of three sizes, each with its own range
+    let [first, second, third] =
+        [0.9, 1.0, 1.1].map(|scale| app.world_mut().spawn(model_range(5, scale)).id());
+    app.update();
+    let (second_place, third_place) = (place(&app, second), place(&app, third));
+    assert!(second_place.is_some() && third_place.is_some());
+    assert_ne!(second_place, third_place);
+
+    // one goes
+    app.world_mut().despawn(first);
+    app.update();
+    assert_eq!(place(&app, second), second_place);
+    assert_eq!(place(&app, third), third_place);
+
+    // another comes, with the impostor's range, and one of the first size returns
+    let impostor = app.world_mut().spawn(impostor_range(5, 1.0)).id();
+    let returned = app.world_mut().spawn(model_range(5, 0.9)).id();
+    app.update();
+    assert_eq!(place(&app, second), second_place);
+    assert_eq!(place(&app, third), third_place);
+    let places = [second, third, impostor, returned].map(|entity| place(&app, entity));
+    for (i, a) in places.iter().enumerate() {
+        assert!(a.is_some());
+        assert!(!places[..i].contains(a), "two ranges share a place");
+    }
+}
+
 /// The tree material's bake shader compiles on this machine's adapter: a leaf surface and the
 /// trunk baked by an impostor camera, beside a camera with the prepasses and a shadowing light
-/// that also draws two embedded impostors, one of each stored format (a small palette, Bush01,
-/// and a large one, Tree01). Needs a GPU, so `#[ignore]`d and skipped by CI:
+/// and depth of field that also draws them with a range to dither out over, and two embedded
+/// impostors with the impostors' material, dithering in (Bush01 and Tree01). Needs a GPU, so `#[ignore]`d and skipped by CI:
 ///
 /// ```text
 /// cargo test -p visuals tree_bake_shader_compiles -- --ignored --nocapture
@@ -549,12 +682,15 @@ fn landscape_trees_plugin_finishes_outside_preview_mode() {
 fn tree_bake_shader_compiles() {
     use bevy::{
         asset::RenderAssetUsages,
-        core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+        core_pipeline::{
+            dof::DepthOfField,
+            prepass::{DepthPrepass, NormalPrepass},
+        },
         render::{
             camera::RenderTarget,
             render_resource::{
-                CachedPipelineState, Extent3d, PipelineCache, PipelineDescriptor, TextureDimension,
-                TextureFormat, TextureUsages,
+                CachedPipelineState, Extent3d, PipelineCache, PipelineDescriptor, ShaderDefVal,
+                TextureDimension, TextureFormat, TextureUsages,
             },
             RenderApp,
         },
@@ -602,6 +738,9 @@ fn tree_bake_shader_compiles() {
         },
         DepthPrepass,
         NormalPrepass,
+        // the impostors write their depth to its focus target, which is single-sampled
+        DepthOfField::default(),
+        Msaa::Off,
         Transform::from_xyz(0.0, 1.0, 4.0).looking_at(Vec3::Y, Vec3::Y),
     ));
     world.spawn((
@@ -616,6 +755,7 @@ fn tree_bake_shader_compiles() {
             Mesh3d(cube.clone()),
             MeshMaterial3d(material),
             Transform::from_xyz(x, 0.5, 0.0),
+            model_range(5, 1.0),
         ));
     }
     let unit = world
@@ -647,9 +787,26 @@ fn tree_bake_shader_compiles() {
     }
     // drawn as the trees draw them
     for (x, impostor) in impostors {
-        app.world_mut().spawn((
+        let world = app.world_mut();
+        let base = world
+            .resource::<Assets<Imposter>>()
+            .get(&impostor)
+            .unwrap()
+            .clone();
+        let material = world
+            .resource_mut::<Assets<TreeImpostor>>()
+            .add(TreeImpostor {
+                base,
+                extension: super::material::ImpostorLight {},
+            });
+        world.spawn((
             Mesh3d(unit.clone()),
-            MeshMaterial3d(impostor),
+            MeshMaterial3d(material),
+            // dithered in short of the camera, which a tree's own impostor is not
+            bevy::render::view::VisibilityRange {
+                start_margin: 0.5..1.0,
+                ..impostor_range(5, 1.0)
+            },
             bevy::pbr::NotShadowCaster,
             bevy::pbr::NotShadowReceiver,
             Transform::from_xyz(x, 1.5, 0.0),
@@ -674,7 +831,12 @@ fn tree_bake_shader_compiles() {
         .id();
 
     let started = Instant::now();
-    let impostor_shader = boimp::render::FRAGMENT_HANDLE.id();
+    let impostor_shader = server
+        .load::<Shader>(match super::impostor_fragment() {
+            bevy::render::render_resource::ShaderRef::Path(path) => path,
+            _ => unreachable!(),
+        })
+        .id();
     let (ok, baking, drawing, errors) = loop {
         app.update();
         let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
@@ -687,10 +849,13 @@ fn tree_bake_shader_compiles() {
                         .label
                         .as_ref()
                         .is_some_and(|label| label.contains("imposter_bake_pipeline")),
-                    descriptor
-                        .fragment
-                        .as_ref()
-                        .is_some_and(|fragment| fragment.shader.id() == impostor_shader),
+                    descriptor.fragment.as_ref().is_some_and(|fragment| {
+                        fragment.shader.id() == impostor_shader
+                            && fragment.shader_defs.iter().any(|def| {
+                                matches!(def, ShaderDefVal::Bool(name, true)
+                                    if name == "TRANSPARENT_FOCUS_OUTPUT")
+                            })
+                    }),
                 ),
                 _ => (false, false),
             };
@@ -725,7 +890,8 @@ fn tree_bake_shader_compiles() {
     );
     // the leaf (cut out) and the trunk (opaque) bake
     assert!(baking >= 2, "only {baking} bake pipelines compiled");
-    // the stored format (every impostor is in boimp's larger palette)
+    // the impostors' own fragment stage, writing focus, in the stored format (every impostor is
+    // in boimp's larger palette)
     assert!(drawing >= 1, "only {drawing} impostor pipelines compiled");
 }
 

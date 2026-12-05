@@ -13,6 +13,6 @@ paths      = [
 ]
 exclude    = []
 base_tree  = "9e1708c6f6217d92ecf8356d2f19582fb278b5bb"
-tree       = "d30437d99112bd000dd5afb80496cabf6b1014b6"
-rev        = "02d22ad7e2aead3b7e87a7cd030a53a3cade5e3d"
+tree       = "7bcf8898def2fe75b1993faa8e0d9ab2abced205"
+rev        = "507d6bfcda9a9a43c9006b26b115430477143dca"
 nix_hash   = "sha256-Sa+LZQ2wxt4jsCrvUU4Cln5Gr0iqBuC3JDe5EcAluRQ="

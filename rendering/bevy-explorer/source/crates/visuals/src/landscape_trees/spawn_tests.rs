@@ -664,6 +664,7 @@ fn spawned_meshes_wear_the_surface_materials() {
     .init_asset::<TreeMaterial>()
     .init_asset::<StoneMaterial>()
     .init_asset::<boimp::Imposter>()
+    .init_asset::<super::material::TreeImpostor>()
     .init_resource::<TreeWind>()
     .add_systems(Startup, setup)
     .add_systems(PostUpdate, dress_trees);
