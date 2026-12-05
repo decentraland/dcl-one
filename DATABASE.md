@@ -5020,8 +5020,18 @@ CREATE INDEX CONCURRENTLY idx_trade_assets_received_usd
 ```
 
 The object pass creates only objects the database lacks, so it then skips the
-indexes. A failed concurrent build leaves an invalid index of that name: drop
-it before retrying.
+indexes. It checks only the name. A failed concurrent build leaves an invalid
+index of that name, which the object pass would keep. Writes would maintain
+it, and the feeds would plan without it. So confirm both are valid before
+migrating:
+
+```sql
+SELECT indexrelid::regclass, indisvalid FROM pg_index
+WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_assets_received_usd'::regclass);
+```
+
+Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
+name, then build it again.
 
 ## Camera reel World gallery lookup
 
