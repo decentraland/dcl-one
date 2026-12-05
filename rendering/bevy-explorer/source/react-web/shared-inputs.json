@@ -7999,6 +7999,22 @@
         {
           "name": "DesktopLogin.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "QuickSetup.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "QuickSetup.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "QuickSetup.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "quick-setup-copy.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -18141,6 +18157,18 @@
       "sha256": "58228a9817335818f51f9cfa281511852450d4876fb19039a3115bd4b7ff90aa"
     },
     {
+      "path": "library/ui/apps/sites/auth/QuickSetup.module.css",
+      "sha256": "2fc66a682614386db384e39af22d7a9ca406e4156eb85e43385d64c38da4ac20"
+    },
+    {
+      "path": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "sha256": "369e2023c69976a72e6bc8b43ef935cf86427ea9db81247b6a5fd3349d26b55e"
+    },
+    {
+      "path": "library/ui/apps/sites/auth/quick-setup-copy.ts",
+      "sha256": "8eab66d685623a832b526b1ccd4198cd083527e85a80e4d78d34364b7e977407"
+    },
+    {
       "path": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
       "sha256": "8a41ea7e7bcf81e64d5e61d9627d66256adc7cd7acb0246e23fb651ffe9abfe1"
     },
@@ -18658,7 +18686,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "6392cab9fd27be7ef2a7b8c278a0587096bd3bf994d3d9f6537bcd8325af5d79"
+      "sha256": "4e385aba44554f18cedf1993b0595e4b6a51a054f7f75b7068d0f8ba2a556320"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -62647,6 +62675,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/apps/sites/auth/QuickSetup.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/apps/sites/auth/QuickSetup.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/apps/sites/auth/QuickSetup.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/apps/sites/auth/quick-setup-copy.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/apps/sites/auth/quick-setup-copy.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/apps/sites/auth/quick-setup-copy.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/sites/blog/BlogArticlePage.tsx",
       "to": "library/ui/apps/sites/blog/BlogArticlePage.module.css",
       "kind": "native:runtime"
@@ -68059,6 +68132,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/auth/DesktopLogin.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/auth/QuickSetup.tsx",
       "kind": "test:runtime"
     },
     {
@@ -80854,6 +80942,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/auth/DesktopLogin.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/auth/QuickSetup.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/auth/quick-setup-copy.ts",
       "kind": "type"
     },
     {

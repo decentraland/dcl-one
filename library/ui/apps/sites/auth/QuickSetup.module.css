@@ -1,0 +1,111 @@
+/* The profile setup: the form beside the chosen default look, which phones leave out. */
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--dcl-space-32) var(--dcl-space-16);
+  box-sizing: border-box;
+  color: var(--dcl-neutrals-snow);
+  background: var(--dcl-neutrals-black);
+}
+
+.centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-24);
+  text-align: center;
+}
+
+.content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--dcl-space-48);
+  width: 100%;
+  max-width: 1100px;
+  align-items: center;
+}
+
+.formSide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-24);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--dcl-space-16);
+  max-width: 440px;
+}
+
+.title,
+.celebration {
+  margin: 0;
+  font-size: var(--dcl-font-size-heading-lg);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.brand {
+  color: var(--dcl-system-orange);
+}
+
+@supports (background-clip: text) or (-webkit-background-clip: text) {
+  .brand {
+    background: var(--dcl-gradient-flare);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+  }
+}
+
+.link {
+  color: var(--dcl-text-link);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--dcl-system-blue);
+  outline-offset: 2px;
+}
+
+.avatarSide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-16);
+}
+
+.preview {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  max-height: 560px;
+  border-radius: var(--dcl-radius-lg);
+  overflow: hidden;
+}
+
+.controls {
+  display: flex;
+  gap: var(--dcl-space-12);
+  align-items: center;
+}
+
+.note {
+  margin: 0;
+  color: var(--dcl-neutrals-silver);
+  font-size: var(--dcl-font-size-body-sm);
+}
+
+@media (max-width: 767.95px) {
+  .content {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .avatarSide {
+    display: none;
+  }
+}
