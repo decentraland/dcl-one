@@ -311,8 +311,13 @@ pub fn update_worldui_materials(
                 return None;
             };
 
-            if image.size().cmplt(req_size).any() {
+            let old_size = image.size();
+            if old_size.cmplt(req_size).any() {
                 let max_size = UVec2::splat(render_device.limits().max_texture_dimension_2d);
+                let clamped = req_size.min(max_size).max(old_size);
+                if clamped == old_size {
+                    return None;
+                }
                 if req_size.cmpge(max_size).any() {
                     warn!(
                         "too many textshapes, truncating image {} to {}",
@@ -320,21 +325,21 @@ pub fn update_worldui_materials(
                     );
                     // TODO: split out to separate textures
                 }
-                let req_size = req_size.min(max_size).max(image.size());
-                debug!("resized to {}", req_size);
+                debug!("resized to {}", clamped);
                 images.get_mut(id).unwrap().texture_descriptor.size = Extent3d {
-                    width: req_size.x,
-                    height: req_size.y,
+                    width: clamped.x,
+                    height: clamped.y,
                     depth_or_array_layers: 1,
                 };
                 for (mut camera, mut projection, target) in cameras.iter_mut() {
                     if target.0.id() == id {
-                        set_camera_target_size(&mut camera, &mut projection, req_size);
+                        set_camera_target_size(&mut camera, &mut projection, clamped);
                     }
                 }
+                return Some(id);
             }
 
-            Some(id)
+            None
         })
         .collect();
 }
