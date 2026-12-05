@@ -128,6 +128,10 @@ impl Snapshot {
             .contains(&normalize_wallet(wallet))
     }
 
+    pub(super) async fn has_revision(&self, observed: i64) -> bool {
+        *self.reload.lock().await == Some(observed)
+    }
+
     /// Mirror rows plus local additions, minus local removals; a wallet both
     /// mirrored and locally added keeps the upstream's casing.
     pub async fn reload(&self, pool: &PgPool) -> sqlx::Result<()> {

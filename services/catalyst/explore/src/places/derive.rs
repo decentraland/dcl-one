@@ -715,9 +715,22 @@ async fn run_full_pass(
     content_public_url: &str,
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
+    full_repair: bool,
 ) -> Result<(PassSummary, Result<super::poi::SyncSummary>)> {
-    let pass = run_once_with_storage(pool, scope, content_public_url, storage, notices).await?;
-    Ok((pass, super::poi::sync(pool).await))
+    let mut tagged = (!full_repair).then(Vec::new);
+    let pass = derive_catalogue(
+        pool,
+        scope,
+        content_public_url,
+        storage,
+        notices,
+        &mut tagged,
+    )
+    .await?;
+    Ok((
+        pass,
+        super::poi::sync_after_derive(pool, tagged.as_deref()).await,
+    ))
 }
 
 async fn run_once_with_storage(
@@ -726,6 +739,17 @@ async fn run_once_with_storage(
     content_public_url: &str,
     storage: Option<&crate::storage::Storage>,
     notices: Option<&Notices>,
+) -> Result<PassSummary> {
+    derive_catalogue(pool, scope, content_public_url, storage, notices, &mut None).await
+}
+
+async fn derive_catalogue(
+    pool: &PgPool,
+    scope: DeriveScope,
+    content_public_url: &str,
+    storage: Option<&crate::storage::Storage>,
+    notices: Option<&Notices>,
+    tagged: &mut Option<Vec<String>>,
 ) -> Result<PassSummary> {
     let started: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
         .fetch_one(pool)
@@ -783,14 +807,26 @@ async fn run_once_with_storage(
             .iter()
             .map(|(place, ..)| place.id.as_str())
             .collect();
-        let cached: HashMap<String, Value> = sqlx::query_as::<_, (String, Value)>(
-            "SELECT id, raw FROM explore.place WHERE id = ANY($1) AND raw->>'source' = 'content'",
+        // The upsert preserves POI, even when the scene moves. Include previously
+        // tagged rows in removal checks, including scenes retained after I/O errors.
+        let previous: Vec<(String, Value, bool)> = sqlx::query_as(
+            "SELECT id, raw, ('poi' = ANY(categories)) IS TRUE FROM explore.place WHERE id = ANY($1) AND raw->>'source' = 'content'",
         )
         .bind(&ids)
         .fetch_all(pool)
-        .await?
-        .into_iter()
-        .collect();
+        .await?;
+        let mut cached = HashMap::with_capacity(previous.len());
+        for (id, raw, has_poi) in previous {
+            if has_poi && let Some(tagged_ids) = tagged {
+                // Bound memory and the eventual primary-key probe for unusually large lists.
+                if tagged_ids.len() == 4096 {
+                    *tagged = None;
+                } else {
+                    tagged_ids.push(id.clone());
+                }
+            }
+            cached.insert(id, raw);
+        }
         let mut page = Vec::with_capacity(candidates.len());
         let mut failed = Vec::new();
         for (mut place, entity, hash, meta, deployed_at) in candidates {
@@ -1114,14 +1150,16 @@ pub fn spawn_job(
             tokio::pin!(next_full, next_update);
             let mut failures: u32 = 0;
             let mut update_delay = WORLD_UPDATE_INTERVAL;
+            let mut full_poi_repair = true;
             loop {
                 tokio::select! {
                     biased;
                     _ = ctx.cancel.cancelled() => return Ok(()),
                     _ = &mut next_full => {
-                        let wait = match run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref()).await {
+                        let wait = match run_full_pass(&pool, scope, &url, storage.as_deref(), notices.as_ref(), full_poi_repair).await {
                             Ok((out, poi)) => {
                                 failures = 0;
+                                full_poi_repair = poi.is_err();
                                 let poi = match poi {
                                     Ok(poi) => format!(", poi category {} added, {} removed", poi.added, poi.removed),
                                     Err(error) => {
@@ -1135,6 +1173,7 @@ pub fn spawn_job(
                             }
                             Err(error) => {
                                 failures = failures.saturating_add(1);
+                                full_poi_repair = true;
                                 tracing::warn!(%error, "place catalogue reconciliation failed");
                                 ctx.error(error.to_string());
                                 if notices.is_some()
@@ -1799,7 +1838,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None)
+        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, true)
             .await
             .unwrap();
         assert_eq!(pass.derived, 2);
@@ -1812,6 +1851,41 @@ mod tests {
         );
         assert_eq!(categories("70,70").await, ["poi"]);
         assert!(categories("72,72").await.is_empty());
+
+        // A regular pass reads the latest operator overlay and checks existing tags.
+        crate::api::lists::set_local(&pool, crate::api::lists::POIS, "70,71", false)
+            .await
+            .unwrap();
+        crate::api::lists::set_local(&pool, crate::api::lists::POIS, "72,72", true)
+            .await
+            .unwrap();
+        let (_, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            poi.unwrap(),
+            super::super::poi::SyncSummary {
+                added: 1,
+                removed: 1
+            }
+        );
+        assert!(categories("70,70").await.is_empty());
+        assert_eq!(categories("72,72").await, ["poi"]);
+        for p in ["70,71", "72,72"] {
+            crate::api::lists::clear_local(&pool, crate::api::lists::POIS, p)
+                .await
+                .unwrap();
+        }
+        let (_, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            poi.unwrap(),
+            super::super::poi::SyncSummary {
+                added: 1,
+                removed: 1
+            }
+        );
 
         // The sync cannot read the list: the pass still succeeds and derives
         // the new scene, whose listed parcel gets no `poi`; the failure comes
@@ -1828,7 +1902,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None)
+        let (pass, poi) = run_full_pass(&pool, DeriveScope::All, "/content", None, None, true)
             .await
             .unwrap();
         assert_eq!(pass.derived, 3);
