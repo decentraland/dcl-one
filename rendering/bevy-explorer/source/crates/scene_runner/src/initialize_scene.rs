@@ -315,8 +315,9 @@ pub(crate) fn load_scene_javascript(
     no_render_app: Option<Res<NoRenderApp>>,
 ) {
     // most scenes use few entity ids: a server does not build the whole table for each
-    let lazy_entity_table =
-        no_render_app.is_some() && common::util::headless_switch("LAZY_ENTITY_TABLE");
+    static LAZY_ENTITY_TABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let lazy_entity_table = no_render_app.is_some()
+        && common::util::cached_env_switch(&LAZY_ENTITY_TABLE, "DCL_HEADLESS_LAZY_ENTITY_TABLE");
     for (root, state, h_scene) in loading_scenes
         .iter()
         .filter(|(_, state, _)| matches!(**state, SceneLoading::MainCrdt { .. }))

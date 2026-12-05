@@ -36,15 +36,24 @@ pub struct CrdtContext {
     last_new: u16,
 }
 
-fn live_entry_mut(table: &mut LiveTable, lazy: bool, id: u16) -> &mut (u16, bool) {
-    let id = id as usize;
+/// The slot of entity `id` in a table indexed by scene entity id, grown to hold it: whole when
+/// not `lazy`, else to that id. A lazy table's capacity doubles, up to the whole table's and
+/// never past it.
+pub fn live_table_entry<T: Clone>(table: &mut Vec<T>, lazy: bool, id: u16, unseen: T) -> &mut T {
+    let id = usize::from(id);
     if id >= table.len() {
         let len = if lazy {
             id + 1
         } else {
             SceneEntityId::LIVE_TABLE_LEN
         };
-        table.resize(len, (0, false));
+        if len > table.capacity() {
+            let capacity = len
+                .max(table.capacity() * 2)
+                .min(SceneEntityId::LIVE_TABLE_LEN);
+            table.reserve_exact(capacity - table.len());
+        }
+        table.resize(len, unseen);
     }
     &mut table[id]
 }
@@ -103,10 +112,11 @@ impl CrdtContext {
 
     pub fn take_census(&mut self) -> SceneCensus {
         for scene_entity in &self.nascent {
-            *live_entry_mut(
+            *live_table_entry(
                 &mut self.live_entities,
                 self.lazy_live_table,
                 scene_entity.id,
+                (0, false),
             ) = (scene_entity.generation, true);
         }
 
@@ -118,10 +128,11 @@ impl CrdtContext {
 
     pub fn kill(&mut self, scene_entity: SceneEntityId) {
         // update entity table and death row
-        match live_entry_mut(
+        match live_table_entry(
             &mut self.live_entities,
             self.lazy_live_table,
             scene_entity.id,
+            (0, false),
         ) {
             (gen, live) if *gen <= scene_entity.generation => {
                 *gen = scene_entity.generation + 1;
@@ -239,5 +250,31 @@ mod live_table_tests {
         let mut context = context(false);
         born_killed_and_seen_dead(&mut context, SceneEntityId::new(600, 0));
         assert_eq!(context.live_entities.len(), SceneEntityId::LIVE_TABLE_LEN);
+    }
+
+    // growing by doubling would take a table past the whole table's size
+    #[test]
+    fn a_lazy_table_never_holds_more_than_the_whole_table() {
+        let mut context = context(true);
+        for id in [40_000, u16::MAX] {
+            context.kill(SceneEntityId::new(id, 0));
+        }
+        assert_eq!(context.live_entities.len(), SceneEntityId::LIVE_TABLE_LEN);
+        assert!(context.live_entities.capacity() <= SceneEntityId::LIVE_TABLE_LEN);
+        assert!(context.is_dead(SceneEntityId::new(u16::MAX, 0)));
+    }
+
+    // ids used in order do not reallocate the table for each one
+    #[test]
+    fn a_lazy_table_doubles_as_ids_are_used_in_order() {
+        let mut table = Vec::new();
+        let mut reallocations = 0;
+        for id in 0..=2_000 {
+            let capacity = table.capacity();
+            *live_table_entry(&mut table, true, id, 0u8) = 1;
+            reallocations += usize::from(table.capacity() != capacity);
+        }
+        assert_eq!(table.len(), 2_001);
+        assert!(reallocations <= 12, "{reallocations}");
     }
 }
