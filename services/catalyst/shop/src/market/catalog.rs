@@ -2136,20 +2136,39 @@ fn build_catalog_page_query(
     (b.sql, b.args)
 }
 
-/// The old `fix_thumbnail`, on the item URN inside a thumbnail URL and
-/// nothing else. The URN's network is spelled as the catalogue spells it
-/// (`polygon` as `matic`, `mainnet` as `ethereum`). An L2 `collections-v2`
-/// URN with a bare contract gets its `0x`, and, when the contract is the
-/// URN's last part before `/thumbnail`, the item's `blockchain_id`. The
-/// scheme, the authority (a port included) and the rest of the path are kept
-/// byte for byte, and a URL with no `urn:decentraland:` comes back as it is.
+/// The old `fix_thumbnail`, on the item URN of a thumbnail URL and nothing
+/// else: a URN that is the whole input or one segment of the URL's path
+/// (before its query and fragment). The URN's network is spelled as the
+/// catalogue spells it (`polygon` as `matic`, `mainnet` as `ethereum`). An L2
+/// `collections-v2` URN with a bare contract gets its `0x`, and, when the
+/// contract is the URN's last part before `/thumbnail`, the item's
+/// `blockchain_id`. Every other byte (the scheme, the authority with its port,
+/// the other segments, the query and the fragment) is kept, and a URL whose
+/// path holds no such segment comes back as it is.
 pub fn fix_thumbnail(thumbnail: &str, blockchain_id: &str) -> String {
     const URN: &str = "urn:decentraland:";
-    let Some(at) = thumbnail.find(URN) else {
+    let path_start = thumbnail.find("://").map_or(0, |scheme| {
+        let authority = scheme + 3;
+        thumbnail[authority..]
+            .find('/')
+            .map_or(thumbnail.len(), |slash| authority + slash)
+    });
+    let path_end = thumbnail[path_start..]
+        .find(['?', '#'])
+        .map_or(thumbnail.len(), |end| path_start + end);
+    let path = &thumbnail[path_start..path_end];
+    let at = if path_start == 0 && path.starts_with(URN) {
+        Some(0)
+    } else {
+        path.find(&format!("/{URN}"))
+            .map(|slash| path_start + slash + 1)
+    };
+    let Some(at) = at else {
         return thumbnail.to_string();
     };
     let (head, rest) = thumbnail.split_at(at);
-    let (urn, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let segment = rest[..path_end - at].find('/').unwrap_or(path_end - at);
+    let (urn, tail) = rest.split_at(segment);
     let mut parts: Vec<String> = urn.split(':').map(String::from).collect();
     match parts[2].as_str() {
         "polygon" => parts[2] = "matic".to_string(),
@@ -3756,6 +3775,27 @@ mod tests {
         ] {
             assert_eq!(fix_thumbnail(&canonical, "7"), canonical);
         }
+        // A URN only in the query or the fragment is the origin's, not the item's:
+        // the URL comes back byte for byte. A URN in the path is repaired and the
+        // query after it kept as it is.
+        for opaque in [
+            "https://cdn.example:8443/thumb.png?source=urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111&sig=abc",
+            "https://cdn.example/thumb.png#urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111",
+            "https://cdn.example/a-urn:decentraland:polygon:collections-v2:abc/thumbnail",
+        ] {
+            assert_eq!(fix_thumbnail(opaque, "5"), opaque);
+        }
+        assert_eq!(
+            fix_thumbnail(
+                &format!(
+                    "{contents}/urn:decentraland:polygon:collections-v2:abc/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
+                ),
+                "5"
+            ),
+            format!(
+                "{contents}/urn:decentraland:matic:collections-v2:0xabc:5/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
+            )
+        );
         // A bare contract followed by its item id gets only its `0x`.
         assert_eq!(
             fix_thumbnail(
