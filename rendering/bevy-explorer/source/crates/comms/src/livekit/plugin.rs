@@ -124,7 +124,7 @@ fn reset_identity_policy(
 }
 
 /// Holds [`LivekitRuntime`]s, so on the web it is non-send like them (see `runtime.rs`).
-#[derive(Default, Deref, DerefMut)]
+#[derive(Default)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(Resource))]
 pub(super) struct PlayerUpdateTasks(Vec<PlayerUpdateTask>);
 
@@ -133,9 +133,40 @@ pub(super) type PlayerUpdateTasksMut<'w> = ResMut<'w, PlayerUpdateTasks>;
 #[cfg(target_arch = "wasm32")]
 pub(super) type PlayerUpdateTasksMut<'w> = NonSendMut<'w, PlayerUpdateTasks>;
 
-pub(super) struct PlayerUpdateTask {
-    pub runtime: LivekitRuntime,
-    pub task: JoinHandle<Result<(), mpsc::error::SendError<NetworkUpdate>>>,
+struct PlayerUpdateTask {
+    runtime: LivekitRuntime,
+    task: JoinHandle<Result<(), mpsc::error::SendError<NetworkUpdate>>>,
+}
+
+impl PlayerUpdateTasks {
+    /// Enqueues `update` directly via `try_send` when no fallback sends are queued, falling back
+    /// to an async task on `Full` (or while earlier fallback tasks exist) to preserve FIFO order
+    /// and backpressure. The fallback tasks keep the order only because `LivekitRuntime` has one
+    /// worker, which polls them in spawn order, and the channel serves its waiting senders in
+    /// order.
+    pub(super) fn send(
+        &mut self,
+        sender: mpsc::Sender<NetworkUpdate>,
+        update: NetworkUpdate,
+        runtime: &LivekitRuntime,
+    ) {
+        let update = if self.0.is_empty() {
+            match sender.try_send(update) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Full(update)) => update,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    debug_panic!("Failed to send PlayerUpdate due to closed channel.");
+                }
+            }
+        } else {
+            update
+        };
+        let task = runtime.spawn(async move { sender.send(update).await });
+        self.0.push(PlayerUpdateTask {
+            runtime: runtime.clone(),
+            task,
+        });
+    }
 }
 
 fn start_livekit(
@@ -218,6 +249,9 @@ mod stale_start_tests {
 }
 
 fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
+    if player_update_tasks.0.is_empty() {
+        return;
+    }
     let mut done = vec![];
     for (
         i,
@@ -225,7 +259,7 @@ fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
             runtime,
             ref mut task,
         },
-    ) in player_update_tasks.iter_mut().enumerate()
+    ) in player_update_tasks.0.iter_mut().enumerate()
     {
         if task.is_finished() {
             done.push(i);
@@ -244,7 +278,7 @@ fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
     }
 
     while let Some(i) = done.pop() {
-        player_update_tasks.remove(i);
+        player_update_tasks.0.remove(i);
     }
 }
 
