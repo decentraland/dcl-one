@@ -198,8 +198,8 @@ a read. The `catalyst-jobs` crate is its only writer.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
   projections, and `social.pulse_authority_generation` that of Pulse. Four
   chain index writes check neither, because a superseded process would write
-  the same thing: the collections gate's creation reads
-  (`shop.collection_seed`, fixed by the walked block's hash and written only
+  the same thing: the collections creation reads, the gate's and a
+  projecting pass's (`shop.collection_seed`, fixed by the walked block's hash and written only
   while the walk's owner generation and epoch are the ones read with it, a
   proven row never replaced); the retirement of a completed Ethereum bid
   refold checkpoint; the Amoy seed of `shop.sale_venue` (constants, existing
@@ -7018,9 +7018,17 @@ hint is only a filter: a collection exists for the index once its
 chain 137.
 
 **Creation state.** `initialize` sets a collection's name, symbol, creator,
-approval and editability without an event. The gate reads them once per
-walked collection into `shop.collection_seed`:
-- only collections whose `ProxyCreated` the walk has walked, oldest first;
+approval and editability without an event. They are read once per walked
+collection into `shop.collection_seed`, by the pass that walks it, before it
+publishes, and by the gate before each attempt:
+- only collections whose `ProxyCreated` the walk has walked, oldest first.
+  The gate takes every one without a proven read. A projecting pass takes
+  only those walked past the standing publication (every one when there is
+  none), over a range of the events' primary key, so its cost follows the
+  blocks walked since that publication, not the number of collections ever
+  walked (METRICS.md, "Collections creation read before the publication").
+  The range's own predicate names no `kind`, so no partial index fits it,
+  and every plan takes the primary key, the generic one included;
 - at most 500 collections per attempt, ten JSON-RPC batches of 100 calls
   for each 200 collections;
 - at the walk's own cursor block, named by the hash the walk stored for it
@@ -7033,7 +7041,9 @@ So a read is of the walked branch whatever any header says, and it is
 written proven (`verified`). A rewind below it deletes it in the cursor's
 own transaction. An endpoint that no longer holds that block canonical, or
 does not serve its state, refuses the read; a read that fails is logged and
-does not stop the walk, and the collection waits for a later attempt.
+does not stop the walk, and the collection waits for a later attempt. A
+pass's own read waits 10 seconds at most (`CREATION_READ_TIMEOUT`); when it
+fails or times out, the pass does not publish (see Projection).
 
 Whatever folds the log takes a value from the last walked event that sets
 it. It takes a creation read only when it is verified, no event sets the
@@ -7644,16 +7654,13 @@ walk's owner fences the transaction. Readers see the rows, their
 projection height and the publication together. A walk outside the
 ownership list keeps logging events without projecting them.
 `shop.collection_projection` holds one row per network:
-- `owned_at` is set in the transaction of the first projection, even when
-  Polygon still has unresolved collection creations and commits with
-  `pending > 0`. The mirrors then skip that network and the catalogue
-  gate refuses reads that need it until a publication clears the pending
-  count. The NFT and sales address loads can use a standing projection
-  in the meantime. The projection's address set omits new contracts
-  still waiting for their creation reads. A hand-back clears ownership.
+- `owned_at` is set in the transaction of the first projection. A hand-back
+  clears ownership.
 - `projected_through` is the block the rows stand at.
 - `pending` counts the walked collections without a row at that block,
-  waiting for their creation read. The catalogue is complete only at 0.
+  waiting for their creation read. The catalogue is complete only at 0, and
+  only a projection at 0 is published (below); the rule still refuses any
+  other value.
 - `generation` grows with every projection and hand-back, so two reads under
   the same generation read the same rows.
 
@@ -7688,11 +7695,21 @@ runs is undone by it. An operator's rebuild runs the same rewind from the
 start block, in its own transaction, so it undoes them all and raises the
 epoch too.
 
-A collection waits, with no row and without holding the publication back,
-in either case:
+A collection waits, with no row, in either case:
 - until its creation read exists (a proven one, see Creation state);
 - while that read was taken past the block and no walked event sets the
   value it gives.
+
+While a collection waits, the fold is not published. The projection runs in
+the publishing transaction (`ChainIndex::publish`), and when it counts a
+waiting collection the transaction rolls back. Nothing is withdrawn: the
+standing publication, its rows and `projected_through` stay. Readers keep the
+catalogue as it stood, priced reads within its 30-minute window. The walk goes
+on, and the next pass that has the read publishes. On a first projection the
+mirrors keep the network until then. The NFT and sales address loads read the
+standing projection meanwhile, which does not hold the new contract yet. The
+pass that walks a creation takes its read before it publishes (see Creation
+state), so the collection is normally published by that same pass.
 
 The fold from the creation reads the collection's events other than mints
 through the partial index on them, a few hundred thousand rows. Mints come

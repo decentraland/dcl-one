@@ -10124,7 +10124,11 @@ mod supervisor {
             }
             self.inner().fold(pool, since, upto, owner).await
         }
-        async fn publish(&self, conn: &mut sqlx::PgConnection, upto: i64) -> anyhow::Result<()> {
+        async fn publish(
+            &self,
+            conn: &mut sqlx::PgConnection,
+            upto: i64,
+        ) -> anyhow::Result<Option<String>> {
             self.inner().publish(conn, upto).await
         }
         async fn published(&self, pool: &PgPool, upto: i64) {
