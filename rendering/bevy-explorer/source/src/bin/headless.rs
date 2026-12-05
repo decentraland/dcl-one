@@ -393,9 +393,10 @@ fn disable_transparent_huge_pages() {
 }
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
-/// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
-/// environment.
+/// to hold less memory, which pays on a packed node and not in a local run. In the engine: the
+/// malloc arena limit, the fixed mmap threshold for large allocations
+/// (`DCL_HEADLESS_MMAP_LARGE_ALLOCS`) and the periodic trim. Called before any thread starts, so
+/// no malloc arena but the first exists yet and the JS sidecar inherits the environment.
 fn tune_for_server(args: &Args) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {

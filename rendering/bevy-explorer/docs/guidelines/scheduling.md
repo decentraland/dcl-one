@@ -286,6 +286,9 @@ More switches of the same kind are about memory, not scheduling:
   clients do.
 - `LAZY_ENTITY_TABLE`: without a renderer, a scene's entity tables grow to the highest id
   written. Off, they are built whole, as the clients build them.
+- `MMAP_LARGE_ALLOCS`: with `--orchestrated` in a linux-gnu build, the engine's allocations of
+  128 KiB and over are each mapped on their own and unmapped when freed. Off, glibc raises that
+  threshold as large blocks are freed ([runtime settings](platforms.md#runtime-settings)).
 
 ## Content request scheduling
 
