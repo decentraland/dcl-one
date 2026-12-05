@@ -160,20 +160,36 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    The check runs at every start, whether or not the relay is used: a build that carries it refuses to start the
    whole node while the variable is set. From here on, the node pays the relayed gas. Set `RELAYER_MAX_FEE_PER_GAS_WEI`
    and `MAX_GAS_PRICE_ALLOWED_IN_WEI`, without which the direct signer is uncapped, and alert on the relayer
-   account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's decimal wei
-   payload from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot; when absent or disabled it uses
-   `MAX_GAS_PRICE_ALLOWED_IN_WEI`. An enabled flag with an invalid payload refuses relay requests with 503.
-   The snapshot's existing refresh, local override and stale-answer rules apply. The network-gas ceiling is
-   separate from the direct signer's signed fee cap.
+   account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
+   payload (decimal digits or a JSON integer) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the
+   flag is off or absent, the variant says `"enabled": false`, or the variant has no payload value, it uses
+   `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A present payload value that is not a wei amount refuses relay requests
+   with 503. The snapshot's existing refresh, local override and stale-answer rules apply. The network-gas
+   ceiling is separate from the direct signer's signed fee cap.
+
+   Creator setup calls pass the network-gas ceiling: `createCollection` on the chain's CollectionManager
+   naming its CollectionFactoryV3, MANA `approve` of that CollectionManager, and `setMinters` that makes the
+   CollectionStore the only new minter of a catalogued collection running recorded collection code. Calls
+   are recognized from the signed inner call on Polygon and Amoy; anything else keeps the ceiling. Signature
+   verification, the contract allowlist, the wallet quota, simulation and the direct signer's fee cap
+   (`RELAYER_MAX_FEE_PER_GAS_WEI`) still apply to them.
 
    Simulation uses the broadcaster captured for dispatch: the direct signer's address or the configured
-   OZ relayer's address (`GET /api/v1/relayers/{id}`, one bounded read per request). An unreadable OZ address
-   refuses the request before quota; testnet upstream forwarding leaves broadcaster simulation to that server.
-   Both relay mounts share one process-local limit of 30 requests per fixed 60-second window, with
-   IPv6 clients grouped by /64. Only `HTTP_TRUSTED_PROXY_CIDRS` may supply `X-Real-IP`; otherwise the socket
-   peer counts. A missing client address shares a bounded fallback bucket. Windows start when the relay state is created; replicas have independent limits.
-   This is separate from the atomic per-wallet daily quota. Exhausted authenticated wallets are refused
-   before gas reads and simulation, with the reservation still enforcing the quota under concurrency.
+   OZ relayer's address (`GET /api/v1/relayers/{id}`). The OZ address is cached for five minutes and
+   concurrent requests share one read. A failed read reuses the last address read and is not repeated
+   for five seconds; with no address ever read the request is refused before quota. Testnet upstream
+   forwarding leaves broadcaster simulation to that server.
+
+   Both relay mounts share one process-local limit of `RATE_LIMIT_MAX_REQUESTS` (30) requests per client in
+   a fixed `RATE_LIMIT_WINDOW_MS` (60000) window; both must be positive integers. A refused request gets
+   `Retry-After` in whole seconds, rounded up. IPv6 clients are grouped by /64. A client is a public socket
+   peer, or the public `X-Real-IP` of a peer in `HTTP_TRUSTED_PROXY_CIDRS`. A request from an unlisted
+   private or loopback peer, or one whose trusted proxy forwards no address or a private one, names no
+   client and is not burst-limited; the first unlisted private peer that forwards `X-Real-IP` logs one
+   warning naming `HTTP_TRUSTED_PROXY_CIDRS`. Windows start when the relay state is created; replicas have
+   independent limits. This is separate from the atomic per-wallet daily quota. Exhausted authenticated
+   wallets are refused before gas reads and simulation, with the reservation still enforcing the quota
+   under concurrency.
 
    A signature matching the preceding or following nonce is still refused with `code=invalid_transaction`
    and `reason=stale_meta_transaction_nonce`, plus decimal `expectedNonce` and `signedNonce`. Other invalid
@@ -289,8 +305,8 @@ listens there on every interface; point that name at the machine. `pulse_enet_po
 in the settings moves it for a second stack on the machine. `foundation-dev env` adds
 `FOUNDATION_DEV_PUBLIC_URL`. The API trusts the forwarded client address and
 `x-original-path` from the front, its loopback peer (`HTTP_TRUSTED_PROXY_CIDRS`, see
-[the gateway](../infra/gateway/README.md)), so the `/contents` rate limit and the
-deploy and referral quotas count per client; a front that drops
+[the gateway](../infra/gateway/README.md)), so the `/contents` rate limit, the
+transaction relay's burst limit and the deploy and referral quotas count per client; a front that drops
 `X-Forwarded-For` leaves every client sharing one bucket.
 
 ## Validation

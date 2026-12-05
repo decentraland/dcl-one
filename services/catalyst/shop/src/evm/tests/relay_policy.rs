@@ -266,12 +266,157 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         post_transaction(&app, &user, COLLECTION, &calldata).await.0,
         503
     );
-    flags.set_variant_for_tests("max-gas-price-allowed", json!("not-a-number"));
+    // A variant switched off, or one without a payload value, falls back to configuration:
+    // even a generous variant value is ignored then.
+    for variant in [
+        json!({ "enabled": false, "payload": { "value": "2000000000" } }),
+        json!({ "name": "no-payload", "enabled": true }),
+        json!({ "payload": { "value": null } }),
+        json!(null),
+    ] {
+        flags.set_variant_object_for_tests("max-gas-price-allowed", true, variant.clone());
+        let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
+        assert_eq!(status, 503, "{variant}: {body}");
+        assert_eq!(body["code"], "high_congestion", "{variant}: config applies");
+    }
+    flags.set_variant_object_for_tests(
+        "max-gas-price-allowed",
+        false,
+        json!({ "payload": { "value": "not-a-number" } }),
+    );
     let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
-    assert_eq!(status, 503, "{body}");
-    assert_eq!(body["not_sent"], true);
-    assert_eq!(raws.lock().unwrap().len(), 1);
+    assert_eq!(
+        body["code"], "high_congestion",
+        "a disabled flag is never read: {body}"
+    );
+    assert_eq!(status, 503);
+    for malformed in [
+        json!("not-a-number"),
+        json!(""),
+        json!("-1"),
+        json!(1.5),
+        json!({}),
+    ] {
+        flags.set_variant_for_tests("max-gas-price-allowed", malformed.clone());
+        let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
+        assert_eq!(status, 503, "{malformed}: {body}");
+        assert_ne!(
+            body["code"], "high_congestion",
+            "{malformed} refuses: {body}"
+        );
+        assert_eq!(body["not_sent"], true);
+    }
+    assert_eq!(raws.lock().unwrap().len(), 1, "no refused request was sent");
+    flags.set_variant_for_tests("max-gas-price-allowed", json!(2_000_000_000u64));
+    let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
+    assert_ne!(
+        body["code"], "high_congestion",
+        "a JSON integer is wei: {body}"
+    );
+    assert_ne!(status, 503, "{body}");
     cleanup_user(&pool, &user).await;
+}
+
+/// Store-minter setup on a proven collection passes the network gas ceiling, and
+/// nothing else does: a wider minter list keeps the ceiling, and the allowlist,
+/// the wallet quota and the direct signer's fee cap still apply.
+#[tokio::test]
+async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() {
+    use super::super::creator_gas::setMintersCall;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let (chain, raws) = spawn_fake_chain().await;
+    let relayer_key = PrivateKeySigner::random();
+    let app = |fee_cap| {
+        router(state(
+            pool.clone(),
+            Settings {
+                polygon_rpc_url: Some(chain.clone()),
+                max_gas_price_allowed_in_wei: Some(500_000_000),
+                max_transactions_per_day: 1,
+                meta_tx_broadcast_enabled: true,
+                relayer_private_key: Some(hex::encode(relayer_key.to_bytes())),
+                relayer_max_fee_per_gas_wei: fee_cap,
+                ..Settings::for_tests()
+            },
+        ))
+    };
+    let store = crate::policy_entry::manager_routes(crate::types::ChainId::POLYGON)
+        .unwrap()
+        .collection_store;
+    let set_minters = |minters: Vec<Address>| {
+        let values = vec![true; minters.len()];
+        setMintersCall {
+            _minters: minters,
+            _values: values,
+        }
+        .abi_encode()
+    };
+    let mut users = Vec::new();
+    let mut user = || {
+        let key = PrivateKeySigner::random();
+        users.push(format!("{:#x}", key.address()));
+        key
+    };
+
+    let capped = user();
+    let (status, body) = post_transaction(
+        &app(Some(1)),
+        &format!("{:#x}", capped.address()),
+        COLLECTION,
+        &signed_split_calldata(&capped, &set_minters(vec![store])),
+    )
+    .await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("RELAYER_MAX_FEE_PER_GAS_WEI")),
+        "the direct signer's fee cap still applies: {body}"
+    );
+    assert!(raws.lock().unwrap().is_empty());
+
+    let app = app(None);
+    let creator = user();
+    let from = format!("{:#x}", creator.address());
+    let other = Address::repeat_byte(0x22);
+    let (status, body) = post_transaction(
+        &app,
+        &from,
+        COLLECTION,
+        &signed_split_calldata(&creator, &set_minters(vec![store, other])),
+    )
+    .await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(
+        body["code"], "high_congestion",
+        "a wider minter list: {body}"
+    );
+    let setup = signed_split_calldata(&creator, &set_minters(vec![store]));
+    let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
+    assert_eq!(status, 200, "store-minter setup passes the ceiling: {body}");
+    assert_eq!(raws.lock().unwrap().len(), 1);
+    let (status, body) = post_transaction(&app, &from, COLLECTION, &setup).await;
+    assert_eq!(status, 429, "the wallet quota still applies: {body}");
+
+    let outsider = user();
+    let (status, body) = post_transaction(
+        &app,
+        &format!("{:#x}", outsider.address()),
+        "0x00000000000000000000000000000000000b0b00",
+        &signed_split_calldata(&outsider, &set_minters(vec![store])),
+    )
+    .await;
+    assert_eq!(status, 400, "the allowlist still applies: {body}");
+    assert_eq!(raws.lock().unwrap().len(), 1);
+    for user in users {
+        cleanup_user(&pool, &user).await;
+    }
 }
 
 #[tokio::test]

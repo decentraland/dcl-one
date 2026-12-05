@@ -56,6 +56,7 @@ pub mod admin;
 pub mod chain;
 pub mod contracts;
 pub mod contracts_addrs;
+mod creator_gas;
 pub mod eip712;
 pub mod errors;
 pub mod handlers;
@@ -111,6 +112,10 @@ pub const SCHEMA: &str = "economy";
 /// The relay's per-user quota window, as the old transactions-server counted it.
 pub const QUOTA_WINDOW_SECS: i64 = 24 * 60 * 60;
 
+/// `RATE_LIMIT_MAX_REQUESTS`'s default: relay requests per client in one window.
+const DEFAULT_RATE_LIMIT_MAX_REQUESTS: std::num::NonZeroU32 =
+    std::num::NonZeroU32::new(30).unwrap();
+
 /// The request clock every statement binds (UTC, `timestamp without time zone`).
 pub fn now() -> NaiveDateTime {
     let now = chrono::Utc::now().naive_utc();
@@ -155,8 +160,12 @@ pub struct Settings {
     pub polygon_rpc_url: Option<String>,
     /// `MAX_GAS_PRICE_ALLOWED_IN_WEI`: the gas-price ceiling when the live flag is absent or disabled.
     pub max_gas_price_allowed_in_wei: Option<u128>,
-    /// Proxies allowed to supply the client address for the relay's burst limit.
+    /// `HTTP_TRUSTED_PROXY_CIDRS`: proxies allowed to supply the client address for the relay's burst limit.
     pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
+    /// `RATE_LIMIT_MAX_REQUESTS` (30): relay requests per client in one window.
+    pub rate_limit_max_requests: std::num::NonZeroU32,
+    /// `RATE_LIMIT_WINDOW_MS` (60000): the relay's fixed per-client window.
+    pub rate_limit_window: Duration,
     /// `MAX_GAS_LIMIT` (1500000): the direct signer's gas cap; 0 disables it.
     pub max_gas_limit: u64,
     /// `RELAYER_MAX_FEE_PER_GAS_WEI`: the highest fee per gas the relay's collections-chain
@@ -235,6 +244,8 @@ impl Settings {
             polygon_rpc_url: None,
             max_gas_price_allowed_in_wei: None,
             trusted_proxy_cidrs: Vec::new(),
+            rate_limit_max_requests: DEFAULT_RATE_LIMIT_MAX_REQUESTS,
+            rate_limit_window: Duration::from_secs(60),
             max_gas_limit: 1_500_000,
             relayer_max_fee_per_gas_wei: None,
             trial_mode: false,
@@ -469,7 +480,8 @@ pub struct State {
     /// The NAMEs chain signer (Ethereum), when the key and `ETH_RPC_URL` are set.
     pub eth_signer: Option<Arc<DirectSigner>>,
     pub relayer_control: Arc<RelayerControl>,
-    /// Shared by every relay mount; 30 requests per fixed 60-second window.
+    /// Shared by every relay mount: [`Settings::rate_limit_max_requests`] per
+    /// fixed [`Settings::rate_limit_window`].
     request_limit: request_limit::RequestLimiter,
 }
 
@@ -646,6 +658,10 @@ impl State {
             chain,
             relayer_control.clone(),
         );
+        let request_limit = request_limit::RequestLimiter::new(
+            settings.rate_limit_max_requests,
+            settings.rate_limit_window,
+        );
         Ok(Self {
             pool,
             http,
@@ -654,7 +670,7 @@ impl State {
             contracts,
             eth_signer,
             relayer_control,
-            request_limit: request_limit::RequestLimiter::new(),
+            request_limit,
         })
     }
 

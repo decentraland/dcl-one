@@ -903,6 +903,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn relay_rate_limit_defaults_to_thirty_a_minute_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(
+            (
+                default.economy.rate_limit_max_requests.get(),
+                default.economy.rate_limit_window_ms.get()
+            ),
+            (30, 60_000)
+        );
+        let configured = Config::parse_env_for_tests([
+            vars[0],
+            ("RATE_LIMIT_MAX_REQUESTS", "5"),
+            ("RATE_LIMIT_WINDOW_MS", "1500"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                configured.economy.rate_limit_max_requests.get(),
+                configured.economy.rate_limit_window_ms.get()
+            ),
+            (5, 1_500)
+        );
+        for name in ["RATE_LIMIT_MAX_REQUESTS", "RATE_LIMIT_WINDOW_MS"] {
+            for bad in ["0", "-1", "invalid", "1.5"] {
+                assert!(
+                    Config::parse_env_for_tests([vars[0], (name, bad)]).is_err(),
+                    "{name}={bad}"
+                );
+            }
+        }
+    }
+
     /// `--help` prints the value of an env-backed arg unless it hides it, so
     /// every secret slot hides its value, and every arg that hides one is a
     /// slot (read from `<NAME>_FILE`, refused on argv). `DATABASE_URL` is the

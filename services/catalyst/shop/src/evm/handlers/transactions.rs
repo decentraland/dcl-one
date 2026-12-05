@@ -30,13 +30,16 @@ pub async fn send_transaction(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let started = std::time::Instant::now();
-    let client = crate::shared::client_ip::peer_client_ip(
+    // A request whose address names no one client is not burst-limited: a
+    // shared bucket would throttle every caller behind the same gateway.
+    let client = super::super::request_limit::client_source(
         &headers,
         peer.map(|Extension(ConnectInfo(peer))| peer),
         &state.settings.trusted_proxy_cidrs,
     );
-    let key = crate::shared::client_ip::source_key(client.as_deref().unwrap_or("unknown"));
-    if let Err(wait) = state.request_limit.check(&key) {
+    if let Some(key) = client
+        && let Err(wait) = state.request_limit.check(&key)
+    {
         let retry = wait
             .as_secs()
             .saturating_add(u64::from(wait.subsec_nanos() != 0))

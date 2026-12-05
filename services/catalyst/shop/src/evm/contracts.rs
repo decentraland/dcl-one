@@ -253,6 +253,16 @@ impl ContractsComponent {
         Ok(Catalogued::Known(row.get("found")))
     }
 
+    /// Whether `address` is a catalogued collection running recorded
+    /// Decentraland code; an address only on the allowlist is not.
+    pub async fn is_collection(&self, address: &str) -> Result<bool, ApiError> {
+        let addr = address.trim().to_lowercase();
+        Ok(matches!(
+            self.mirror_membership(&addr).await?,
+            Catalogued::Known(true)
+        ) && self.runs_collection_code(&addr).await?)
+    }
+
     /// Whether a mirrored collection is a factory proxy over recorded
     /// Decentraland code (always, without a chain: see the module doc). An
     /// RPC failure is a 503, never a verdict about the address.

@@ -18,6 +18,7 @@ use super::abi;
 use super::admin::{RelayerControl, SignerPreference};
 use super::chain::{ChainComponent, ChainError};
 use super::contracts::ContractsComponent;
+use super::creator_gas;
 use super::errors::ApiError;
 use super::meta_tx::{
     MetaTxStruct, audited_domain_for, build_domain_separator, meta_tx_digest,
@@ -662,7 +663,7 @@ impl TransactionComponent {
         let verified = self.check_meta_tx_signature(tx).await?;
         self.check_user_quota(settings.max_transactions_per_day, &sender)
             .await?;
-        if self.chain.is_some() {
+        if self.chain.is_some() && !is_creator_setup(settings, contracts, tx).await {
             self.check_gas_price(settings).await?;
         }
         Ok((sender, verified))
@@ -925,24 +926,69 @@ impl TransactionComponent {
         Ok(())
     }
 
+    /// The network gas-price ceiling: the enabled `dapps-max-gas-price-allowed`
+    /// variant's wei payload, else `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A flag or
+    /// variant that is off, or a variant without a payload value, falls back to
+    /// configuration; a payload value that is not a decimal wei amount refuses.
     fn gas_price_ceiling(&self, settings: &Settings) -> Result<Option<u128>, ApiError> {
-        match self
+        let variant = self
             .flags
             .as_ref()
-            .and_then(|flags| flags.variant_value("max-gas-price-allowed"))
-        {
-            None => Ok(settings.max_gas_price_allowed_in_wei),
-            Some(value) => value
-                .as_str()
-                .and_then(|value| value.parse().ok())
-                .map(Some)
-                .ok_or_else(|| {
-                    ApiError::RelayerUnavailable(
-                        "The max-gas-price-allowed feature flag must contain a decimal wei value."
-                            .into(),
-                    )
-                }),
+            .and_then(|flags| flags.variant(MAX_GAS_PRICE_FLAG));
+        let value = match &variant {
+            Some(variant) if variant["enabled"].as_bool() != Some(false) => {
+                &variant["payload"]["value"]
+            }
+            _ => &Value::Null,
+        };
+        if value.is_null() {
+            return Ok(settings.max_gas_price_allowed_in_wei);
         }
+        decimal_wei(value).map(Some).ok_or_else(|| {
+            ApiError::RelayerUnavailable(
+                "The max-gas-price-allowed feature flag must contain a decimal wei value.".into(),
+            )
+        })
+    }
+}
+
+/// The `dapps` flag whose variant payload is the network gas-price ceiling in wei.
+const MAX_GAS_PRICE_FLAG: &str = "max-gas-price-allowed";
+
+/// A ceiling payload: a non-negative integer, as decimal digits or a JSON number.
+fn decimal_wei(value: &Value) -> Option<u128> {
+    match value {
+        Value::String(digits)
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            digits.parse().ok()
+        }
+        Value::Number(number) => number.as_u64().map(u128::from),
+        _ => None,
+    }
+}
+
+/// Whether the network gas-price ceiling lets `tx` through as a creator setup
+/// call ([`creator_gas`]). A store-minter call counts only on a proven
+/// collection; a failed or unavailable proof keeps the ceiling.
+async fn is_creator_setup(
+    settings: &Settings,
+    contracts: &ContractsComponent,
+    tx: &TransactionData,
+) -> bool {
+    let Ok(contract) = tx.params[0].trim().parse::<Address>() else {
+        return false;
+    };
+    let Some(inner) = hex_to_bytes(&tx.params[1]).and_then(|data| abi::decode_meta_tx(&data))
+    else {
+        return false;
+    };
+    match creator_gas::setup_call(settings.collections_chain_id, contract, &inner) {
+        None => false,
+        Some(setup) if setup.needs_collection() => {
+            matches!(contracts.is_collection(&tx.params[0]).await, Ok(true))
+        }
+        Some(_) => true,
     }
 }
 
