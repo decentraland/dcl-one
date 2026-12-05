@@ -143,6 +143,12 @@ const FACE_RETRIES: u8 = 3;
 /// ask is a request. A profile's face url is served as soon as the profile is deployed, and
 /// its image once the server has rendered it.
 const FACE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+/// Cadence for sweeping idle cache entries for eviction when no fetch work is due.
+const PROFILE_EVICT_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Last `ProfileEntry::revision` reconciled onto a `ForeignPlayer` entity.
+#[derive(Component, Default)]
+pub(crate) struct SyncedProfileRevision(u64);
 
 /// Where held profile data came from. Declared in ascending order of authority so the
 /// derived `Ord` ranks them: an equal-version answer only displaces held data when it
@@ -174,6 +180,9 @@ struct ProfileEntry {
     announced: u32,
     /// best data we hold and where it came from
     data: Option<(Box<UserProfile>, ProfileSource)>,
+    /// [`ProfileCache::revision`] at the last write of `data`
+    /// ([`ProfileCache::data_written`]); 0 while unset
+    revision: u64,
     /// the most any reader has asked of this address
     wanted: ProfileTier,
     /// the compact tier's answer, held only while no full data is
@@ -271,6 +280,11 @@ impl ProfileEntry {
         }
     }
 
+    fn set_data(&mut self, profile: UserProfile, source: ProfileSource) {
+        self.data = Some((Box::new(profile), source));
+        self.compact = None;
+    }
+
     /// nothing better to look for. A compact reader takes any data; a full reader takes
     /// the catalyst's answer, or a throwaway guest's own answer, at the announced version: a
     /// throwaway guest's profile is never on the catalyst, and says nothing about web3. A guest
@@ -316,10 +330,13 @@ impl ProfileEntry {
     }
 
     /// raise what readers need; asking for more than was fetched makes the next fetch due
-    fn want(&mut self, tier: ProfileTier) {
+    fn want(&mut self, tier: ProfileTier) -> bool {
         if tier > self.wanted {
             self.wanted = tier;
             self.next_fetch = None;
+            true
+        } else {
+            false
         }
     }
 
@@ -344,8 +361,7 @@ impl ProfileEntry {
             }
         };
         if improvement {
-            self.data = Some((Box::new(profile), source));
-            self.compact = None;
+            self.set_data(profile, source);
         }
         improvement
     }
@@ -373,18 +389,19 @@ impl ProfileEntry {
     /// an answer at `version` displaces it, a lagging one at `version - 1` ties and loses.
     /// Only the cache's ranking sees the lowered version; the content keeps the real one.
     /// Newer data (a local edit made since) is left alone.
-    fn refetch_deployed(&mut self, version: u32) {
+    fn refetch_deployed(&mut self, version: u32) -> bool {
         let Some((profile, _)) = self.data.as_mut() else {
-            return;
+            return false;
         };
         if profile.version != version {
-            return;
+            return false;
         }
         let Some(lowered) = version.checked_sub(1) else {
-            return;
+            return false;
         };
         profile.version = lowered;
         self.next_fetch = None;
+        true
     }
 
     /// ask the peer directly when we're missing or behind the announcement: for guests
@@ -435,8 +452,18 @@ pub struct ProfileCache {
     /// the compact source answered a compact POST as an unknown route: compact readers are
     /// served from full profiles for the rest of the session
     compact_unsupported: bool,
-    /// counts the writes of profile data, for a reader that keeps something made from it
+    /// counts the writes of profile data, for a reader that keeps something made from it. A
+    /// write of an entry's `data` also stamps the entry with the count
+    /// ([`Self::data_written`]).
     revision: u64,
+    /// an entry was created, raised, re-announced, or finished a batch, or the wait for a face
+    /// image started, since the last scan
+    fetch_dirty: bool,
+    /// earliest `next_fetch` among unsatisfied idle entries, or end of the wait for a face
+    /// image, so steady-state frames skip scanning
+    next_retry_at: Option<web_time::Instant>,
+    /// time of the last pass over `entries` ([`Self::sweep`])
+    last_pass: Option<web_time::Instant>,
 }
 
 #[derive(Default)]
@@ -502,12 +529,57 @@ impl ProfileCache {
             .is_some_and(ProfileEntry::face_waits)
     }
 
+    /// the entry for `address`, created if missing, marked as accessed at `now` by a reader that
+    /// needs `tier` of it; a new or raised entry sets `fetch_dirty`
+    fn touch_entry<'a>(
+        entries: &'a mut HashMap<Address, ProfileEntry>,
+        fetch_dirty: &mut bool,
+        address: Address,
+        tier: ProfileTier,
+        now: web_time::Instant,
+    ) -> &'a mut ProfileEntry {
+        let mut created = false;
+        let entry = entries.entry(address).or_insert_with(|| {
+            created = true;
+            ProfileEntry::default()
+        });
+        entry.last_access = Some(now);
+        if entry.want(tier) || created {
+            *fetch_dirty = true;
+        }
+        entry
+    }
+
     /// the entry for `address`, created if missing, marked as accessed now by a reader that
     /// needs `tier` of it
     fn touch(&mut self, address: Address, tier: ProfileTier) -> &mut ProfileEntry {
-        let entry = self.entries.entry(address).or_default();
-        entry.last_access = Some(web_time::Instant::now());
-        entry.want(tier);
+        Self::touch_entry(
+            &mut self.entries,
+            &mut self.fetch_dirty,
+            address,
+            tier,
+            web_time::Instant::now(),
+        )
+    }
+
+    fn announce_at(
+        &mut self,
+        address: Address,
+        version: u32,
+        now: web_time::Instant,
+    ) -> &mut ProfileEntry {
+        let entry = Self::touch_entry(
+            &mut self.entries,
+            &mut self.fetch_dirty,
+            address,
+            ProfileTier::Full,
+            now,
+        );
+        if version > entry.announced {
+            entry.announced = version;
+            entry.next_fetch = None;
+            self.fetch_dirty = true;
+        }
         entry
     }
 
@@ -555,9 +627,22 @@ impl ProfileCache {
                 return;
             }
             entry.announced = profile.version;
-            entry.data = Some((Box::new(profile), ProfileSource::Catalyst));
-            entry.compact = None;
-            self.revision = self.revision.wrapping_add(1);
+            entry.set_data(profile, ProfileSource::Catalyst);
+            self.data_written(address);
+        }
+    }
+
+    /// Counts a write of the `data` held for `address` and stamps its entry with the count.
+    /// [`Self::revision`] tells a reader of faces that something was recorded; the stamp tells
+    /// `request_missing_profiles` which entry it was. The count also moves without a stamp (a
+    /// compact row, the wait for a face image), so a stamp is never one that its entry had
+    /// before. The start of a read-back ([`ProfileEntry::refetch_deployed`]) is not a write: it
+    /// lowers only the version that the cache ranks by, and a foreign player takes no profile
+    /// with a version below its own.
+    fn data_written(&mut self, address: Address) {
+        self.revision = self.revision.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(&address) {
+            entry.revision = self.revision;
         }
     }
 
@@ -569,23 +654,33 @@ impl ProfileCache {
         if !is_senders_own(sender, &profile.content) {
             return false;
         }
-        if self
-            .touch(sender, ProfileTier::Full)
-            .apply(profile, ProfileSource::Peer)
-        {
-            self.revision = self.revision.wrapping_add(1);
+        let improved = {
+            let entry = self.touch(sender, ProfileTier::Full);
+            if entry.apply(profile, ProfileSource::Peer) {
+                let unsatisfied = !entry.satisfied();
+                Some(unsatisfied)
+            } else {
+                None
+            }
+        };
+        if let Some(unsatisfied) = improved {
+            self.data_written(sender);
+            if unsatisfied {
+                self.fetch_dirty = true;
+            }
         }
         true
     }
 
-    /// A compact POST's answer for `address` has landed. False, with nothing done, when the
-    /// entry is no longer held.
+    /// A compact POST's answer for `address` has landed, which makes a pass due. False, with
+    /// nothing recorded, when the entry is no longer held.
     fn land_compact(
         &mut self,
         address: Address,
         compact: Option<CompactProfile>,
         now: web_time::Instant,
     ) -> bool {
+        self.fetch_dirty = true;
         let Some(entry) = self.entries.get_mut(&address) else {
             return false;
         };
@@ -595,24 +690,22 @@ impl ProfileCache {
         true
     }
 
-    /// A full batch's answer for `address` has landed, which concludes its cascade either way.
-    /// False, with nothing done, when the entry is no longer held.
+    /// A full batch's answer for `address` has landed, which concludes its cascade either way
+    /// and makes a pass due. False, with nothing recorded, when the entry is no longer held.
     fn land(
         &mut self,
         address: Address,
         result: Result<Option<UserProfile>, anyhow::Error>,
         now: web_time::Instant,
     ) -> bool {
+        self.fetch_dirty = true;
         let Some(entry) = self.entries.get_mut(&address) else {
             return false;
         };
         entry.fetching = None;
+        let mut recorded = false;
         match result {
-            Ok(Some(profile)) => {
-                if entry.apply(profile, ProfileSource::Catalyst) {
-                    self.revision = self.revision.wrapping_add(1);
-                }
-            }
+            Ok(Some(profile)) => recorded = entry.apply(profile, ProfileSource::Catalyst),
             Ok(None) => debug!("catalyst has no profile for {address:#x}"),
             Err(e) => {
                 if entry.data.is_none() {
@@ -625,13 +718,34 @@ impl ProfileCache {
         if !entry.satisfied() {
             entry.next_fetch = Some(now + PROFILE_FETCH_RETRY);
         }
+        if recorded {
+            self.data_written(address);
+        }
+        true
+    }
+
+    /// True when a pass over the entries ([`Self::sweep`]) is due at `now`: an entry was written
+    /// since the last pass, a fetch retry or the end of the wait for a face image is due, or the
+    /// last pass was [`PROFILE_EVICT_SWEEP_INTERVAL`] ago. The pass then counts as made: the
+    /// caller runs it.
+    fn take_due_pass(&mut self, now: web_time::Instant) -> bool {
+        let retry_due = self.next_retry_at.is_some_and(|at| at <= now);
+        let evict_due = self
+            .last_pass
+            .is_none_or(|at| now.saturating_duration_since(at) >= PROFILE_EVICT_SWEEP_INTERVAL);
+        if !self.fetch_dirty && !retry_due && !evict_due {
+            return false;
+        }
+        self.fetch_dirty = false;
+        self.last_pass = Some(now);
         true
     }
 
     /// One pass over the entries. It drops the stale ones, except `local`'s (so a same-version
     /// local edit isn't replaced by a lagging catalyst answer), ends the waits of the face
     /// images that are due, and marks the entries whose fetch is due: their addresses are
-    /// returned by the tier of their POST, full then compact.
+    /// returned by the tier of their POST, full then compact. `next_retry_at` becomes the time at
+    /// which the next pass is due without a write.
     fn sweep(
         &mut self,
         now: web_time::Instant,
@@ -641,6 +755,7 @@ impl ProfileCache {
         let mut full = Vec::new();
         let mut compact = Vec::new();
         let mut faces_due = 0;
+        let mut next_retry_at: Option<web_time::Instant> = None;
         self.entries.retain(|address, entry| {
             if entry.evictable(now) && Some(*address) != local {
                 debug!("evicting stale profile entry for {address:#x}");
@@ -649,6 +764,9 @@ impl ProfileCache {
             if entry.face_retry_due(now) {
                 faces_due += 1;
             }
+            if let Some(at) = entry.face_retry.as_ref().and_then(|retry| retry.at) {
+                next_retry_at = Some(next_retry_at.map_or(at, |cur| cur.min(at)));
+            }
             if entry.wants_fetch(now) {
                 let tier = entry.fetch_tier(compact_unsupported);
                 entry.fetching = Some(tier);
@@ -656,11 +774,25 @@ impl ProfileCache {
                     ProfileTier::Full => full.push(*address),
                     ProfileTier::Compact => compact.push(*address),
                 }
+            } else if !entry.satisfied() && entry.fetching.is_none() {
+                if let Some(at) = entry.next_fetch {
+                    next_retry_at = Some(next_retry_at.map_or(at, |cur| cur.min(at)));
+                }
             }
             true
         });
         self.revision = self.revision.wrapping_add(faces_due);
+        self.next_retry_at = next_retry_at;
         (full, compact)
+    }
+
+    /// See [`ProfileEntry::refetch_deployed`]. A read-back that starts makes a pass due.
+    fn refetch_deployed(&mut self, address: Address, version: u32) {
+        if let Some(entry) = self.entries.get_mut(&address) {
+            if entry.refetch_deployed(version) {
+                self.fetch_dirty = true;
+            }
+        }
     }
 
     /// See [`ProfileEntry::face_failed`]. Counted: the face the address reads as is another.
@@ -671,6 +803,7 @@ impl ProfileCache {
             .is_some_and(|entry| entry.face_failed(now));
         if waits {
             self.revision = self.revision.wrapping_add(1);
+            self.fetch_dirty = true;
         }
         waits
     }
@@ -688,6 +821,7 @@ impl ProfileCache {
                 entry.next_fetch = None;
             }
         }
+        self.fetch_dirty = true;
     }
 
     /// a compact POST failed in some other way (a server error, a body that isn't the list, a
@@ -700,6 +834,7 @@ impl ProfileCache {
                 entry.want(ProfileTier::Full);
             }
         }
+        self.fetch_dirty = true;
     }
 
     fn server_snapshots(&self, profile: &UserProfile) -> Option<AvatarSnapshots> {
@@ -748,11 +883,8 @@ impl ProfileManager<'_, '_> {
     /// Record that this address' profile is claimed to exist at `version`; a version
     /// ahead of what we hold makes the fetch cascade due immediately.
     pub fn announce(&mut self, address: Address, version: u32) {
-        let entry = self.cache.touch(address, ProfileTier::Full);
-        if version > entry.announced {
-            entry.announced = version;
-            entry.next_fetch = None;
-        }
+        self.cache
+            .announce_at(address, version, web_time::Instant::now());
     }
 
     /// The image of the face held for `address`, asked for as a compact reader asks for the
@@ -823,9 +955,7 @@ impl ProfileManager<'_, '_> {
     /// Our own profile is deployed at `version`: read it back, since server-generated
     /// fields (the snapshots) only arrive that way.
     pub fn refetch_deployed(&mut self, address: Address, version: u32) {
-        if let Some(entry) = self.cache.entries.get_mut(&address) {
-            entry.refetch_deployed(version);
-        }
+        self.cache.refetch_deployed(address, version);
     }
 
     /// The server-generated snapshots for our own `profile`, once the read-back of its
@@ -1388,6 +1518,10 @@ fn drive_profile_fetches(
         }
     }
 
+    if !cache.take_due_pass(now) {
+        return;
+    }
+
     // evict stale entries and collect due entries into batches
     let (full, compact) = cache.sweep(now, local);
     if full.is_empty() && compact.is_empty() {
@@ -1410,7 +1544,7 @@ fn drive_profile_fetches(
             requests.aggregated += 1;
         }
         batches.push((
-            web_time::Instant::now(),
+            now,
             IoTaskPool::get().spawn_compat(fetch_profiles(
                 lambdas.clone(),
                 chunk.to_vec(),
@@ -1422,7 +1556,7 @@ fn drive_profile_fetches(
         requests.compact += 1;
         compact_batches.push(CompactBatch {
             addresses: chunk.to_vec(),
-            started: web_time::Instant::now(),
+            started: now,
             task: IoTaskPool::get().spawn_compat(fetch_compact_profiles(
                 compact_base.clone(),
                 chunk.to_vec(),
@@ -1435,40 +1569,56 @@ fn drive_profile_fetches(
 fn request_missing_profiles(
     mut commands: Commands,
     missing: Query<(Entity, &ForeignPlayer), Without<UserProfile>>,
-    versioned: Query<(Entity, &ForeignPlayer, &UserProfile)>,
+    mut versioned: Query<(
+        Entity,
+        &ForeignPlayer,
+        &UserProfile,
+        Option<&mut SyncedProfileRevision>,
+    )>,
     mut manager: ProfileManager,
     mut contexts: Query<&mut GlobalCrdtState>,
     transports: Query<&Transport>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
+    let instant_now = web_time::Instant::now();
 
     // resolved players: push cache movement, but diff before any push — only real
     // changes reach the entity/scenes
-    for (ent, player, current) in versioned.iter() {
-        manager.announce(player.address, player.profile_version);
-        let Some(entry) = manager.cache.entries.get_mut(&player.address) else {
-            continue;
-        };
+    for (ent, player, current, synced) in versioned.iter_mut() {
+        let entry = manager
+            .cache
+            .announce_at(player.address, player.profile_version, instant_now);
+        let entry_rev = entry.revision;
 
-        if let Some(data) = entry.profile() {
-            if data.version >= current.version && data != current {
-                let was_guest = profile_is_guest(current);
-                let is_guest = profile_is_guest(data);
-                if was_guest != is_guest {
-                    if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
-                        global_crdt.update_crdt(
-                            SceneComponentId::PLAYER_IDENTITY_DATA,
-                            CrdtType::LWW_ANY,
-                            player.scene_id,
-                            &PbPlayerIdentityData {
-                                address: format!("{:#x}", player.address),
-                                is_guest,
-                            },
-                        );
+        if synced.as_deref().is_none_or(|s| s.0 != entry_rev) {
+            if let Some(data) = entry.profile() {
+                if data.version >= current.version && data != current {
+                    let was_guest = profile_is_guest(current);
+                    let is_guest = profile_is_guest(data);
+                    if was_guest != is_guest {
+                        if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
+                            global_crdt.update_crdt(
+                                SceneComponentId::PLAYER_IDENTITY_DATA,
+                                CrdtType::LWW_ANY,
+                                player.scene_id,
+                                &PbPlayerIdentityData {
+                                    address: format!("{:#x}", player.address),
+                                    is_guest,
+                                },
+                            );
+                        }
                     }
+                    commands
+                        .entity(ent)
+                        .try_insert((data.clone(), SyncedProfileRevision(entry_rev)));
+                } else if let Some(mut synced) = synced {
+                    synced.0 = entry_rev;
+                } else {
+                    commands
+                        .entity(ent)
+                        .try_insert(SyncedProfileRevision(entry_rev));
                 }
-                commands.entity(ent).try_insert(data.clone());
             }
         }
 
@@ -1481,10 +1631,9 @@ fn request_missing_profiles(
     // announced version — a name beats a truncated address, and the fetch cascade keeps
     // working toward the announced version
     for (ent, player) in missing.iter() {
-        manager.announce(player.address, player.profile_version);
-        let Some(entry) = manager.cache.entries.get_mut(&player.address) else {
-            continue;
-        };
+        let entry = manager
+            .cache
+            .announce_at(player.address, player.profile_version, instant_now);
 
         if let Some(data) = entry.profile() {
             if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
@@ -1498,7 +1647,9 @@ fn request_missing_profiles(
                     },
                 );
             }
-            commands.entity(ent).try_insert(data.clone());
+            commands
+                .entity(ent)
+                .try_insert((data.clone(), SyncedProfileRevision(entry.revision)));
         }
 
         if entry.wants_p2p(now) && send_profile_request(player, &transports) {
@@ -1636,9 +1787,13 @@ fn pipe_profile_changes_to_scene(
     }
 }
 
-pub fn process_profile_events(
+pub(crate) fn process_profile_events(
     mut commands: Commands,
-    mut players: Query<(&mut ForeignPlayer, Option<&mut UserProfile>)>,
+    mut players: Query<(
+        &mut ForeignPlayer,
+        Option<&mut UserProfile>,
+        Option<&mut SyncedProfileRevision>,
+    )>,
     mut events: EventReader<ProfileEvent>,
     mut last_sent_request: Local<HashMap<Entity, f64>>,
     time: Res<Time>,
@@ -1702,7 +1857,7 @@ pub fn process_profile_events(
                 }
             }
             ProfileEventType::Version(v) => {
-                if let Ok((mut player, _)) = players.get_mut(ev.sender) {
+                if let Ok((mut player, _, _)) = players.get_mut(ev.sender) {
                     if player.profile_version != v.profile_version {
                         player.profile_version = v.profile_version;
                     }
@@ -1713,7 +1868,7 @@ pub fn process_profile_events(
                 }
             }
             ProfileEventType::Response(r) => {
-                if let Ok((mut player, maybe_profile)) = players.get_mut(ev.sender) {
+                if let Ok((mut player, maybe_profile, maybe_synced)) = players.get_mut(ev.sender) {
                     let serialized_profile: SerializedProfile =
                         match serde_json::from_str(&r.serialized_profile) {
                             Ok(p) => p,
@@ -1772,9 +1927,15 @@ pub fn process_profile_events(
                     if let Some(mut existing_profile) = maybe_profile {
                         if existing_profile.as_ref() != &profile {
                             *existing_profile = profile;
+                            if let Some(mut synced) = maybe_synced {
+                                synced.0 = 0;
+                            }
                         }
                     } else {
                         commands.entity(ev.sender).try_insert(profile);
+                        if let Some(mut synced) = maybe_synced {
+                            synced.0 = 0;
+                        }
                     }
                 } else {
                     warn!("profile update for unknown player {:?}", ev.sender);
@@ -3694,6 +3855,57 @@ mod tests {
         assert_eq!(cache.entries[&whole].face_url(), Some(""));
     }
 
+    /// `request_missing_profiles` compares a foreign player's profile only when the stamp of
+    /// its entry is another than the one it compared last.
+    #[test]
+    fn each_write_of_profile_data_stamps_its_entry_with_the_revision() {
+        let (own, peer, fetched, listed) = (
+            Address::repeat_byte(0xa1),
+            Address::repeat_byte(0xb2),
+            Address::repeat_byte(0xc3),
+            Address::repeat_byte(0xd4),
+        );
+        let now = web_time::Instant::now();
+        let mut cache = ProfileCache::default();
+        let stamps = |cache: &ProfileCache| {
+            [own, peer, fetched, listed].map(|address| cache.entries[&address].revision)
+        };
+
+        // an entry without data has no stamp
+        cache.touch(fetched, ProfileTier::Full);
+        cache.touch(listed, ProfileTier::Compact);
+        assert_eq!(cache.entries[&fetched].revision, 0);
+
+        // each of the three writers of `data` stamps the entry that it wrote, and no other
+        cache.update(profile_of(own, 1, "own"));
+        assert!(cache.update_from_peer(peer, profile_of(peer, 4, "peer")));
+        assert!(cache.land(fetched, Ok(Some(profile_of(fetched, 2, "fetched"))), now));
+        assert_eq!(cache.revision, 3);
+        assert_eq!(stamps(&cache), [1, 2, 3, 0]);
+
+        // an answer that is not recorded leaves the stamp
+        assert!(cache.update_from_peer(peer, profile_of(peer, 3, "stale")));
+        assert!(cache.land(fetched, Ok(Some(profile_of(fetched, 1, "lagging"))), now));
+        assert!(cache.land(fetched, Ok(None), now));
+        assert_eq!(stamps(&cache), [1, 2, 3, 0]);
+
+        // a compact row and the wait for a face image are counted, and stamp no entry
+        assert!(cache.land_compact(listed, Some(compact("row")), now));
+        cache.update(with_face_url(own, 2, "face"));
+        assert!(cache.face_failed(own, now));
+        cache.sweep(now + FACE_RETRY_WAIT, Some(own));
+        assert_eq!(cache.revision, 7);
+        assert_eq!(stamps(&cache), [5, 2, 3, 0]);
+
+        // the start of a read-back is no write; its answer is one, with the count of that time
+        cache.entries.get_mut(&own).unwrap().refetch_deployed(2);
+        cache.update(with_face_url(own, 2, "face"));
+        assert_eq!(stamps(&cache), [5, 2, 3, 0]);
+        assert!(cache.land(own, Ok(Some(with_face_url(own, 2, "face"))), now));
+        assert_eq!(cache.revision, 8);
+        assert_eq!(stamps(&cache), [8, 2, 3, 0]);
+    }
+
     fn with_face_url(address: Address, version: u32, face: &str) -> UserProfile {
         let mut profile = profile_of(address, version, "faced");
         profile.content.avatar.snapshots = Some(AvatarSnapshots {
@@ -3758,4 +3970,44 @@ mod tests {
         cache.update(with_face_url(own, 4, "latest"));
         assert_eq!(cache.entries[&own].face_url(), Some("latest"));
     }
+
+    #[test]
+    fn a_pass_over_the_entries_is_due_when_the_wait_for_a_face_image_starts_and_ends() {
+        let own = Address::repeat_byte(0xa1);
+        let start = web_time::Instant::now();
+        let frame = std::time::Duration::from_millis(16);
+        let mut cache = ProfileCache::default();
+        cache.update(with_face_url(own, 1, "face"));
+
+        // the write makes one pass due; the frames after it have none until the eviction sweep
+        assert!(cache.take_due_pass(start));
+        cache.sweep(start, Some(own));
+        assert!(!cache.take_due_pass(start + frame));
+        let swept = start + PROFILE_EVICT_SWEEP_INTERVAL;
+        assert!(cache.take_due_pass(swept));
+        cache.sweep(swept, Some(own));
+
+        // the image failed: the pass of the next frame records when the wait ends
+        let failed = swept + frame;
+        assert!(cache.face_failed(own, failed));
+        assert!(cache.take_due_pass(failed + frame));
+        cache.sweep(failed + frame, Some(own));
+        assert_eq!(cache.face_url(own), Some(""));
+
+        // after an eviction sweep two frames before that time, the frame before it has no
+        // pass and the frame of it has one, in which the face reads as held again
+        let end = failed + FACE_RETRY_WAIT;
+        assert!(cache.take_due_pass(end - frame * 2));
+        cache.sweep(end - frame * 2, Some(own));
+        assert!(!cache.take_due_pass(end - frame));
+        let revision = cache.revision;
+        assert!(cache.take_due_pass(end));
+        cache.sweep(end, Some(own));
+        assert_eq!(cache.face_url(own), Some("face"));
+        assert_eq!(cache.revision, revision + 1);
+        assert!(!cache.take_due_pass(end + frame));
+    }
 }
+
+#[cfg(test)]
+mod bench;
