@@ -2453,6 +2453,17 @@ fn validate_signed_fetch(
     body_hash: Option<&str>,
     preview: bool,
 ) -> Result<(Uri, Option<String>), String> {
+    validate_routed_signed_fetch(uri, body_hash, preview, common::storage_route::route)
+}
+
+/// The final request URI, after the storage route the scene runtime applies when it sends, so
+/// the signed path and the delegation check are those of the request that leaves.
+fn validate_routed_signed_fetch(
+    uri: &str,
+    body_hash: Option<&str>,
+    preview: bool,
+    route: impl Fn(&url::Url) -> common::storage_route::Route,
+) -> Result<(Uri, Option<String>), String> {
     if let Some(hash) = body_hash {
         if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("expected a 64-character lowercase hexadecimal body hash".to_owned());
@@ -2467,6 +2478,13 @@ fn validate_signed_fetch(
     }
     // Fetch applies WHATWG path normalization and strips fragments before transmission.
     parsed.set_fragment(None);
+    match route(&parsed) {
+        common::storage_route::Route::Unchanged => {}
+        common::storage_route::Route::Rewritten(target) => parsed = target,
+        common::storage_route::Route::Refused(why) => {
+            return Err(format!("storage request refused: {why}"))
+        }
+    }
     let uri =
         Uri::try_from(parsed.as_str()).map_err(|e| format!("invalid signed fetch URL: {e}"))?;
     Ok((uri, body_hash.map(str::to_owned)))
@@ -3666,6 +3684,79 @@ mod signed_fetch_body_tests {
         assert!(validate_signed_fetch("http://example.org", None, false).is_err());
         assert!(validate_signed_fetch("http://example.org", None, true).is_ok());
         assert!(validate_signed_fetch("http://localhost", None, false).is_ok());
+    }
+
+    const STORAGE: &str = "https://storage.example";
+
+    fn routed(
+        uri: &str,
+        preview: bool,
+        storage: &'static str,
+    ) -> Result<(Uri, Option<String>), String> {
+        validate_routed_signed_fetch(uri, None, preview, |url| {
+            common::storage_route::route_with(Some(storage), true, url)
+        })
+    }
+
+    #[test]
+    fn server_signs_the_rerouted_storage_request_with_its_delegation() {
+        let (uri, _) = routed(
+            "https://storage.decentraland.org/values/k?x=1#f",
+            false,
+            STORAGE,
+        )
+        .unwrap();
+        assert_eq!(uri.to_string(), "https://storage.example/values/k?x=1");
+        let url = url::Url::parse(&uri.to_string()).unwrap();
+        assert!(common::storage_route::is_storage_request_with(
+            STORAGE, true, &url
+        ));
+
+        let mut ephemeral = Wallet::default();
+        ephemeral.finalize_as_guest_with_seed([7; 32]);
+        let headers = bevy::tasks::block_on(wallet::delegation::sign_delegated(
+            "GET", &uri, &ephemeral, "{}", None, "scope",
+        ))
+        .unwrap();
+        let headers: std::collections::HashMap<_, _> = headers.into_iter().collect();
+        let link: serde_json::Value =
+            serde_json::from_str(&headers["x-identity-auth-chain-1"]).unwrap();
+        let payload = link["payload"].as_str().unwrap();
+        assert!(payload.starts_with("get:/values/k:"), "{payload}");
+        assert_eq!(headers["x-authoritative-scope"], "scope");
+    }
+
+    #[test]
+    fn refused_storage_request_is_not_signed() {
+        for (uri, preview) in [
+            ("http://storage.decentraland.org/values/k", true),
+            ("https://storage.decentraland.org:8443/values/k", false),
+        ] {
+            let error = routed(uri, preview, STORAGE).unwrap_err();
+            assert!(
+                error.starts_with("storage request refused"),
+                "{uri}: {error}"
+            );
+        }
+        let error = routed(
+            "https://storage.decentraland.zone/values/k",
+            false,
+            "http://storage.example",
+        )
+        .unwrap_err();
+        assert!(error.starts_with("storage request refused"), "{error}");
+    }
+
+    #[test]
+    fn hardcoded_storage_service_signs_the_requested_uri() {
+        for storage in [
+            "https://storage.decentraland.org",
+            "https://storage.decentraland.zone",
+        ] {
+            let (uri, _) =
+                routed("https://storage.decentraland.org/values/k", false, storage).unwrap();
+            assert_eq!(uri.to_string(), "https://storage.decentraland.org/values/k");
+        }
     }
 
     #[test]

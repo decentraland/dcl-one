@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use crate::Wallet;
 
-pub const STORAGE_HOSTS: [&str; 2] = ["storage.decentraland.org", "storage.decentraland.zone"];
+pub use common::storage_route::STORAGE_HOSTS;
 
 #[derive(Deserialize)]
 struct DelegationEnvelope {
@@ -476,26 +476,13 @@ impl CreditsDelegations {
     }
 }
 
-/// True when a signed fetch to `uri` must be signed with a storage delegation: exact-match
-/// world-storage hosts, or the resolved storage service (host and port; an explicit override
-/// chooses them). https only either way — the claim must never go out in cleartext, so an http
-/// storage override is simply never signed for.
+/// True when a signed fetch to `uri` must be signed with a storage delegation: https at the
+/// resolved storage service's host and port, and the hardcoded world-storage hosts unless a server
+/// reroutes them ([`common::storage_route::is_storage_request`]). An http storage service is never
+/// signed for: the claim must never go out in cleartext.
 pub fn is_storage_request(uri: &http::Uri) -> bool {
-    fn https_origin(u: &http::Uri) -> Option<(String, u16)> {
-        if u.scheme_str() != Some("https") {
-            return None;
-        }
-        Some((u.host()?.to_lowercase(), u.port_u16().unwrap_or(443)))
-    }
-    let Some((host, port)) = https_origin(uri) else {
-        return false;
-    };
-    STORAGE_HOSTS.contains(&host.as_str())
-        || common::base_domain::service(common::base_domain::Service::Storage)
-            .parse::<http::Uri>()
-            .ok()
-            .and_then(|storage| https_origin(&storage))
-            == Some((host, port))
+    reqwest::Url::parse(&uri.to_string())
+        .is_ok_and(|url| common::storage_route::is_storage_request(&url))
 }
 
 #[cfg(test)]
@@ -583,7 +570,7 @@ mod test {
         assert!(is_storage_request(
             &"https://storage.example:8443/values/x".parse().unwrap()
         ));
-        // the known hosts stay signed for alongside an override
+        // outside a server the known hosts stay signed for alongside an override
         assert!(is_storage_request(
             &"https://storage.decentraland.org/values/x".parse().unwrap()
         ));

@@ -5,6 +5,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 mod cancel_tests;
 mod fetch_response_body_resource;
 mod request_budget;
+#[cfg(test)]
+mod storage_route_tests;
 
 use bevy::{asset::AsyncReadExt, prelude::debug};
 use common::rpc::{RpcCall, RpcResultSender};
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use fetch_response_body_resource::FetchResponseBodyResource;
 use request_budget::SceneRequestBudget;
 
+use common::storage_route::{is_storage_request_with, route_with, Route};
 use dcl_types::{interface::crdt_context::CrdtContext, RpcCalls, SceneResourceCounters};
 
 /// The cancel handle `op_fetch` returns alongside the request.
@@ -66,8 +69,11 @@ struct FetchRequestResource {
     request: reqwest::RequestBuilder,
     request_body: Option<ResourceToBodyAdapter>,
     body_bytes: Option<Vec<u8>>,
+    /// Where the request goes, after the storage route.
     url: String,
-    /// URL host is the world-storage service (`storage.decentraland.*`).
+    /// What the scene asked for, reported back as the response URL.
+    requested_url: String,
+    /// The request goes to the world-storage service.
     is_storage: bool,
     range_request: bool,
 }
@@ -95,15 +101,43 @@ pub fn op_fetch(
     debug!("op_fetch");
     // TODO scene permissions
 
-    let is_storage = deno_core::url::Url::parse(&url)
-        .ok()
-        .and_then(|u| {
-            u.host_str().map(|h| {
-                h.strip_prefix("storage.decentraland.")
-                    .is_some_and(|tld| !tld.contains('.'))
-            })
+    let (is_server, storage_service) = {
+        let context = state.borrow::<CrdtContext>();
+        (context.is_server, context.storage_service.clone())
+    };
+    // the engine signs the same final URL (restricted_actions `validate_signed_fetch`), and
+    // everything below (permission, address checks, the request) reads only this one
+    let requested_url = url;
+    let parsed = deno_core::url::Url::parse(&requested_url).ok();
+    let route = parsed.as_ref().map_or(Route::Unchanged, |parsed| {
+        route_with(storage_service.as_deref(), is_server, parsed)
+    });
+    let (url, refused) = match route {
+        Route::Unchanged => (requested_url.clone(), None),
+        Route::Rewritten(target) => (target.to_string(), None),
+        Route::Refused(why) => (requested_url.clone(), Some(why)),
+    };
+    let rerouting = is_server
+        && !matches!(
+            storage_service.as_deref().map(common::storage_route::parse),
+            Some(Ok(None))
+        );
+    let is_storage = if refused.is_some() {
+        false
+    } else if rerouting {
+        deno_core::url::Url::parse(&url).is_ok_and(|url| {
+            is_storage_request_with(storage_service.as_deref().unwrap_or_default(), true, &url)
         })
-        .unwrap_or(false);
+    } else {
+        parsed
+            .and_then(|u| {
+                u.host_str().map(|h| {
+                    h.strip_prefix("storage.decentraland.")
+                        .is_some_and(|tld| !tld.contains('.'))
+                })
+            })
+            .unwrap_or(false)
+    };
 
     {
         let counters = state.borrow_mut::<SceneResourceCounters>();
@@ -124,12 +158,14 @@ pub fn op_fetch(
         }
         (true, None, None) => return Err(type_error("missing fetch body").into()),
     };
+    if let Some(why) = refused {
+        return Err(type_error(format!("storage request refused: {why}")).into());
+    }
 
     // On the authoritative server redirects are never auto-followed, so a 3xx onto a private
     // host can't bypass the per-request SSRF check or leak signed headers. The desktop/web
     // client still follows them, but under the public-only redirect policy (see
     // `build_scene_client` / `public_only_redirect`).
-    let is_server = state.borrow::<CrdtContext>().is_server;
     let allow_private = allow_private_network(state);
     let client = if let Some(rid) = client_rid {
         let r = state.resource_table.get::<ClientResource>(rid)?;
@@ -191,6 +227,7 @@ pub fn op_fetch(
         request_body,
         request,
         url,
+        requested_url,
         is_storage,
         range_request,
     });
@@ -338,6 +375,7 @@ async fn send_request(
         body_bytes,
         request_body,
         url,
+        requested_url,
         range_request,
         ..
     } = resource;
@@ -425,7 +463,7 @@ async fn send_request(
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or("").to_string(),
         headers,
-        url,
+        url: requested_url,
         response_rid,
         content_length,
         body_decoded: false,
