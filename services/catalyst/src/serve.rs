@@ -1286,6 +1286,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let settlement = mana.settings.collections_chain_id;
     match shop::mana::feed_rate::settlement_venue(&mana.venues, settlement) {
         Some((url, marketplace)) => shop::mana::feed_rate::install(
+            &jobs,
             Arc::new(
                 shop::credits::feed::ChainFeed::new(
                     Arc::new(shop::evm::chain::ChainComponent::new(
