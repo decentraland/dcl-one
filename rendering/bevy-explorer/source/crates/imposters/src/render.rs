@@ -190,6 +190,7 @@ pub fn focus_imposters(
     debug!("focus: {focus:?}");
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_imposters(
     mut commands: Commands,
     config: Res<AppConfig>,
@@ -319,7 +320,23 @@ pub fn spawn_imposters(
         .last()
         .copied()
         .unwrap_or(0.0);
-    let mut level = config.scene_imposter_distances.len() - 1;
+    let max_level = config.scene_imposter_distances.len() - 1;
+    let mut level = max_level;
+
+    // Index occupied tiles per mip level for O(1) tile-intersection checks. Arithmetic right shift
+    // matches floor(p / 2^l) for negative parcel coordinates.
+    let occupied_tiles: Vec<HashSet<IVec2>> = (0..=max_level)
+        .map(|l| {
+            if l == 0 {
+                HashSet::new()
+            } else {
+                live_parcels
+                    .iter()
+                    .map(|p| IVec2::new(p.x >> l, p.y >> l))
+                    .collect()
+            }
+        })
+        .collect();
 
     let tile_size = 1 << level;
 
@@ -354,14 +371,7 @@ pub fn spawn_imposters(
             // check it's not too close
             render_tile &= layout.level_allowed(level, closest_distance);
             // ensure no live scenes intersect the tile
-            render_tile &= {
-                live_max.cmplt(tile_origin_parcel).any()
-                    || live_min.cmpge(tile_origin_parcel + tile_size).any()
-                    || live_parcels.iter().all(|p| {
-                        p.cmplt(tile_origin_parcel).any()
-                            || p.cmpge(tile_origin_parcel + tile_size).any()
-                    })
-            };
+            render_tile &= !occupied_tiles[level].contains(&tile);
 
             if render_tile {
                 trace!("adding {}:{} == {}", tile, level, tile_origin_parcel);
