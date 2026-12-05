@@ -20,7 +20,7 @@ use crate::{
     SceneEntity,
 };
 
-use super::{UiLink, UiTransform};
+use super::{ui_background::UiBackgroundMarker, UiLink, UiTransform};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VAlign {
@@ -304,7 +304,7 @@ pub fn set_ui_text(
             })
             .id();
 
-        ent_cmds.insert_children(0, &[text_element]);
+        ent_cmds.queue(place_text(text_element));
 
         // try and enforce wrapping ? not sure if this is a good idea but
         // without this we are not wrapping in some cases where foundation client does
@@ -313,6 +313,23 @@ pub fn set_ui_text(
                 style.max_width = Val::Percent(100.0);
             }
         }
+    }
+}
+
+/// Puts a node's text among its children: in front of the node's background, which sits first,
+/// and behind the scene's child nodes. The place is read when the command is applied, so it
+/// holds for a text rebuilt on its own (a counter ticking) and for a background built, rebuilt
+/// or removed in the same frame, whichever of the two is applied first.
+fn place_text(text: Entity) -> impl EntityCommand {
+    move |mut node: EntityWorldMut| {
+        let world = node.world();
+        let index = node.get::<Children>().map_or(0, |children| {
+            children
+                .iter()
+                .filter(|child| world.get::<UiBackgroundMarker>(*child).is_some())
+                .count()
+        });
+        node.insert_children(index, &[text]);
     }
 }
 
@@ -421,6 +438,115 @@ pub fn check_text_links(
             };
 
             ui_target.0.set_label(label);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a frame does to a node's background.
+    #[derive(Clone, Copy, Debug)]
+    enum Background {
+        Untouched,
+        Built,
+        Removed,
+    }
+
+    fn children(world: &World, node: Entity) -> Vec<Entity> {
+        world.get::<Children>(node).unwrap().to_vec()
+    }
+
+    fn children_with<M: Component>(world: &World, node: Entity) -> Vec<Entity> {
+        let mut matching = children(world, node);
+        matching.retain(|child| world.get::<M>(*child).is_some());
+        matching
+    }
+
+    /// Queues a text rebuild as `set_ui_text` does: the old text out, the new one placed.
+    fn queue_text(world: &mut World, node: Entity) {
+        let old = children_with::<UiTextMarker>(world, node);
+        let mut commands = world.commands();
+        for text in old {
+            commands.entity(text).despawn();
+        }
+        let text = commands.spawn(UiTextMarker).id();
+        commands.entity(node).queue(place_text(text));
+    }
+
+    /// Queues a background change as `set_ui_background` does: the old background out, and
+    /// a built one inserted first.
+    fn queue_background(world: &mut World, node: Entity, change: Background) {
+        if matches!(change, Background::Untouched) {
+            return;
+        }
+        let old = children_with::<UiBackgroundMarker>(world, node);
+        let mut commands = world.commands();
+        for background in old {
+            commands.entity(background).despawn();
+        }
+        if matches!(change, Background::Built) {
+            let background = commands.spawn(UiBackgroundMarker).id();
+            commands.entity(node).insert_children(0, &[background]);
+        }
+    }
+
+    #[test]
+    fn rebuilt_text_lands_between_the_background_and_the_child_nodes() {
+        let cases = [
+            (false, Background::Untouched),
+            (false, Background::Built),
+            (true, Background::Untouched),
+            (true, Background::Built),
+            (true, Background::Removed),
+        ];
+
+        for (had_background, change) in cases {
+            for text_first in [true, false] {
+                let mut world = World::new();
+                let node = world.spawn_empty().id();
+                if had_background {
+                    world.spawn((UiBackgroundMarker, ChildOf(node)));
+                }
+                world.spawn((UiTextMarker, ChildOf(node)));
+                let scene_children = [
+                    world.spawn(ChildOf(node)).id(),
+                    world.spawn(ChildOf(node)).id(),
+                ];
+                let old_text = children_with::<UiTextMarker>(&world, node);
+
+                // both systems read the node before either one's changes are applied
+                if text_first {
+                    queue_text(&mut world, node);
+                    queue_background(&mut world, node, change);
+                } else {
+                    queue_background(&mut world, node, change);
+                    queue_text(&mut world, node);
+                }
+                world.flush();
+
+                let has_background = match change {
+                    Background::Untouched => had_background,
+                    Background::Built => true,
+                    Background::Removed => false,
+                };
+                let backgrounds = children_with::<UiBackgroundMarker>(&world, node);
+                let texts = children_with::<UiTextMarker>(&world, node);
+                let case = format!(
+                    "background before: {had_background}, change: {change:?}, text first: {text_first}"
+                );
+                assert_eq!(backgrounds.len(), usize::from(has_background), "{case}");
+                assert_eq!(texts.len(), 1, "{case}");
+                assert_ne!(texts, old_text, "{case}");
+
+                let expected: Vec<Entity> = backgrounds
+                    .into_iter()
+                    .chain(texts)
+                    .chain(scene_children)
+                    .collect();
+                assert_eq!(children(&world, node), expected, "{case}");
+            }
         }
     }
 }
