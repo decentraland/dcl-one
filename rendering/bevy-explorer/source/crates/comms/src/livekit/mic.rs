@@ -6,6 +6,8 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[cfg(target_arch = "wasm32")]
+use bevy::ecs::relationship::RelationshipTarget;
 use bevy::{
     ecs::{relationship::Relationship, system::SystemParam},
     prelude::*,
@@ -20,7 +22,7 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 use {
     bevy::render::view::RenderLayers,
-    common::{util::AsH160, util::VolumePanning},
+    common::util::{AsH160, VolumePanning},
     livestream_manager::AudioTransmitterVolume,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +49,7 @@ use crate::global_crdt::{LocalAudioFrame, LocalAudioSource};
 use crate::{
     global_crdt::{ForeignAudioSource, ForeignPlayer, NearbyPanning, VoicePan},
     livekit::{
+        participant::{HostingParticipants, ParticipantIndex},
         track::{plugin::ProximityMicrophone, LivekitTrack, Publishing, Subscribed},
         web::{
             prompt_microphone_permission, setup_microphone_permission, AudioCaptureOptions,
@@ -925,8 +928,11 @@ fn locate_foreign_streams(
         &ForeignPlayer,
         &mut VoicePan,
     )>,
-    participants: Query<(&LivekitParticipant, &Publishing, &HostedBy)>,
-    proximity_rooms: Query<(), (With<crate::Transport>, Without<VoiceRoom>)>,
+    participants: Query<(&LivekitParticipant, &Publishing)>,
+    proximity_rooms: Query<
+        (&ParticipantIndex, Option<&HostingParticipants>),
+        (With<crate::Transport>, Without<VoiceRoom>),
+    >,
     tracks: Query<
         (&LivekitTrack, Option<&AudioTransmitterVolume>),
         (With<Subscribed>, With<ProximityMicrophone>),
@@ -939,47 +945,58 @@ fn locate_foreign_streams(
     time: Res<Time>,
 ) {
     for (emitter_transform, render_layers, source, player, mut voice_pan) in streams.iter_mut() {
-        if source.current_transport.is_some() {
-            let Some(publishing) = participants
-                .iter()
-                .filter_map(|(participant, publishing, room)| {
-                    if proximity_rooms.contains(room.get())
-                        && participant
-                            .identity()
-                            .as_str()
-                            .as_h160()
-                            .filter(|h160| *h160 == player.address)
-                            .is_some()
-                    {
-                        Some(publishing.collection().to_vec())
-                    } else {
-                        None
-                    }
-                })
-                .reduce(|mut accumulator, mut next| {
-                    accumulator.append(&mut next);
-                    accumulator
-                })
-            else {
-                error!("No participant with address {}.", player.address);
-                continue;
-            };
+        if source.current_transport.is_none() {
+            continue;
+        }
 
-            let (volume, panning) =
-                pan.volume_and_panning(emitter_transform.translation(), render_layers);
-            let volume = if mic_state.scene_blocked() || mutes.is_muted(player.address) {
-                0.0
-            } else {
-                volume * settings.voice()
-            };
-            let panning = voice_pan.update(panning, &panning_settings, time.delta_secs());
-            for (livekit_track, multiplier) in tracks.iter_many(publishing) {
+        let mut computed: Option<(f32, f32)> = None;
+        let mut apply_publishing = |participant: &LivekitParticipant, publishing: &Publishing| {
+            if participant.identity().as_str().as_h160() != Some(player.address) {
+                return;
+            }
+            let (volume, panning) = *computed.get_or_insert_with(|| {
+                let (volume, panning) =
+                    pan.volume_and_panning(emitter_transform.translation(), render_layers);
+                let volume = if mic_state.scene_blocked() || mutes.is_muted(player.address) {
+                    0.0
+                } else {
+                    volume * settings.voice()
+                };
+                let panning = voice_pan.update(panning, &panning_settings, time.delta_secs());
+                (volume, panning)
+            });
+            for (livekit_track, multiplier) in tracks.iter_many(publishing.collection()) {
                 if let Some(track) = livekit_track.track() {
                     let multiplier =
                         crate::livekit::track::transmitter_volume(multiplier.map(|value| **value));
                     track.pan_and_volume(panning, volume * multiplier);
                 }
             }
+        };
+
+        for (index, hosting) in &proximity_rooms {
+            let hosted = hosting.map_or(&[][..], |h| h.collection().as_slice());
+            if index.is_exact_for(hosted.len()) {
+                for entity in index
+                    .entities_by_address(player.address)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok((participant, publishing)) = participants.get(entity) {
+                        apply_publishing(participant, publishing);
+                    }
+                }
+            } else {
+                // Reconnect overlap or deferred spawn: scan all hosted participants so an older
+                // entity's active track still receives panning and mutes.
+                for (participant, publishing) in participants.iter_many(hosted) {
+                    apply_publishing(participant, publishing);
+                }
+            }
+        }
+
+        if computed.is_none() {
+            error!("No participant with address {}.", player.address);
         }
     }
 }
