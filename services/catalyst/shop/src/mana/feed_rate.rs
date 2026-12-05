@@ -68,7 +68,6 @@ use std::time::{Duration, Instant};
 
 use alloy_primitives::{Address, U256};
 use chrono::{DateTime, Utc};
-use futures::FutureExt;
 use parking_lot::RwLock;
 
 use crate::credits::feed::{FeedReading, MarketplaceFeed};
@@ -373,10 +372,10 @@ fn spawn_refresher(
             let read = tokio::select! {
                 biased;
                 () = ctx.cancel.cancelled() => return Ok(()),
-                result = std::panic::AssertUnwindSafe(async {
+                result = crate::jobs::catch_panic(async {
                     feed.read(chain_id, marketplace).await
-                }).catch_unwind() => result.unwrap_or_else(|panic| {
-                    Err(format!("the feed read panicked: {}", crate::market::chain_jobs::panic_message(panic.as_ref())))
+                }) => result.unwrap_or_else(|panic| {
+                    Err(format!("the feed read panicked: {panic}"))
                 }),
             };
             slot.record(read, started, started_wall);
@@ -855,6 +854,7 @@ pub(crate) mod tests {
         let started = Arc::new(tokio::sync::Notify::new());
         let feed = Arc::new(PendingFeed(started.clone()));
         let held = Arc::downgrade(&feed);
+        // The refresher must run locally even when leased fleet jobs are disabled.
         let jobs = Jobs::new().with_fleet_jobs(false);
         spawn_refresher(
             &jobs,
