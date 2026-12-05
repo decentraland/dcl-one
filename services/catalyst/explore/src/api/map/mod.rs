@@ -157,6 +157,9 @@ pub struct Grid {
     pub estates_all: HashMap<String, Vec<(i32, i32)>>,
     /// `(min_x, max_x, min_y, max_y)` over every tile; `None` for an empty grid.
     pub bounds: Option<(i32, i32, i32, i32)>,
+    /// The unfiltered `/v1/tiles` and `/v2/tiles` bodies, gzipped once here;
+    /// every representation of those routes is served from them.
+    pub default_tiles: tiles::DefaultBodies,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +202,8 @@ impl Grid {
         Self::from_parts(tiles, last_updated_at, fetched_at, digest)
     }
 
+    /// Walks and serializes every tile: the build and the load call it off
+    /// the async workers.
     fn from_parts(
         tiles: HashMap<String, Tile>,
         last_updated_at: i64,
@@ -243,6 +248,7 @@ impl Grid {
         }
         let land_version = tiles::land_version(&tiles);
         let overlay_version = tiles::overlay_version(&land_version, &tiles);
+        let default_tiles = tiles::DefaultBodies::build(&tiles);
         Self {
             tiles,
             last_updated_at,
@@ -254,6 +260,7 @@ impl Grid {
             estates_owned,
             estates_all,
             bounds,
+            default_tiles,
         }
     }
 }

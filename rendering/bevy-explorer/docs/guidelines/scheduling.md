@@ -67,8 +67,7 @@ The capped tier runs the phases one request at a time, so its budget can stop be
 `run_scene_loop` runs a separate `Schedule` (`SceneLoopSchedule`) repeatedly inside the frame
 budget. It is also the frame pacer on native: the budget is one frame at the configured fps
 target, capped at the monitor refresh rate under vsync, and after the loop the thread spin-sleeps
-to the deadline. Without a renderer it sleeps instead: no frame is presented, so a late wake
-costs nothing and spinning costs a core.
+to the deadline.
 
 The deadline is bounded below by 1 ms after the loop starts and above by one frame target
 (`crates/scene_runner/src/loop_pacing.rs`). Natively it stays on a grid of frame targets
@@ -118,7 +117,8 @@ Each pass of the loop runs four chained sets (`SceneLoopSets`):
 1. **`SendToScene`**: `send_scene_updates` takes the highest-priority eligible scene off the
    queue, sends it the frame's `RendererResponse` (input, realm info, time), and marks it in
    flight. One scene per pass; without a renderer, every scene a thread is free for
-   (`BatchDispatch`), since no frame waits on the pass.
+   (`BatchDispatch`), since no frame waits on the pass. That includes the server a web page
+   runs.
 2. **`ReceiveFromScene`**: `receive_scene_updates` drains every reply that has arrived. A
    scene's `Ok` reply carries its entity census, CRDT deltas and RPC calls. Deltas go into the
    per-component `CrdtStateComponent` on the scene root, RPC calls become `RpcCallEvent`s
@@ -136,13 +136,14 @@ Each pass of the loop runs four chained sets (`SceneLoopSets`):
 The loop runs at least once per frame, then repeats while time remains and there are eligible
 scenes or replies outstanding. When no scene can be started (none is queued, or the next queued
 scene must wait for a thread: only priority scenes bypass the `scene_threads` limit) and replies
-are outstanding, it sleeps so that the next pass starts `SCENE_REPLY_POLL` (250 µs) after this
-one started, or at the deadline if that is sooner. On native no sleep ends closer to the
-deadline than the spin sleeper's accuracy, because a native sleep can wake that late; the loop
-spins through that last stretch. Without a renderer the native loop does not poll: it parks on
-the reply channel until a reply arrives or that same last moment (`PacedLoop::wait`,
-`loop_pacing/native.rs`), and the next pass receives the reply. On the web a timed wait can end a millisecond or more late, so
-in every `?sceneLoop=` mode but `legacy` a reply also ends the wait: each relay counts what it
+are outstanding, it waits. On native it parks on the reply channel until a reply arrives
+(`PacedLoop::wait`, `loop_pacing/native.rs`), and the next pass receives that reply. No wait
+ends closer to the deadline than the spin sleeper's accuracy, because a parked thread can wake
+that late; the loop spins through that last stretch. With `DCL_HEADLESS_BLOCKING_REPLY_WAIT=0`
+it sleeps instead, so that the next pass starts `SCENE_REPLY_POLL` (250 µs) after this one
+started, or at the deadline if that is sooner. The web waits that way, and there a timed wait
+can end a millisecond or more late, so in every `?sceneLoop=` mode but `legacy` a reply also
+ends the wait: each relay counts what it
 forwards to the engine and wakes the loop (`dcl_wasm::scene_replies`). A reply that arrives
 before the deadline is then received in the same frame. In those modes the loop also records
 how late each timed-out wait woke, and no timed wait ends closer to the deadline than the 90th
@@ -259,13 +260,25 @@ sets are the same. There is no render app and no window, so the frame budget com
 target, and the plugin set is narrower: see the security guide on what must not be scheduled
 there.
 
-Without a renderer (`NoRenderApp`) the scene loop differs in three ways, each described in
-[the scene loop](#the-scene-loop): a pass sends to every scene a thread is free for, the wait for
-replies ends on a reply instead of polling, and the frame limiter sleeps instead of spinning.
-In server mode the headless binary also runs every main schedule, `First` and `PostUpdate`
-included, on the single-threaded executor and sizes the task pools for the scenes it runs
-(`src/bin/headless.rs`). Each has a `DCL_HEADLESS_<name>=0` switch (`common::util::headless_switch`):
-`BATCH_DISPATCH`, `BLOCKING_REPLY_WAIT`, `PLAIN_SLEEP`, `SINGLE_THREADED`, `BOUNDED_POOLS`.
+Without a renderer (`NoRenderApp`) a pass of the scene loop sends to every scene a thread is
+free for, as [the scene loop](#the-scene-loop) describes. In server mode the headless binary
+also runs every main schedule, `First` and `PostUpdate` included, on the single-threaded
+executor, and fixes the sizes of the task pools (`src/bin/headless.rs`): with up to two scene
+threads 1 compute, 1 async compute and 2 IO threads, otherwise 2, 1 and 4.
+`--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size
+over that.
+
+Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
+(`common::util::headless_switch`):
+
+| Switch | What it turns off | Applies to |
+|---|---|---|
+| `BATCH_DISPATCH` | Sending to every free scene in a pass: one scene per pass again | every native run without a renderer. The server a web page runs has no environment, so it always batches |
+| `BLOCKING_REPLY_WAIT` | Ending the wait for replies on a reply: the native loop polls again | every native build, the client included |
+| `SINGLE_THREADED` | The single-threaded executor for the main schedules: Bevy's multi-threaded one runs them | `--server-mode` and `--orchestrated` |
+| `BOUNDED_POOLS` | The fixed task pool sizes: Bevy sizes the pools from the core count | `--server-mode` and `--orchestrated` |
+| `SCENE_HOST_ALLOCATOR` | The arena limit and the periodic trim of the JS sidecar's native memory ([runtime settings](platforms.md#runtime-settings)) | `--orchestrated` |
+
 Two more switches of the same kind are about memory, not scheduling: `LAZY_ENTITY_TABLE` (without
 a renderer a scene's entity tables grow to the highest id written instead of being built whole)
 and `SKIP_MEMORY_SAMPLER` (no memory sampling thread).

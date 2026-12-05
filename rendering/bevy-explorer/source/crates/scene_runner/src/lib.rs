@@ -308,7 +308,9 @@ impl Default for SceneLoopSchedule {
 /// can only wait for replies.
 const SCENE_REPLY_POLL: Duration = Duration::from_micros(250);
 
-/// Whether a loop pass dispatches every scene a thread is free for, not one: without a renderer.
+/// Whether a loop pass dispatches every scene a thread is free for, not one: without a renderer,
+/// which the server a web page runs is too. `DCL_HEADLESS_BATCH_DISPATCH=0` turns it off
+/// natively; the web has no environment, so its server always batches.
 #[derive(Resource)]
 struct BatchDispatch(bool);
 
