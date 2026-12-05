@@ -18024,12 +18024,38 @@ CREATE TABLE shop.bid_seller_recheck (
 -- The nft walk's last block as the previous bids fold read it (`indexed`),
 -- written by the fold's own statement: the next fold infers the seller of
 -- the bids without one that the walk has passed since (created past this
--- block, at or below the walk's).
+-- block, at or below the walk's). A rewind of the nft walk, by any binary,
+-- lowers it to the block rewound to and counts itself in `rewinds`
+-- (`lower_bid_fold_mark`), so the bids past that block are revisited as the
+-- walk passes them again, whichever fold read the rewind; a fold raises it
+-- only when no rewind came after its snapshot. `folded` is false until a
+-- fold of this schema committed it: until then the fold revisits every bid
+-- an earlier fold could have left behind (each seller-less bid at or below
+-- the walk, each open bid with a later acceptance), once.
 CREATE TABLE shop.bid_fold_mark (
     network text PRIMARY KEY,
     nft_indexed bigint NOT NULL,
+    rewinds bigint NOT NULL DEFAULT 0,
+    folded boolean NOT NULL DEFAULT false,
     CONSTRAINT bid_fold_mark_network_known CHECK (network IN ('ethereum', 'matic'))
 );
+
+CREATE FUNCTION shop.lower_bid_fold_mark() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.bid_fold_mark (network, nft_indexed, rewinds)
+    VALUES (NEW.network, NEW.last_block, 1)
+    ON CONFLICT (network) DO UPDATE
+    SET nft_indexed = LEAST(shop.bid_fold_mark.nft_indexed, EXCLUDED.nft_indexed),
+        rewinds = shop.bid_fold_mark.rewinds + 1;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER chain_cursor_nft_rewind_bid_fold_mark
+AFTER UPDATE OF last_block ON shop.chain_cursor
+FOR EACH ROW WHEN (NEW.indexer = 'nft' AND NEW.last_block < OLD.last_block)
+EXECUTE FUNCTION shop.lower_bid_fold_mark();
 
 -- The fold's "bids without a seller the walk has passed since the last
 -- fold": a range of `created_block` past `bid_fold_mark`.

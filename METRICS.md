@@ -128,7 +128,7 @@ buffers, 1.4 s).
 | Open bids an acceptance dropped | custom | 17,397 | 2 | 1,855 | 2 |
 | Open bids an acceptance dropped | generic | | 2 | | 2 |
 | Seller-less bids | custom | 46 | marks and queues | 271,933 | marks and queues |
-| Whole statement, idle | custom | 17,566 | 28 (0.8 ms) | 276,179 (2.2 s) | 18 (0.2 ms) |
+| Whole statement, idle | custom | 17,566 | 24 (1.0 ms) | 276,179 (2.2 s) | 18 (0.2 ms) |
 | Whole statement, idle | generic | | 18 (0.2 ms) | | 18 (0.1 ms) |
 
 The acceptances arm joined in one statement took 2,775 buffers on Polygon
@@ -136,8 +136,8 @@ under a generic plan, and 1,105 on Ethereum. Reading the acceptances first
 fixed both. The work per dirty key is the unchanged per-key statement, about
 21 buffers per key on Ethereum and 7 on Polygon: the cost of 100 recent bid
 keys over one, on the development database. The first fold after the
-upgrade revisits every seller-less bid at or below the walk once, as each
-pass did before.
+upgrade revisits every seller-less bid at or below the walk, and every open
+bid with a later acceptance, once, as each pass did before.
 
 ## Marketplace legacy book publication
 

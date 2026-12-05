@@ -803,3 +803,155 @@ async fn a_change_queued_while_a_fold_drains_its_key_is_kept() {
     assert_eq!(seller(pool, C1, 1, BOB).await.as_deref(), Some(ALICE));
     assert_eq!(seller(pool, C2, 4, DAVE).await.as_deref(), Some(CARL));
 }
+
+/// The first fold of this schema takes over from an earlier binary's: an
+/// acceptance a repair wrote before the queue existed, below the fold's
+/// cursor, is read once, as main's scan reads it. Then a rewind another
+/// binary's fold read, with the owner's transfer kept below the point:
+/// the walk passing the bid again, with no new transfer, gives it back its
+/// seller, as main's scan does.
+#[tokio::test]
+async fn the_handoff_and_a_rewind_another_fold_read_leave_no_bid_behind() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    walk_to(pool, "matic", 1_000).await;
+    let owner = chain_walk::test_owner(pool, &POLYGON_SALES, &IndexSettings::default()).await;
+    sales_walk_to(pool, 1_000).await;
+    transfer(pool, "matic", C1, 1, ZERO, ALICE, 100, 0).await;
+    created(pool, C1, 1, DAVE, 0x01, 200).await;
+    created(pool, C1, 1, EVE, 0x02, 210).await;
+    created(pool, C1, 3, CARL, 0x0c, 150).await;
+    // The last fold of an earlier binary, before this schema's objects.
+    assert_eq!(old_fold(pool, &owner, -1).await, 3);
+    assert_eq!(seller(pool, C1, 1, DAVE).await.as_deref(), Some(ALICE));
+    // A repair writes an acceptance below the cursor before the queue
+    // existed: nothing queued it, and no fold of this schema has run.
+    sale(
+        pool,
+        "matic",
+        "bid_accepted",
+        C1,
+        1,
+        DAVE,
+        Some(ALICE),
+        0x01,
+        300,
+        0,
+    )
+    .await;
+    // A repair writes the transfer before CARL's seller-less bid, too.
+    transfer(pool, "matic", C1, 3, ZERO, BOB, 120, 0).await;
+    for sql in [
+        "DELETE FROM shop.bid_acceptance_queue",
+        "DELETE FROM shop.bid_seller_queue",
+        "DELETE FROM shop.bid_fold_mark",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    // The nft walk rewinds to 900 and walks back before this schema's first
+    // fold: the rewind writes the mark's row, which no fold committed yet.
+    walk_to(pool, "matic", 900).await;
+    walk_to(pool, "matic", 1_000).await;
+    assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 3, "the handoff");
+    assert_eq!(seller(pool, C1, 3, CARL).await.as_deref(), Some(BOB));
+    assert_eq!(status(pool, C1, 1, DAVE).await, "accepted");
+    assert_eq!(status(pool, C1, 1, EVE).await, "invalidated");
+    assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 0, "once");
+
+    // BOB's bid on token 2 names the owner from a transfer at 1050.
+    walk_to(pool, "matic", 2_000).await;
+    transfer(pool, "matic", C1, 2, ZERO, CARL, 1_050, 0).await;
+    created(pool, C1, 2, BOB, 0x03, 1_200).await;
+    sales_walk_to(pool, 1_200).await;
+    assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 1);
+    assert_eq!(seller(pool, C1, 2, BOB).await.as_deref(), Some(CARL));
+    // The nft walk rewinds to 1100, keeping the transfer; an earlier
+    // binary's fold reads the rewind and unsets the seller (the bid is past
+    // the walk); the walk then passes the bid with no new transfer.
+    for sql in [
+        "DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 1100",
+        "INSERT INTO shop.bid_seller_recheck (network, from_block) VALUES ('matic', 1100)",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    walk_to(pool, "matic", 1_100).await;
+    let (mark, rewinds): (i64, i64) = sqlx::query_as(
+        "SELECT nft_indexed, rewinds FROM shop.bid_fold_mark WHERE network = 'matic'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((mark, rewinds), (1_100, 2), "the rewind lowered the mark");
+    assert_eq!(old_fold(pool, &owner, 1_200).await, 1);
+    assert_eq!(seller(pool, C1, 2, BOB).await, None);
+    walk_to(pool, "matic", 2_100).await;
+    assert_eq!(fold_both(pool, &owner, Some(1_200)).await, 1);
+    assert_eq!(seller(pool, C1, 2, BOB).await.as_deref(), Some(CARL));
+    assert_eq!(fold_both(pool, &owner, Some(1_200)).await, 0, "idle");
+}
+
+/// A rewind that commits while a fold is under way, after the fold's
+/// snapshot, keeps the mark it lowered: the fold, which read the walk before
+/// the rewind, does not raise it back.
+#[tokio::test]
+async fn a_rewind_during_a_fold_keeps_the_mark_it_lowered() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    walk_to(pool, "matic", 1_000).await;
+    let owner = chain_walk::test_owner(pool, &POLYGON_SALES, &IndexSettings::default()).await;
+    created(pool, C1, 1, BOB, 0x01, 200).await;
+    assert_eq!(fold_both(pool, &owner, None).await, 1);
+    walk_to(pool, "matic", 1_500).await;
+    // The rewind holds the mark's row first, so the fold's write of the mark
+    // waits until the rewind commits.
+    let mut rewind = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM shop.bid_fold_mark WHERE network = 'matic' FOR UPDATE")
+        .execute(&mut *rewind)
+        .await
+        .unwrap();
+    let fold = tokio::spawn({
+        let (pool, owner) = (pool.clone(), owner.clone());
+        async move { sales_index::fold(&pool, Some(200), &owner).await }
+    });
+    let waiting = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), waiting)
+        .await
+        .expect("the fold waits for the mark's row");
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET last_block = 300 WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(&mut *rewind)
+    .await
+    .unwrap();
+    rewind.commit().await.unwrap();
+    fold.await.unwrap().unwrap();
+    let (mark, rewinds): (i64, i64) = sqlx::query_as(
+        "SELECT nft_indexed, rewinds FROM shop.bid_fold_mark WHERE network = 'matic'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (mark, rewinds),
+        (300, 1),
+        "the fold read 1500 before the rewind; the mark stays at 300"
+    );
+}

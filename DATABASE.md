@@ -6543,7 +6543,12 @@ So a fold touches the seller-less bids in three cases:
 - **The walk passed the bid since the last fold.** These are bids created
   past `shop.bid_fold_mark` (the walk's block the previous fold read, written
   by the fold's own statement) and at or below the walk. They are read
-  through `nft_bid_seller_unknown_created_idx`.
+  through `nft_bid_seller_unknown_created_idx`. A rewind of the nft walk,
+  by any binary, lowers the mark to the block it rewound to and counts
+  itself (a trigger on `shop.chain_cursor`), so the bids past it are
+  revisited as the walk passes them again, whichever binary's fold read the
+  rewind. A fold raises the mark only when no rewind came after its
+  snapshot.
 - **A transfer was written below the walk or the mark.** A statement trigger
   on `shop.nft_event` queues the token in `shop.bid_seller_queue` for each
   transfer inserted at or below the higher of that network's nft cursor and
@@ -6568,7 +6573,11 @@ writing statement, never merging into a row already queued. The fold deletes
 the rows of its network that its statement's snapshot sees, so a writer still
 in flight keeps its own row, with the change it reports, for the next fold. A
 database that gains the mark revisits every seller-less bid at or below the
-walk on its first fold, and from then on only these.
+walk, and every open bid with a later acceptance, on its first fold (the
+mark's `folded` is false until a fold of this schema commits it), and from
+then on only these. That first fold reads what an earlier binary's fold read
+on every pass, once: a change written before the triggers existed is not
+left behind.
 
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is
