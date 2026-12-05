@@ -6,7 +6,8 @@
 // dialog (purchaseQuery); resales, anything not sold in Credits, and buying outside the shell open on the
 // web Shop. ADD TO CART keeps such a sale in the in-world cart (cartStore), whose popover under the
 // header's cart button buys them all at once through the same dialog. The panel's heart saves an item to the buyer's
-// favourites (the web Shop's, favoritesQuery), which Favourites lists. Names is where a NAME is picked: the
+// favourites (the web Shop's, favoritesQuery), which Favourites lists. Lands lists the LAND on sale (landsQuery), each
+// bought on its page on the web Shop, in MANA, after the player agrees to leave. Names is where a NAME is picked: the
 // typed NAME shows over the avatar in the engine's nametag, as it will read once claimed, and CLAIM NAME registers it
 // on the web Shop; RESALE NAME lists the NAMEs on resale, each bought on the web Marketplace. Where the shell
 // rehearses NAME purchases (its capabilities' `namesMode: 'simulation'`, a testnet build that turned it on),
@@ -43,26 +44,30 @@ import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWor
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
-import { tryOnUrn, webNameOfferUrl, webNameTokenUrl, webNameUrl, webOutfitUrl, webShopUrl } from './itemLinks'
+import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
-import { categoryGlyph, CreatorName, SelectedItemPanel, ShopCard } from './ShopItems'
+import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
-import { Button, EmptyState, GeneralFavorites, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
+import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
+import { Button, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 
-type Section = 'all' | 'wearables' | 'emotes' | 'names' | 'favourites'
+type Section = 'all' | 'wearables' | 'emotes' | 'names' | 'lands' | 'favourites'
 const SECTIONS: TabItem<Section>[] = [
   { id: 'all', label: 'All', icon: <MaskIcon src={allIcon} size={24} /> },
   { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={upperBodyIcon} size={24} /> },
   { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} size={24} /> },
   { id: 'names', label: 'Names', icon: <MaskIcon src={namesIcon} size={24} /> },
+  { id: 'lands', label: 'Lands', icon: <GeneralMapPin size={24} aria-hidden="true" /> },
   { id: 'favourites', label: 'Favourites', icon: <GeneralFavorites size={24} aria-hidden="true" /> }
 ]
-const SECTION_LABELS: Record<Section, string> = { all: 'Shop home', wearables: 'Wearables', emotes: 'Emotes', names: 'Names', favourites: 'Favourites' }
+const SECTION_LABELS: Record<Section, string> = { all: 'Shop home', wearables: 'Wearables', emotes: 'Emotes', names: 'Names', lands: 'Lands', favourites: 'Favourites' }
+/** Lands is the Marketplace's: without its rollout (or a web3 player) the tab isn't there. */
+const SECTIONS_WITHOUT_LANDS = SECTIONS.filter((s) => s.id !== 'lands')
 /** The sections that list the catalogue; All and Names lead into the wearables one. */
 type Catalogue = 'wearables' | 'emotes'
 const KIND: Record<Catalogue, CatalogueKind> = { wearables: 'wearable', emotes: 'emote' }
@@ -124,11 +129,17 @@ async function openOnWeb(item: CatalogItem): Promise<void> {
 }
 
 /** Opens a page of the web Shop in the browser, once the player agrees to leave (a resale is the Marketplace's). */
-async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = 'Shop', beforeLeaving?: () => boolean | Promise<boolean>): Promise<void> {
+async function openWebShop(
+  url: string | null,
+  where: 'Shop' | 'Marketplace' = 'Shop',
+  beforeLeaving?: () => boolean | Promise<boolean>,
+  /** The confirmation's own words, for a purchase that says why it leaves (a LAND's); the link's otherwise. */
+  copy?: { title: string; body: React.ReactNode }
+): Promise<void> {
   if (url == null) return
   const go = await showConfirm({
-    title: `You will be redirected to the web ${where}`,
-    body: (
+    title: copy?.title ?? `You will be redirected to the web ${where}`,
+    body: copy?.body ?? (
       <>
         Continuing will open the link in your browser.
         <br />
@@ -187,6 +198,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Favourites: its page, and its scroller.
   const [favouritesPage, setFavouritesPage] = useState(0)
   const favouritesScroller = useRef<HTMLDivElement>(null)
+  // Lands: its page, and its scroller.
+  const [landsPage, setLandsPage] = useState(0)
+  const landsScroller = useRef<HTMLDivElement>(null)
 
   // Any change of what is listed starts again at its first page, at the top. From the All home or Names, a
   // filter or a sort is a way into the wearables catalogue.
@@ -258,6 +272,25 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   useEffect(() => {
     if (favouritesScroller.current) favouritesScroller.current.scrollTop = 0
   }, [favouritesShown])
+  const lands = useLands(landsPage, shop.open && section === 'lands' && marketplaceFlag)
+  useEffect(() => {
+    if (landsScroller.current) landsScroller.current.scrollTop = 0
+  }, [landsPage])
+  // A page past the end (its LAND sold since the pager was drawn) goes back to the last one there is, once its own answer
+  // says how many are left, before it paints; the other pages are read again, as RESALE NAME's are.
+  const landsTotal = lands.isPlaceholderData ? undefined : lands.data?.total
+  useLayoutEffect(() => {
+    if (landsTotal == null) return
+    const last = landPageCount(landsTotal) - 1
+    if (landsPage <= last) return
+    queryClient.removeQueries({ queryKey: [...LANDS_KEY, landsPage], exact: true })
+    void queryClient.invalidateQueries({ queryKey: LANDS_KEY, refetchType: 'none' })
+    setLandsPage(last)
+  }, [landsTotal, landsPage, queryClient])
+  // Lands is left for the Shop home if the Marketplace goes away under it (another login, the rollout off).
+  useEffect(() => {
+    if (section === 'lands' && flagsKnown && !marketplaceFlag) setSection('all')
+  }, [section, flagsKnown, marketplaceFlag])
   const viewedPage = useRef<Section | null>(null)
   useEffect(() => {
     if (shop.open && viewedPage.current !== section) trackShop('Shop Viewed Page', { page: section === 'all' ? 'overview' : section })
@@ -639,6 +672,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setFilters({ ...defaultFilters(isCatalogue(next) ? KIND[next] : 'wearable'), search: draft.trim().toLowerCase() })
     setPage(0)
     setFavouritesPage(0)
+    setLandsPage(0)
   }
   // The tab already open keeps its filters, page, panel and try-on when clicked again.
   const pickSection = (next: Section): void => {
@@ -762,8 +796,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     })()
   }
   const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')
+  // A LAND is bought on its page on the web Shop, in MANA, once the player agrees to leave (Figma SHOP LAND).
+  const openLand = (land: ShopLand): Promise<void> =>
+    openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
+      title: 'You’ll Be Redirected to Your Browser',
+      body: 'LAND purchases require MANA and can only be completed in the web Shop.'
+    })
   // A NAME on resale is bought on its page on the web Marketplace.
-  const openNameResale = (resale: NameResale): void => void openWebShop(webNameTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
+  const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
 
   const p = profile.data
   const sortLabel = CATALOGUE_SORTS.find((s) => s.id === filters.sort)?.label ?? CATALOGUE_SORTS[0].label
@@ -816,7 +856,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
-          <Tabs variant="shop" items={SECTIONS} value={section} onChange={pickSection} aria-label="Shop sections" />
+          <Tabs variant="shop" items={marketplaceFlag ? SECTIONS : SECTIONS_WITHOUT_LANDS} value={section} onChange={pickSection} aria-label="Shop sections" />
           <div className={styles.tools}>
             <>
                 <div className={styles.menuWrap}>
@@ -1013,6 +1053,40 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 <ScrollThumb target={homeScroller} length={THUMB_LENGTH} className={styles.thumb} />
                 </div>
                 {itemPanel}
+              </div>
+            ) : section === 'lands' ? (
+              <div className={styles.body}>
+                <div className={styles.scrollWrap}>
+                  <div ref={landsScroller} className={styles.scroller}>
+                    {lands.isPending ? (
+                      <div className={styles.grid} role="status" aria-label="Loading the LAND on sale">
+                        {Array.from({ length: 12 }, (_, i) => (
+                          <ShopCardSkeleton key={i} />
+                        ))}
+                      </div>
+                    ) : lands.isError && lands.data == null ? (
+                      <EmptyState
+                        variant="inline"
+                        tone="error"
+                        title="Couldn't load the LAND on sale"
+                        subtitle="Please try again in a moment."
+                        actions={[{ label: 'Retry', onClick: () => void lands.refetch() }]}
+                      />
+                    ) : lands.data.total === 0 ? (
+                      <EmptyState variant="inline" title="No LAND on sale right now" subtitle="Check back soon." />
+                    ) : (
+                      <>
+                        <div className={`${styles.grid} ${lands.isPlaceholderData ? styles.stale : ''}`.trim()} aria-busy={lands.isPlaceholderData}>
+                          {lands.data.lands.map((land) => (
+                            <LandCard key={`${land.contract}:${land.tokenId}`} land={land} onSelect={() => void openLand(land)} />
+                          ))}
+                        </div>
+                        <Pager variant="shop" className={styles.pager} page={landsPage} count={landPageCount(lands.data.total)} onChange={setLandsPage} />
+                      </>
+                    )}
+                  </div>
+                  <ScrollThumb target={landsScroller} length={THUMB_LENGTH} className={styles.thumb} />
+                </div>
               </div>
             ) : section === 'favourites' ? (
               <>

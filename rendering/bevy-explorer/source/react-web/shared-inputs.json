@@ -6901,6 +6901,10 @@
           "kind": "directory"
         },
         {
+          "name": "landsQuery.ts",
+          "kind": "regular"
+        },
+        {
           "name": "namesQuery.ts",
           "kind": "regular"
         },
