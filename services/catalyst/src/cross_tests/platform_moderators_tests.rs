@@ -245,14 +245,16 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         ));
         communities.load_flags().await.unwrap();
         assert!(!communities.flags.is_sourced(), "no document is stored yet");
-        let jobs = Jobs::with_leases(pool.clone(), leases.clone());
+        processes.push((communities, Jobs::with_leases(pool.clone(), leases.clone())));
+    }
+    // Both processes have read the empty store before either fetcher can fill it.
+    for (communities, jobs) in &processes {
         communities.spawn_flags_jobs_every(
-            &jobs,
+            jobs,
             api.clone(),
             FETCH_EVERY,
             Duration::from_millis(100),
         );
-        processes.push((communities, jobs));
     }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -272,20 +274,32 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
                 .enabled("dapps", "platform_user_moderators")
         );
     }
-    let before = fetches.load(Ordering::SeqCst);
-    let window = FETCH_EVERY * 5;
-    tokio::time::sleep(window).await;
-    let made = fetches.load(Ordering::SeqCst) - before;
-    assert!(
-        (2..=6).contains(&made),
-        "one process fetching every {FETCH_EVERY:?} makes about 5 requests in {window:?}, two would make about 10; made {made}"
-    );
+    // Wait for completed passes, whose duration includes database and HTTP work.
+    // A loaded runner can spend longer than FETCH_EVERY in a single pass.
+    while !processes.iter().any(|(_, jobs)| {
+        jobs.report().iter().any(|job| {
+            job.name == "social-dapps-flags" && job.passes >= 3 && job.last_error.is_none()
+        })
+    }) || !processes.iter().any(|(_, jobs)| {
+        jobs.report()
+            .iter()
+            .any(|job| job.name == "social-dapps-flags" && job.state == JobState::Standby)
+    }) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "one fetcher completed three passes"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(fetches.load(Ordering::SeqCst) >= 3);
     let standing_by = processes
         .iter()
         .filter(|(_, jobs)| {
-            jobs.report()
-                .iter()
-                .any(|job| job.name == "social-dapps-flags" && job.state == JobState::Standby)
+            jobs.report().iter().any(|job| {
+                job.name == "social-dapps-flags"
+                    && job.state == JobState::Standby
+                    && job.passes == 0
+            })
         })
         .count();
     assert_eq!(standing_by, 1, "one process fetches, the other stands by");

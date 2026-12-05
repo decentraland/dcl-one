@@ -2263,9 +2263,11 @@ async fn an_acceptance_waiting_for_the_warehouse_keeps_every_batch_it_covers() {
 /// leaves the merged acceptance waiting for its own delivery.
 #[tokio::test]
 async fn a_delivery_that_predates_a_merge_leaves_the_merged_acceptance_waiting() {
-    let Some(node) = node(Options::default()).await else {
+    // claim_due selects the oldest eligible acceptance across all collections.
+    let Some(pool) = own_pool(6).await else {
         return;
     };
+    let node = node_over(pool, Options::default()).await;
     let (id, _, _) = draft(&node, 2).await;
     let path = format!("/v1/collections/{id}/tos");
     let accept = |hash: char| json!({ "email": "jane.doe@example.com", "event": "publish_third_party_items_tos", "hashes": [hash.to_string().repeat(64)] });

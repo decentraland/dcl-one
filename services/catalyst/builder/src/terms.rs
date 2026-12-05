@@ -34,8 +34,8 @@ pub const MAX_ATTEMPTS: i32 = 6;
 const BODY_REFUSED: [u16; 3] = [400, 413, 422];
 /// The most due acceptances one pass forwards.
 pub const PASS_LIMIT: i64 = 50;
-const SEND_TIMEOUT: Duration = Duration::from_secs(30);
-const CLAIM_SECONDS: i32 = 60;
+pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CLAIM_SECONDS: i32 = 60;
 /// The most hashes an acceptance names (builder-server's bound).
 pub const MAX_HASHES: usize = 40_000;
 /// The longest hash an acceptance names: a third-party item's keccak-256
