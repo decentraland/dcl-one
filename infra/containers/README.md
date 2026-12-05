@@ -474,14 +474,25 @@ last 30 minutes (a pass in progress keeps the previous publish). `/v1/trades` ke
 or rebuilds. The explorer map's grid also waits for it on Ethereum. A node that does not walk the index
 (`MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED`, on under the mirror posture) answers the envelope on those routes.
 
-Escrow lease upgrade: escrow leases (`shop.usage_grants`) no longer count as item ownership on
-their own. `EXPLORER_ESCROW_GRANTS_ENABLED` now defaults to `false` under every posture and with
-no posture; island, journey and posture-less nodes listed active leases in the explorer backpack
-before. Where the item ownership check runs (not with `IGNORE_BLOCKCHAIN_ACCESS_CHECKS`, which journey
-sets), profile and outfits deploys no longer accept an item held only by a lease. To keep both, set `EXPLORER_ESCROW_GRANTS_ENABLED=true` and
-`CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED=true`; startup warns when only one is set. Peers that
-check ownership on chain only refuse to sync a profile or outfit that a lease alone made valid
-([decision](../../docs/adr/2026-11-03-deploy-access-from-live-rpcs.md)).
+Server cart and escrow removal upgrade: the node no longer serves the credits cart and its checkout
+(`/credits/cart*`, `/credits/checkout` and `/credits/checkout/{id}`, `/shop-api/v1/cart*`,
+`/shop-api/v1/checkouts*`; the pack purchase at `/credits/credits/checkout` stays), the broker buy
+(`/v1/broker/buy`), the escrow reclaim and release (`/v1/escrow/*`), the checkout and grant admin routes
+(`/credits/admin/checkouts*`, `/credits/admin/grants/*` and their `/shop-api/admin` paths) or the collections MANA
+approval (`/v1/admin/collections/approve-mana`, `/shop-api/admin/broker/approve-mana`), and runs no
+`credits-fulfillment` or `credits-escrow-release` job. Escrow leases (`shop.usage_grants`) count as item ownership
+nowhere: profile and outfits deploys, the explorer backpack and `/v1/users/{address}/wearables` and `/emotes`
+read the nft index alone, and those lists carry no `status` or `unlockAt`. `LANDILER_ESCROW_ADDRESS`,
+`ESCROW_LOCK_DAYS`, `CHECKOUT_MAX_ATTEMPTS`, `CREDITS_MOCK_FULFILLMENT`, `CREDITS_REQUIRE_PURCHASE_INTENT`,
+`EXPLORER_ESCROW_GRANTS_ENABLED` and `CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED` are no longer read; a node that still
+sets them starts as before. No schema step runs: `credits.carts`, `credits.cart_items`, `credits.checkouts`,
+`credits.fulfillment_outbox`, `shop.escrow_actions` and `shop.usage_grants` stay in place, unread. Before
+deploying, check that nothing is in flight there, since nothing settles it afterwards:
+`SELECT status, count(*) FROM credits.checkouts WHERE status IN ('fulfilling', 'reversing') GROUP BY 1`,
+`SELECT status, count(*) FROM credits.fulfillment_outbox WHERE status <> 'confirmed' GROUP BY 1`,
+`SELECT mode, status, count(*) FROM shop.broker_purchases WHERE mode IN ('primary', 'secondary', 'trade') AND status IN ('pending', 'sent', 'bought', 'forwarding') GROUP BY 1, 2`,
+`SELECT action, status, count(*) FROM shop.escrow_actions WHERE status IN ('pending', 'sent') GROUP BY 1, 2` and
+`SELECT count(*) FROM shop.usage_grants WHERE status = 'active'`.
 
 On-chain bid notices upgrade: run `catalyst schema migrate` before deploying the API. Step `0053_shop_bid_received_producer` admits the `bid_received` producer in `shop.notification_cursor`. Sellers hear of Polygon ERC721BidV2 bids once `MARKETPLACE_SALES_INDEX_ENABLED` and `MARKETPLACE_NFT_INDEX_ENABLED` have published their indexes. The producer seeds its cursor at the published block, so bids indexed before it are not announced. To announce the bids placed since a previous notifier stopped, seed the cursor with `catalyst shop notice-rewind --producer bid_received` (`--since` or `--from-block`) at the first Polygon block that notifier did not cover.
 

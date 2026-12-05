@@ -48,7 +48,6 @@ pub(crate) struct ChainTx {
     pub hash: B256,
     pub from: Address,
     pub nonce: u64,
-    pub to: Option<Address>,
     /// The block it was mined in; `None` while it is pending.
     pub block: Option<u64>,
 }
@@ -57,7 +56,6 @@ pub(crate) struct ChainTx {
 /// message the node reports as a revert.
 pub(crate) type CallAnswer = Option<Result<Value, String>>;
 type CallHandler = Box<dyn Fn(&str, &Value) -> CallAnswer + Send + Sync>;
-type LogsHandler = Box<dyn Fn(&ChainTx) -> Vec<Value> + Send + Sync>;
 
 #[derive(Default)]
 struct Ledger {
@@ -146,7 +144,6 @@ pub(crate) struct FakeChain {
     stall_over: AtomicBool,
     stall_ended: Notify,
     calls: CallHandler,
-    logs: LogsHandler,
 }
 
 impl FakeChain {
@@ -162,7 +159,6 @@ impl FakeChain {
             stall_over: AtomicBool::new(false),
             stall_ended: Notify::new(),
             calls: Box::new(|_, _| None),
-            logs: Box::new(|_| Vec::new()),
         }
     }
 
@@ -173,15 +169,6 @@ impl FakeChain {
         calls: impl Fn(&str, &Value) -> CallAnswer + Send + Sync + 'static,
     ) -> Self {
         self.calls = Box::new(calls);
-        self
-    }
-
-    /// The logs of a mined transaction's receipt.
-    pub(crate) fn with_logs(
-        mut self,
-        logs: impl Fn(&ChainTx) -> Vec<Value> + Send + Sync + 'static,
-    ) -> Self {
-        self.logs = Box::new(logs);
         self
     }
 
@@ -298,7 +285,6 @@ impl FakeChain {
                 hash,
                 from,
                 nonce,
-                to: None,
                 block: None,
             },
         );
@@ -405,7 +391,6 @@ impl FakeChain {
                 hash,
                 from,
                 nonce,
-                to: envelope.to(),
                 block: None,
             },
         );
@@ -467,7 +452,7 @@ impl FakeChain {
                 "transactionHash": format!("{:#x}", tx.hash),
                 "status": "0x1",
                 "blockNumber": format!("{:#x}", tx.block.unwrap_or_default()),
-                "logs": (self.logs)(&tx),
+                "logs": [],
             }),
             _ => Value::Null,
         }

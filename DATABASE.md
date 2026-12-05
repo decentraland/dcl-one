@@ -4403,8 +4403,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
     so the fold's retries add nothing;
-- **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the fulfilment
-  tick and `expire_stale_authorizations` run):
+- **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the
+  `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
     `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
     another pledge of the same wallet with that hash was consumed. Only with
@@ -4588,7 +4588,7 @@ step exists.
 The operator's broadcast admission control is one `shop.relayer_control` row,
 keyed by the checked `singleton = true` primary key. `enabled`,
 `signer_preference` (`auto`, `oz`, `direct`) and `revision` are read together
-by the relayer, broker, escrow and NAME paths on every replica.
+by the relayer and NAME custody paths on every replica.
 `shop::credits::settlement::Revoker` uses its own signer independently of this
 control. Reads occur at new broadcast authorization and operator status
 requests; edits are low-rate operator actions. The expected relation size is
@@ -4619,8 +4619,8 @@ The successful read admits an operation; an off switch does not retract
 already-authorized external calls or chain transactions. The meta-transaction
 handler captures its provider once after quota reservation and uses that
 choice for dispatch. A refused control read releases the reservation and
-answers `not_sent`. Broker, escrow and NAME routes check enabled and retain
-their required direct signer. A local meta-transaction provider requires RPC
+answers `not_sent`. NAME custody routes check enabled and retain their
+required direct signer. A local meta-transaction provider requires RPC
 signature verification regardless of the current control value.
 
 `credits.packs` remains the authority for pack admission. Each new Checkout
@@ -4703,39 +4703,10 @@ the sweep, and is listed in the wallet's purchases, as any authorization.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
 
-## Credits checkout and broker claim edges
-
-A credits checkout line buys through the shop broker under the claim key
-`checkout:{checkout_id}:{outbox_id}` in `shop.broker_purchases`. Two SQL edges
-cross the areas. The broker claim (`shop/src/checkout/claims.rs`,
-`claim_broker_purchase`) reads `credits.checkouts` by the id in such a key,
-`FOR SHARE`, and neither inserts nor re-arms the claim while that checkout is
-`reversing`, `reversed` or `failed`; `checkout_frozen` reads the same predicate
-to answer a refused request. Credits writes `shop.broker_purchases` through
-`claims::fence_unrecorded`, called by compensation (`credits/fulfillment.rs`)
-and, in its closing transaction, by the manual refund
-(`credits/checkout.rs`): it marks the frozen checkout's unconfirmed lines'
-`pending` write-ahead claims with no `tx_hash` as `error`.
-
-Invariants: once a checkout is frozen, no line of it gains a recorded buy. The
-freeze is a row update of the checkout, which conflicts with the claim's
-`FOR SHARE` read: a claim that commits first is fenced, one that waits reads
-the frozen status and is refused, and the claimant's record (fenced on
-`pending` and its claim time) matches no fenced row. The fence covers only
-claims with no transaction recorded: a buy already recorded (`sent`, `bought`,
-`forwarding`) still settles and may deliver. Compensation holds such a line
-out of its refund; the manual refund pays the amount the operator gives. The
-manual refund locks the wallet, then the checkout (`FOR UPDATE`, refusing
-unless it is still `fulfilling` or `fulfilled`, so it never refunds a checkout
-compensation is reversing), then the claims; a transaction that locks a
-checkout and a claim takes the checkout first, so the edges add no lock
-cycle. Changing the
-key format, the frozen statuses or either statement updates this section.
-
 ## Relayer nonce lock
 
-Every Shop direct signer (`shop/src/evm/signer.rs`: the relay and broker signer,
-the NAMEs signer and the credits revoker) allocates a nonce under
+Every Shop direct signer (`shop/src/evm/signer.rs`: the relay signer, the
+NAMEs signer and the credits revoker) allocates a nonce under
 `pg_advisory_xact_lock(hashtextextended('relayer-nonce:<chain id>:<lowercase
 address>', 0))`. The lock is held in a transaction of its own, on one connection
 of the shared pool, from the `pending` nonce read through signing, the caller's
@@ -5668,7 +5639,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_creatorship_position_id
 
 ### Online index builds for forwarding retention and credit reversals
 
-Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large credits checkout table, also prebuild the reversal index used by fulfillment.
+Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large `credits.checkouts` table, also prebuild its reversal index: no statement reads it, but the schema keeps it with the table until a release drops both.
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
@@ -9750,20 +9721,18 @@ remain outside exact recovery; pending authority stays retryable where available
 
 ## Shop reconciliation and availability sweeps
 
-The broker purchase, NAME transfer and escrow-action receipt workers read up
-to 100 unsettled rows per chain and pass, the escrow release worker 50 due
-grants, the credit-revocation worker 20 unfinished revocations per chain,
-and the availability watcher 500 distinct pending item keys. A pending
-receipt, malformed grant or unknown mirrored item remains an obligation;
-it must not permanently occupy a bounded query's first page.
+The NAME buy and NAME transfer receipt workers read up to 100 unsettled rows
+per chain and pass, the credit-revocation worker 20 unfinished revocations
+per chain, and the availability watcher 500 distinct pending item keys. A
+pending receipt or unknown mirrored item remains an obligation; it must not
+permanently occupy a bounded query's first page.
 
 `shop.worker_progress` stores each worker's position and a frozen upper key
 for its current sweep, scoped by chain where applicable. The workers use
 indexed bigint ids, credit hashes, or `(contract_address, item_id)` pairs
 without converting indexed columns to another type. Selection and cursor
 advance share a short transaction under the progress row's lock. Chain
-calls, release attempts and item observations run after that transaction
-commits. A crash after selection defers that page until the next sweep;
+calls and item observations run after that transaction commits. A crash after selection defers that page until the next sweep;
 it does not delete work, spend an attempt or mark a receipt successful.
 The item watcher also freezes the largest request identity and excludes
 later request ids even if their item keys sort inside the lexical range.
@@ -9794,61 +9763,47 @@ plans](METRICS.md#credit-revocation-sweep).
 
 ### Broker dead-transaction release
 
-`shop.broker_purchases` records each leg's signed transaction (`signed_tx`
-for the buy, `forward_signed_tx` for the forward) before it is broadcast
-(`shop/src/checkout/broker.rs`). Workload: the dead look and the releases
-below update one row by `idempotency_key`, on a resume or retry of a claim
-whose recorded leg can never mine; they add no index.
+`shop.broker_purchases` records each NAME buy's signed transaction
+(`signed_tx`) before it is broadcast (`shop/src/checkout/broker.rs`). Its
+rows of the retired wearable buys (modes `primary`, `secondary`, `trade`,
+with a forward leg) are no longer read or written. Workload: the dead look
+and the release below update one row by `idempotency_key`, on a resume or
+retry of a claim whose recorded buy can never mine; they add no index.
 
 Invariants:
 
-- `recorded_at` is set from the database clock with each record of a leg
-  (`record_buy`, `record_forward`) and cleared by a dead release. The
-  restore of a released buy that mined after all clears it too: that buy
-  has a receipt and no `signed_tx`, and the dead look reads a `sent` buy
-  only with `signed_tx`.
-- A look that finds the recorded leg can never mine sets `dead_seen_at`
+- `recorded_at` is set from the database clock with each record
+  (`record_buy`) and cleared by a dead release. The restore of a released
+  buy that mined after all clears it too: that buy has a receipt and no
+  `signed_tx`, and the dead look reads a `sent` buy only with `signed_tx`.
+- A look that finds the recorded buy can never mine sets `dead_seen_at`
   once, from the database clock; a look that finds it alive clears it. A
   look at least ten minutes after the first by the same clock confirms it,
   so replica clock skew cannot shorten the gap.
-- A confirmed dead leg is released only if it was recorded
+- A confirmed dead buy is released only if it was recorded
   (`COALESCE(recorded_at, created_at)`) at most seven days earlier: a key
   re-armed long after its first claim still releases its newest
-  transaction. An older one is left for manual reconciliation. A leg
+  transaction. An older one is left for manual reconciliation. A buy
   recorded before `recorded_at` existed falls back to `created_at`, written
   from the claiming replica's clock, so only those rows compare a replica
   time with the database clock; the skew is negligible against seven days.
-- Both releases (the buy back to `error`, the forward back to `bought`) are
-  fenced on the leg's hash and on the dead look still being ten minutes old
-  by the database clock, so a look that found the leg alive in between
-  releases nothing.
+- The release (back to `error`) is fenced on the buy's hash and on the dead
+  look still being ten minutes old by the database clock, so a look that
+  found the buy alive in between releases nothing.
 - The takeover of a `pending` claim with no recorded transaction compares
   `updated_at`, the claimant's own claim time, against the taking-over
   replica's clock; the claimant's record is fenced on that exact value, so
   it stays a replica-clock timestamp.
 
-### Recorded escrow actions and NAME transfers
+### Recorded NAME transfers
 
-`shop.escrow_actions` and `shop.name_transfers` record each transaction
-before it is broadcast (`shop/src/checkout/recorded.rs`), as
-`shop.broker_purchases` does. Workload: one row per escrow reclaim or
-release and per NAME transfer out of custody, written by the admin routes,
-the credits escrow release worker and the admin grant routes; the reconciler
-reads the due `sent` rows (the sweep above, through the existing
-`*_unsettled_idx` partial indexes) and updates them by primary key. Each
-pass of the Polygon signer also reads up to 100 escrow reclaims released as
-dead, through `shop.escrow_actions_dead_reclaim_idx` on `(id) WHERE action =
-'reclaim' AND status IN ('error', 'pending') AND
-cardinality(released_tx_hashes) > 0` (a `pending` one is a re-arm in flight),
-filters them (below) and re-arms the ones it sends again by primary key; an
-admin grant reclaim among them also reads its grant by `escrow_ref`
-(`usage_grants_natural_key`). Expected scale: a handful of rows, since a
-release needs two dead looks ten minutes apart; the index is maintained only
-for rows in that state. An existing database gains the index from the object
-pass and `retry_released_count` from step `0112_shop_escrow_reclaim_retry`
-(a nullable column: no rewrite); the index is built in the migration
-transaction, which blocks writes to `shop.escrow_actions`, a table of one row
-per escrow action, until commit.
+`shop.name_transfers` records each transaction before it is broadcast
+(`shop/src/checkout/recorded.rs`), as `shop.broker_purchases` does.
+Workload: one row per NAME transfer out of custody, written by the admin
+route; the reconciler reads the due `sent` rows (the sweep above, through
+the existing `*_unsettled_idx` partial index) and updates them by primary
+key. `shop.escrow_actions` keeps the rows of the retired escrow reclaims and
+releases; no statement reads or writes it.
 
 Invariants:
 
@@ -9858,8 +9813,6 @@ Invariants:
   caller re-armed since records nothing and sends nothing. A failure before
   the record marks the row `error` under the same fence; after it, the row
   stays `sent`.
-- An action without an idempotency key is inserted `pending` first, so it is
-  recorded before its send too.
 - The reconciler re-sends a `sent` row's `signed_tx` and never signs a new
   transaction for it. A look that finds the transaction can never mine (a
   finalized transaction holds its nonce, and neither its receipt nor the
@@ -9877,203 +9830,48 @@ Invariants:
 - The re-armed claim checks `released_tx_hashes` before signing: a released
   transaction with a successful receipt is recorded again (`sent`) instead
   of sending another.
-- Every claim and keyless insert sets `write_ahead`: its transaction is
-  recorded before it is sent, so a `write_ahead` row still `pending` with no
-  `tx_hash` sent nothing. Each claim and re-arm stamps `updated_at` with the
-  database clock and returns it as the caller's claim time. A claim with the
-  key takes such a row over once its `updated_at` is more than five minutes
-  older than the database clock. Five minutes is the nonce lock's
-  idle-in-transaction bound, which covers one holder's critical section (the
-  signing RPCs and the record); a caller queued behind several slow senders
-  on the in-process send lock, which has no timeout, can wait longer. The
-  same fenced `UPDATE` stamps the new claim time: the earlier caller's
-  record, failure mark and restore then match no row, and of two concurrent
+- Every claim sets `write_ahead`: its transaction is recorded before it is
+  sent, so a `write_ahead` row still `pending` with no `tx_hash` sent
+  nothing. Each claim and re-arm stamps `updated_at` with the database clock
+  and returns it as the caller's claim time. A claim with the key takes
+  such a row over once its `updated_at` is more than five minutes older than
+  the database clock. Five minutes is the nonce lock's idle-in-transaction
+  bound, which covers one holder's critical section (the signing RPCs and
+  the record); a caller queued behind several slow senders on the
+  in-process send lock, which has no timeout, can wait longer. The same
+  fenced `UPDATE` stamps the new claim time: the earlier caller's record,
+  failure mark and restore then match no row, and of two concurrent
   takeovers only one matches. A caller taken over while it waited therefore
   signs, fails its record, broadcasts nothing and answers 409 ("nothing was
   sent by this request"); only the new claimant's transaction goes out, so
   nothing is sent twice. A caller past the grace that nobody took over
   records and sends as usual. Both sides read the database clock, so
-  replicas' clock skew cannot shorten the grace. A row kept from
-  before the column (`write_ahead` false) may have been sent before its
-  record, so its `pending` is never taken over: a request with its key is
-  answered 409 naming manual reconciliation (procedure below).
+  replicas' clock skew cannot shorten the grace. A row kept from before the
+  column (`write_ahead` false) may have been sent before its record, so its
+  `pending` is never taken over: a request with its key is answered 409
+  naming manual reconciliation (procedure below).
 - A prior row (`error`, or a stale `write_ahead` `pending`) is re-armed only
-  by a request naming the same transaction: for a NAME transfer the same
-  `registrar`, `token_id` and `to_address`, for an escrow action the same
-  `action`, `collection`, `token_id`, `buyer` and `escrow_address`. Both
-  ledgers store `token_id` in canonical decimal, so `007` and `7` name the
-  same token. Another request with that key is refused and sends nothing; when only the
-  `escrow_address` differs (the configured escrow changed), the 409 says so.
-- A keyless escrow action can never be claimed again. Each escrow reconcile
-  pass marks `error` up to 100 keyless `write_ahead` rows left `pending`
-  with no `tx_hash` for more than five minutes on the database clock, which
-  also stamped their insert (`updated_at` before `now()` minus 300 s),
-  fenced on those
-  same conditions, through `escrow_actions_keyless_pending_idx` (`id` where
-  `status = 'pending'` and `idempotency_key IS NULL`). That index holds only
-  in-flight keyless rows, so it stays nearly empty and costs one small
-  insert and delete per keyless action. A database error in this sweep is
-  logged and the pass goes on to its receipts.
-- The reconciler sends again an escrow reclaim released as dead
-  (`shop/src/checkout/reconcile.rs`): a row with `action = 'reclaim'`,
-  `status = 'error'` and at least one released hash, idle for the two-minute
-  settle grace, on the signer's chain, that also
-  - holds fewer than three released hashes (`MAX_RELEASED_RECLAIM_TXS`,
-    counted over the row's life: its first send, every retry and every admin
-    re-arm);
-  - is not stopped with as many released hashes as `retry_released_count`.
-    A retry whose gas estimate reverts sets it to the row's released hashes,
-    fenced on the row still being the `error` that retry left, only when the
-    collection's `ownerOf` names an owner other than the escrow (the item
-    left escrow by another path). A paused escrow or a relayer the escrow no
-    longer authorizes reverts every reclaim alike, so while the escrow still
-    owns the item, or `ownerOf` reverts or cannot be read, the revert is
-    logged as an error and the row stays retryable. Any other failure before
-    the record (an RPC or transport error, the nonce lock, fees, a released
-    hash's receipt lookup) also leaves the row retryable after the settle
-    grace. A crash after the failure mark and before the stop costs one more
-    retry. A crash between the re-arm and the record leaves the row
-    `pending` with no `tx_hash`, taken over as below;
-  - was claimed (`created_at`) at most seven days ago by the database clock;
-  - if keyed `admin:reclaim:{escrow_ref}`, has its grant (the newest
-    `shop.usage_grants` row with that `escrow_ref`) `revoked`. The admin
-    reclaim revokes the grant and refunds the line only after its send
-    returns, so a send that timed out after its record leaves the grant
-    `active`; the operator's retry of the admin call sends it and finishes
-    the revoke and refund.
+  by a request naming the same transaction: the same `registrar`,
+  `token_id` and `to_address`. `token_id` is stored in canonical decimal, so
+  `007` and `7` name the same token. Another request with that key is
+  refused and sends nothing.
 
-  A reclaim that failed before its record is `error` with no released hash
-  and is left to its caller. The relayer toggle is read before each re-arm,
-  and nothing is re-armed while broadcasting is paused. Only rows naming
-  `LANDILER_ESCROW_ADDRESS` are selected, so rows naming another escrow never
-  fill the batch; each pass counts them (same index) and logs the count when
-  it changes in this process (the last count is kept in process memory, so
-  each replica and each restart logs it once). A row whose columns do not
-  parse is logged and left alone. A database error is logged and never stops
-  the rest of the pass.
-- The reconciler's re-arm (to `pending` with `write_ahead` set, `updated_at`
-  set to the database clock and returned as the claim time) takes an
-  `error` row, or takes over one of these reclaims left `pending` with
-  `write_ahead` and no `tx_hash` for more than five minutes on the database
-  clock: a re-arm (the reconciler's, the admin reclaim's or a caller's)
-  whose claimant stopped before its record and sent nothing. A keyed reclaim
-  whose caller never retries is taken over only this way; an admin grant
-  reclaim is also taken over by the operator's retry of the admin call, and
-  a keyless one is marked `error` by the keyless sweep and then sent again.
-  The re-arm is fenced on the row still holding no `tx_hash`, the
-  `updated_at` the pass read, and `error` or a `write_ahead` `pending`.
-  Every write to a column the filter reads (a claim or re-arm, a release, a
-  stop after a reverted estimate, a restore) also sets `updated_at` (the
-  grant's `revoked` is final and `created_at` never changes), so the row is
-  still the one the pass admitted. A claim of the key re-arms or takes over
-  under the same kind of fence, so of two passes, or a pass and a claim,
-  exactly one re-arms it and the other changes nothing (a claim answers 409
-  while the row is a fresh `pending`). A claimant taken over while it was
-  still signing fails its record on the new stamp and broadcasts nothing.
-  The new claimant then sends as any re-armed claim does: a released hash
-  that mined after all is recorded again, and nothing new is signed.
-- A keyed escrow action that is `confirmed` replays its `tx_hash` to a
-  request with the same key, as a `sent` one does, so an admin grant
-  reclaim (or release) whose send the reconciler completed still finishes
-  its grant and refund writes. Either replays only to a request naming the
-  same `action`, `collection`, `token_id` (the stored value compared in
-  canonical decimal) and `buyer`; another request with that key gets the
-  same 409 as a refused re-arm. The escrow address is not compared, so a
-  row the operator settled on an old escrow replays to its fixed-key
-  caller.
-- Every reclaim the reconciler stops sending is logged once, as an error,
-  with its reason: one released at the cap, claimed more than seven days
-  ago, or keyed `admin:reclaim:` with its grant not `revoked`, when it is
-  released; one whose retry's estimate reverted with the item out of escrow,
-  when it is stopped; a revert that does not stop the row, at each revert. Rows
-  naming another escrow are counted as above.
-
-Runbook: reclaims left in escrow. List the reclaims released as dead that
-the reconciler has not sent again for more than ten minutes, and those left
-`pending` after a re-arm that nothing has taken over (for instance, one
-kept from before `write_ahead`):
-
-```sql
-SELECT a.id, a.idempotency_key, a.collection, a.token_id, a.status,
-       cardinality(a.released_tx_hashes) AS released, a.retry_released_count,
-       a.created_at, a.updated_at
-FROM shop.escrow_actions a
-WHERE a.action = 'reclaim'
-  AND a.updated_at < timezone('UTC', now()) - interval '10 minutes'
-  AND ((a.status = 'error' AND cardinality(a.released_tx_hashes) > 0)
-       OR (a.status = 'pending' AND a.tx_hash IS NULL))
-ORDER BY a.id;
-```
-
-1. Find out why its transactions never mined or its retry failed (the
-   relayer's nonces, the node's view of the released hashes, whether the
-   escrow still holds the token: `ownerOf` on the collection).
-2. If the escrow still holds the token and the reclaim is still wanted,
-   resume it. A row keyed `admin:reclaim:{escrow_ref}` is resumed by calling
-   the admin grant reclaim (`/admin/grants/{escrow_ref}/reclaim`) for that
-   `escrow_ref` again: it re-arms an `error` row and sends it after checking
-   the released hashes (or replays a `confirmed` one), then revokes the grant
-   and refunds the line, each idempotent under that key. It accepts only an
-   `active` or `revoked` grant. A `pending` row is refused (409) until its
-   claim is taken over. A row with another key is resumed by `POST
-   /v1/escrow/reclaim` with that key and the row's `collection` and
-   `tokenId`; a row without a key, by a new reclaim of the same token.
-3. Otherwise (the token left escrow by another path, or the reclaim is no
-   longer wanted) leave the row as it is: no job reads it again and nothing
-   logs it again, and it stays as the record of what was sent. Settle the
-   grant and the line by hand if the admin reclaim did not.
-
-Operator procedures:
-
-- A `pending` row with `write_ahead` false and no `tx_hash` (list them with
-  `SELECT id, idempotency_key, created_at FROM shop.escrow_actions WHERE
-  status = 'pending' AND NOT write_ahead AND tx_hash IS NULL`, and the same
-  on `shop.name_transfers`) may have sent a transaction that was never
-  recorded. Check the chain before changing it: whether the action took
-  effect (the token's owner on its collection or the NAME registrar: no
-  longer the escrow or the relayer), and the relayer's transactions on that
-  chain after the row's `created_at`, with the relayer's `finalized`
-  transaction count past every nonce it used then, so nothing of it is still
-  pending. If the action took effect, record it:
-  `UPDATE ... SET status = 'confirmed', tx_hash = '<tx_hash>' WHERE id = <id>
-  AND status = 'pending' AND NOT write_ahead AND tx_hash IS NULL`. If it
-  provably did not, release the key to be claimed again:
-  `UPDATE ... SET status = 'error', updated_at = timezone('UTC', now())
-  WHERE id = <id> AND status = 'pending' AND NOT write_ahead AND tx_hash IS
-  NULL`; the next request with the key re-arms it and sends.
-- An escrow row stored with a non-canonical `token_id` (leading zeros, such
-  as `007`, written before claims stored the canonical decimal) is refused
-  as claimed for "another escrow action or item" when its key is retried,
-  since the retry compares `7`. Find them with `SELECT id, idempotency_key,
-  token_id, status FROM shop.escrow_actions WHERE token_id ~ '^0[0-9]'`.
-  For one that is `error` or `pending` with no `tx_hash`, rewrite the value
-  to its canonical form, fenced on the row as read:
-  `UPDATE shop.escrow_actions SET token_id = COALESCE(NULLIF(ltrim(token_id,
-  '0'), ''), '0') WHERE id = <id> AND token_id = '<as read>' AND tx_hash IS
-  NULL`. A `pending` row with
-  `write_ahead` false still follows the procedure above. A settled row needs
-  nothing: a replay of `sent` or `confirmed` compares the stored `token_id`
-  in canonical decimal.
-- After `LANDILER_ESCROW_ADDRESS` changes, a keyed escrow row claimed under
-  the old address is refused for the new one (409 naming both addresses) and
-  sends nothing: the old escrow may still hold the item, and the call would
-  target another contract. Settle the item on the old escrow by hand, then
-  mark that row `confirmed` with its hash. A fixed-key caller (the release
-  worker's `release:grant:{id}`) stays refused until then; only once the
-  item is provably held by the new escrow and the old row is `error` with
-  no `tx_hash` may the operator set its `escrow_address` to the new one, so
-  the key re-arms against it.
-
-Checkout writes `shop.usage_grants` on one more edge. The credits release
-worker (key `release:grant:{id}`) and the admin grant release (key
-`admin:release:{escrow_ref}`) mark a grant `released` once its release is
-sent, fenced on that `shop.escrow_actions` row still being `sent` or
-`confirmed`: a release released as dead between the send and the mark leaves
-the grant `active`. The statement that releases a dead escrow `release` row also sets
-that grant (matched by that key and by its `collection` and `token_id`) from
-`released` back to `active`, so the worker releases the item again under the
-same key. A dead reclaim leaves its grant as it is; the reconciler sends
-the reclaim again (above).
+Operator procedure: a `pending` row with `write_ahead` false and no
+`tx_hash` (list them with `SELECT id, idempotency_key, created_at FROM
+shop.name_transfers WHERE status = 'pending' AND NOT write_ahead AND tx_hash
+IS NULL`) may have sent a transaction that was never recorded. Check the
+chain before changing it: whether the transfer took effect (the token's
+owner on the NAME registrar is no longer the relayer), and the relayer's
+transactions on that chain after the row's `created_at`, with the relayer's
+`finalized` transaction count past every nonce it used then, so nothing of
+it is still pending. If the transfer took effect, record it:
+`UPDATE shop.name_transfers SET status = 'confirmed', tx_hash = '<tx_hash>'
+WHERE id = <id> AND status = 'pending' AND NOT write_ahead AND tx_hash IS
+NULL`. If it provably did not, release the key to be claimed again:
+`UPDATE shop.name_transfers SET status = 'error', updated_at =
+timezone('UTC', now()) WHERE id = <id> AND status = 'pending' AND NOT
+write_ahead AND tx_hash IS NULL`; the next request with the key re-arms it
+and sends.
 
 The object pass creates the index in the migration transaction, which blocks
 writes to `credits.revocations` until commit. On a busy database it can be
@@ -10139,9 +9937,7 @@ Invariants:
 The writes are single-row primary-key updates on the rows the page read; the
 three nullable columns add no index and no rewrite.
 
-Escrow reconciliation applies its missing-grant `NOT EXISTS` predicate
-before `LIMIT 500`. Any grant with that reference satisfies the check. Catalogue
-and rental pages count their filtered set independently of page offset in
+Catalogue and rental pages count their filtered set independently of page offset in
 the same SQL statement. The count remains present even
 when the page is empty. Both sides therefore use one snapshot and one
 filter definition. Production query latencies and cardinalities for these
@@ -10158,8 +9954,9 @@ profiles and the Registry's profile batches (`/lambdas/profiles`, `POST
 `/v1/users/{a}/wearables` and `/emotes`, outfits, the `/v1/orders` owner
 guard, the wearable and emote pages of `/v1/nfts` and, where the node walks
 the NFT index, `/v1/owners`. Content deployment
-validation does not read it: it checks ownership by RPC at the entity's block
-and `shop.usage_grants`.
+validation does not read it: it checks ownership by RPC at the entity's block.
+No ownership reader reads `shop.usage_grants`, which keeps the rows of the
+retired escrow leases.
 
 Readiness, read on the cursor (`shop.chain_cursor`, `indexer = 'nft'`) in the
 same `REPEATABLE READ, READ ONLY` transaction as the rows, so a rewind that
