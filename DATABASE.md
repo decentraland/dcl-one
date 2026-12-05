@@ -420,12 +420,20 @@ cache flush and operator data edits remain gated.
 The root operator plane owns `ops.process_jobs`: one UUID incarnation key, process
 label, database sample time, truncation marker and one JSONB job snapshot replaced
 as a unit. This document contains diagnostics only, never independently mutable
-control authority. Each serve publishes every five seconds even with fleet jobs
-disabled. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
+control authority. Each serve updates its scalar heartbeat every five seconds even
+with fleet jobs disabled. It replaces the JSON details at startup, on the first tick after 60 seconds,
+or when job membership, incarnation, state, errors, fleet-wide status or lease ownership change.
+A missed publication retries on the next tick. Each job's `detailSampledAt` records
+the database time of that full sample. Older rows use the heartbeat time, since
+their publishers wrote both together. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
 the sample-time index supports deletion of at most 128 rows older than 24 hours
 every five minutes per publisher. Reads consider at most 128 recent processes and return at most
-4,096 jobs, reporting truncation. Freshness expires after 30 seconds. Cost is
-O(processes × jobs) retained data and one small transaction per process per tick.
+4,096 jobs, reporting truncation. The API's `sampledAt` and `stale` now
+describe the process heartbeat, also returned as `heartbeatAt`. Heartbeats are
+stale after 30 seconds. Job details become stale with the heartbeat or after 90 seconds.
+Progress, passes and uptime are as of `detailSampledAt`. A failed detail write leaves
+a successful heartbeat committed and retries the details on the next tick. Cost is
+O(processes × jobs) retained data and one heartbeat update per process per tick plus a transaction when details or pruning are due.
 
 Lease acquisition captures the PostgreSQL backend PID/start timestamp and exact
 two-integer advisory key hashes under the existing bounded lease operation.
