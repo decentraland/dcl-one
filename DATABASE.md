@@ -6536,6 +6536,32 @@ bids") reads a pending row too: it sets aside the stored seller of a bid
 the next fold will infer again and reads it from the rewound log, as that
 fold will.
 
+A bid with no seller is revisited only when its answer can change, not on
+every pass. The seller lookup reads the nft walk's last block, the token's
+transfers before the bid, and whether the contract is still owed a backfill.
+So a fold touches the seller-less bids in three cases:
+- **The walk passed the bid since the last fold.** These are bids created
+  past `shop.bid_fold_mark` (the walk's block the previous fold read, written
+  by the fold's own statement) and at or below the walk. They are read
+  through `nft_bid_seller_unknown_created_idx`.
+- **A transfer was written below the walk.** A statement trigger on
+  `shop.nft_event` queues the token in `shop.bid_seller_queue` for each
+  transfer inserted at or below that network's nft cursor: a backfill, a
+  sales history repair, a window read after a publication. The forward walk
+  writes its window before it advances the cursor, so its rows queue
+  nothing, and a bid they precede was created past the mark.
+- **The contract stopped being owed a backfill.** Its backfill completed, or
+  a rewind deleted its row. Statement triggers on `shop.nft_contract` queue it
+  in `shop.bid_seller_recheck_contract`.
+
+The fold deletes the queue rows of its network on its statement's snapshot,
+so a row queued meanwhile waits for the next fold. Triggers fill both queues
+whichever binary writes. A database that gains the mark revisits every
+seller-less bid at or below the walk on its first fold, and from then on
+only these. The open bids an acceptance drops are read from the acceptances
+past the fold's cursor. A full fold reads every acceptance, so a database
+folded before that rule converges at its next rebuild.
+
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is
 the cursor itself, so a reorg seen before the second advance rewinds to the

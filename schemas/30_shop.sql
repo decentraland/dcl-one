@@ -18021,6 +18021,98 @@ CREATE TABLE shop.bid_seller_recheck (
     CONSTRAINT bid_seller_recheck_network_known CHECK (network IN ('ethereum', 'matic'))
 );
 
+-- The nft walk's last block as the previous bids fold read it (`indexed`),
+-- written by the fold's own statement: the next fold infers the seller of
+-- the bids without one that the walk has passed since (created past this
+-- block, at or below the walk's).
+CREATE TABLE shop.bid_fold_mark (
+    network text PRIMARY KEY,
+    nft_indexed bigint NOT NULL,
+    CONSTRAINT bid_fold_mark_network_known CHECK (network IN ('ethereum', 'matic'))
+);
+
+-- The fold's "bids without a seller the walk has passed since the last
+-- fold": a range of `created_block` past `bid_fold_mark`.
+CREATE INDEX nft_bid_seller_unknown_created_idx ON shop.nft_bid (network, created_block) WHERE seller IS NULL;
+
+-- Tokens a transfer was written for at or below the nft walk's last block:
+-- history before the walk's cursor (a backfill, a sales history repair, a
+-- window read after a publication), whichever binary wrote it. The forward
+-- walk writes its window before it advances the cursor, so its rows sit
+-- past it and queue nothing; the bids it precedes are created past the
+-- fold's mark. The next bids fold infers again the seller of the token's
+-- bids that have none, then deletes the rows it read.
+CREATE TABLE shop.bid_seller_queue (
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    PRIMARY KEY (network, contract_address, token_id)
+);
+
+CREATE FUNCTION shop.queue_bid_seller_tokens() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.bid_seller_queue (network, contract_address, token_id)
+    SELECT DISTINCT i.network, i.contract_address, i.token_id
+    FROM inserted i
+    JOIN shop.chain_cursor c ON c.indexer = 'nft' AND c.network = i.network
+    WHERE i.kind = 'transfer' AND i.block_number <= c.last_block
+    ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER nft_event_bid_seller_queue
+AFTER INSERT ON shop.nft_event
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_tokens();
+
+-- Contracts that stopped being owed a backfill (the predicate the bids
+-- fold's seller lookup reads: a backfill begun and not yet up to the block
+-- before the walk took the contract), because the backfill completed or a
+-- rewind deleted the contract's row, whichever binary did it: their bids
+-- without a seller may now have one. The next bids fold infers it again,
+-- then deletes the rows it read.
+CREATE TABLE shop.bid_seller_recheck_contract (
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    PRIMARY KEY (network, contract_address)
+);
+
+CREATE FUNCTION shop.queue_bid_seller_contracts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        INSERT INTO shop.bid_seller_recheck_contract (network, contract_address)
+        SELECT o.network, o.contract_address
+        FROM old_rows o JOIN new_rows n ON n.network = o.network AND n.contract_address = o.contract_address
+        WHERE o.backfill_from_block IS NOT NULL
+          AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1
+          AND NOT (n.backfill_from_block IS NOT NULL
+                   AND COALESCE(n.backfilled_to_block, n.backfill_from_block - 1) < n.walked_from_block - 1)
+        ON CONFLICT DO NOTHING;
+    ELSE
+        INSERT INTO shop.bid_seller_recheck_contract (network, contract_address)
+        SELECT o.network, o.contract_address
+        FROM old_rows o
+        WHERE o.backfill_from_block IS NOT NULL
+          AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1
+        ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER nft_contract_bid_seller_update
+AFTER UPDATE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_contracts();
+
+CREATE TRIGGER nft_contract_bid_seller_delete
+AFTER DELETE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_contracts();
+
 -- The venues a sale's royalties are computed for, with the cut the pinned
 -- contracts charge (`royaltiesCutPerMillion()`, read once at start and
 -- compared: a difference is a warning, never a rewrite). Polygon and Amoy

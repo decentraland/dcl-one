@@ -1,0 +1,575 @@
+//! The queue-driven bids fold against main's, which re-derived over all
+//! history the open bids an acceptance invalidated and the bids without a
+//! seller: both statements run on the same database at every step (main's
+//! rolled back, this one committed) and must leave the same rows.
+
+use super::*;
+use sqlx::PgConnection;
+
+/// The bids fold before the queues (main's `FOLD_BIDS_SQL`), verbatim: the
+/// oracle.
+const MAIN_FOLD_BIDS_SQL: &str = concat!(
+    include_str!("../bid_fold_nft.sql"),
+    "touched AS (
+    SELECT contract_address, token_id, buyer AS bidder FROM shop.sale_event
+    WHERE network = $1 AND block_number > $2 AND kind <> 'mint'
+    UNION
+    SELECT b.contract_address, b.token_id, b.bidder FROM shop.nft_bid b
+    WHERE b.network = $1 AND b.status = 'open' AND EXISTS (
+        SELECT 1 FROM shop.sale_event a
+        WHERE a.network = $1 AND a.contract_address = b.contract_address AND a.token_id = b.token_id
+          AND a.kind = 'bid_accepted' AND (a.block_number, a.log_index) > (b.created_block, b.created_log_index))
+    UNION
+    SELECT b.contract_address, b.token_id, b.bidder FROM shop.nft_bid b
+    WHERE b.network = $1 AND $5::bigint IS NOT NULL AND b.created_block > $5
+    UNION
+    SELECT b.contract_address, b.token_id, b.bidder FROM shop.nft_bid b
+    WHERE b.network = $1 AND b.seller IS NULL AND b.created_block <= (SELECT indexed FROM nft) AND EXISTS (
+        SELECT 1 FROM shop.nft_event n
+        WHERE n.network = $1 AND n.contract_address = b.contract_address AND n.token_id = b.token_id
+          AND n.kind = 'transfer' AND (n.block_number, n.log_index) < (b.created_block, b.created_log_index))
+), created AS (
+    SELECT DISTINCT ON (e.contract_address, e.token_id, e.buyer)
+        e.contract_address, e.token_id, e.buyer AS bidder, e.bid_id, e.price, e.expires_at,
+        e.block_number, e.log_index, e.block_time, e.fingerprint
+    FROM touched t
+    JOIN shop.sale_event e ON e.network = $1 AND e.contract_address = t.contract_address
+        AND e.token_id = t.token_id AND e.buyer = t.bidder AND e.kind = 'bid_created'
+    ORDER BY e.contract_address, e.token_id, e.buyer, e.block_number DESC, e.log_index DESC
+)
+",
+    include_str!("../bid_fold_rows.sql")
+);
+
+/// A collection with transfers walked from its start.
+const C1: &str = "0x00000000000000000000000000000000000000b1";
+/// A collection the walk took late, owed a backfill until it completes.
+const C2: &str = "0x00000000000000000000000000000000000000b2";
+/// A collection the walk took late, owed a backfill, deleted by a rewind.
+const C3: &str = "0x00000000000000000000000000000000000000b3";
+const EVE: &str = "0x000000000000000000000000000000000000e0e0";
+const BIDS: &str = "0x00000000000000000000000000000000000000bd";
+
+/// One stored bid row, as both folds write it.
+type Bid = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+);
+
+async fn bids(conn: &mut PgConnection) -> Vec<Bid> {
+    sqlx::query_as(
+        "SELECT network, contract_address, token_id::text, bidder, seller, status, price::text, \
+                expires_at, created_block, updated_block, fingerprint \
+         FROM shop.nft_bid ORDER BY network, contract_address, token_id, bidder",
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+/// A sale event: a bid's creation, acceptance (with its seller) or
+/// cancellation.
+#[allow(clippy::too_many_arguments, reason = "one event's columns")]
+async fn sale(
+    pool: &PgPool,
+    net: &str,
+    kind: &str,
+    contract: &str,
+    token: u64,
+    bidder: &str,
+    seller: Option<&str>,
+    bid: u8,
+    block: i64,
+    log: i32,
+) {
+    let priced = kind != "bid_cancelled";
+    sqlx::query(
+        "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, bid_id, buyer, seller, price, expires_at, tx_hash, fingerprint) \
+         VALUES ($1, $2, $3, $2 * 10, $4, $5, $6, $7::numeric, $8, $9, $10, $11::numeric, $12, $13, $14)",
+    )
+    .bind(net)
+    .bind(block)
+    .bind(log)
+    .bind(kind)
+    .bind(BIDS)
+    .bind(contract)
+    .bind(token.to_string())
+    .bind(format!("0x{bid:064x}"))
+    .bind(bidder)
+    .bind(seller)
+    .bind(priced.then(|| "7".to_string()))
+    .bind((kind == "bid_created").then_some(1_700_000_000_i64))
+    .bind(format!("0x{:064x}", block * 1_000 + i64::from(log)))
+    .bind((kind == "bid_created").then(|| "0x".to_string()))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn created(pool: &PgPool, contract: &str, token: u64, bidder: &str, bid: u8, block: i64) {
+    sale(
+        pool,
+        "matic",
+        "bid_created",
+        contract,
+        token,
+        bidder,
+        None,
+        bid,
+        block,
+        0,
+    )
+    .await;
+}
+
+/// A transfer of `token` in the nft log, at `block`.
+#[allow(clippy::too_many_arguments, reason = "one transfer's columns")]
+async fn transfer(
+    pool: &PgPool,
+    net: &str,
+    contract: &str,
+    token: u64,
+    from: &str,
+    to: &str,
+    block: i64,
+    log: i32,
+) {
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, from_address, to_address) \
+         VALUES ($1, $2, $3, $2 * 10, 'transfer', $4, $4, $5::numeric, $6, $7)",
+    )
+    .bind(net)
+    .bind(block)
+    .bind(log)
+    .bind(contract)
+    .bind(token.to_string())
+    .bind(from)
+    .bind(to)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The nft walk of `net` at `block`, bound to its mainnet chain.
+async fn walk_to(pool: &PgPool, net: &str, block: i64) {
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor (indexer, network, chain_id, start_block, last_block, full_history) \
+         VALUES ('nft', $1, CASE $1 WHEN 'matic' THEN 137 ELSE 1 END, 1, $2, true) \
+         ON CONFLICT (indexer, network) DO UPDATE SET last_block = EXCLUDED.last_block",
+    )
+    .bind(net)
+    .bind(block)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A contract the walk took at `walked_from`, owed a backfill from
+/// `backfill_from`, read up to `backfilled_to`.
+async fn late_contract(
+    pool: &PgPool,
+    contract: &str,
+    walked_from: i64,
+    backfill_from: i64,
+    backfilled_to: Option<i64>,
+) {
+    sqlx::query(
+        "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block, backfilled_to_block) \
+         VALUES ('matic', $1, $2, $3, $4)",
+    )
+    .bind(contract)
+    .bind(walked_from)
+    .bind(backfill_from)
+    .bind(backfilled_to)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Main's fold at `since` in a transaction rolled back, then this fold
+/// committed: the same rows, the same count written, Polygon's queues
+/// drained and the mark at the walk's block. The rows written.
+async fn fold_both(pool: &PgPool, owner: &chain_walk::Owner, since: Option<i64>) -> u64 {
+    let mut tx = pool.begin().await.unwrap();
+    let recheck_from: Option<i64> = sqlx::query_scalar(
+        "SELECT min(from_block) FROM shop.bid_seller_recheck WHERE network = 'matic'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let main_rows = sqlx::query(MAIN_FOLD_BIDS_SQL)
+        .bind("matic")
+        .bind(since.unwrap_or(-1))
+        .bind(owner.chain_id)
+        .bind(chain_walk::INDEXER_NFT)
+        .bind(recheck_from)
+        .execute(&mut *tx)
+        .await
+        .unwrap()
+        .rows_affected();
+    let main_bids = bids(&mut tx).await;
+    tx.rollback().await.unwrap();
+
+    let rows = sales_index::fold(pool, since, owner).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        bids(&mut conn).await,
+        main_bids,
+        "since {since:?}: the same rows"
+    );
+    assert_eq!(rows, main_rows, "since {since:?}: the same rows written");
+    for queue in [
+        "bid_seller_queue",
+        "bid_seller_recheck_contract",
+        "bid_seller_recheck",
+    ] {
+        let left = count(
+            pool,
+            &format!("SELECT count(*) FROM shop.{queue} WHERE network = 'matic'"),
+        )
+        .await;
+        assert_eq!(left, 0, "since {since:?}: {queue} drained");
+    }
+    let (mark, walked): (Option<i64>, i64) = sqlx::query_as(
+        "SELECT (SELECT nft_indexed FROM shop.bid_fold_mark WHERE network = 'matic'), \
+                (SELECT last_block FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'matic')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mark,
+        Some(walked),
+        "since {since:?}: the mark is the walk's block"
+    );
+    rows
+}
+
+/// The seller of the bid `bidder` holds on `token`.
+async fn seller(pool: &PgPool, contract: &str, token: u64, bidder: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT seller FROM shop.nft_bid WHERE network = 'matic' AND contract_address = $1 \
+         AND token_id = $2::numeric AND bidder = $3",
+    )
+    .bind(contract)
+    .bind(token.to_string())
+    .bind(bidder)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Every step of the walks that changes what a bid row should hold, folded
+/// both ways: a first full fold, an idle pass, an acceptance that drops the
+/// token's other open bids, the walk passing a bid whose seller it then
+/// knows, a transfer written below the walk (a repair), a backfill that
+/// completes, a rewind that deletes an owed contract, the walk passing a
+/// bid again after it, the walk out of service and back, and a full fold.
+#[tokio::test]
+async fn the_queued_bid_fold_writes_what_the_full_scan_writes() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    walk_to(pool, "matic", 1_000).await;
+    walk_to(pool, "ethereum", 1_000).await;
+    // Owned since its mint: BOB's bid names ALICE.
+    transfer(pool, "matic", C1, 1, ZERO, ALICE, 100, 0).await;
+    created(pool, C1, 1, BOB, 0x01, 200).await;
+    // CARL and EVE bid on token 2; an acceptance later drops EVE's.
+    transfer(pool, "matic", C1, 2, ZERO, ALICE, 101, 0).await;
+    created(pool, C1, 2, CARL, 0x02, 300).await;
+    created(pool, C1, 2, EVE, 0x03, 320).await;
+    // DAVE bids past the walk: no seller yet.
+    created(pool, C1, 3, DAVE, 0x04, 1_200).await;
+    // A bid on a token the walk has no transfer for.
+    created(pool, C1, 5, BOB, 0x05, 250).await;
+    // C2: walked from 500, owed a backfill from 100; one transfer walked.
+    late_contract(pool, C2, 500, 100, None).await;
+    transfer(pool, "matic", C2, 4, ZERO, CARL, 550, 0).await;
+    created(pool, C2, 4, DAVE, 0x06, 600).await;
+    // C3: walked from 900, owed a backfill read up to 300, one transfer read.
+    late_contract(pool, C3, 900, 100, Some(300)).await;
+    transfer(pool, "matic", C3, 6, ZERO, EVE, 200, 0).await;
+    created(pool, C3, 6, BOB, 0x07, 400).await;
+    // Ethereum's own rows: a Polygon fold leaves them and their queue.
+    transfer(pool, "ethereum", C1, 9, ZERO, ALICE, 10, 0).await;
+
+    let owner = chain_walk::test_owner(pool, &POLYGON_SALES, &IndexSettings::default()).await;
+    assert!(
+        fold_both(pool, &owner, None).await > 0,
+        "the first fold writes every bid"
+    );
+    assert_eq!(seller(pool, C1, 1, BOB).await.as_deref(), Some(ALICE));
+    assert_eq!(seller(pool, C1, 3, DAVE).await, None, "past the walk");
+    assert_eq!(seller(pool, C2, 4, DAVE).await, None, "owed a backfill");
+    assert_eq!(seller(pool, C3, 6, BOB).await, None, "owed a backfill");
+    let mut since = 1_200;
+
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 0, "idle");
+
+    // ALICE accepts CARL's bid: EVE's is dropped.
+    sale(
+        pool,
+        "matic",
+        "bid_accepted",
+        C1,
+        2,
+        CARL,
+        Some(ALICE),
+        0x02,
+        1_300,
+        0,
+    )
+    .await;
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 2);
+    since = 1_300;
+
+    // The walk passes DAVE's bid: its window writes the transfer before it
+    // advances, as `commit_window` does.
+    transfer(pool, "matic", C1, 3, ZERO, CARL, 1_100, 0).await;
+    walk_to(pool, "matic", 1_500).await;
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 1);
+    assert_eq!(seller(pool, C1, 3, DAVE).await.as_deref(), Some(CARL));
+
+    // A repair writes token 5's transfer far below the walk.
+    transfer(pool, "matic", C1, 5, ZERO, EVE, 120, 0).await;
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 1);
+    assert_eq!(seller(pool, C1, 5, BOB).await.as_deref(), Some(EVE));
+
+    // C2's backfill reads its history, then completes.
+    transfer(pool, "matic", C2, 4, ALICE, DAVE, 150, 0).await;
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = 300 WHERE contract_address = $1",
+    )
+    .bind(C2)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 0, "still owed");
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = 499 WHERE contract_address = $1",
+    )
+    .bind(C2)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fold_both(pool, &owner, Some(since)).await,
+        1,
+        "backfill done"
+    );
+    assert_eq!(seller(pool, C2, 4, DAVE).await.as_deref(), Some(CARL));
+
+    // The nft walk rewinds to 800, as `NftIndex::rewind` does: its log and
+    // the contracts it took past the point go, C3 with them (still owed),
+    // and the bids created past the point are rechecked.
+    for sql in [
+        "DELETE FROM shop.nft_event WHERE network = 'matic' AND block_number > 800",
+        "DELETE FROM shop.nft_contract WHERE network = 'matic' AND walked_from_block > 800",
+        "INSERT INTO shop.bid_seller_recheck (network, from_block) VALUES ('matic', 800)",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    walk_to(pool, "matic", 800).await;
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 2);
+    assert_eq!(seller(pool, C1, 3, DAVE).await, None, "past the walk again");
+    assert_eq!(
+        seller(pool, C3, 6, BOB).await.as_deref(),
+        Some(EVE),
+        "no longer owed: the transfer read before the rewind names the owner"
+    );
+
+    // The walk passes DAVE's bid again.
+    transfer(pool, "matic", C1, 3, ZERO, CARL, 1_100, 0).await;
+    walk_to(pool, "matic", 1_600).await;
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 1);
+    assert_eq!(seller(pool, C1, 3, DAVE).await.as_deref(), Some(CARL));
+
+    // The walk goes out of service (quarantined) and back.
+    created(pool, C1, 7, CARL, 0x08, 1_400).await;
+    transfer(pool, "matic", C1, 7, ZERO, BOB, 130, 0).await;
+    sqlx::query("UPDATE shop.chain_cursor SET quarantined_at = timezone('UTC', now()), quarantine_reason = 'test' \
+         WHERE indexer = 'nft' AND network = 'matic'")
+        .execute(pool)
+        .await
+        .unwrap();
+    // Neither fold can read a seller while the walk is out; this one marks
+    // the walk at -1.
+    let mut tx = pool.begin().await.unwrap();
+    let main_rows = sqlx::query(MAIN_FOLD_BIDS_SQL)
+        .bind("matic")
+        .bind(since)
+        .bind(owner.chain_id)
+        .bind(chain_walk::INDEXER_NFT)
+        .bind(None::<i64>)
+        .execute(&mut *tx)
+        .await
+        .unwrap()
+        .rows_affected();
+    let main_bids = bids(&mut tx).await;
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        sales_index::fold(pool, Some(since), &owner).await.unwrap(),
+        main_rows
+    );
+    assert_eq!(bids(&mut pool.acquire().await.unwrap()).await, main_bids);
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET quarantined_at = NULL, quarantine_reason = NULL \
+         WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sale(
+        pool,
+        "matic",
+        "bid_cancelled",
+        C1,
+        1,
+        BOB,
+        None,
+        0x01,
+        1_450,
+        0,
+    )
+    .await;
+    assert_eq!(
+        fold_both(pool, &owner, Some(since)).await,
+        2,
+        "the cancellation and token 7's seller"
+    );
+    assert_eq!(seller(pool, C1, 7, CARL).await.as_deref(), Some(BOB));
+    since = 1_450;
+
+    assert_eq!(fold_both(pool, &owner, Some(since)).await, 0, "idle");
+    assert_eq!(
+        fold_both(pool, &owner, None).await,
+        0,
+        "a full fold finds nothing to change"
+    );
+    assert_eq!(
+        count(
+            pool,
+            "SELECT count(*) FROM shop.bid_seller_queue WHERE network = 'ethereum'"
+        )
+        .await,
+        1,
+        "Ethereum's queued token waits for Ethereum's fold"
+    );
+}
+
+/// The triggers queue every write that can change a seller-less bid's
+/// answer below the walk, from any writer, and nothing the forward walk
+/// writes past it: a transfer at or below the walk's block (one statement of
+/// several rows queues each token once), none past it or of another kind, a
+/// backfill that completes or an owed contract deleted, none for a contract
+/// that was never owed or is still owed.
+#[tokio::test]
+async fn the_triggers_queue_what_can_change_a_missing_seller() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let queued = || async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT contract_address, token_id::text FROM shop.bid_seller_queue ORDER BY 1, 2",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    // No nft walk on the network: nothing to compare with, nothing queued.
+    transfer(pool, "matic", C1, 1, ZERO, ALICE, 10, 0).await;
+    assert_eq!(queued().await, vec![]);
+    walk_to(pool, "matic", 1_000).await;
+    sqlx::query(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, from_address, to_address) \
+         VALUES ('matic', 20, 0, 0, 'transfer', $1, $1, 2, $2, $3), \
+                ('matic', 21, 0, 0, 'transfer', $1, $1, 2, $3, $4), \
+                ('matic', 1000, 0, 0, 'transfer', $1, $1, 3, $2, $3), \
+                ('matic', 1001, 0, 0, 'transfer', $1, $1, 4, $2, $3)",
+    )
+    .bind(C1)
+    .bind(ZERO)
+    .bind(ALICE)
+    .bind(BOB)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        queued().await,
+        vec![
+            (C1.to_string(), "2".to_string()),
+            (C1.to_string(), "3".to_string())
+        ],
+        "at or below the walk, once per token; the row past it is the forward walk's"
+    );
+
+    late_contract(pool, C2, 500, 100, None).await;
+    late_contract(pool, C3, 500, 100, Some(200)).await;
+    sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 500)")
+        .bind(EVE)
+        .execute(pool)
+        .await
+        .unwrap();
+    let contracts = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT contract_address FROM shop.bid_seller_recheck_contract ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    for sql in [
+        "UPDATE shop.nft_contract SET backfilled_to_block = 300 WHERE backfill_from_block IS NOT NULL",
+        "UPDATE shop.nft_contract SET refold_owed = true",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    assert_eq!(
+        contracts().await,
+        Vec::<String>::new(),
+        "still owed, or never owed"
+    );
+    sqlx::query(
+        "UPDATE shop.nft_contract SET backfilled_to_block = 499 WHERE contract_address = $1",
+    )
+    .bind(C2)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        contracts().await,
+        vec![C2.to_string()],
+        "the backfill completed"
+    );
+    sqlx::query("DELETE FROM shop.nft_contract WHERE network = 'matic'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        contracts().await,
+        vec![C2.to_string(), C3.to_string()],
+        "the owed contract a rewind deleted; the others were not owed"
+    );
+}
