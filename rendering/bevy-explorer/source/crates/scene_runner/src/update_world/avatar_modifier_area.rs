@@ -1,7 +1,4 @@
-use bevy::{
-    platform::collections::{HashMap, HashSet},
-    prelude::*,
-};
+use bevy::{platform::collections::HashMap, prelude::*};
 
 use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
@@ -81,6 +78,89 @@ impl Plugin for AvatarModifierAreaPlugin {
 #[derive(Component)]
 pub struct HiddenNametag;
 
+const AREA_HAS_EXCLUDES: u8 = 1 << 0;
+const AREA_HAS_MODIFIERS: u8 = 1 << 1;
+const AREA_HIDE_AVATARS: u8 = 1 << 2;
+const AREA_DISABLE_PASSPORTS: u8 = 1 << 3;
+const AREA_HIDE_NAMETAGS: u8 = 1 << 4;
+const AREA_HAS_MOVEMENT: u8 = 1 << 5;
+const AREA_HAS_INPUT_MODIFIER: u8 = 1 << 6;
+
+type AreaQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static SceneEntity,
+        Option<&'static AvatarModifierArea>,
+        Option<&'static InputModifier>,
+        &'static GlobalTransform,
+    ),
+    Or<(With<AvatarModifierArea>, With<InputModifier>)>,
+>;
+
+struct PrecomputedArea {
+    entity: Entity,
+    scene_root: Entity,
+    inv_rotation: Quat,
+    translation: Vec3,
+    half_extents: Vec3,
+    flags: u8,
+}
+
+#[derive(Default)]
+pub(crate) struct AreaScratch {
+    precomputed: Vec<PrecomputedArea>,
+    pre_matched: Vec<bool>,
+    next_pre_idx: Vec<Option<u32>>,
+    next: PlayerModifiers,
+}
+
+#[cold]
+#[inline(never)]
+fn is_player_excluded(
+    area_entity: Entity,
+    maybe_address: Option<&PlayerAddress>,
+    player_id: &mut Option<String>,
+    areas: &AreaQuery<'_, '_>,
+) -> bool {
+    let id = player_id.get_or_insert_with(|| {
+        format!(
+            "{:#x}",
+            maybe_address.map(|address| address.0).unwrap_or_default()
+        )
+    });
+    matches!(
+        areas.get(area_entity),
+        Ok((_, _, Some(area), _, _)) if area.0.exclude_ids.contains(id)
+    )
+}
+
+impl PrecomputedArea {
+    #[inline]
+    fn contains(
+        &self,
+        player_position: Vec3,
+        maybe_address: Option<&PlayerAddress>,
+        player_id: &mut Option<String>,
+        areas: &AreaQuery<'_, '_>,
+    ) -> bool {
+        let player_relative_position = self.inv_rotation * (player_position - self.translation);
+        if player_relative_position.clamp(-self.half_extents, self.half_extents)
+            != player_relative_position
+        {
+            return false;
+        }
+        if (self.flags & AREA_HAS_EXCLUDES) != 0
+            && is_player_excluded(self.entity, maybe_address, player_id, areas)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_avatar_modifier_area(
     mut commands: Commands,
     mut players: Query<
@@ -96,18 +176,10 @@ pub(crate) fn update_avatar_modifier_area(
     >,
     containing_scene: ContainingScene,
     player_res: Res<PrimaryPlayerRes>,
-    areas: Query<
-        (
-            Entity,
-            &SceneEntity,
-            Option<&AvatarModifierArea>,
-            Option<&InputModifier>,
-            &GlobalTransform,
-        ),
-        Or<(With<AvatarModifierArea>, With<InputModifier>)>,
-    >,
+    areas: AreaQuery<'_, '_>,
     mut perms: Permission<Entity>,
     mut active_hide_areas: Local<HashMap<Entity, PermissionState>>,
+    mut scratch: Local<AreaScratch>,
     contexts: Query<&RendererSceneContext>,
     input_modifiers: Query<&InputModifier>,
     bans: comms::SceneBanGate,
@@ -116,6 +188,70 @@ pub(crate) fn update_avatar_modifier_area(
     let scenes = containing_scene.get_area(player_res.0, PLAYER_COLLIDER_RADIUS);
     // no scene or world refusal is retained, the usual case: no parcel is looked up below
     let any_refusal = bans.any_retained();
+    let has_input_modifiers = !input_modifiers.is_empty();
+
+    let AreaScratch {
+        precomputed,
+        pre_matched,
+        next_pre_idx,
+        next,
+    } = &mut *scratch;
+
+    // Precompute active scene areas once per frame into a reusable scratch buffer rather than
+    // decomposing transforms per player or allocating a fresh Vec each frame.
+    precomputed.clear();
+    if !scenes.is_empty() {
+        let collider_margin = Vec3::new(
+            PLAYER_COLLIDER_RADIUS,
+            PLAYER_COLLIDER_HEIGHT,
+            PLAYER_COLLIDER_RADIUS,
+        );
+        for (ent, scene_ent, maybe_area, maybe_modifier, transform) in areas.iter() {
+            let Some(area) = maybe_area else {
+                continue;
+            };
+            if !scenes.contains(&scene_ent.root) {
+                continue;
+            }
+            let (_, rotation, translation) = transform.to_scale_rotation_translation();
+            let half_extents = area.0.area.unwrap_or_default().abs_vec_to_vec3() * 0.5
+                + if area.0.use_collider_range.unwrap_or(true) {
+                    collider_margin
+                } else {
+                    Vec3::ZERO
+                };
+            let mut flags = 0u8;
+            if !area.0.exclude_ids.is_empty() {
+                flags |= AREA_HAS_EXCLUDES;
+            }
+            if !area.0.modifiers.is_empty() {
+                flags |= AREA_HAS_MODIFIERS;
+                for &m in &area.0.modifiers {
+                    if m == AvatarModifierType::AmtHideAvatars as i32 {
+                        flags |= AREA_HIDE_AVATARS;
+                    } else if m == AvatarModifierType::AmtDisablePassports as i32 {
+                        flags |= AREA_DISABLE_PASSPORTS;
+                    } else if m == AvatarModifierType::AmtHideNametags as i32 {
+                        flags |= AREA_HIDE_NAMETAGS;
+                    }
+                }
+            }
+            if area.0.movement_settings.is_some() {
+                flags |= AREA_HAS_MOVEMENT;
+            }
+            if maybe_modifier.is_some() {
+                flags |= AREA_HAS_INPUT_MODIFIER;
+            }
+            precomputed.push(PrecomputedArea {
+                entity: ent,
+                scene_root: scene_ent.root,
+                inv_rotation: rotation.inverse(),
+                translation,
+                half_extents,
+                flags,
+            });
+        }
+    }
 
     // for every player
     for (player, gt, maybe_foreign, maybe_address, maybe_modifiers, has_hidden_nametag) in
@@ -128,85 +264,84 @@ pub(crate) fn update_avatar_modifier_area(
             continue;
         };
 
-        // reset overrides
-        *modifiers = PlayerModifiers {
-            areas: std::mem::take(&mut modifiers.areas),
-            ..PlayerModifiers::default()
-        };
-
         let player_position = gt.translation();
 
         // A scene that refuses the local player as banned is unloaded for them, and the remote
         // players standing on its parcels are hidden with the place: they reach this client
         // through the island, not through the scene room that refused it, so nothing else would
         // hide them. Only the avatar and what shows over it go; their Nearby chat still arrives.
-        modifiers.hide = maybe_foreign.is_some()
+        next.reset_preserving_capacity();
+        next_pre_idx.clear();
+        next.hide = maybe_foreign.is_some()
             && any_refusal
             && pointers.admitted_hash(vec3_to_parcel(player_position), &bans)
                 == Err(NoParcelScene::Refused);
 
-        let player_id = format!(
-            "{:#x}",
-            maybe_address.map(|address| address.0).unwrap_or_default()
-        );
-
+        let mut player_id: Option<String> = None;
         let mut needs_hidden_nametag = false;
 
-        // utility to check if player is within a camera area
-        let player_in_area = |area: &AvatarModifierArea, transform: &GlobalTransform| -> bool {
-            // check exclusions
-            if area.0.exclude_ids.contains(&player_id) {
-                return false;
-            }
-
-            // check bounds
-            let (_, rotation, translation) = transform.to_scale_rotation_translation();
-            let player_relative_position = rotation.inverse() * (player_position - translation);
-            let area = area.0.area.unwrap_or_default().abs_vec_to_vec3() * 0.5
-                + Vec3::new(
-                    PLAYER_COLLIDER_RADIUS,
-                    PLAYER_COLLIDER_HEIGHT,
-                    PLAYER_COLLIDER_RADIUS,
-                ) * if area.0.use_collider_range.unwrap_or(true) {
-                    1.0
-                } else {
-                    0.0
-                };
-            player_relative_position.clamp(-area, area) == player_relative_position
-        };
-
-        // gather areas
-        for (ent, scene_ent, maybe_area, _, transform) in areas.iter() {
-            let Some(area) = maybe_area else {
-                continue;
-            };
-            let current_index = modifiers
-                .areas
-                .iter()
-                .enumerate()
-                .find(|(_, ActiveAvatarArea { entity, .. })| ent == *entity)
-                .map(|(ix, _)| ix);
-            let in_area = scenes.contains(&scene_ent.root) && player_in_area(area, transform);
-
-            if in_area == current_index.is_some() {
-                continue;
-            }
-
-            match current_index {
-                // remove if no longer in area
-                Some(index) => {
-                    modifiers.areas.remove(index);
+        // Retain still-valid existing areas in their original order, dropping destroyed or exited
+        // ones, then append newly entered areas in `areas` iteration order.
+        if modifiers.areas.is_empty() {
+            for (idx, pre) in precomputed.iter().enumerate() {
+                if pre.contains(player_position, maybe_address, &mut player_id, &areas) {
+                    next.areas.push(ActiveAvatarArea {
+                        entity: pre.entity,
+                        allow_locomotion: PermissionState::NotRequested,
+                    });
+                    next_pre_idx.push(Some(idx as u32));
                 }
-                // add at end if newly entered
-                None => modifiers.areas.push(ActiveAvatarArea {
-                    entity: ent,
-                    allow_locomotion: PermissionState::NotRequested,
-                }),
+            }
+        } else {
+            pre_matched.clear();
+            pre_matched.resize(precomputed.len(), false);
+
+            for (i, active) in modifiers.areas.iter().enumerate() {
+                let pre_idx = if precomputed
+                    .get(i)
+                    .is_some_and(|p| p.entity == active.entity)
+                {
+                    Some(i)
+                } else {
+                    precomputed.iter().position(|p| p.entity == active.entity)
+                };
+                if let Some(idx) = pre_idx {
+                    pre_matched[idx] = true;
+                    if precomputed[idx].contains(
+                        player_position,
+                        maybe_address,
+                        &mut player_id,
+                        &areas,
+                    ) {
+                        next.areas.push(active.clone());
+                        next_pre_idx.push(Some(idx as u32));
+                    }
+                } else if areas
+                    .get(active.entity)
+                    .is_ok_and(|(_, _, maybe_area, _, _)| maybe_area.is_none())
+                {
+                    // Pure InputModifier entity (no AvatarModifierArea): keep while alive.
+                    next.areas.push(active.clone());
+                    next_pre_idx.push(None);
+                }
+            }
+
+            for (idx, pre) in precomputed.iter().enumerate() {
+                if pre_matched[idx] {
+                    continue;
+                }
+                if pre.contains(player_position, maybe_address, &mut player_id, &areas) {
+                    next.areas.push(ActiveAvatarArea {
+                        entity: pre.entity,
+                        allow_locomotion: PermissionState::NotRequested,
+                    });
+                    next_pre_idx.push(Some(idx as u32));
+                }
             }
         }
 
         // lastly add input modifier
-        if maybe_foreign.is_none() {
+        if maybe_foreign.is_none() && has_input_modifiers {
             let input_modifier = scenes
                 .iter()
                 .flat_map(|scene| {
@@ -214,40 +349,82 @@ pub(crate) fn update_avatar_modifier_area(
                         return None;
                     };
 
-                    ctx.bevy_entity(SceneEntityId::PLAYER)
-                        .filter(|player_ent| input_modifiers.get(*player_ent).is_ok())
+                    ctx.bevy_entity(SceneEntityId::PLAYER).filter(|player_ent| {
+                        input_modifiers.get(*player_ent).is_ok() && areas.get(*player_ent).is_ok()
+                    })
                 })
                 .next();
 
             let modifier_present = input_modifier.as_ref().is_some_and(|ent| {
-                modifiers
-                    .areas
+                next.areas
                     .iter()
                     .any(|ActiveAvatarArea { entity, .. }| ent == entity)
             });
 
             if !modifier_present {
-                modifiers
-                    .areas
-                    .extend(input_modifier.map(|e| ActiveAvatarArea {
+                if let Some(e) = input_modifier {
+                    next.areas.push(ActiveAvatarArea {
                         entity: e,
                         allow_locomotion: PermissionState::NotRequested,
-                    }));
+                    });
+                    next_pre_idx.push(None);
+                }
             }
         }
 
-        // remove destroyed areas
-        modifiers
-            .areas
-            .retain(|ActiveAvatarArea { entity, .. }| areas.get(*entity).is_ok());
-
         // for each modifier area the player is within (starting from oldest)
-        let mut areas_clone = modifiers.areas.clone();
-        for active_area in areas_clone.iter_mut() {
-            let (_, scene_ent, maybe_area, maybe_modifier, _) =
-                areas.get(active_area.entity).unwrap();
+        for (active_area, &maybe_pre_idx) in next.areas.iter_mut().zip(next_pre_idx.iter()) {
+            if let Some(pre_idx) = maybe_pre_idx {
+                let pre = &precomputed[pre_idx as usize];
+                if (pre.flags & AREA_HAS_MODIFIERS) != 0 {
+                    let permit = match active_hide_areas
+                        .get(&pre.scene_root)
+                        .unwrap_or(&PermissionState::NotRequested)
+                    {
+                        PermissionState::Resolved(true) => true,
+                        PermissionState::NotRequested => {
+                            perms.check(
+                                common::structs::PermissionType::HideAvatarsNametags,
+                                pre.scene_root,
+                                pre.scene_root,
+                                None,
+                                true,
+                            );
+                            active_hide_areas.insert(pre.scene_root, PermissionState::Pending);
+                            false
+                        }
+                        _ => false,
+                    };
 
-            if maybe_area.is_some_and(|area| !area.0.modifiers.is_empty()) {
+                    if permit {
+                        let hide_avatars = (pre.flags & AREA_HIDE_AVATARS) != 0;
+                        let disable_passports = (pre.flags & AREA_DISABLE_PASSPORTS) != 0;
+                        let hide_nametags = (pre.flags & AREA_HIDE_NAMETAGS) != 0;
+                        if (hide_avatars || disable_passports || hide_nametags)
+                            && maybe_foreign.is_none()
+                            && !next.hide_scenes.contains(&pre.scene_root)
+                        {
+                            next.hide_scenes.push(pre.scene_root);
+                        }
+                        next.hide |= hide_avatars;
+                        next.hide_profile |= disable_passports;
+                        needs_hidden_nametag |= hide_nametags;
+                    }
+                }
+
+                if (pre.flags & (AREA_HAS_MOVEMENT | AREA_HAS_INPUT_MODIFIER)) == 0 {
+                    continue;
+                }
+            }
+
+            let Ok((_, scene_ent, maybe_area, maybe_modifier, _)) = areas.get(active_area.entity)
+            else {
+                continue;
+            };
+
+            if maybe_pre_idx.is_none()
+                && maybe_area.is_some_and(|area| !area.0.modifiers.is_empty())
+            {
                 let area = maybe_area.unwrap();
                 let permit = match active_hide_areas
                     .get(&scene_ent.root)
@@ -279,15 +456,15 @@ pub(crate) fn update_avatar_modifier_area(
                     .any(|modifier| area.0.modifiers.contains(&(*modifier as i32)));
                     if acts
                         && maybe_foreign.is_none()
-                        && !modifiers.hide_scenes.contains(&scene_ent.root)
+                        && !next.hide_scenes.contains(&scene_ent.root)
                     {
-                        modifiers.hide_scenes.push(scene_ent.root);
+                        next.hide_scenes.push(scene_ent.root);
                     }
-                    modifiers.hide |= area
+                    next.hide |= area
                         .0
                         .modifiers
                         .contains(&(AvatarModifierType::AmtHideAvatars as i32));
-                    modifiers.hide_profile |= area
+                    next.hide_profile |= area
                         .0
                         .modifiers
                         .contains(&(AvatarModifierType::AmtDisablePassports as i32));
@@ -329,27 +506,27 @@ pub(crate) fn update_avatar_modifier_area(
                         || !movement.allow_weighted_movement.unwrap_or(true);
                     if changes
                         && maybe_foreign.is_none()
-                        && !modifiers.locomotion_scenes.contains(&scene_ent.root)
+                        && !next.locomotion_scenes.contains(&scene_ent.root)
                     {
-                        modifiers.locomotion_scenes.push(scene_ent.root);
+                        next.locomotion_scenes.push(scene_ent.root);
                     }
                     if movement.control_mode.is_some() {
-                        modifiers.control_type = Some(match movement.control_mode() {
+                        next.control_type = Some(match movement.control_mode() {
                             AvatarControlType::CctNone => AvatarControl::None,
                             AvatarControlType::CctRelative => AvatarControl::Relative,
                             AvatarControlType::CctTank => AvatarControl::Tank,
                         })
                     }
 
-                    modifiers.run_speed = movement.run_speed.or(modifiers.run_speed);
-                    modifiers.friction = movement.friction.or(modifiers.friction);
-                    modifiers.gravity = movement.gravity.or(modifiers.gravity);
-                    modifiers.jump_height = movement.jump_height.or(modifiers.jump_height);
-                    modifiers.fall_speed = movement.max_fall_speed.or(modifiers.fall_speed);
-                    modifiers.turn_speed = movement.turn_speed.or(modifiers.turn_speed);
-                    modifiers.walk_speed = movement.walk_speed.or(modifiers.walk_speed);
-                    modifiers.block_run |= !(movement.allow_weighted_movement.unwrap_or(true));
-                    modifiers.block_walk |= !(movement.allow_weighted_movement.unwrap_or(true));
+                    next.run_speed = movement.run_speed.or(next.run_speed);
+                    next.friction = movement.friction.or(next.friction);
+                    next.gravity = movement.gravity.or(next.gravity);
+                    next.jump_height = movement.jump_height.or(next.jump_height);
+                    next.fall_speed = movement.max_fall_speed.or(next.fall_speed);
+                    next.turn_speed = movement.turn_speed.or(next.turn_speed);
+                    next.walk_speed = movement.walk_speed.or(next.walk_speed);
+                    next.block_run |= !(movement.allow_weighted_movement.unwrap_or(true));
+                    next.block_walk |= !(movement.allow_weighted_movement.unwrap_or(true));
                 }
             }
 
@@ -384,43 +561,39 @@ pub(crate) fn update_avatar_modifier_area(
                         || modifier.disable_emote();
                     if blocks
                         && maybe_foreign.is_none()
-                        && !modifiers.locomotion_scenes.contains(&scene_ent.root)
+                        && !next.locomotion_scenes.contains(&scene_ent.root)
                     {
-                        modifiers.locomotion_scenes.push(scene_ent.root);
+                        next.locomotion_scenes.push(scene_ent.root);
                     }
-                    modifiers.block_all |= modifier.disable_all();
-                    modifiers.block_run |= modifier.disable_all() || modifier.disable_run();
-                    modifiers.block_walk |= modifier.disable_all() || modifier.disable_walk();
-                    modifiers.block_jump |= modifier.disable_all() || modifier.disable_jump();
-                    modifiers.block_emote |= modifier.disable_all() || modifier.disable_emote();
+                    next.block_all |= modifier.disable_all();
+                    next.block_run |= modifier.disable_all() || modifier.disable_run();
+                    next.block_walk |= modifier.disable_all() || modifier.disable_walk();
+                    next.block_jump |= modifier.disable_all() || modifier.disable_jump();
+                    next.block_emote |= modifier.disable_all() || modifier.disable_emote();
                 }
             }
         }
         if maybe_foreign.is_none() {
-            let allowed_areas = perms
-                .drain_success(common::structs::PermissionType::SetLocomotion)
-                .collect::<HashSet<_>>();
-            if !allowed_areas.is_empty() {
-                for area in areas_clone.iter_mut() {
-                    if allowed_areas.contains(&area.entity) {
+            for allowed in perms.drain_success(common::structs::PermissionType::SetLocomotion) {
+                for area in next.areas.iter_mut() {
+                    if area.entity == allowed {
                         area.allow_locomotion = PermissionState::Resolved(true);
                     }
                 }
             }
 
-            let denied_areas = perms
-                .drain_fail(common::structs::PermissionType::SetLocomotion)
-                .collect::<HashSet<_>>();
-            if !denied_areas.is_empty() {
-                for area in areas_clone.iter_mut() {
-                    if denied_areas.contains(&area.entity) {
+            for denied in perms.drain_fail(common::structs::PermissionType::SetLocomotion) {
+                for area in next.areas.iter_mut() {
+                    if area.entity == denied {
                         area.allow_locomotion = PermissionState::Resolved(false);
                     }
                 }
             }
         }
 
-        modifiers.areas = areas_clone;
+        if *modifiers != *next {
+            modifiers.copy_from(next);
+        }
 
         if has_hidden_nametag != needs_hidden_nametag {
             let mut cmds = commands.entity(player);
@@ -431,20 +604,14 @@ pub(crate) fn update_avatar_modifier_area(
             }
         }
 
-        debug!("modifiers: {modifiers:?}");
+        debug!("modifiers: {:?}", *modifiers);
     }
 
-    for allowed in perms
-        .drain_success(common::structs::PermissionType::HideAvatarsNametags)
-        .collect::<HashSet<_>>()
-    {
+    for allowed in perms.drain_success(common::structs::PermissionType::HideAvatarsNametags) {
         active_hide_areas.insert(allowed, PermissionState::Resolved(true));
     }
-    for allowed in perms
-        .drain_fail(common::structs::PermissionType::HideAvatarsNametags)
-        .collect::<HashSet<_>>()
-    {
-        active_hide_areas.insert(allowed, PermissionState::Resolved(false));
+    for denied in perms.drain_fail(common::structs::PermissionType::HideAvatarsNametags) {
+        active_hide_areas.insert(denied, PermissionState::Resolved(false));
     }
     active_hide_areas.retain(|ent, _| scenes.contains(ent));
 }
@@ -891,7 +1058,7 @@ mod tests {
                 0,
                 "title".to_owned(),
                 parcel,
-                HashSet::from_iter([parcel]),
+                bevy::platform::collections::HashSet::from_iter([parcel]),
                 vec![],
                 Default::default(),
                 vec![],
@@ -981,5 +1148,221 @@ mod tests {
             in_force,
             [("neighbour".to_owned(), PermissionType::SetLocomotion)]
         );
+    }
+
+    #[test]
+    fn steady_state_frame_does_not_mark_player_modifiers_changed() {
+        use crate::{
+            initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+            permissions::PermissionManager,
+        };
+        use common::structs::{AppConfig, PermissionUsed, PrimaryCamera, PrimaryUser};
+        use dcl_types::SceneId;
+
+        let mut app = App::new();
+        app.init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<comms::SceneAdmission>()
+            .init_resource::<wallet::Wallet>()
+            .init_resource::<PermissionManager>()
+            .add_event::<PermissionUsed>()
+            .add_systems(Update, update_avatar_modifier_area);
+
+        let at = standing_in(IVec2::ZERO);
+        let player = app
+            .world_mut()
+            .spawn((PrimaryUser::default(), PlayerModifiers::default(), at))
+            .id();
+        app.insert_resource(PrimaryPlayerRes(player));
+        app.world_mut().spawn(PrimaryCamera::default());
+
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "parcel".to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            bevy::platform::collections::HashSet::from_iter([IVec2::ZERO]),
+            vec![],
+            Default::default(),
+            vec![],
+            scene,
+            0.0,
+            false,
+            "sdk_version",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(scene).insert(context);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("parcel".to_owned(), scene);
+        app.world_mut().resource_mut::<ScenePointers>().insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "parcel".to_owned(),
+                urn: None,
+            },
+        );
+        let area_ent = app
+            .world_mut()
+            .spawn((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id: SceneEntityId::from_proto_u32(700),
+                },
+                AvatarModifierArea(PbAvatarModifierArea {
+                    area: Some(dcl_component::proto_components::common::Vector3 {
+                        x: 6.0,
+                        y: 6.0,
+                        z: 6.0,
+                    }),
+                    modifiers: vec![AvatarModifierType::AmtHideAvatars as i32],
+                    ..Default::default()
+                }),
+                at,
+            ))
+            .id();
+
+        // Settle area entry and hide permission.
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(app.world().get::<PlayerModifiers>(player).unwrap().hide);
+
+        // Steady-state frames should not advance PlayerModifiers' change tick.
+        let last_changed = |app: &App| {
+            app.world()
+                .entity(player)
+                .get_ref::<PlayerModifiers>()
+                .unwrap()
+                .last_changed()
+        };
+        let tick_before = last_changed(&app);
+        app.update();
+        assert_eq!(last_changed(&app), tick_before);
+        app.update();
+        assert_eq!(last_changed(&app), tick_before);
+
+        // Despawning the area must clear modifiers and advance the change tick.
+        app.world_mut().despawn(area_ent);
+        app.update();
+        assert_ne!(last_changed(&app), tick_before);
+        assert!(!app.world().get::<PlayerModifiers>(player).unwrap().hide);
+    }
+
+    #[test]
+    fn exclude_ids_skips_excluded_player_inside_bounds() {
+        use crate::{
+            initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+            permissions::PermissionManager,
+        };
+        use common::structs::{AppConfig, PermissionUsed, PrimaryCamera, PrimaryUser};
+        use dcl_types::SceneId;
+
+        let mut app = App::new();
+        app.init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<comms::SceneAdmission>()
+            .init_resource::<wallet::Wallet>()
+            .init_resource::<PermissionManager>()
+            .add_event::<PermissionUsed>()
+            .add_systems(Update, update_avatar_modifier_area);
+
+        let excluded_addr = "0x1111111111111111111111111111111111111111"
+            .parse()
+            .unwrap();
+        let at = standing_in(IVec2::ZERO);
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                PlayerAddress(excluded_addr),
+                PlayerModifiers::default(),
+                at,
+            ))
+            .id();
+        app.insert_resource(PrimaryPlayerRes(player));
+        app.world_mut().spawn(PrimaryCamera::default());
+
+        let scene = app.world_mut().spawn_empty().id();
+        let context = RendererSceneContext::new(
+            SceneId::DUMMY,
+            "parcel".to_owned(),
+            "storage_root".to_owned(),
+            false,
+            0,
+            "title".to_owned(),
+            IVec2::ZERO,
+            bevy::platform::collections::HashSet::from_iter([IVec2::ZERO]),
+            vec![],
+            Default::default(),
+            vec![],
+            scene,
+            0.0,
+            false,
+            "sdk_version",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(scene).insert(context);
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("parcel".to_owned(), scene);
+        app.world_mut().resource_mut::<ScenePointers>().insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "parcel".to_owned(),
+                urn: None,
+            },
+        );
+        app.world_mut().spawn((
+            SceneEntity {
+                root: scene,
+                scene_id: SceneId::DUMMY,
+                id: SceneEntityId::from_proto_u32(701),
+            },
+            AvatarModifierArea(PbAvatarModifierArea {
+                area: Some(dcl_component::proto_components::common::Vector3 {
+                    x: 6.0,
+                    y: 6.0,
+                    z: 6.0,
+                }),
+                exclude_ids: vec![format!("{excluded_addr:#x}")],
+                modifiers: vec![AvatarModifierType::AmtHideAvatars as i32],
+                ..Default::default()
+            }),
+            at,
+        ));
+
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(!app.world().get::<PlayerModifiers>(player).unwrap().hide);
+
+        // Changing the player's address to one not in exclude_ids activates the area.
+        app.world_mut().entity_mut(player).insert(PlayerAddress(
+            "0x2222222222222222222222222222222222222222"
+                .parse()
+                .unwrap(),
+        ));
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(app.world().get::<PlayerModifiers>(player).unwrap().hide);
     }
 }
