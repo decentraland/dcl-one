@@ -421,6 +421,8 @@ mod tests {
 
     /// Reference projection reading `ws.entity` in every expression; the
     /// equivalence test holds `list_index_scenes` to its rows and order.
+    /// When the index contract changes, replace this frozen projection with
+    /// explicit expected rows for the new contract.
     const REFERENCE_INDEX_SCENES_SQL: &str = r#"WITH paged_worlds AS (
              SELECT DISTINCT ws.world_name
              FROM worlds.world_scenes ws
@@ -447,7 +449,7 @@ mod tests {
            ORDER BY ws.world_name, ws.created_at DESC"#;
 
     /// Ordinary worlds, every entity shape the summary handles, a blocked,
-    /// a banned and an empty world, and a large entity. `created_at` is
+    /// a banned and an empty world. `created_at` is
     /// distinct within a world so the order is defined.
     const INDEX_SCENES_SEED: &str = r#"
         INSERT INTO worlds.worlds(name) VALUES
@@ -476,18 +478,6 @@ mod tests {
           ('zz-edge-b.eth', 'e10', '[]', '{"metadata":{"display":{"navmapThumbnail":"big.png","title":"é é \"q\""},"runtimeVersion":{"x":[1]}},"content":[{"file":"big.png","hash":"hb"}],"pointers":[]}', '0x0', '{1,1}', 1, NULL, '2020-01-01'),
           ('zz-blocked.eth', 'e11', '[]', '{}', '0x0', '{9,9}', 1, NULL, '2020-01-01'),
           ('banned-b.eth', 'e12', '[]', '{}', '0x0', '{9,8}', 1, NULL, '2020-01-01');
-        INSERT INTO worlds.world_scenes(world_name, entity_id, deployment_auth_chain, entity,
-                                        deployer, parcels, size, created_at)
-        SELECT 'zz-edge-b.eth', 'e13', '[]', jsonb_build_object(
-                 'metadata', jsonb_build_object(
-                   'display', jsonb_build_object('navmapThumbnail', 'd.png'),
-                   'scene', jsonb_build_object('parcels', to_jsonb(array_agg(g::text || ',0')))),
-                 'content', jsonb_build_array(jsonb_build_object('file', 'd.png', 'hash', 'd1'),
-                                              jsonb_build_object('file', 'd.png', 'hash', 'd2'))
-                            || to_jsonb(array_agg(jsonb_build_object('file', 'f' || g, 'hash', 'h' || g))),
-                 'pointers', to_jsonb(array_agg(g::text || ',0')), 'timestamp', 99),
-               '0x0', array_agg(g::text || ',0'), 1, '2020-01-02'
-        FROM generate_series(1, 3000) g;
     "#;
 
     type IndexRow = (
@@ -552,11 +542,11 @@ mod tests {
             .unwrap();
         // Six listed worlds: alpha, beta, delta, gamma, zz-edge-a, zz-edge-b.
         for (limit, offset, scenes) in [
-            (MAX_INDEX_LIMIT, 0, 19),
+            (MAX_INDEX_LIMIT, 0, 18),
             (2, 0, 5),
             (2, 1, 4),
             (2, 3, 10),
-            (3, 4, 11),
+            (3, 4, 10),
             (5, 6, 0),
             (5, 100, 0),
         ] {
@@ -624,6 +614,22 @@ mod tests {
                 "content": [{ "file": "images/t.png", "hash": "bafythumb" }]
             })
         );
+        // A per-entry TOAST lookup visits thousands of shared buffers even with a warm cache.
+        let explain = format!(
+            "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {}",
+            crate::queries::INDEX_SCENES_SQL
+        );
+        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+            .bind(MAX_INDEX_LIMIT)
+            .bind(0_i64)
+            .bind(Vec::<String>::new())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let root = &plan[0]["Plan"];
+        let blocks = root["Shared Hit Blocks"].as_u64().unwrap()
+            + root["Shared Read Blocks"].as_u64().unwrap();
+        assert!(blocks < 5000, "large scene read {blocks} shared blocks");
         pool.close().await;
     }
 

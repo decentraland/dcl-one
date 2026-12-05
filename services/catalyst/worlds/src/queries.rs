@@ -260,26 +260,7 @@ pub async fn list_scenes_full(
     Ok((scenes, total))
 }
 
-/// The scenes of one page of unblocked worlds (name order), projected to
-/// what the index summary reads: timestamp, display, runtimeVersion (only
-/// when the metadata has the key) and the one content entry the thumbnail
-/// names. `banned` is upstream's `getBannedNames` (the `BLOCKED_WORLD_NAMES`
-/// full names and the suffix-stripped deny list), compared exactly with the
-/// stored name before paging, as `getRawWorldRecords` does (WR-17).
-pub async fn list_index_scenes(
-    pool: &PgPool,
-    limit: i64,
-    offset: i64,
-    banned: &[String],
-) -> AppResult<Vec<(String, WorldScene)>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('statement_timeout', CASE
-        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
-        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
-        END, true)")
-        .execute(&mut *tx).await?;
-    let rows = sqlx::query(
-        r#"WITH paged_worlds AS (
+pub(crate) const INDEX_SCENES_SQL: &str = r#"WITH paged_worlds AS (
              SELECT DISTINCT ws.world_name
              FROM worlds.world_scenes ws
              JOIN worlds.worlds w ON lower(w.name) = lower(ws.world_name)
@@ -306,13 +287,32 @@ pub async fn list_index_scenes(
              SELECT d.v->'timestamp' AS ts, d.v->'metadata' AS md, d.v->'content' AS content
              FROM (SELECT (ARRAY[ws.entity])[1] AS v OFFSET 0) d OFFSET 0
            ) e
-           ORDER BY ws.world_name, ws.created_at DESC"#,
-    )
-    .bind(limit)
-    .bind(offset)
-    .bind(banned)
-    .fetch_all(&mut *tx)
-    .await?;
+           ORDER BY ws.world_name, ws.created_at DESC"#;
+
+/// The scenes of one page of unblocked worlds (name order), projected to
+/// what the index summary reads: timestamp, display, runtimeVersion (only
+/// when the metadata has the key) and the one content entry the thumbnail
+/// names. `banned` is upstream's `getBannedNames` (the `BLOCKED_WORLD_NAMES`
+/// full names and the suffix-stripped deny list), compared exactly with the
+/// stored name before paging, as `getRawWorldRecords` does (WR-17).
+pub async fn list_index_scenes(
+    pool: &PgPool,
+    limit: i64,
+    offset: i64,
+    banned: &[String],
+) -> AppResult<Vec<(String, WorldScene)>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('statement_timeout', CASE
+        WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
+        ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
+        END, true)")
+        .execute(&mut *tx).await?;
+    let rows = sqlx::query(INDEX_SCENES_SQL)
+        .bind(limit)
+        .bind(offset)
+        .bind(banned)
+        .fetch_all(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(rows
         .iter()
