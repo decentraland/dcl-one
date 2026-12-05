@@ -576,18 +576,33 @@ fn main() -> AppExit {
     // a server's systems are small: running them in order beats handing each to a compute thread
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("SINGLE_THREADED") {
         use bevy::{
-            app::{RunFixedMainLoop, SpawnScene},
+            app::{
+                FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate,
+                RunFixedMainLoop, SpawnScene,
+            },
             ecs::schedule::ExecutorKind,
+            state::state::StateTransition,
+            transform::plugins::PropagateTransforms,
         };
         let in_order = |schedule: &mut Schedule| {
             schedule.set_executor_kind(ExecutorKind::SingleThreaded);
         };
+        // the schedules bevy runs inside these count too: state transitions once a frame, the
+        // fixed timestep 64 times a second, transform propagation twice a frame. Their plugins
+        // are added by now, so each schedule exists with its systems
         app.edit_schedule(First, in_order)
             .edit_schedule(PreUpdate, in_order)
+            .edit_schedule(StateTransition, in_order)
             .edit_schedule(RunFixedMainLoop, in_order)
+            .edit_schedule(FixedFirst, in_order)
+            .edit_schedule(FixedPreUpdate, in_order)
+            .edit_schedule(FixedUpdate, in_order)
+            .edit_schedule(FixedPostUpdate, in_order)
+            .edit_schedule(FixedLast, in_order)
             .edit_schedule(Update, in_order)
             .edit_schedule(SpawnScene, in_order)
             .edit_schedule(PostUpdate, in_order)
+            .edit_schedule(PropagateTransforms, in_order)
             .edit_schedule(Last, in_order);
     }
     if !args.server_mode {
