@@ -1,5 +1,5 @@
 use super::*;
-use common::sync::MutexExt;
+use common::sync::{MutexExt, RwLockExt};
 use priority_gate::{DownloadAttempts, DownloadReaders, GateClosed, Registration};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
@@ -87,6 +87,424 @@ impl InFlightMap {
     #[cfg(test)]
     pub(super) fn next_prune_len(&self) -> usize {
         self.next_prune_len
+    }
+}
+
+/// Maximum concurrent background native disk cache writes (staging file open + `sync_all`).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_CONCURRENT_CACHE_WRITES: usize = 8;
+/// Maximum total pending (queued + active) background native disk cache write jobs.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_PENDING_CACHE_WRITES: usize = 64;
+/// Maximum total payload bytes retained across all pending background native disk cache writes.
+/// Single payloads larger than this ceiling, or arriving when the ceiling would be exceeded,
+/// skip optional disk caching so slow storage cannot accumulate unbounded memory.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_PENDING_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PendingKeyState {
+    generation: u64,
+    live_jobs: usize,
+    bytes: Option<SharedBytes>,
+    commit_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct PendingCacheState {
+    closed: bool,
+    next_generation: u64,
+    pending_jobs: usize,
+    pending_bytes: usize,
+    keys: HashMap<String, PendingKeyState>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct CacheWriterInner {
+    max_pending_jobs: usize,
+    max_pending_bytes: usize,
+    concurrency: Arc<tokio::sync::Semaphore>,
+    trim_lock: std::sync::RwLock<()>,
+    state: Mutex<PendingCacheState>,
+    idle: tokio::sync::Notify,
+    #[cfg(test)]
+    before_commit_hook: Mutex<Option<BeforeCommitHook>>,
+    #[cfg(test)]
+    before_forget_unlink_hook: Mutex<Option<BeforeForgetUnlinkHook>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CacheWriterInner {
+    fn is_current(&self, key: &str, generation: u64) -> bool {
+        let state = self.state.lock_ignore_poison();
+        !state.closed
+            && state
+                .keys
+                .get(key)
+                .is_some_and(|entry| entry.generation == generation && entry.bytes.is_some())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.state.lock_ignore_poison().closed
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+type BeforeCommitHook = Box<
+    dyn Fn(
+            &str,
+            Option<u64>,
+        ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>
+        + Send,
+>;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+type BeforeForgetUnlinkHook = Box<
+    dyn Fn(&Path) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> + Send,
+>;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct CacheWriteGuard {
+    inner: Arc<CacheWriterInner>,
+    key: String,
+    generation: u64,
+    bytes: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for CacheWriteGuard {
+    fn drop(&mut self) {
+        let became_idle = {
+            let mut state = self.inner.state.lock_ignore_poison();
+            state.pending_jobs = state.pending_jobs.saturating_sub(1);
+            state.pending_bytes = state.pending_bytes.saturating_sub(self.bytes);
+            if let Some(entry) = state.keys.get_mut(&self.key) {
+                if entry.generation == self.generation {
+                    entry.bytes = None;
+                }
+                entry.live_jobs = entry.live_jobs.saturating_sub(1);
+                if entry.live_jobs == 0 {
+                    state.keys.remove(&self.key);
+                }
+            }
+            state.pending_jobs == 0
+        };
+        if became_idle {
+            self.inner.idle.notify_waiters();
+        }
+    }
+}
+
+/// Anchors a key's per-key commit lock while `forget_disk_cache` invalidates and deletes it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct CacheKeyHandle {
+    inner: Arc<CacheWriterInner>,
+    key: String,
+    commit_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CacheKeyHandle {
+    pub(super) async fn lock_commit_owned(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.commit_lock.clone().lock_owned().await
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for CacheKeyHandle {
+    fn drop(&mut self) {
+        let mut state = self.inner.state.lock_ignore_poison();
+        if let Some(entry) = state.keys.get_mut(&self.key) {
+            entry.live_jobs = entry.live_jobs.saturating_sub(1);
+            if entry.live_jobs == 0 {
+                state.keys.remove(&self.key);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum CacheReserveOutcome {
+    Accepted {
+        generation: u64,
+        commit_lock: Arc<tokio::sync::Mutex<()>>,
+        guard: CacheWriteGuard,
+    },
+    AlreadyPending,
+    Saturated,
+    Closed,
+}
+
+/// Bounds optional background native disk cache publication in both live jobs and retained bytes,
+/// exposes in-flight bytes to immediate cache reads, and serializes per-key commit and eviction
+/// across the final generation check and filesystem operation without holding global locks on I/O.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct BackgroundCacheWriter {
+    inner: Arc<CacheWriterInner>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for BackgroundCacheWriter {
+    fn default() -> Self {
+        Self::with_limits(
+            MAX_CONCURRENT_CACHE_WRITES,
+            MAX_PENDING_CACHE_WRITES,
+            MAX_PENDING_CACHE_BYTES,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BackgroundCacheWriter {
+    pub(super) fn with_limits(
+        max_concurrent: usize,
+        max_pending_jobs: usize,
+        max_pending_bytes: usize,
+    ) -> Self {
+        Self {
+            inner: Arc::new(CacheWriterInner {
+                max_pending_jobs,
+                max_pending_bytes,
+                concurrency: Arc::new(tokio::sync::Semaphore::new(max_concurrent)),
+                trim_lock: std::sync::RwLock::new(()),
+                state: Mutex::new(PendingCacheState::default()),
+                idle: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                before_commit_hook: Mutex::new(None),
+                #[cfg(test)]
+                before_forget_unlink_hook: Mutex::new(None),
+            }),
+        }
+    }
+
+    fn try_reserve(
+        &self,
+        key: String,
+        data: SharedBytes,
+        deduplicate: bool,
+    ) -> CacheReserveOutcome {
+        let len = data.len();
+        let mut state = self.inner.state.lock_ignore_poison();
+        if state.closed {
+            return CacheReserveOutcome::Closed;
+        }
+        if deduplicate
+            && state
+                .keys
+                .get(&key)
+                .is_some_and(|entry| entry.bytes.is_some())
+        {
+            return CacheReserveOutcome::AlreadyPending;
+        }
+        if state.pending_jobs >= self.inner.max_pending_jobs
+            || len > self.inner.max_pending_bytes
+            || state.pending_bytes.saturating_add(len) > self.inner.max_pending_bytes
+        {
+            return CacheReserveOutcome::Saturated;
+        }
+        state.next_generation = state.next_generation.wrapping_add(1).max(1);
+        let generation = state.next_generation;
+        state.pending_jobs += 1;
+        state.pending_bytes += len;
+        let entry = state
+            .keys
+            .entry(key.clone())
+            .or_insert_with(|| PendingKeyState {
+                generation,
+                live_jobs: 0,
+                bytes: None,
+                commit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            });
+        entry.generation = generation;
+        entry.live_jobs += 1;
+        entry.bytes = Some(data);
+        let commit_lock = entry.commit_lock.clone();
+        CacheReserveOutcome::Accepted {
+            generation,
+            commit_lock,
+            guard: CacheWriteGuard {
+                inner: self.inner.clone(),
+                key,
+                generation,
+                bytes: len,
+            },
+        }
+    }
+
+    fn is_current(&self, key: &str, generation: u64) -> bool {
+        self.inner.is_current(key, generation)
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
+    /// Closes cache publication, invalidates pending background writes, and acquires the exclusive
+    /// trim lock so any rename already in progress completes before scanning while writes stalled
+    /// in staging or `sync_all` cannot block shutdown.
+    pub(super) fn close_for_trim(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        {
+            let mut state = self.inner.state.lock_ignore_poison();
+            state.closed = true;
+            state.next_generation = state.next_generation.wrapping_add(1).max(1);
+            let invalidated = state.next_generation;
+            for entry in state.keys.values_mut() {
+                entry.generation = invalidated;
+                entry.bytes = None;
+            }
+            self.inner.concurrency.close();
+        }
+        self.inner.trim_lock.write_ignore_poison()
+    }
+
+    async fn acquire_io_permit(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::AcquireError> {
+        self.inner.concurrency.clone().acquire_owned().await
+    }
+
+    pub(super) fn pending_bytes(&self, key: &str) -> Option<SharedBytes> {
+        self.inner
+            .state
+            .lock_ignore_poison()
+            .keys
+            .get(key)
+            .and_then(|entry| entry.bytes.clone())
+    }
+
+    pub(super) fn has_pending(&self, key: &str) -> bool {
+        self.inner
+            .state
+            .lock_ignore_poison()
+            .keys
+            .get(key)
+            .is_some_and(|entry| entry.bytes.is_some())
+    }
+
+    /// Acquires a per-key handle whose commit lock serializes eviction against concurrent
+    /// background publication for `key` without holding the global state lock during disk I/O.
+    pub(super) fn begin_forget(&self, key: &str) -> CacheKeyHandle {
+        let mut state = self.inner.state.lock_ignore_poison();
+        let next_gen = state.next_generation;
+        let entry = state
+            .keys
+            .entry(key.to_owned())
+            .or_insert_with(|| PendingKeyState {
+                generation: next_gen,
+                live_jobs: 0,
+                bytes: None,
+                commit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            });
+        entry.live_jobs += 1;
+        CacheKeyHandle {
+            inner: self.inner.clone(),
+            key: key.to_owned(),
+            commit_lock: entry.commit_lock.clone(),
+        }
+    }
+
+    /// Invalidates any pending background write for `key` while the caller holds `key`'s commit
+    /// lock. Returns whether readable pending bytes existed for `key`.
+    pub(super) fn invalidate_for_forget(&self, key: &str) -> bool {
+        let mut state = self.inner.state.lock_ignore_poison();
+        state.next_generation = state.next_generation.wrapping_add(1).max(1);
+        let invalidated = state.next_generation;
+        if let Some(entry) = state.keys.get_mut(key) {
+            entry.generation = invalidated;
+            entry.bytes.take().is_some()
+        } else {
+            false
+        }
+    }
+
+    /// Unlinks `cached` inside a non-cancellable background task while retaining both `handle`
+    /// and the owned per-key commit guard until `std::fs::remove_file` finishes. Dropping the
+    /// caller's future cannot release the commit lock early or let a late unlink remove a
+    /// freshly published file for the same key.
+    pub(super) async fn remove_cached_file(
+        &self,
+        handle: CacheKeyHandle,
+        commit: tokio::sync::OwnedMutexGuard<()>,
+        cached: PathBuf,
+    ) -> std::io::Result<()> {
+        let (done_tx, done_rx) = oneshot::channel();
+        #[cfg(test)]
+        let inner = self.inner.clone();
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new)
+            .spawn_compat(async move {
+                #[cfg(test)]
+                {
+                    let fut = inner
+                        .before_forget_unlink_hook
+                        .lock_ignore_poison()
+                        .as_ref()
+                        .and_then(|hook| hook(&cached));
+                    if let Some(fut) = fut {
+                        fut.await;
+                    }
+                }
+                let result = async_std::task::spawn_blocking(move || {
+                    // Drop order is LIFO: `commit` releases before `handle` unanchors the key.
+                    let _handle = handle;
+                    let _commit = commit;
+                    std::fs::remove_file(&cached)
+                })
+                .await;
+                let _ = done_tx.send(result);
+            })
+            .detach();
+        match done_rx.await {
+            Ok(result) => result,
+            Err(_) => Err(std::io::Error::other("cache eviction task aborted")),
+        }
+    }
+
+    #[cfg(test)]
+    async fn run_before_commit_hook(&self, key: &str, generation: Option<u64>) {
+        let fut = self
+            .inner
+            .before_commit_hook
+            .lock_ignore_poison()
+            .as_ref()
+            .and_then(|hook| hook(key, generation));
+        if let Some(fut) = fut {
+            fut.await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_before_commit_hook(&self, hook: Option<BeforeCommitHook>) {
+        *self.inner.before_commit_hook.lock_ignore_poison() = hook;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_before_forget_unlink_hook(&self, hook: Option<BeforeForgetUnlinkHook>) {
+        *self.inner.before_forget_unlink_hook.lock_ignore_poison() = hook;
+    }
+
+    #[cfg(test)]
+    pub(super) async fn wait_idle(&self) {
+        loop {
+            let notified = self.inner.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inner.state.lock_ignore_poison().pending_jobs == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_stats(&self) -> (usize, usize) {
+        let state = self.inner.state.lock_ignore_poison();
+        (state.pending_jobs, state.pending_bytes)
+    }
+
+    #[cfg(test)]
+    pub(super) fn concurrency_semaphore(&self) -> Arc<tokio::sync::Semaphore> {
+        self.inner.concurrency.clone()
     }
 }
 
@@ -559,9 +977,7 @@ impl IpfsIo {
             .filter(|_| !no_cache && self.cache_path().is_some())
         {
             if verified {
-                if let Err(error) = self.cache_bytes(key.name(), &data).await {
-                    warn!("failed to cache `{remote}`: {error}");
-                }
+                self.schedule_cache_write(key, data.clone(), &remote);
             }
         }
 
@@ -572,8 +988,76 @@ impl IpfsIo {
         Ok(data)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn schedule_cache_write(self: &Arc<Self>, key: &CacheKey, data: SharedBytes, remote: &str) {
+        let key_name = key.name().to_owned();
+        let deduplicate = matches!(key, CacheKey::Content(_));
+        let (generation, commit_lock, guard) = match self.cache_writer.try_reserve(
+            key_name.clone(),
+            data.clone(),
+            deduplicate,
+        ) {
+            CacheReserveOutcome::Accepted {
+                generation,
+                commit_lock,
+                guard,
+            } => (generation, commit_lock, guard),
+            CacheReserveOutcome::AlreadyPending | CacheReserveOutcome::Closed => return,
+            CacheReserveOutcome::Saturated => {
+                warn!(
+                        "skipping background cache write for `{remote}` ({} bytes): pending cache write budget saturated",
+                        data.len()
+                    );
+                return;
+            }
+        };
+        let io = self.clone();
+        let remote = remote.to_owned();
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new)
+            .spawn_compat(async move {
+                let _guard = guard;
+                if !io.cache_writer.is_current(&key_name, generation) {
+                    return;
+                }
+                let Ok(_permit) = io.cache_writer.acquire_io_permit().await else {
+                    return;
+                };
+                if !io.cache_writer.is_current(&key_name, generation) {
+                    return;
+                }
+                if let Err(error) = io
+                    .cache_bytes_with_commit(&key_name, &data, Some((&commit_lock, generation)))
+                    .await
+                {
+                    warn!("failed to cache `{remote}`: {error}");
+                }
+            })
+            .detach();
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) async fn flush_cache_writes(&self) {
+        self.cache_writer.wait_idle().await;
+    }
+
     /// Atomically publish bytes under a native cache key. Each writer owns its staging file.
     pub async fn cache_bytes(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+        self.cache_bytes_with_commit(key, data, None).await
+    }
+
+    async fn cache_bytes_with_commit(
+        &self,
+        key: &str,
+        data: &[u8],
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] commit: Option<(
+            &tokio::sync::Mutex<()>,
+            u64,
+        )>,
+    ) -> anyhow::Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if commit.is_none() && self.cache_writer.is_closed() {
+            return Ok(());
+        }
         let Some(root) = self.cache_path() else {
             return Ok(());
         };
@@ -597,6 +1081,7 @@ impl IpfsIo {
                 Err(error) => return Err(error.into()),
             }
         };
+        #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
         let mut staging = CacheTemp {
             path,
             published: false,
@@ -606,8 +1091,45 @@ impl IpfsIo {
         file.write_all(data).await?;
         file.sync_all().await?;
         drop(file);
-        async_fs::rename(&staging.path, destination).await?;
-        staging.published = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (commit_guard, generation) = if let Some((commit_lock, generation)) = commit {
+                #[cfg(test)]
+                self.cache_writer
+                    .run_before_commit_hook(key, Some(generation))
+                    .await;
+                let guard = commit_lock.lock().await;
+                (Some(guard), Some(generation))
+            } else {
+                #[cfg(test)]
+                self.cache_writer.run_before_commit_hook(key, None).await;
+                (None, None)
+            };
+            let _commit_guard = commit_guard;
+            let key = key.to_owned();
+            let writer = self.cache_writer.inner.clone();
+            async_std::task::spawn_blocking(move || -> std::io::Result<()> {
+                let mut staging = staging;
+                {
+                    let _trim_read = writer.trim_lock.read_ignore_poison();
+                    let may_publish = match generation {
+                        Some(generation) => writer.is_current(&key, generation),
+                        None => !writer.is_closed(),
+                    };
+                    if may_publish {
+                        std::fs::rename(&staging.path, &destination)?;
+                        staging.published = true;
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            async_fs::rename(&staging.path, destination).await?;
+            staging.published = true;
+        }
         Ok(())
     }
 }
