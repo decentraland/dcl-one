@@ -219,6 +219,15 @@ const AUDIENCE_CLAIM_FIELDS: [&str; 6] = [
     "Expiration:",
 ];
 const CREDITS_AUDIENCE: &str = "credits";
+/// Optional last line naming the run the claim was minted for; credits-server reads it.
+const ASSIGNMENT_FIELD: &str = "Assignment:";
+
+fn is_assignment(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+}
 
 /// A scene's Credits delegation: an orchestrator-minted ephemeral key and the root-signed
 /// `Audience: credits` claim that authorizes it for one scene until it expires. The engine signs
@@ -239,8 +248,8 @@ pub struct CreditsDelegation {
 
 impl CreditsDelegation {
     /// Decode a base64 Credits delegation and check its claim's structure: the prefix line, then
-    /// exactly the six fields once each with a value free of whitespace, `Audience: credits`, and
-    /// the `Ephemeral` the key it came with. The value formats are credits-server's to enforce.
+    /// exactly the six fields once each with a value free of whitespace, at most one
+    /// `Assignment` line, `Audience: credits`, and the `Ephemeral` the key it came with. The value formats are credits-server's to enforce.
     /// Errors never echo decoded content (it holds the key).
     pub fn parse(encoded: &str) -> Result<Self, anyhow::Error> {
         let envelope = decode_envelope(encoded, "credits")?;
@@ -250,7 +259,20 @@ impl CreditsDelegation {
             anyhow::bail!("credits delegation claim has the wrong prefix");
         }
         let mut values: HashMap<&str, &str> = HashMap::new();
+        let mut assigned = false;
         for line in lines {
+            if let Some(value) = line
+                .strip_prefix(ASSIGNMENT_FIELD)
+                .and_then(|rest| rest.strip_prefix(' '))
+            {
+                if assigned || !is_assignment(value) {
+                    anyhow::bail!(
+                        "credits delegation claim has a repeated or malformed Assignment"
+                    );
+                }
+                assigned = true;
+                continue;
+            }
             let field = AUDIENCE_CLAIM_FIELDS
                 .iter()
                 .find(|field| {
@@ -652,6 +674,27 @@ mod test {
             .unwrap()
             .contains("Audience: credits"));
         assert_eq!(scope["signature"], "0xsig");
+    }
+
+    #[test]
+    fn accepts_one_assignment_line_and_refuses_a_repeated_or_malformed_one() {
+        let with = |extra: &[&str]| {
+            let mut lines = credits_lines("2030-01-01T00:00:00.000Z");
+            lines.extend(extra.iter().map(|line| (*line).to_owned()));
+            parse_credits(&lines)
+        };
+        let d = with(&["Assignment: exec-1:3"]).unwrap();
+        assert_eq!(d.scene_id, "bafkreiplaza");
+        for bad in [
+            &["Assignment: exec-1:3", "Assignment: exec-1:4"][..],
+            &["Assignment: "],
+            &["Assignment: a b"],
+            &["Assignment: a/b"],
+            &["Assignment:exec-1:3"],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
+        assert!(with(&[&format!("Assignment: {}", "a".repeat(129))]).is_err());
     }
 
     #[test]
