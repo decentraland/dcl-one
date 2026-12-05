@@ -1,0 +1,189 @@
+// The in-world Shop's Lands: the LAND on sale (the web Shop's LAND browse), shown with the Marketplace's rollout to a
+// web3 player, each card offering its page on the web Shop, where LAND is bought in MANA.
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
+import { webTokenUrl } from '@dcl/one-ui/apps/shop/itemLinks'
+import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
+import { PopupHost, resetPopups } from '@hud/design'
+import type { Profile } from '@explorer-core/engine/protocol'
+import { fakeProfileState } from '@hud/test/harness'
+
+const ME: Profile = { address: '0x00000000000000000000000000000000000ab47f', name: 'Mojito', hasClaimedName: true, isGuest: false }
+const LAND = '0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d'
+const OWNER = '0x3333333333333333333333333333333333333333'
+const MARKETPLACE_ON = { 'dapps-shop-marketplace-features': true }
+
+// A row of /v1/nfts: a parcel on sale.
+const parcelRow = (over: { x?: number; y?: number; price?: string; tokenId?: string } = {}): Record<string, unknown> => {
+  const x = over.x ?? 23
+  const y = over.y ?? -14
+  const tokenId = over.tokenId ?? '42'
+  return {
+    nft: {
+      activeOrderId: 'order-1',
+      category: 'parcel',
+      chainId: 1,
+      contractAddress: LAND,
+      createdAt: 0,
+      data: { parcel: { x: String(x), y: String(y), description: null, estate: null } },
+      id: `${LAND}-${tokenId}`,
+      image: `https://api.decentraland.org/v2/parcels/${x}/${y}/map.png`,
+      issuedId: null,
+      itemId: null,
+      name: 'Parcel',
+      network: 'ETHEREUM',
+      openRentalId: null,
+      owner: OWNER,
+      tokenId,
+      soldAt: 0,
+      updatedAt: 0,
+      url: ''
+    },
+    order: { id: 'order-1', marketplaceAddress: '', contractAddress: LAND, tokenId, owner: OWNER, buyer: null, price: over.price ?? '12500000000000000000000', status: 'open', expiresAt: 0, createdAt: 0, updatedAt: 0, network: 'ETHEREUM', chainId: 1, issuedId: null, tradeId: null },
+    rental: null
+  }
+}
+
+/** The flags file and the LAND browse (/v1/nfts, by page with `pages`); anything else answers empty or 404. */
+function serve({
+  flags,
+  lands = [parcelRow()],
+  pages
+}: {
+  flags?: Record<string, boolean>
+  lands?: Record<string, unknown>[]
+  pages?: (skip: number) => { data: Record<string, unknown>[]; total: number }
+}): ReturnType<typeof vi.fn> {
+  const f = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+    const path = url.pathname
+    if (path.endsWith('/dapps.json') && flags != null) return Response.json({ flags })
+    if (path.endsWith('/v1/nfts')) return Response.json(pages ? pages(Number(url.searchParams.get('skip') ?? 0)) : { data: lands, total: lands.length })
+    if (path.endsWith('/v3/catalog/unified') || path.endsWith('/v3/catalog/items')) return Response.json({ data: [], total: 0 })
+    return new Response('', { status: 404 })
+  })
+  vi.stubGlobal('fetch', f)
+  return f
+}
+
+function renderShop(over: Partial<InWorldShopProps> = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const props: InWorldShopProps = {
+    shop: { open: true, toggle: vi.fn() },
+    profile: fakeProfileState({ data: ME }),
+    onNavigate: vi.fn(),
+    setEngineViewport: vi.fn(),
+    equipped: [],
+    preview: vi.fn(),
+    focus: vi.fn(),
+    stage: vi.fn(),
+    nametag: vi.fn(),
+    emote: vi.fn(),
+    rotate: vi.fn(),
+    zoom: vi.fn(),
+    ...over
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <InWorldShop {...props} />
+      <PopupHost />
+    </QueryClientProvider>
+  )
+}
+
+const openLands = async (): Promise<void> => userEvent.click(await screen.findByRole('tab', { name: 'Lands' }, { timeout: 5000 }))
+
+// jsdom has no element scrolling, which the home's rails use.
+const scrollTo = HTMLElement.prototype.scrollTo
+beforeEach(() => {
+  HTMLElement.prototype.scrollTo = function (): void {}
+})
+afterEach(() => {
+  HTMLElement.prototype.scrollTo = scrollTo
+  primeRemoteFlags(null)
+  resetPopups()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('in-world shop lands', () => {
+  it('has no Lands without the Marketplace', async () => {
+    const f = serve({})
+    renderShop()
+    expect(await screen.findByRole('tab', { name: 'Favourites' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Lands' })).toBeNull()
+    expect(f.mock.calls.some(([input]) => String(input).includes('/v1/nfts'))).toBe(false)
+  })
+
+  it('lists the LAND on sale with its map, coordinates, owner and MANA price, and no rarity tag', async () => {
+    const f = serve({ flags: MARKETPLACE_ON })
+    renderShop()
+    await openLands()
+    const card = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    expect(within(card).getByText('12,500')).toBeInTheDocument()
+    expect(within(card).getByText(/0x3333/)).toBeInTheDocument()
+    expect(within(card).queryByText(/^base$/i)).toBeNull()
+    // Through the serving node's map mirror (web-core's nodeMapImage), as the web Shop's LAND cards draw it.
+    const src = card.querySelector('img')?.getAttribute('src') ?? ''
+    expect(src).toMatch(/\/api\/v2\/parcels\/23\/-14\/map\.png$/)
+    expect(src).not.toContain('api.decentraland.org')
+    const nfts = f.mock.calls.map(([input]) => new URL(String(input), location.href)).find((u) => u.pathname.endsWith('/v1/nfts'))!
+    expect(Object.fromEntries(nfts.searchParams)).toMatchObject({ isLand: 'true', isOnSale: 'true', sortBy: 'recently_listed', first: '24', skip: '0' })
+  })
+
+  it('sends a LAND to its page on the web Shop once the player agrees to leave', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await openLands()
+    await userEvent.click(await screen.findByRole('button', { name: 'Parcel 23,-14' }, { timeout: 5000 }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('You’ll Be Redirected to Your Browser')).toBeInTheDocument()
+    expect(within(dialog).getByText('LAND purchases require MANA and can only be completed in the web Shop.')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    expect(open).toHaveBeenCalledWith(webTokenUrl(LAND, '42'), '_blank', 'noopener')
+    expect(webTokenUrl(LAND, '42')).toMatch(new RegExp(`/shop/token/${LAND}/42\\?utm_source=`))
+  })
+
+  it('stays put when the player cancels', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await openLands()
+    await userEvent.click(await screen.findByRole('button', { name: 'Parcel 23,-14' }, { timeout: 5000 }))
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'CANCEL' }))
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('goes back to the last page there is when the one opened has sold out meanwhile', async () => {
+    // 25 on sale when the pager was drawn; one sells before page two is read.
+    let sold = false
+    const page = (n: number) => Array.from({ length: n }, (_, i) => parcelRow({ x: i, y: 0, tokenId: String(i + 1) }))
+    serve({
+      flags: MARKETPLACE_ON,
+      pages: (skip) => {
+        if (skip === 0) return { data: page(24), total: sold ? 24 : 25 }
+        sold = true
+        return { data: [], total: 24 }
+      }
+    })
+    renderShop()
+    await openLands()
+    expect(await screen.findByText('Parcel 0,0', {}, { timeout: 5000 })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /next/i }))
+    // Page two answers empty with 24 left: back on page one, its LAND shown, not an empty grid.
+    expect(await screen.findByText('Parcel 23,0', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getAllByText(/^Parcel \d+,0$/)).toHaveLength(24)
+    expect(screen.queryByRole('button', { name: /next/i })).toBeNull()
+  })
+
+  it('says when no LAND is on sale', async () => {
+    serve({ flags: MARKETPLACE_ON, lands: [] })
+    renderShop()
+    await openLands()
+    expect(await screen.findByText('No LAND on sale right now', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+})

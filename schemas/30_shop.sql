@@ -109,8 +109,10 @@ CREATE TABLE shop.trades (
 CREATE INDEX idx_trades_signer_created ON shop.trades (signer, created_at DESC);
 -- /v1/trades: ORDER BY created_at DESC LIMIT OFFSET.
 CREATE INDEX idx_trades_created_at ON shop.trades (created_at DESC);
--- No index on type: the old `type =` filters ran on the squid-backed
--- unified_trades view that v2 does not carry (metrics/schema-review.md).
+-- The unexpired trades of one kind (unified_trades_cte_of): WHERE type = $kind
+-- AND expires_at > $now. A Shop feed starts from its kind's open trades, not
+-- from every trade's received asset.
+CREATE INDEX idx_trades_type_expires ON shop.trades (type, expires_at);
 
 CREATE TABLE shop.trade_assets (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -133,6 +135,9 @@ CREATE INDEX idx_trade_assets_beneficiary_created ON shop.trade_assets (benefici
 -- The open trades of the contracts a Shop read names (unified_trades_cte_of):
 -- WHERE direction = 'sent' AND contract_address IN (...).
 CREATE INDEX idx_trade_assets_sent_contract ON shop.trade_assets (contract_address) WHERE direction = 'sent';
+-- The trades paid in USD-pegged MANA (unified_trades_cte_of): a Shop feed of
+-- both kinds reads only these of the NFT orders.
+CREATE INDEX idx_trade_assets_received_usd ON shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2;
 
 CREATE TABLE shop.trade_assets_erc721 (
     asset_id uuid NOT NULL UNIQUE REFERENCES shop.trade_assets(id) ON DELETE CASCADE,
@@ -277,11 +282,15 @@ CREATE INDEX items_creator_idx ON shop.items (creator);
 CREATE INDEX items_creator_lower_idx ON shop.items (lower(creator));
 -- /v3/catalog/items, the default sort: WHERE search_is_collection_approved
 -- ORDER BY created_at DESC LIMIT 24 (an index scan that stops at the LIMIT
--- since the page dropped its COUNT(*) OVER(); METRICS.md Q9) and its total
--- (an index-only count). The /v1,/v2 catalog sorts are on first_listed_at,
--- sold_at and the price CASEs and read the heap until a measured page says
--- otherwise.
+-- since the page dropped its COUNT(*) OVER(); METRICS.md Q9). The /v1,/v2
+-- catalog sorts are on first_listed_at, sold_at and the price CASEs and read
+-- the heap until a measured page says otherwise.
 CREATE INDEX items_approved_created_idx ON shop.items (created_at DESC) WHERE search_is_collection_approved;
+-- The items routes' totals (items::ServedItems): COUNT(*) over the rows this
+-- node serves, each on its network's chain and on a testnet proven there,
+-- and for /v3/catalog/items approved. An index-only count, as the approved
+-- count was before the chain check.
+CREATE INDEX items_served_idx ON shop.items (search_is_collection_approved, network, chain_id, testnet_verified);
 
 -- One row per (mirror, network): the in-flight keyset (persisted per page so
 -- a kill -9 resumes at that page) and the last complete pass, which a route
@@ -793,6 +802,10 @@ CREATE TABLE shop.nft_order (
 -- The open legacy orders of a contract set (the prices histogram, isOnSale,
 -- the estate stats): WHERE status = 'open' AND expires_at > $now.
 CREATE INDEX nft_order_open_idx ON shop.nft_order (network, contract_address, expires_at) WHERE status = 'open';
+-- A seller's open legacy orders with their keys: an owner's on-sale /v1/nfts
+-- read builds its listed tokens from that owner's orders alone (`on_sale`,
+-- WHERE status = 'open' AND expires_at > $now AND seller = $owner), index-only.
+CREATE INDEX nft_order_open_seller_idx ON shop.nft_order (seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open';
 
 -- How far each network's legacy order book (`shop.legacy_order`) is folded,
 -- and from which branch: the nft walk's last block and its hash when the

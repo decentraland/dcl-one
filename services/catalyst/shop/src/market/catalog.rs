@@ -889,7 +889,8 @@ fn item_order_checks_sql(sent_contract: &str, item_num: &str) -> String {
 /// one row per trade with its sent asset resolved to `(contract, item_id,
 /// token_id)` and its received amount, asset type and token contract. Open = effective, not expired at
 /// `now_p` (a bound timestamp, never `now()`), not in `trade_cancellations`,
-/// and listable on chain (`trade_events::listable_on_chain_sql`: its
+/// and listable on chain (`trade_events::listable_on_cursors_sql` over the
+/// statement's `unified_trade_cursors`: its
 /// network's trade-events index is current and no verdict sold, cancelled
 /// or left it unverifiable; a trade of a network whose index is behind is
 /// left out, never listed on a stale verdict); and counted at
@@ -918,7 +919,25 @@ fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'stati
     }
 }
 
-/// [`unified_trades_cte`]'s rows. With the listing legs on
+/// What a read takes of `unified_trades` from the trades of one kind
+/// (`Primary`: item orders, `Secondary`: NFT orders): a predicate over the
+/// trade `t` and its received asset `recv`.
+pub(super) type TradeReads<'a> = &'a dyn Fn(super::shop::ShopListingType) -> String;
+
+/// The CTE of `unified_trades` holding the `trade_events` cursors its
+/// listable check reads (`trade_events::trade_cursors_sql`), read once per
+/// statement rather than once per trade.
+const TRADE_CURSORS: &str = "unified_trade_cursors";
+
+fn trade_cursors_cte_sql(now_p: &str) -> String {
+    format!(
+        "{TRADE_CURSORS} AS MATERIALIZED ({})",
+        super::trade_events::trade_cursors_sql(now_p)
+    )
+}
+
+/// [`unified_trades_cte`]'s rows, after the cursors they are checked on
+/// ([`TRADE_CURSORS`]). With the listing legs on
 /// (`trade_listing::reads_enabled`), three disjoint parts on one snapshot:
 /// (A) the legs (`shop.trade_listing_legs`) of each network whose legs are
 /// built and current (`trade_listing_gate`), less the trades the journal
@@ -926,19 +945,19 @@ fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'stati
 /// networks whose legs are not current, read live. Every part applies the
 /// same predicate fragments; (A) applies the NFT ones to the leg's copy of
 /// its token's `shop.nft` row and reads each network's NFT tail once. With
-/// `reads`, a read of `listing_type` takes only the rows it accepts: a
-/// predicate over the trade `t` and its received asset `recv`, applied in
-/// every part before anything is verified.
+/// `reads`, a read of `listing_type` takes only the rows it accepts of each
+/// trade kind, applied in every part before anything is verified.
 pub(super) fn unified_trades_cte_for_listing(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
-    reads: Option<&str>,
+    reads: Option<TradeReads>,
 ) -> String {
+    let cursors = trade_cursors_cte_sql(now_p);
     if !super::trade_listing::reads_enabled() {
         return format!(
-            "unified_trades AS ({})",
+            "{cursors}, unified_trades AS ({})",
             unified_trades_live_sql(
                 now_p,
                 since_p,
@@ -953,7 +972,7 @@ pub(super) fn unified_trades_cte_for_listing(
     let gate = super::trade_listing::gate_ctes_sql();
     let tail = listing_nft_tail_ctes_sql();
     format!(
-        "{gate}, {tail}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
         legs = unified_trades_legs_sql(now_p, since_p, contracts_p, listing_type, reads),
         dirty = unified_trades_live_sql(
             now_p,
@@ -979,8 +998,35 @@ pub(super) fn unified_trades_cte_for_listing(
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
 /// binds `t`), that `scope` keeps, verified on this snapshot. The oracle of
-/// the listing legs.
+/// the listing legs. A read of both kinds with `reads` reads each kind
+/// apart, as two disjoint arms: each arm then starts from the open trades
+/// of its kind (`idx_trades_type_expires`) or from the trades its reads
+/// accept (`idx_trade_assets_received_usd`), not from every trade's
+/// received asset.
 pub(super) fn unified_trades_live_sql(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<TradeReads>,
+) -> String {
+    use super::shop::ShopListingType::{Primary, Secondary};
+    let arm = |kind: Option<super::shop::ShopListingType>, reads: Option<&str>| {
+        unified_trades_live_kind_sql(now_p, since_p, contracts_p, kind, trades_from, scope, reads)
+    };
+    match (listing_type, reads) {
+        (None, Some(reads)) => [Primary, Secondary]
+            .map(|kind| arm(Some(kind), Some(&reads(kind))))
+            .join(" UNION ALL "),
+        (kind, reads) => arm(kind, kind.zip(reads).map(|(k, r)| r(k)).as_deref()),
+    }
+}
+
+/// [`unified_trades_live_sql`]'s rows of the trade kinds `listing_type`
+/// reads that `reads` accepts.
+fn unified_trades_live_kind_sql(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
@@ -1025,7 +1071,7 @@ pub(super) fn unified_trades_live_sql(
              AND {item_checks}",
         served = served_chain_sql("t"),
         shift = ITEM_ID_SHIFT,
-        listable = super::trade_events::listable_on_chain_sql("t", now_p),
+        listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
         counted = super::trades::counted_sql("t.", since_p),
         item_checks = item_order_checks_sql("sent.contract_address", &item_num),
@@ -1041,9 +1087,18 @@ fn unified_trades_legs_sql(
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
-    reads: Option<&str>,
+    reads: Option<TradeReads>,
 ) -> String {
+    use super::shop::ShopListingType::{Primary, Secondary};
     let trade_kind = trade_kind_sql(listing_type);
+    let reads = match (listing_type, reads) {
+        (None, Some(reads)) => Some(format!(
+            "((t.type = 'public_item_order' AND {}) OR (t.type = 'public_nft_order' AND {}))",
+            reads(Primary),
+            reads(Secondary)
+        )),
+        (kind, reads) => kind.zip(reads).map(|(k, r)| r(k)),
+    };
     let of = contracts_p
         .map(|p| format!(" AND l.contract_address_sent IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
@@ -1072,7 +1127,7 @@ fn unified_trades_legs_sql(
              AND (t.type <> 'public_nft_order' OR {backed}) \
              AND {item_checks}",
         served = served_chain_sql("t"),
-        listable = super::trade_events::listable_on_chain_sql("t", now_p),
+        listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         backed = nft_leg_backed_sql(now_p, eth, matic),
         counted = super::trades::counted_sql("t.", since_p),
         item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
@@ -2136,26 +2191,66 @@ fn build_catalog_page_query(
     (b.sql, b.args)
 }
 
-/// The old `fix_thumbnail`: the L2 thumbnail URN gets its `0x` and item id.
+/// The old `fix_thumbnail`, on the item URN of a thumbnail URL and nothing
+/// else: a URN that is the whole input or one segment of the URL's path. The
+/// query and fragment (from the first `?` or `#`) are never read, and an
+/// authority is one only right after a `scheme://` or `//` at the start. The
+/// URN's network is spelled as the catalogue spells it (`polygon` as `matic`,
+/// `mainnet` as `ethereum`). An L2 `collections-v2` URN with a bare contract
+/// gets its `0x`, and, when the contract is the URN's last part before
+/// `/thumbnail`, the item's `blockchain_id`. Every other byte (the scheme, the
+/// authority with its port, the other segments, the query and the fragment) is
+/// kept, and a URL whose path holds no such segment comes back as it is.
 pub fn fix_thumbnail(thumbnail: &str, blockchain_id: &str) -> String {
-    if thumbnail.is_empty() {
-        return String::new();
+    const URN: &str = "urn:decentraland:";
+    let (prefix, suffix) =
+        thumbnail.split_at(thumbnail.find(['?', '#']).unwrap_or(thumbnail.len()));
+    let is_scheme = |scheme: &str| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    let authority = prefix
+        .find("://")
+        .filter(|&at| is_scheme(&prefix[..at]))
+        .map(|at| at + 3)
+        .or_else(|| prefix.starts_with("//").then_some(2));
+    let path_start = authority.map_or(0, |authority| {
+        prefix[authority..]
+            .find('/')
+            .map_or(prefix.len(), |slash| authority + slash)
+    });
+    let path = &prefix[path_start..];
+    let at = if authority.is_none() && path.starts_with(URN) {
+        Some(0)
+    } else {
+        path.find(&format!("/{URN}"))
+            .map(|slash| path_start + slash + 1)
+    };
+    let Some(at) = at else {
+        return thumbnail.to_string();
+    };
+    let (head, rest) = prefix.split_at(at);
+    let (urn, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut parts: Vec<String> = urn.split(':').map(String::from).collect();
+    match parts[2].as_str() {
+        "polygon" => parts[2] = "matic".to_string(),
+        "mainnet" => parts[2] = "ethereum".to_string(),
+        _ => {}
     }
-    let t = thumbnail
-        .replace("polygon", "matic")
-        .replace("mainnet", "ethereum");
-    if t.contains("ethereum") {
-        return t;
+    let bare_v2 = parts[2] != "ethereum"
+        && parts.get(3).is_some_and(|kind| kind == "collections-v2")
+        && parts
+            .get(4)
+            .is_some_and(|contract| !contract.is_empty() && !contract.starts_with("0x"));
+    if bare_v2 {
+        parts[4] = format!("0x{}", parts[4]);
+        if parts.len() == 5 && tail.starts_with("/thumbnail") {
+            parts.push(blockchain_id.to_string());
+        }
     }
-    let mut parts: Vec<String> = t.split(':').map(String::from).collect();
-    if parts.len() <= 5 {
-        return t;
-    }
-    if !parts[5].starts_with("0x") {
-        let with_prefix = format!("0x{}", parts[5]);
-        parts[5] = with_prefix.replace("/thumbnail", &format!(":{blockchain_id}/thumbnail"));
-    }
-    parts.join(":")
+    format!("{head}{}{tail}{suffix}", parts.join(":"))
 }
 
 fn row_to_item(r: &sqlx::postgres::PgRow) -> CatalogItem {
@@ -3720,6 +3815,82 @@ mod tests {
             ),
             "https://x/urn:decentraland:ethereum:collections-v1:atari_launch:hat/thumbnail"
         );
+        // A port, or a network word in the authority, moves no part of the URN; a
+        // canonical URL, with or without them, comes back byte for byte.
+        let contents = "https://peer.example:443/lambdas/collections/contents";
+        assert_eq!(
+            fix_thumbnail(
+                &format!(
+                    "{contents}/urn:decentraland:polygon:collections-v2:c5aaaa47d4ed16932d9970352afbd5e0df5a4925/thumbnail"
+                ),
+                "0"
+            ),
+            format!(
+                "{contents}/urn:decentraland:matic:collections-v2:0xc5aaaa47d4ed16932d9970352afbd5e0df5a4925:0/thumbnail"
+            )
+        );
+        for canonical in [
+            format!("{contents}/urn:decentraland:matic:collections-v2:0xc5aaaa47d4ed16932d9970352afbd5e0df5a4925:0/thumbnail"),
+            "https://polygon-mainnet.example:8443/contents/urn:decentraland:matic:collections-v2:0xabc:1/thumbnail".to_string(),
+            "https://x/urn:decentraland:amoy:collections-v2:0xabc:1/thumbnail".to_string(),
+            "https://x/urn:decentraland:matic:collections-thirdparty:brand:sneakers:1/thumbnail".to_string(),
+            "urn:decentraland:matic:collections-v2:0xabc:0".to_string(),
+            "https://x/thumbnail.png".to_string(),
+        ] {
+            assert_eq!(fix_thumbnail(&canonical, "7"), canonical);
+        }
+        // A URN only in the query or the fragment is the origin's, not the item's:
+        // the URL comes back byte for byte. A URN in the path is repaired and the
+        // query after it kept as it is.
+        for opaque in [
+            "https://cdn.example:8443/thumb.png?source=urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111&sig=abc",
+            "https://cdn.example/thumb.png#urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111",
+            "https://cdn.example/a-urn:decentraland:polygon:collections-v2:abc/thumbnail",
+        ] {
+            assert_eq!(fix_thumbnail(opaque, "5"), opaque);
+        }
+        assert_eq!(
+            fix_thumbnail(
+                &format!(
+                    "{contents}/urn:decentraland:polygon:collections-v2:abc/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
+                ),
+                "5"
+            ),
+            format!(
+                "{contents}/urn:decentraland:matic:collections-v2:0xabc:5/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
+            )
+        );
+        // A URL with an empty path: the slash after `?` or `#` is the query's or the
+        // fragment's, not a path segment's. A `://` in a relative URL's query is no
+        // scheme: the path URN before it is repaired.
+        let urn =
+            "urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111";
+        for opaque in [
+            format!("https://cdn.example?image=/{urn}/thumbnail&sig=abc"),
+            format!("https://cdn.example#/{urn}/thumbnail"),
+            format!("//cdn.example?image=/{urn}/thumbnail"),
+        ] {
+            assert_eq!(fix_thumbnail(&opaque, "5"), opaque);
+        }
+        assert_eq!(
+            fix_thumbnail(
+                &format!("/contents/{urn}/thumbnail?origin=https://cdn.example/x"),
+                "5"
+            ),
+            "/contents/urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:5/thumbnail?origin=https://cdn.example/x"
+        );
+        assert_eq!(
+            fix_thumbnail(&format!("//cdn.example:8443/{urn}/thumbnail"), "5"),
+            "//cdn.example:8443/urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:5/thumbnail"
+        );
+        // A bare contract followed by its item id gets only its `0x`.
+        assert_eq!(
+            fix_thumbnail(
+                "https://x:80/urn:decentraland:polygon:collections-v2:abc:3/thumbnail",
+                "3"
+            ),
+            "https://x:80/urn:decentraland:matic:collections-v2:0xabc:3/thumbnail"
+        );
         let out = expand_urn_network_forms(&[
             "urn:decentraland:ethereum:collections-v1:0xabc:0".to_string()
         ]);
@@ -3972,3 +4143,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "unified_trades_parity.rs"]
+mod unified_trades_parity;

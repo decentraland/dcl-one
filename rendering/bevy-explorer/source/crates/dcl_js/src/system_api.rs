@@ -17,15 +17,15 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
     BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
-    SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState, SetPermanentPermission,
-    SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest, SystemApi,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult,
+    SetItemPurchaseState, SetPermanentPermission, SetShopRequestRefused, SetSinglePermission,
+    ShopRefusal, ShopRequest, SystemApi, TextureOptimizationStatus, VoiceChatAction,
+    VoiceChatState, VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -435,6 +435,21 @@ pub async fn op_get_official_wallets(
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
+pub async fn op_get_feature_flags(
+    state: Rc<RefCell<impl State>>,
+    names: Vec<String>,
+) -> Result<Vec<FeatureFlag>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetFeatureFlags(names, sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
 pub async fn op_get_welcome(state: Rc<RefCell<impl State>>) -> Result<WelcomeState, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
 
@@ -746,6 +761,7 @@ pub fn op_send_chat_reaction(
     message_id: String,
     emoji: String,
     remove: bool,
+    participation: i32,
 ) {
     state
         .borrow_mut()
@@ -755,6 +771,11 @@ pub fn op_send_chat_reaction(
             message_id,
             emoji,
             remove,
+            participated: match participation {
+                1 => Some(true),
+                -1 => Some(false),
+                _ => None,
+            },
         })
         .unwrap();
 }
@@ -1094,6 +1115,19 @@ pub async fn op_read_platform_ban_stream(
     rid: u32,
 ) -> Result<Option<PlatformBanNotice>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<impl State>>,
+) -> Result<PlatformBanNotice, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::CheckPlatformBan(sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
 pub async fn op_get_scene_ban_stream(state: Rc<RefCell<impl State>>) -> u32 {

@@ -13,8 +13,9 @@
 //! a Postgres session advisory lock named after it ([`Leases`]), stands by
 //! polling for the lock while another process holds it, and is cancelled and
 //! sent back to standby when the lease connection is lost. A process built
-//! with [`Jobs::with_fleet_jobs`] false stands every fleet-wide job down (an
-//! API replica); one built with [`Jobs::new`] and no leases (tests, a node
+//! with [`Jobs::with_fleet_jobs`] false stands fleet-wide jobs down unless
+//! [`Jobs::with_standby_jobs`] explicitly enables their leases. One built
+//! with [`Jobs::new`] and no leases (tests, a node
 //! that never runs a second process) runs them unconditionally.
 //!
 //! The lease keeps a fleet-wide job to one runner at a time only up to its
@@ -52,7 +53,7 @@ pub enum JobState {
     Running,
     /// A fleet-wide job waiting for its lease: another process holds it.
     Standby,
-    /// A fleet-wide job in a process that runs no fleet jobs.
+    /// A fleet-wide job this process is ineligible to run.
     StoodDown,
     Finished,
     Failed,
@@ -73,6 +74,7 @@ pub struct JobReport {
 
 #[derive(Default)]
 struct Trace {
+    progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
     state: Option<JobState>,
@@ -267,7 +269,9 @@ impl JobContext {
 
     /// One line of where the job is; replaces the previous one.
     pub fn progress(&self, msg: impl Into<String>) {
-        self.trace.lock().progress = Some(msg.into());
+        let mut trace = self.trace.lock();
+        trace.progress_version = trace.progress_version.wrapping_add(1);
+        trace.progress = Some(msg.into());
     }
 
     /// The most recent error the job survived (a stream reconnect, a failed cycle).
@@ -317,6 +321,7 @@ pub struct Jobs {
     /// The lease names this process spawned jobs under.
     leased: Mutex<Vec<String>>,
     fleet_jobs: bool,
+    standby_jobs: &'static [&'static str],
     first_pass_now: bool,
 }
 
@@ -335,6 +340,7 @@ impl Jobs {
             leased: Mutex::new(Vec::new()),
             leases: None,
             fleet_jobs: true,
+            standby_jobs: &[],
             first_pass_now: false,
         }
     }
@@ -350,6 +356,7 @@ impl Jobs {
             leased: Mutex::new(Vec::new()),
             leases: Some(leases.clone()),
             fleet_jobs: true,
+            standby_jobs: &[],
             first_pass_now: false,
         };
         let keepalive = leases.settings.keepalive;
@@ -365,10 +372,17 @@ impl Jobs {
         jobs
     }
 
-    /// `false`: every fleet-wide job stands down in this process (an API
-    /// replica). Per-process jobs are unaffected.
+    /// Disable general fleet work on an API replica. Explicit standby leases
+    /// and per-process jobs have their own eligibility.
     pub fn with_fleet_jobs(mut self, enabled: bool) -> Self {
         self.fleet_jobs = enabled;
+        self
+    }
+
+    /// A fleet-disabled replica can compete for these named jobs when using
+    /// real leases. The single-process, unleased fallback never applies here.
+    pub fn with_standby_jobs(mut self, names: &'static [&'static str]) -> Self {
+        self.standby_jobs = names;
         self
     }
 
@@ -543,14 +557,15 @@ impl Jobs {
     fn spawn_leased_boxed(&self, name: String, mut body: JobBody) -> CancellationToken {
         let lease_name = name.clone();
         let leases = self.leases.clone();
-        let fleet_jobs = self.fleet_jobs;
-        if fleet_jobs && leases.is_some() {
+        let eligible =
+            self.fleet_jobs || (leases.is_some() && self.standby_jobs.contains(&name.as_str()));
+        if eligible && leases.is_some() {
             self.leased.lock().push(name.clone());
         }
         self.spawn_with_token(name, self.root.child_token(), true, move |ctx| async move {
-            if !fleet_jobs {
+            if !eligible {
                 ctx.set_state(Some(JobState::StoodDown));
-                ctx.progress("stood down: this process runs no fleet jobs");
+                ctx.progress("stood down: this process does not run this fleet job");
                 ctx.cancel.cancelled().await;
                 return Ok(());
             }
@@ -643,14 +658,15 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_periodic_boxed(name.into(), cfg, boxed_body(task))
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_boxed(name.into(), cfg, task)
     }
 
     fn spawn_periodic_boxed(
         &self,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
@@ -670,7 +686,8 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_periodic_scoped_boxed(parent, name.into(), cfg, boxed_body(task))
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_scoped_boxed(parent, name.into(), cfg, task)
     }
 
     fn spawn_periodic_scoped_boxed(
@@ -678,7 +695,7 @@ impl Jobs {
         parent: &JobContext,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
@@ -701,6 +718,22 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_leased_boxed(name.into(), cfg, task)
+    }
+
+    /// A leased periodic job whose successful pass returns the delay before its next pass.
+    /// Startup, failed passes and lease handoff follow the same policy as a fixed schedule.
+    pub fn spawn_periodic_leased_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
         self.spawn_periodic_leased_boxed(name.into(), cfg, boxed_body(task))
     }
 
@@ -708,7 +741,7 @@ impl Jobs {
         &self,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
@@ -775,23 +808,34 @@ impl Jobs {
     }
 }
 
-type JobFuture = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
-type JobBody = Box<dyn FnMut(JobContext) -> JobFuture + Send>;
+type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
+type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
 
 /// Erases a job body so the job machinery is compiled once, not per caller.
-fn boxed_body<F, Fut>(mut body: F) -> JobBody
+fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
+where
+    F: FnMut(JobContext) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    Box::new(move |ctx| Box::pin(body(ctx)))
+}
+
+fn fixed_periodic_body<F, Fut>(interval: Duration, mut task: F) -> JobBody<Duration>
 where
     F: FnMut(JobContext) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    Box::new(move |ctx| Box::pin(body(ctx)))
+    boxed_body(move |ctx| {
+        let pass = task(ctx);
+        async move { pass.await.map(|()| interval) }
+    })
 }
 
 async fn run_periodic(
     ctx: JobContext,
     log_name: String,
     cfg: PeriodicCfg,
-    task: Arc<tokio::sync::Mutex<JobBody>>,
+    task: Arc<tokio::sync::Mutex<JobBody<Duration>>>,
 ) -> anyhow::Result<()> {
     let metrics = instrumentation::PeriodicJob::new(&log_name);
     let first_delay = cfg.first_delay(&log_name);
@@ -813,6 +857,7 @@ async fn run_periodic(
     loop {
         pass += 1;
         let started = tokio::time::Instant::now();
+        let version = ctx.trace.lock().progress_version;
         let observation = metrics.begin();
         let outcome = catch_panic(async {
             let fut = (task.lock().await)(ctx.clone());
@@ -823,18 +868,25 @@ async fn run_periodic(
         let elapsed_ms = millis(elapsed);
         observation.finish(
             match &outcome {
-                Ok(Ok(())) => "success",
+                Ok(Ok(_)) => "success",
                 Ok(Err(_)) => "error",
                 Err(_) => "panic",
             },
             elapsed,
         );
         let wait = match outcome {
-            Ok(Ok(())) => {
+            Ok(Ok(next_delay)) => {
                 failures = 0;
                 tracing::debug!(job = %log_name, pass, elapsed_ms, "pass ok");
-                ctx.progress(format!("pass {pass} ok in {elapsed_ms} ms"));
-                cfg.interval
+                let mut trace = ctx.trace.lock();
+                let detail = (trace.progress_version != version)
+                    .then(|| trace.progress.take())
+                    .flatten();
+                trace.progress = Some(match detail {
+                    Some(detail) => format!("pass {pass} ok in {elapsed_ms} ms: {detail}"),
+                    None => format!("pass {pass} ok in {elapsed_ms} ms"),
+                });
+                next_delay
             }
             Ok(Err(err)) => {
                 failures += 1;
@@ -2173,6 +2225,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn leased_sweep_uses_its_success_delay_and_the_configured_error_delay() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut passes = 0;
+        jobs.spawn_periodic_leased_with_delay(
+            "sweep",
+            PeriodicCfg::every(Duration::from_secs(5)),
+            move |_ctx| {
+                passes += 1;
+                tx.send(tokio::time::Instant::now()).unwrap();
+                let result = match passes {
+                    1 => Ok(Duration::from_secs(30)),
+                    2 => Ok(Duration::from_secs(1)),
+                    _ => Err(anyhow::anyhow!("database unavailable")),
+                };
+                std::future::ready(result)
+            },
+        );
+        assert_eq!(gaps(&mut rx, 4).await, [30, 1, 5].map(Duration::from_secs));
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn periodic_failures_back_off_doubling_to_the_cap_and_reset_on_success() {
         let jobs = Jobs::new();
         let (tx, mut rx) = unbounded_channel();
@@ -2745,7 +2820,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("retry");
+        let settings = unhurried("retry");
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
         let runs = Arc::new(AtomicUsize::new(0));
         jobs.spawn_leased("flaky", {
@@ -2785,7 +2860,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("panic");
+        let settings = unhurried("panic");
         let jobs = Jobs::with_leases(pool.clone(), settings.clone());
         let runs = Arc::new(AtomicUsize::new(0));
         let starts = Arc::new(Mutex::new(Vec::new()));
@@ -2835,7 +2910,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let jobs = Jobs::with_leases(pool.clone(), settings("panic-sync"));
+        let jobs = Jobs::with_leases(pool.clone(), unhurried("panic-sync"));
         let runs = Arc::new(AtomicUsize::new(0));
         jobs.spawn_leased("panicky-sync", {
             let runs = runs.clone();
@@ -2918,8 +2993,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let jobs = Jobs::with_leases(pool.clone(), settings("busy-idle"));
-        let leases = jobs.leases().unwrap();
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("busy-idle")));
         leases
             .try_acquire("x")
             .await
@@ -2929,17 +3003,22 @@ mod lease_tests {
             .await;
         let pid = leases.backend_pid().await.expect("connected");
 
-        // The keeper times out on the session several times, with no lease to lose.
+        // The keeper times out on the session several times, with no lease to
+        // lose. Only its wait for the session runs on the paused clock.
         let busy = leases.conn.lock().await;
-        tokio::time::sleep(leases.settings.keepalive * 5).await;
+        tokio::time::pause();
+        for _ in 0..5 {
+            let before = tokio::time::Instant::now();
+            leases.keepalive_once().await;
+            assert!(before.elapsed() >= leases.settings.keepalive);
+        }
+        tokio::time::resume();
         drop(busy);
 
         let held = leases.try_acquire("y").await.unwrap().expect("free lease");
         assert_eq!(leases.backend_pid().await, Some(pid), "the session is kept");
         assert!(!held.lost().is_cancelled());
         held.release().await;
-        let aborted = jobs.shutdown(Duration::from_secs(5)).await;
-        assert!(aborted.is_empty(), "{aborted:?}");
     }
 
     #[tokio::test]

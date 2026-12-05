@@ -823,7 +823,8 @@ pub async fn preflight(
 pub(crate) use crate::chain_index::catalogue::owning;
 
 /// A read of the mirrors' copy that skips readiness, for a test of what a
-/// route reads rather than whether it may.
+/// route reads rather than whether it may: it admits every network's items
+/// ([`CatalogueRead::covers_items`]).
 #[cfg(test)]
 pub(crate) async fn begin_unchecked(state: &MarketplaceState) -> CatalogueRead {
     let mut tx = state.pool.begin().await.unwrap();
@@ -831,10 +832,16 @@ pub(crate) async fn begin_unchecked(state: &MarketplaceState) -> CatalogueRead {
         .execute(&mut *tx)
         .await
         .unwrap();
+    let now = Utc::now();
     CatalogueRead {
         tx,
-        now: Utc::now(),
-        mirror: Some(MirrorCopy::default()),
+        now,
+        mirror: Some(MirrorCopy {
+            passes: ChainNet::ALL
+                .into_iter()
+                .map(|net| (Mirror::Items, net.db_name().to_string(), now.naive_utc()))
+                .collect(),
+        }),
         owned: Vec::new(),
     }
 }

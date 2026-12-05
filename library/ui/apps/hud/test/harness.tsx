@@ -219,8 +219,9 @@ export function fakeSession(): EngineSession {
     loadingAdvances: 0,
     travelError: null,
     dismissTravelError: vi.fn(),
-    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn() },
+    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn(), confirmed: false, recheck: vi.fn(async () => undefined) },
     travellingTo: null,
+    loadingTips: null,
     fatalError: null,
     reload: vi.fn(),
     dismissFatal: vi.fn(),
@@ -255,7 +256,7 @@ export function fakeSession(): EngineSession {
     portables: { list: [], stop: vi.fn(), restart: vi.fn() },
     create: { open: false, toggle: vi.fn(), show: vi.fn() },
     editor: { mode: 'off', setMode: vi.fn() },
-    mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, toggle: vi.fn() },
+    mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, keyHeld: false, toggle: vi.fn() },
     nearbyMutes: { muted: new Set(), set: vi.fn() },
     voiceChat: {
       // the engine's first snapshot: idle (null would mean a build without voice chat)
@@ -279,6 +280,7 @@ export function fakeSession(): EngineSession {
     login: {
       status: 'sign-in-or-guest',
       account: null,
+      authenticated: false,
       signedInAs: null,
       busy: false,
       error: null,

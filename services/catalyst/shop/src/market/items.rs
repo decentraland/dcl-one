@@ -1,9 +1,12 @@
 //! `GET /v1/items`, `GET /v3/catalog/items` and `GET /v1/trendings` over the
 //! `items` mirror. The item row is `shop.items` (the old
-//! `squid_marketplace.item` + metadata joins folded); the one open v3 item
-//! order an item carries (`tradeId`, `tradeExpiresAt`, the trade price) is
-//! the newest open `public_item_order` of `shop.trades` for that
-//! item, as the old `LATERAL ... ORDER BY id::text DESC LIMIT 1` picked it.
+//! `squid_marketplace.item` + metadata joins folded), read only where the
+//! catalogue serves it ([`ServedItems`]); the one open v3 item order an item
+//! carries (`tradeId`, `tradeExpiresAt`, the trade price) is the newest open
+//! `public_item_order` of `shop.trades` for that item, as the old
+//! `LATERAL ... ORDER BY id::text DESC LIMIT 1` picked it, and on
+//! `/v3/catalog/items` the cheapest at its credit price, as the catalogue
+//! prices an item by its cheapest open item order.
 //! `/v3/catalog/items` prices in credits with the MANA/USD spot the economy
 //! poller archives (`economy.price_snapshots`); without a spot younger than
 //! `price::store::SNAPSHOT_MAX_AGE` it answers the price envelope, never a
@@ -31,7 +34,9 @@ use super::catalog::{
     WEARABLE_ITEM_TYPES, escape_like, expand_urn_network_forms, unified_trades_cte, v3_minter_expr,
 };
 use super::catalogue::{self, Access, CatalogueRead, Purpose};
+use super::chain_walk::ChainNet;
 use super::mirrors::Mirror;
+use super::nft_index::Catalogue;
 use super::readers::{self, Ttl, cached, int_of};
 use super::shop::{MAX_USD_WEI, SHOP_SORT_VALUES, ShopSortBy};
 use super::wire::{
@@ -41,6 +46,9 @@ use super::wire::{
 use super::{MarketplaceState, SharedState};
 
 pub const DEFAULT_LIMIT: i64 = 100;
+/// The open item order `/v1/items` and the reads over it carry: the newest,
+/// as the old lateral picked it.
+const NEWEST_OFFER_ORDER: &str = "u.id::text DESC";
 pub const USD_WEI_PER_CREDIT: u128 = 100_000_000_000_000_000;
 const USD_WEI_PER_CREDIT_SQL: &str = "100000000000000000::numeric";
 
@@ -192,6 +200,53 @@ impl Default for ItemFilters {
             ids: Vec::new(),
             sort_by: None,
             include_social_emotes: true,
+        }
+    }
+}
+
+/// The `shop.items` rows a read may answer with, as the catalogue binds them
+/// ([`catalogue::membership_sql`]): of a network the read admitted item
+/// metadata for, on the chain this node serves there, and on a testnet with
+/// the row's proof (`testnet_verified`). A row another chain's source left
+/// behind, or one not yet proven, is in no page and no total.
+#[derive(Clone, Debug)]
+pub struct ServedItems {
+    catalogue: Catalogue,
+    nets: Vec<ChainNet>,
+}
+
+impl ServedItems {
+    /// The rows `read` admitted, for this node's catalogue.
+    pub(crate) fn of(state: &MarketplaceState, read: &CatalogueRead) -> Self {
+        Self {
+            catalogue: state.settings.catalogue(),
+            nets: ChainNet::ALL
+                .into_iter()
+                .filter(|&net| read.covers_items(net))
+                .collect(),
+        }
+    }
+
+    /// Every mainnet row, for the statement tests.
+    #[cfg(test)]
+    pub(crate) fn mainnets() -> Self {
+        Self {
+            catalogue: Catalogue::Mainnet,
+            nets: ChainNet::ALL.to_vec(),
+        }
+    }
+
+    /// The predicate over `alias`; `FALSE` when the read admitted no network.
+    fn sql(&self, alias: &str) -> String {
+        let members: Vec<String> = self
+            .nets
+            .iter()
+            .map(|&net| catalogue::membership_sql(alias, net, self.catalogue.chain_id(net)))
+            .collect();
+        if members.is_empty() {
+            "FALSE".to_string()
+        } else {
+            format!("({})", members.join(" OR "))
         }
     }
 }
@@ -456,10 +511,11 @@ fn price_credits_expr(rate_p: &str) -> String {
     )
 }
 
-/// The page query over `items`, one open item trade per item; `rate` and
-/// `catalog` turn it into the `/v3/catalog/items` credit feed.
+/// The page query over the `served` items, one open item trade per item;
+/// `rate` and `catalog` turn it into the `/v3/catalog/items` credit feed.
 pub fn build_items_query(
     f: &ItemFilters,
+    served: &ServedItems,
     rate: Option<&str>,
     catalog: Option<&CatalogItemsParams>,
     now: chrono::NaiveDateTime,
@@ -471,7 +527,7 @@ pub fn build_items_query(
     let since_p = b.bind_opt_time(since);
     b.push("WITH ");
     b.push(&unified_trades_cte(&now_p, &since_p));
-    let mut wheres: Vec<String> = Vec::new();
+    let mut wheres: Vec<String> = vec![served.sql("items")];
     if catalog.is_some() {
         wheres.push("items.search_is_collection_approved = true".to_string());
     }
@@ -615,15 +671,27 @@ pub fn build_items_query(
         let p = b.bind_strings(&expand_urn_network_forms(&f.urns));
         wheres.push(format!("items.urn = ANY({p})"));
     }
-    let (credits_column, credits_expr) = match rate {
+    let (credits_column, credits_expr, offer_order) = match rate {
         Some(rate) => {
             let rate_p = b.bind_string(rate.to_string());
+            // The credit feed carries an item's cheapest open item order at the
+            // value its credit price is computed from (`price_credits_expr`).
+            let offer_order = if catalog.is_some() {
+                format!(
+                    "CASE WHEN u.received_asset_type = {usd} THEN u.amount_received \
+                          ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC",
+                    usd = ASSET_TYPE_USD_PEGGED_MANA,
+                )
+            } else {
+                NEWEST_OFFER_ORDER.to_string()
+            };
             (
                 format!(", {}::bigint AS price_credits", price_credits_expr(&rate_p)),
                 Some(price_credits_expr(&rate_p)),
+                offer_order,
             )
         }
-        None => (String::new(), None),
+        None => (String::new(), None, NEWEST_OFFER_ORDER.to_string()),
     };
     if let (Some(catalog), Some(expr)) = (catalog, credits_expr.as_deref()) {
         if let Some(min) = catalog.min_price_credits {
@@ -670,7 +738,17 @@ pub fn build_items_query(
     let where_clause = super::wire::where_from(&wheres);
     // An item's open listing is on the item's own network: the two networks'
     // contracts can share an address.
-    const TRADE_LATERAL: &str = "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY u.id::text DESC LIMIT 1) ut ON TRUE";
+    let trade_lateral = format!(
+        "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY {offer_order} LIMIT 1) ut ON TRUE"
+    );
+    // An item's collection, for its name (the search) and its minters (the
+    // open trade's price): the served one, on the item's chain and, on a
+    // testnet, proven there. The two chains of a network share its label.
+    let collection_join = format!(
+        "LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address \
+         AND c.chain_id = items.chain_id AND {served}",
+        served = served.sql("c"),
+    );
     let reads_trade = f.is_on_sale.is_some()
         || f.min_price.is_some()
         || f.max_price.is_some()
@@ -678,15 +756,19 @@ pub fn build_items_query(
     if count_only {
         // The count carries no window and joins the open trade only when a
         // predicate reads it: the approved default page is then one
-        // index-only scan of `items_approved_created_idx` (METRICS.md,
-        // "Stage 5: market half", Q9).
+        // index-only scan of `items_served_idx` (METRICS.md, "Items routes'
+        // served rows").
         let reads_collection = f.search.is_some() || reads_trade;
         let collection = if reads_collection {
-            "LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address"
+            collection_join.as_str()
         } else {
             ""
         };
-        let lateral = if reads_trade { TRADE_LATERAL } else { "" };
+        let lateral = if reads_trade {
+            trade_lateral.as_str()
+        } else {
+            ""
+        };
         b.push(&format!(" SELECT COUNT(*)::int8 AS count FROM shop.items items {collection} {lateral} {where_clause}"));
         return (b.sql, b.args);
     }
@@ -721,13 +803,13 @@ pub fn build_items_query(
     b.push(&format!(
         " SELECT items.contract_address, items.item_id::text AS item_id, items.image, items.rarity, \
                  items.price::text AS price, items.available::text AS available, items.creator, items.beneficiary, items.created_at, items.updated_at, \
-                 items.reviewed_at, items.sold_at, items.urn, items.network, items.search_is_store_minter, COALESCE({v3}, false) AS v3_minter, \
+                 items.reviewed_at, items.sold_at, items.urn, items.network, items.chain_id::int8 AS chain_id, items.search_is_store_minter, COALESCE({v3}, false) AS v3_minter, \
                  ut.id::text AS trade_id, items.name, items.body_shapes, items.category, items.item_type, items.emote_loop, items.emote_has_sound, \
                  items.emote_has_geometry, items.emote_outcome_type, items.description, \
                  COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) AS first_listed_at, \
                  ut.beneficiary AS trade_beneficiary, ut.expires_at AS trade_expires_at, ut.trade_contract AS trade_contract, \
                  ut.amount_received::text AS trade_price{credits_column} \
-          {from} LEFT JOIN shop.collections c ON c.network = items.network AND c.contract_address = items.contract_address {TRADE_LATERAL} {tail}",
+          {from} {collection_join} {trade_lateral} {tail}",
         v3 = v3_minter_expr()
     ));
     (b.sql, b.args)
@@ -766,7 +848,9 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
     let rarity: String = r.get("rarity");
     let contract: String = r.get("contract_address");
     let item_id: String = r.get("item_id");
-    let (network, chain_id) = super::wire::network_and_chain(&r.get::<String, _>("network"));
+    let (network, _) = super::wire::network_and_chain(&r.get::<String, _>("network"));
+    // The row's own chain, which the served predicate bound to this node's.
+    let chain_id = super::wire::wire_chain(r.get("chain_id"), network);
     let body_shapes: Vec<String> = r.get("body_shapes");
     let description: String = r
         .get::<Option<String>, _>("description")
@@ -801,7 +885,10 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> Item {
     Item {
         id: format!("{contract}-{item_id}"),
         name: r.get("name"),
-        thumbnail: fix_urn(&r.get::<Option<String>, _>("image").unwrap_or_default()),
+        thumbnail: super::catalog::fix_thumbnail(
+            &r.get::<Option<String>, _>("image").unwrap_or_default(),
+            &item_id,
+        ),
         url: format!("/contracts/{contract}/items/{item_id}"),
         category: if is_wearable {
             NftCategory::Wearable
@@ -857,6 +944,7 @@ async fn run_items(
     // The read's clock: the trades check decided on the same instant.
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
+    let served = ServedItems::of(state, read);
     let conn = &mut *read.tx;
     let whole = key_fixed_rows(f).map(|rows| ItemFilters {
         first: Some(rows),
@@ -865,6 +953,7 @@ async fn run_items(
     });
     let (sql, args) = build_items_query(
         whole.as_ref().unwrap_or(f),
+        &served,
         rate,
         catalog,
         now,
@@ -886,7 +975,7 @@ async fn run_items(
     } else if offset == 0 && crate::market::casts::len_i64(rows.len()) < limit {
         crate::market::casts::len_i64(rows.len())
     } else {
-        let (sql, args) = build_items_query(f, rate, catalog, now, since, true);
+        let (sql, args) = build_items_query(f, &served, rate, catalog, now, since, true);
         sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
             .fetch_one(&mut *conn)
             .await?
@@ -1555,6 +1644,7 @@ mod tests {
         );
         let (sql, _) = build_items_query(
             &parse_filters(&pairs(&[("search", "hat")])).unwrap(),
+            &ServedItems::mainnets(),
             None,
             None,
             chrono::Utc::now().naive_utc(),
@@ -1567,6 +1657,7 @@ mod tests {
         );
         let (sql, _) = build_items_query(
             &parse_filters(&pairs(&[("search", "hat"), ("sortBy", "name")])).unwrap(),
+            &ServedItems::mainnets(),
             None,
             None,
             chrono::Utc::now().naive_utc(),
@@ -1576,6 +1667,7 @@ mod tests {
         assert!(sql.contains("ORDER BY items.name ASC"), "{sql}");
         let (sql, _) = build_items_query(
             &parse_filters(&pairs(&[("search", "hat")])).unwrap(),
+            &ServedItems::mainnets(),
             None,
             None,
             chrono::Utc::now().naive_utc(),
@@ -1685,6 +1777,7 @@ mod tests {
                 item_id: Some("7".into()),
                 ..Default::default()
             },
+            &ServedItems::mainnets(),
             None,
             None,
             now,
@@ -1704,6 +1797,7 @@ mod tests {
         );
         let (sql, _) = build_items_query(
             &ItemFilters::default(),
+            &ServedItems::mainnets(),
             Some("0.020000000000000000"),
             Some(&CatalogItemsParams {
                 sort_by: Some(ShopSortBy::Cheapest),
@@ -1725,7 +1819,15 @@ mod tests {
         assert!(sql.contains("END::bigint AS price_credits"), "{sql}");
         assert!(sql.contains("ORDER BY NULLIF(CASE"), "{sql}");
         assert!(sql.contains(", 0) >= $"), "{sql}");
-        let (count, _) = build_items_query(&ItemFilters::default(), None, None, now, None, true);
+        let (count, _) = build_items_query(
+            &ItemFilters::default(),
+            &ServedItems::mainnets(),
+            None,
+            None,
+            now,
+            None,
+            true,
+        );
         assert!(
             count.contains("SELECT COUNT(*)::int8 AS count") && !count.contains("LIMIT $"),
             "{count}"
@@ -1740,6 +1842,7 @@ mod tests {
                 is_on_sale: Some(true),
                 ..Default::default()
             },
+            &ServedItems::mainnets(),
             None,
             None,
             now,
@@ -1760,6 +1863,7 @@ mod tests {
                 category: Some(NftCategory::Wearable),
                 ..Default::default()
             },
+            &ServedItems::mainnets(),
             None,
             None,
             now,
