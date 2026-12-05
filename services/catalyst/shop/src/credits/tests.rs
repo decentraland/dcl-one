@@ -574,7 +574,7 @@ pub(super) async fn available(pool: &PgPool, addr: &str) -> String {
     .unwrap()
 }
 
-async fn balances(pool: &PgPool, addr: &str) -> (String, String) {
+pub(super) async fn balances(pool: &PgPool, addr: &str) -> (String, String) {
     sqlx::query_as(
         "SELECT available::text, earned_available::text FROM credits.wallets WHERE address = $1",
     )
@@ -4546,7 +4546,7 @@ async fn the_webhook_queues_the_purchase_feed_in_its_transaction() {
     cleanup(&pool, &addr).await;
 }
 
-fn webhook_state(pool: &PgPool) -> SharedState {
+pub(super) fn webhook_state(pool: &PgPool) -> SharedState {
     test_state(
         pool.clone(),
         StateCfg {

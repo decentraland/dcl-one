@@ -33,7 +33,8 @@
 //!   (`pricing::LocalMarket`; a source that is unset or not ready answers 503,
 //!   a quote miss prices to `null`);
 //! - the packs, intents, orders and the Stripe webhook: local
-//!   (`credits.packs`, `purchases`, `payment_reversals`, `stripe_events`,
+//!   (`credits.packs`, `purchases`, `payment_reversals`,
+//!   `dispute_revocations`, `dispute_wins`, `stripe_events`,
 //!   `purchase_receipts`) plus Stripe's API;
 //! - the MANA top-up, the fulfilment and the escrow ops: the economy module
 //!   (`escrow::EconomyBroker`, the old HTTP hops to `/v1/payments/verify`,
@@ -133,6 +134,8 @@ pub mod writes;
 mod alerts_tests;
 #[cfg(test)]
 mod daily_summary_tests;
+#[cfg(test)]
+mod dispute_restoration_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
@@ -1600,6 +1603,8 @@ mod schema_tests {
             "stripe_events",
             "purchases",
             "payment_reversals",
+            "dispute_revocations",
+            "dispute_wins",
             "carts",
             "cart_items",
             "checkouts",
