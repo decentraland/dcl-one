@@ -1408,6 +1408,13 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
             "collections::publish_third_party::MAX_ITEMS",
             count(publish_third_party::MAX_ITEMS as u64),
         ),
+        ("terms::SEND_TIMEOUT", span(crate::terms::SEND_TIMEOUT)),
+        (
+            "terms::CLAIM_SECONDS",
+            span(std::time::Duration::from_secs(
+                crate::terms::CLAIM_SECONDS.try_into().unwrap(),
+            )),
+        ),
         ("terms::MAX_HASHES", count(crate::terms::MAX_HASHES as u64)),
         (
             "terms::MAX_HASH_LEN",

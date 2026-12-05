@@ -1333,6 +1333,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         shop::subscriptions::Settings {
             shop_base_url: config.shop.shop_base_url.clone(),
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
+            skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
             writes_enabled: config.writes.data_writes_enabled,
         },
@@ -1706,14 +1707,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 /// Shared rate limit buckets that are full again, deleted by one process.
 fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use crate::shared::fleet_limit;
-    jobs.spawn_periodic_leased(
+    jobs.spawn_periodic_leased_with_delay(
         fleet_limit::SWEEP_JOB,
         jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
         move |_ctx| {
             let pool = pool.clone();
             async move {
-                fleet_limit::sweep(&pool).await?;
-                Ok(())
+                let deleted = fleet_limit::sweep(&pool).await?;
+                Ok(if deleted == 0 {
+                    Duration::from_secs(30)
+                } else {
+                    fleet_limit::SWEEP_INTERVAL
+                })
             }
         },
     );
@@ -1915,6 +1920,7 @@ mod shop_cors_mount_tests {
             shop::subscriptions::Settings {
                 shop_base_url: String::new(),
                 delivery_interval: std::time::Duration::from_secs(60),
+                skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),
                 writes_enabled: false,
             },

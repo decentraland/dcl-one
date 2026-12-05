@@ -547,7 +547,8 @@ an error or a missed deadline the process's own bucket decides and
 `fleet_rate_limit_shared_denials_total{scope}` counts spends only the shared
 bucket refused.
 
-The leased `fleet-rate-limit-sweep` job, run by `serve` every 5 seconds, deletes
+The leased `fleet-rate-limit-sweep` job waits 30 seconds after an empty pass
+and 5 seconds after deleting rows. Each pass deletes
 at most 1,000 full buckets a pass in `full_at` order through
 `rate_limit_buckets_full_at_idx`, skipping rows a spend holds locked. The database
 clock supplies every time the statements compare, so processes need no
@@ -2679,8 +2680,13 @@ Tables and what they hold:
   warehouse already took and merges into the one it hasn't (its hashes, then
   the new ones it lacks, the newest kept up to the collection's item count
   and at most 40,000), so no acceptance is lost
-  before it is forwarded. A delivery marks the row forwarded only while its
-  body is still the one sent. Only the terms route inserts, updates and
+  before it is forwarded. Each send reserves its row with a UUID for 60
+  seconds. Settlement requires both the same reservation UUID and the sent body.
+  This also protects a changed body written by an older replica during an upgrade.
+  Reacceptance replaces the reservation even when the payload is identical.
+  An interrupted send can be retried after expiry without spending an
+  attempt. A warehouse response lost before settlement can cause repeat
+  delivery. Only the terms route inserts, updates and
   deletes its rows, and only its forward reads and updates them; no other
   statement reads it, no route answers it, and an operator reads it with
   SQL.
@@ -2701,8 +2707,8 @@ Statements:
 | delete | the collection row, then its items `FOR UPDATE ORDER BY id`; the decision; 503 when a standard collection's address differs from the one the RPC was asked about; the items' contents, the items and the row deleted; the upload records no item names any more | `collections_pkey`, `items_collection_created_idx`, `item_contents_pkey`, `item_contents_hash_idx` |
 | third-party publish | the collection row, then the provider's advisory lock, then the collection's named items `FOR UPDATE ORDER BY id`; the decision; the provider's submitted items counted against its allowance; the named items and their contents read; their files checked in one batch; the cheque inserted; one insert of the item curations; one of the collection curation | `collections_pkey`, `items_pkey`, `item_contents_pkey`, `collections_linked_contract_key`, `slot_usage_cheques_third_party_salt_key` |
 | publish | the collection's items in creation order, the copy's row and item ids for its contract; to assign ids, the rows locked as for a delete and one update per item | `items_collection_created_idx`, `shop.collections` and `shop.items` primary keys |
-| terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one update when the forward succeeds | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
-| terms forward pass | claims at most 50 due rows `FOR UPDATE SKIP LOCKED`, one update per delivered row | `terms_acceptances_due_idx` |
+| terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one conditional update when the send completes | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
+| terms forward pass | claims one due row at a time with `FOR UPDATE SKIP LOCKED`, up to 50 distinct rows per pass, and records each completed send | `terms_acceptances_due_idx` |
 
 Invariants:
 
@@ -2724,6 +2730,7 @@ Invariants:
 
 Upgrade: step `0087_builder_collection_lock` adds `collections.lock`; the
 schema's object pass creates `builder.terms_acceptances` and its indexes.
+Step `0118_builder_terms_forward_claim` adds the per-send reservation UUID.
 
 ## Builder third parties workload
 
@@ -3146,6 +3153,18 @@ a row can be claimed again while its first claim is still working.
   `credits.purchase_receipts` does. A pass counts each claimed row once: by its
   outcome, or as lost to another claim.
 
+Shop availability watching continues on fleet workers independently of mail credentials
+and the HTTP write gate. By default, only replicas with a configured HTML mailer
+register the delivery worker. With no capable replica, due rows retain their pending
+status and attempt count until a sender starts. A fleet that intentionally discards
+availability emails sets `SHOP_NOTIFY_SKIP_DELIVERY=true` on every worker. That mode
+records due rows as skipped and leaves subscriptions pending, even on a replica with
+credentials. Use a consistent policy across replicas sharing an outbox. When switching
+policy, stop workers using the previous policy before starting the replacement senders.
+During the first upgrade, drain or upgrade every older fleet worker without mail
+credentials before letting delivery resume. An older worker can still acquire the
+delivery lease and permanently skip pending alerts. Previously skipped rows remain terminal.
+
 The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
 that first takes `pg_advisory_xact_lock(hashtext('favorite-discount-caps'))`,
@@ -3434,8 +3453,9 @@ failed key does not prevent successful keys from being retained.
 The workload consists of indexed key/`ANY` reads, existing active-pointer/profile
 lookups on misses and bounded page writes. No external await occurs inside an SQL
 transaction. `registry_profile_cache_expiry_idx(expires_at,profile_key)` supports
-the existing one-second leased expiry job, selecting and deleting at most 1,000
-expired rows per pass. Delayed cleanup affects storage growth, not freshness.
+the leased expiry job, which selects and deletes at most 1,000 expired profiles
+per pass. It waits one second after removing any profiles or friendship counters
+and 30 seconds when both tables have no expired rows. Delayed cleanup affects storage growth, not freshness.
 Production new-key rates and sustained reclamation capacity remain unmeasured.
 An authoritative cutover must import cached values with their remaining TTL or
 drain the source cache before switching readers; this runtime procedure is not
@@ -5020,8 +5040,18 @@ CREATE INDEX CONCURRENTLY idx_trade_assets_received_usd
 ```
 
 The object pass creates only objects the database lacks, so it then skips the
-indexes. A failed concurrent build leaves an invalid index of that name: drop
-it before retrying.
+indexes. It checks only the name. A failed concurrent build leaves an invalid
+index of that name, which the object pass would keep. Writes would maintain
+it, and the feeds would plan without it. So confirm both are valid before
+migrating:
+
+```sql
+SELECT indexrelid::regclass, indisvalid FROM pg_index
+WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_assets_received_usd'::regclass);
+```
+
+Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
+name, then build it again.
 
 ## Camera reel World gallery lookup
 
@@ -7719,6 +7749,52 @@ The shared catalogue admission statement is uncached and probes:
 `items` by their `(network, …)` keys, and the first `collection_event` past
 the publication by `(network, block_number, log_index)`.
 
+**The items routes.** `/v1/items`, `/v3/catalog/items`, `/v1/trendings`, the
+search suggest and credits pricing read `shop.items` through one statement
+builder (`market::items::build_items_query`).
+- **Served rows:** its page and its total keep only the rows this node serves
+  (`items::ServedItems`). A row qualifies when:
+  - its network is one the read admitted item metadata for;
+  - it is on the chain the node serves there;
+  - on a testnet, it carries `testnet_verified`.
+
+  This is the predicate the catalog's reads bind (`catalogue::membership_sql`).
+  A row another chain's source left behind, or one not yet proven, is in
+  neither. A row's `chainId` is its own `chain_id`.
+- **The collection:** an item's collection supplies its name for the search
+  and its minters for the open order's price. It is joined only where it is
+  served too: on the item's chain, and on a testnet proven there. The two
+  chains of a network share its label, so the address alone could name a
+  collection another chain's source left behind.
+- **The open item order:** `/v3/catalog/items` carries an item's cheapest open
+  item order, compared by the value its credit price comes from: the
+  USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
+  newest. The other readers keep the newest open order by id.
+
+Workload of `items_served_idx (search_is_collection_approved, network,
+chain_id, testnet_verified)`:
+- **What it serves:** a full first page, and any later page, reads its total
+  as `COUNT(*)` with the chain check. The index keeps the unfiltered totals of
+  `/v3/catalog/items` and `/v1/items` index-only scans.
+- **Other reads:** filtered totals and the pages read each row's heap page
+  anyway, so the check adds no buffers there.
+- **Writes:** one entry per item. `network` and `chain_id` never change on a
+  row. Approval and `testnet_verified` change at review and verification.
+- **Size:** 104 kB at 12,555 items.
+- **Measurements:** [Items routes' served rows (2026-12-05)](METRICS.md#items-routes-served-rows-2026-12-05).
+
+The object pass creates the index on a database that lacks it. To build it
+ahead of the deploy instead:
+
+```sql
+CREATE INDEX CONCURRENTLY items_served_idx ON shop.items (search_is_collection_approved, network, chain_id, testnet_verified);
+SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid = 'shop.items_served_idx'::regclass;
+```
+
+If `indisvalid` is false, drop it with `DROP INDEX CONCURRENTLY
+shop.items_served_idx` and build it again. The object pass checks only that
+the name exists.
+
 Catalog v1 and v2 read resale listings from the legacy order book on the
 catalogue snapshot. The book must stand at the published NFT fold and have
 no queued refold or unacknowledged writes to orders or ownership. The request
@@ -8498,12 +8574,15 @@ per call it makes.
 
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
-`auth-api-identity-sweep` job runs on every replica every 30 seconds. It
-first ends stale relay claims, then deletes expired requests (a relayed one
-once past its `kept_until`), expired identities, tombstones older than 14
-days and, when Magic deletion is configured, Magic deletion attempts older
-than a day. Each row is deleted once across replicas. The request cleanup
-first locks the expired rows it would delete (`FOR UPDATE SKIP LOCKED`),
+`auth-api-identity-sweep` job runs every 30 seconds on the fleet lease
+holder. Keep at least one serving process with `FLEET_JOBS_ENABLED=true` in each
+active fleet so shared expiry runs. Each API replica pushes validation events
+and outcomes to its own connected sockets. The lease holder first ends stale relay claims, then
+deletes expired requests (a relayed one once past its `kept_until`),
+expired identities, tombstones older than 14 days and Magic deletion
+attempts older than a day. Cleanup covers attempts admitted by any replica
+with Magic credentials. The request cleanup first locks the expired rows
+it would delete (`FOR UPDATE SKIP LOCKED`),
 then reads in a second statement whether each has a relay row (by primary
 key), so a claim being taken has committed before that read; a row another
 transaction holds waits for the next sweep. It runs READ COMMITTED
@@ -10398,7 +10477,7 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 **What the folds keep:**
 - On `land_authz.token_right`:
-  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. The page reads the time through `authz_event_pkey`, because the block-time repair rewrites times, never positions.
+  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. They are a position because the block-time repair rewrites times, never positions. The ranked page orders by `minted_block` (ties by address and numeric id, never by `minted_log`) and still reads the time from the first `Transfer` itself, sought by token and position; the reads don't use `minted_log`.
   - `estate_size`: an estate's member count, 0 with none, NULL on parcels.
 - `land_authz.token_rank`, one row per network:
   - the registries and `rewrites` of the history it describes, and the folded block (`ranked_through`);
@@ -10407,9 +10486,9 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 **When they change:**
 - Each fold that changes rights or memberships recomputes every active estate's size and both counts in its transaction. A fold with nothing to fold only moves `ranked_through`.
 - A fold whose row doesn't name the cursor's registries, its `rewrites` and its own `since` recomputes every right's first transfer as well. That happens after an older writer folded, a rewind, or a fold left unpublished.
-- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A rewind or a walk can move the cursor while the fold runs; the row then names the history the fold started from, and readers don't match it.
+- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A walk, a replay rewind or the block-time repair can move the cursor while the fold runs (a reorg rewind locks the row `FOR UPDATE` and waits for the fold); the row then names the history the fold started from, and readers don't match it.
 - Nothing is ranked until the history's block times are repaired.
-- The fold never writes `index_cursor`, whose writers don't wait on a fold.
+- The fold never writes `index_cursor`, whose walk, publication and block-time repair don't wait on a fold.
 
 **When a read ranks.** Only when, on its snapshot:
 - `token_rank` names the cursor's registries, its `rewrites` and its published `folded_block`;
