@@ -480,9 +480,12 @@ Server cart and escrow removal upgrade: the node no longer serves the credits ca
 (`/v1/broker/buy`), the escrow reclaim and release (`/v1/escrow/*`), the checkout and grant admin routes
 (`/credits/admin/checkouts*`, `/credits/admin/grants/*` and their `/shop-api/admin` paths) or the collections MANA
 approval (`/v1/admin/collections/approve-mana`, `/shop-api/admin/broker/approve-mana`), and runs no
-`credits-fulfillment` or `credits-escrow-release` job. Escrow leases (`shop.usage_grants`) count as item ownership
-nowhere: profile and outfits deploys, the explorer backpack and `/v1/users/{address}/wearables` and `/emotes`
-read the nft index alone, and those lists carry no `status` or `unlockAt`. `LANDILER_ESCROW_ADDRESS`,
+`credits-fulfillment` or `credits-escrow-release` job. Escrow leases (`shop.usage_grants`) no longer count as item
+ownership anywhere; before, an active lease was added to what a wallet owned. Ownership now comes only from these sources:
+profile and outfits deploys check items on chain through the configured RPCs (the content validator's
+`OnChainAccess::items`); the explorer backpack takes its on-chain wearables from the nft index, beside base and
+third-party wearables as before; `/v1/users/{address}/wearables` and `/emotes` list the nft index and carry no
+`status` or `unlockAt`. `LANDILER_ESCROW_ADDRESS`,
 `ESCROW_LOCK_DAYS`, `CHECKOUT_MAX_ATTEMPTS`, `CREDITS_MOCK_FULFILLMENT`, `CREDITS_REQUIRE_PURCHASE_INTENT`,
 `EXPLORER_ESCROW_GRANTS_ENABLED` and `CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED` are no longer read; a node that still
 sets them starts as before. No schema step runs: `credits.carts`, `credits.cart_items`, `credits.checkouts`,
@@ -491,8 +494,11 @@ deploying, check that nothing is in flight there, since nothing settles it after
 `SELECT status, count(*) FROM credits.checkouts WHERE status IN ('fulfilling', 'reversing') GROUP BY 1`,
 `SELECT status, count(*) FROM credits.fulfillment_outbox WHERE status <> 'confirmed' GROUP BY 1`,
 `SELECT mode, status, count(*) FROM shop.broker_purchases WHERE mode IN ('primary', 'secondary', 'trade') AND status IN ('pending', 'sent', 'bought', 'forwarding') GROUP BY 1, 2`,
-`SELECT action, status, count(*) FROM shop.escrow_actions WHERE status IN ('pending', 'sent') GROUP BY 1, 2` and
-`SELECT count(*) FROM shop.usage_grants WHERE status = 'active'`.
+`SELECT action, status, count(*) FROM shop.escrow_actions WHERE status IN ('pending', 'sent') OR (status = 'error' AND cardinality(released_tx_hashes) > 0) GROUP BY 1, 2`
+(an `error` row with a released transaction is one the old reconciler still sent again, such as a reclaim of an
+NFT that may still sit in the escrow) and `SELECT count(*) FROM shop.usage_grants WHERE status = 'active'`. Settle
+every row these return with the previous release before upgrading, or account for it (check the NFT's owner on
+chain and record the outcome): the new release cannot reclaim, release or refund it.
 
 On-chain bid notices upgrade: run `catalyst schema migrate` before deploying the API. Step `0053_shop_bid_received_producer` admits the `bid_received` producer in `shop.notification_cursor`. Sellers hear of Polygon ERC721BidV2 bids once `MARKETPLACE_SALES_INDEX_ENABLED` and `MARKETPLACE_NFT_INDEX_ENABLED` have published their indexes. The producer seeds its cursor at the published block, so bids indexed before it are not announced. To announce the bids placed since a previous notifier stopped, seed the cursor with `catalyst shop notice-rewind --producer bid_received` (`--since` or `--from-block`) at the first Polygon block that notifier did not cover.
 
