@@ -40,6 +40,8 @@ export type TooltipProps = {
   bare?: boolean
   /** Draw a pointer from the tip to the anchor. */
   arrow?: boolean
+  /** Figma's dark, bold tooltip surface with a rounded pointer. */
+  surface?: 'dark-bold'
   /** Milliseconds the pointer stays on the anchor before the tip opens. Focus opens it at once. */
   enterDelay?: number
   /** The tip is the name of the wrapped control, not its description: for a control with no text of its own. */
@@ -64,7 +66,13 @@ export type TooltipProps = {
   gap?: number
 }
 
-type TipPosition = { left: number; top: number; side?: TooltipSide; ready?: boolean }
+type TipPosition = {
+  left: number
+  top: number
+  side?: TooltipSide
+  ready?: boolean
+  arrowOffset?: number
+}
 
 const GAP = 12
 const EDGE = 8
@@ -158,6 +166,7 @@ export function Tooltip({
   disabled: disabledProp = false,
   bare = false,
   arrow = false,
+  surface,
   enterDelay,
   labelChild = false,
   align = 'center',
@@ -178,6 +187,8 @@ export function Tooltip({
   const anchored = anchor !== undefined
   const manual = trigger === 'manual'
   const hud = appearance === 'hud'
+  const darkBold = surface === 'dark-bold' && !bare
+  const showArrow = arrow || darkBold
   const floating =
     !hud &&
     (portal ||
@@ -349,21 +360,21 @@ export function Tooltip({
         const tip = tipRef.current?.getBoundingClientRect()
         if (!tip) return
         const place = placeInViewport(side, rect, tip.width, tip.height, align, gap)
-        setPosition(
-          snap
-            ? {
-                ...place,
-                left:
-                  place.side === 'left'
-                    ? toDevicePixel(place.left + tip.width) - tip.width
-                    : toDevicePixel(place.left),
-                top:
-                  place.side === 'top'
-                    ? toDevicePixel(place.top + tip.height) - tip.height
-                    : toDevicePixel(place.top)
-              }
-            : place
-        )
+        const left = !snap
+          ? place.left
+          : place.side === 'left'
+            ? toDevicePixel(place.left + tip.width) - tip.width
+            : toDevicePixel(place.left)
+        const top = !snap
+          ? place.top
+          : place.side === 'top'
+            ? toDevicePixel(place.top + tip.height) - tip.height
+            : toDevicePixel(place.top)
+        const horizontal = place.side === 'top' || place.side === 'bottom'
+        const arrowOffset = horizontal
+          ? rect.left + rect.width / 2 - left
+          : rect.top + rect.height / 2 - top
+        setPosition({ ...place, left, top, arrowOffset })
         return
       }
       setPosition(
@@ -425,13 +436,16 @@ export function Tooltip({
           opacity: 1
         }
   // The tip in the page (not floating) is placed by the stylesheet, which reads the gap from `--tt-gap`.
+  // A tip shifted inside the viewport keeps its dark-bold pointer on the anchor's centre.
+  const arrowOffset = darkBold && keepInViewport && floating ? position.arrowOffset : undefined
   const style =
-    maxWidth === undefined && gap === GAP
+    maxWidth === undefined && gap === GAP && arrowOffset === undefined
       ? fixed
       : ({
           ...fixed,
           ...(maxWidth === undefined ? null : { '--tt-max-width': maxWidth + 'px' }),
-          ...(gap === GAP ? null : { '--tt-gap': gap + 'px' })
+          ...(gap === GAP ? null : { '--tt-gap': gap + 'px' }),
+          ...(arrowOffset === undefined ? null : { '--tt-arrow-offset': arrowOffset + 'px' })
         } as CSSProperties)
   const tipClass = [
     styles.tip,
@@ -442,12 +456,13 @@ export function Tooltip({
     maxWidth !== undefined && styles.wrapText,
     interactive && styles.interactive,
     bare && styles.bare,
-    arrow && styles.arrow,
-    arrow && `${HOOK_TIP}--arrow`,
+    showArrow && styles.arrow,
+    showArrow && `${HOOK_TIP}--arrow`,
     hud && styles.hud,
     hud && variant === 'rail' && styles.hudRail,
     hud && multiline && styles.hudMultiline,
     hud && align === 'end' && variant !== 'rail' && !multiline && styles.hudEnd,
+    darkBold && styles.darkBold,
     tipClassName
   ]
     .filter(Boolean)

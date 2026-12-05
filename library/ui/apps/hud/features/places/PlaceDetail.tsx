@@ -26,7 +26,7 @@ import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
 import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
-import { Button, JumpInCTA, MaskIcon, ScrollThumb } from '@dcl/one-ui'
+import { Button, JumpInCTA, MaskIcon, ScrollThumb, Tooltip } from '@dcl/one-ui'
 
 export type { DetailPlace }
 
@@ -110,14 +110,11 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         <img src={thumbFailed || place.image === '' ? defaultPlace : place.image} alt="" draggable={false} onError={() => setThumbFailed(true)} />
         <span className={styles.badges}>
           {place.live === true && (
-            <span className={styles.live} tabIndex={liveEvent != null ? 0 : undefined} aria-label={liveEvent != null ? `Live: ${liveEvent.name}` : 'Live'}>
-              LIVE
-              {liveEvent != null && (
-                <span className={styles.tooltip} role="tooltip">
-                  {liveEvent.name}
-                </span>
-              )}
-            </span>
+            <Tooltip surface="dark-bold" side="bottom" label={liveEvent?.name} keepInViewport maxWidth={256} tipClassName={styles.liveTip}>
+              <span className={styles.live} tabIndex={liveEvent != null ? 0 : undefined} aria-label={liveEvent != null ? `Live: ${liveEvent.name}` : 'Live'}>
+                LIVE
+              </span>
+            </Tooltip>
           )}
           {online > 0 && (
             <span className={styles.online} aria-label={`${online} online`}>
