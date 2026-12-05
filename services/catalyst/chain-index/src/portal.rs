@@ -467,6 +467,7 @@ impl LogRequest {
     }
 
     /// Halve one OR-list while keeping all the other constraints in both requests.
+    /// Count values in each list. On a tie the later topic position wins.
     fn bisect(&self) -> Option<(Self, Self)> {
         let lists = [
             Some(self.address.as_slice()),

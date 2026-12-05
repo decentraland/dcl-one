@@ -558,6 +558,11 @@ async fn a_single_address_retries_a_size_rejection_by_splitting_topic_alternativ
     assert_eq!(f.logs.len(), 2);
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
+    let original: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert_eq!(
+        original["logs"],
+        json!([{"address":[A],"topic0":[T0],"topic1":[T0,T1]}])
+    );
     for (sent, topic) in seen[1..].iter().zip([T0, T1]) {
         let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
         assert_eq!(
@@ -565,4 +570,22 @@ async fn a_single_address_retries_a_size_rejection_by_splitting_topic_alternativ
             json!([{"address":[A],"topic0":[T0],"topic1":[topic]}])
         );
     }
+}
+
+#[tokio::test]
+async fn persistent_size_rejections_stop_at_the_split_depth() {
+    let responses = (0..=MAX_SPLIT_DEPTH)
+        .map(|_| status(413, "", "too large"))
+        .collect();
+    let (origin, seen) = fake(responses).await;
+    let reader = PortalReader::new(&origin, "polygon-mainnet", None, 100.0).unwrap();
+    let alternatives: Vec<_> = (0..(2 << MAX_SPLIT_DEPTH)).map(h).collect();
+    let groups = [group(&[A], json!([alternatives]))];
+    let fetched = fetch(&reader, 101, 150, &filters(&groups).unwrap(), 0).await;
+    assert_eq!(fetched.stopped, Some(Stop::Irreducible));
+    assert_eq!(fetched.common_upper, None);
+    let sends = reader.sends();
+    assert_eq!(sends.pages, 1);
+    assert_eq!(sends.retries, MAX_SPLIT_DEPTH as usize);
+    assert_eq!(seen.lock().unwrap().len(), 1 + MAX_SPLIT_DEPTH as usize);
 }
