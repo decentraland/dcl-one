@@ -94,7 +94,7 @@ impl Default for LocomotionSpeeds {
     }
 }
 
-#[derive(Component, Default, Debug)]
+#[derive(Component, Default, Debug, PartialEq)]
 pub struct PlayerModifiers {
     pub hide: bool,
     pub hide_profile: bool,
@@ -118,7 +118,7 @@ pub struct PlayerModifiers {
     pub locomotion_scenes: Vec<Entity>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveAvatarArea {
     pub entity: Entity,
     pub allow_locomotion: PermissionState,
