@@ -223,7 +223,6 @@ struct TopKHeaps {
     neighbors: Vec<usize>,
     supports: Vec<u32>,
     sizes: Vec<usize>,
-    item_count: usize,
     k: usize,
 }
 
@@ -234,7 +233,6 @@ impl TopKHeaps {
             neighbors: vec![0; item_count * k],
             supports: vec![0; item_count * k],
             sizes: vec![0; item_count],
-            item_count,
             k,
         }
     }
@@ -262,28 +260,25 @@ impl TopKHeaps {
     }
 
     fn drain(self) -> Vec<NeighborRow> {
-        let mut rows: Vec<NeighborRow> = Vec::new();
-        for anchor in 0..self.item_count {
-            let size = self.sizes[anchor];
+        let mut rows = Vec::with_capacity(self.sizes.iter().sum());
+        for (anchor, &size) in self.sizes.iter().enumerate() {
             if size == 0 {
                 continue;
             }
             let base = anchor * self.k;
-            let mut slice: Vec<NeighborRow> = (0..size)
-                .map(|i| NeighborRow {
-                    item: anchor,
-                    neighbor: self.neighbors[base + i],
-                    sim: self.sims[base + i],
-                    support: self.supports[base + i],
-                })
-                .collect();
-            slice.sort_by(|a, b| {
+            let start = rows.len();
+            rows.extend((0..size).map(|i| NeighborRow {
+                item: anchor,
+                neighbor: self.neighbors[base + i],
+                sim: self.sims[base + i],
+                support: self.supports[base + i],
+            }));
+            rows[start..].sort_by(|a, b| {
                 b.sim
                     .partial_cmp(&a.sim)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.neighbor.cmp(&b.neighbor))
             });
-            rows.extend(slice);
         }
         rows
     }
