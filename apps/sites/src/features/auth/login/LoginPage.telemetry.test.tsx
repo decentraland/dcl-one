@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "@/data/lib/catalyst/social/profile.test-utils"; // The profile check after a sign-in reads no network: every account has a named profile.
 import { setIdentity } from "@/data/lib/auth/session";
 
 vi.hoisted(() => {

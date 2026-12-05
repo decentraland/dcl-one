@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { signInReferrer } from "@/core/lib/referrer";
 import { setIdentity } from "@/data/lib/auth/session";
 import { useAuthTracker } from "../telemetry";
 import type { AuthIdentity } from "@/data/lib/auth/types";
@@ -19,9 +20,11 @@ import {
   finishMagicSignIn,
   isConsumedSession,
   mobileSignInFromState,
+  referrerFromState,
   returnFromState,
   socialMethodFromState,
 } from "./magic";
+import { nextAfterSignIn, PROFILE_UNKNOWN_MESSAGE } from "../setup/profile-gate";
 import { loginPath, safeRedirectTarget } from "./redirect";
 
 function isFramed(): boolean {
@@ -40,9 +43,18 @@ type MagicCallbackProps = {
    */
   /** The mobile app's handoff, which calls `onHandedOff` once the app has the session: the sign-in's success. */
   mobileHandoff?: (identity: AuthIdentity, signIn: MobileSignIn, onHandedOff: () => void) => ReactNode;
+  /** The `dapps-onboarding-to-explorer` rollout: the Explorer's own sign-ins leave the profile to its onboarding. */
+  onboardingToExplorer?: boolean;
+  /** The Decentraland peer of this node's network (`daoPeerUrl`), for the profile check. */
+  daoPeer?: string | null;
 };
 
-export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallbackProps) {
+export default function MagicCallback({
+  magicApiKey,
+  mobileHandoff,
+  onboardingToExplorer = false,
+  daoPeer = null,
+}: MagicCallbackProps) {
   const [state, setState] = useState<ConnectionState>("validating");
   const [detail, setDetail] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ identity: AuthIdentity; signIn: MobileSignIn; method: ConnectionOption | null } | null>(
@@ -50,20 +62,31 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
   );
   const started = useRef(false);
   const returnTo = useRef("/");
+  const referrer = useRef<string | null>(null);
   const mobile = useRef<MobileSignIn | null>(null);
+  // Aborted once the reader leaves for the sign-in or the view is gone: a profile check still running then must not send
+  // them on. Made on mount, so StrictMode's second mount gets a live one.
+  const leaving = useRef<AbortController | null>(null);
   const tracker = useAuthTracker();
 
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => controller.abort();
+  }, []);
+
   // A mobile app's sign-in starts again at /auth/mobile, for the same request; the site's at its sign-in page.
-  const backToSignIn = useCallback(
-    () => window.location.replace(mobile.current ? mobilePath(mobile.current) : loginPath(returnTo.current)),
-    [],
-  );
+  const backToSignIn = useCallback(() => {
+    leaving.current?.abort();
+    window.location.replace(mobile.current ? mobilePath(mobile.current) : loginPath(returnTo.current, { referrer: referrer.current }));
+  }, []);
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     const params = new URLSearchParams(window.location.search);
     returnTo.current = safeRedirectTarget(returnFromState(params.get("state")), new URL(window.location.href));
+    referrer.current = signInReferrer(params, referrerFromState(params.get("state")));
     const fromState = mobileHandoff ? mobileSignInFromState(params.get("state")) : null;
     mobile.current = fromState === "malformed" ? null : fromState;
     const error = params.get("error");
@@ -112,7 +135,26 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         tracker.loginSuccess(identity.signer, "web2");
         setIdentity(identity);
         setState("redirecting");
-        window.location.assign(returnTo.current);
+        // An account without a named profile sets one up before going on, unless the app that asked for the sign-in
+        // makes it; one whose profile can't be read stops here.
+        const signal = leaving.current?.signal ?? AbortSignal.abort();
+        const gate = await nextAfterSignIn(identity.signer, {
+          redirectTo: returnFromState(params.get("state")),
+          hasState: params.has("state"),
+          referrer: referrer.current,
+          onboardingToExplorer,
+          daoPeer,
+          signal,
+        });
+        if (signal.aborted) return;
+        if (gate.kind === "unknown") {
+          setDetail(PROFILE_UNKNOWN_MESSAGE);
+          setState("error-generic");
+          return;
+        }
+        // The setup takes this callback's place, as upstream's does, so going back from it never reuses the return.
+        if (gate.kind === "setup") window.location.replace(gate.href);
+        else window.location.assign(returnTo.current);
       } catch (err) {
         if (isConsumedSession(err)) {
           backToSignIn();
@@ -123,7 +165,7 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         setState("error-generic");
       }
     })();
-  }, [backToSignIn, magicApiKey, mobileHandoff, tracker]);
+  }, [backToSignIn, daoPeer, magicApiKey, mobileHandoff, onboardingToExplorer, tracker]);
 
   if (handoff && mobileHandoff) {
     const { identity, method } = handoff;

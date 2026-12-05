@@ -5,6 +5,7 @@ import {
   parseReferrer,
   REFERRER_STORAGE_KEY,
   resolveReferrer,
+  signInReferrer,
   storeReferrer,
   withReferrer,
 } from "./referrer";
@@ -26,6 +27,26 @@ describe("parseReferrer", () => {
       expect(parseReferrer(value)).toBeNull();
     },
   );
+});
+
+describe("signInReferrer", () => {
+  it("reads the query's referrer, lowercased", () => {
+    expect(signInReferrer(new URLSearchParams({ referrer: WALLET }))).toBe(LOWER);
+  });
+
+  it("lets the provider state's referrer win over the query's", () => {
+    expect(signInReferrer(new URLSearchParams({ referrer: WALLET }), OTHER)).toBe(OTHER);
+  });
+
+  it("falls back to the query without a state referrer", () => {
+    expect(signInReferrer(new URLSearchParams({ referrer: WALLET }), null)).toBe(LOWER);
+  });
+
+  it("yields none for anything but a wallet address", () => {
+    expect(signInReferrer(new URLSearchParams({ referrer: "alice.dcl.eth" }))).toBeNull();
+    expect(signInReferrer(new URLSearchParams())).toBeNull();
+    expect(signInReferrer(new URLSearchParams({ referrer: WALLET }), "alice.dcl.eth")).toBe(LOWER);
+  });
 });
 
 describe("storeReferrer", () => {

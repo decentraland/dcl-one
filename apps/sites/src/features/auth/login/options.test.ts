@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isNewUserLink, layoutOffers, layoutOptions, optionSetFor, requestedOption, signInOptionsMode } from "./options";
+import { isMobileDevice, isNewUserLink, layoutOffers, layoutOptions, optionSetFor, requestedOption, signInOptionsMode } from "./options";
 
 const DESKTOP = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
@@ -81,6 +81,14 @@ describe("the sign-in options", () => {
       expect([set.primary, set.secondary, ...set.extra]).not.toContain("fortmatic");
     }
     expect(requestedOption("fortmatic")).toBeNull();
+  });
+});
+
+describe("isMobileDevice", () => {
+  it("is a phone or a tablet, an iPad on a desktop user agent too", () => {
+    expect([IPHONE, ANDROID].map((ua) => isMobileDevice(ua))).toEqual([true, true]);
+    expect(isMobileDevice(DESKTOP)).toBe(false);
+    expect(isMobileDevice(DESKTOP, 5)).toBe(true);
   });
 });
 

@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The profile check after the return: a named profile unless a test says otherwise.
+import { profileStateMock } from "@/data/lib/catalyst/social/profile.test-utils";
 
 import { getIdentity, setIdentity } from "@/data/lib/auth/session";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
+import { quickSetupPath } from "../setup/profile-gate";
 import MagicCallback from "./MagicCallback";
 
 vi.hoisted(() => {
@@ -75,6 +80,78 @@ describe("returning from Magic", () => {
       render(<MagicCallback magicApiKey="pk_example123" />);
     });
     expect(assign).toHaveBeenCalledWith("/");
+  });
+
+  describe("with an invite's referrer in the state", () => {
+    const REFERRER = `0x${"ab".repeat(20)}`;
+    const invited = (redirectTo: string) =>
+      btoa(JSON.stringify({ customData: JSON.stringify({ redirectTo, nonce: NONCE, referrer: REFERRER }) }));
+
+    it("sends an account with no named profile to the setup in this return's place, with the target and the referrer", async () => {
+      profileStateMock.mockResolvedValueOnce("incomplete");
+      finish.mockResolvedValueOnce(IDENTITY);
+      at(`?state=${encodeURIComponent(invited("/download"))}`);
+      await act(async () => {
+        render(<MagicCallback magicApiKey="pk_example123" />);
+      });
+      expect(replace).toHaveBeenCalledExactlyOnceWith(quickSetupPath("/download", REFERRER));
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it("stops with an error when the profile can't be read", async () => {
+      profileStateMock.mockResolvedValueOnce("unknown");
+      finish.mockResolvedValueOnce(IDENTITY);
+      at(`?state=${encodeURIComponent(invited("/download"))}`);
+      await act(async () => {
+        render(<MagicCallback magicApiKey="pk_example123" />);
+      });
+      expect(assign).not.toHaveBeenCalled();
+      expect(screen.getByText(/couldn't check your profile/)).toBeTruthy();
+    });
+
+    it("sends nowhere a reader who went back to sign in while the profile was checked", async () => {
+      let answer: (state: "complete") => void = () => {};
+      profileStateMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      finish.mockResolvedValueOnce(IDENTITY);
+      at(`?state=${encodeURIComponent(invited("/download"))}`);
+      await act(async () => {
+        render(<MagicCallback magicApiKey="pk_example123" />);
+      });
+      await userEvent.click(screen.getByRole("button", { name: "close" }));
+      await act(async () => answer("complete"));
+      expect(replace).toHaveBeenCalledWith(`/auth/login?redirectTo=%2Fdownload&referrer=${REFERRER}`);
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it("sends nowhere once the view is gone while the profile was checked", async () => {
+      let answer: (state: "complete") => void = () => {};
+      profileStateMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      finish.mockResolvedValueOnce(IDENTITY);
+      at(`?state=${encodeURIComponent(invited("/download"))}`);
+      const view = await act(async () => render(<MagicCallback magicApiKey="pk_example123" />));
+      view.unmount();
+      await act(async () => answer("complete"));
+      expect(assign).not.toHaveBeenCalled();
+    });
+
+    it("leaves an Explorer sign-in to the Explorer under the rollout", async () => {
+      finish.mockResolvedValueOnce(IDENTITY);
+      at(`?state=${encodeURIComponent(invited(`/auth/requests/${"1".repeat(8)}`))}`);
+      await act(async () => {
+        render(<MagicCallback magicApiKey="pk_example123" onboardingToExplorer />);
+      });
+      expect(profileStateMock).not.toHaveBeenCalled();
+      expect(assign).toHaveBeenCalledWith(`/auth/requests/${"1".repeat(8)}`);
+    });
+
+    it("keeps the referrer when it sends the reader back to sign in", async () => {
+      at(`?error=access_denied&state=${encodeURIComponent(invited("/download"))}`);
+      await act(async () => {
+        render(<MagicCallback magicApiKey="pk_example123" />);
+      });
+      expect(replace).toHaveBeenCalledWith(`/auth/login?redirectTo=%2Fdownload&referrer=${REFERRER}`);
+      expect(profileStateMock).not.toHaveBeenCalled();
+    });
   });
 
   it("goes back to sign-in when the reader cancelled at the provider or the OAuth session was already used", async () => {

@@ -54,5 +54,6 @@ describe("where sign-in returns the reader", () => {
 
   it("builds the sign-in link with the return path encoded once", () => {
     expect(loginPath("/shop/items?a=1&b=2")).toBe("/auth/login?redirectTo=%2Fshop%2Fitems%3Fa%3D1%26b%3D2");
+    expect(loginPath("/download", { referrer: `0x${"ab".repeat(20)}` })).toBe(`/auth/login?redirectTo=%2Fdownload&referrer=0x${"ab".repeat(20)}`);
   });
 });

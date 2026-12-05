@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-04
-- Decision: The invite, download and jump pages carry the referrer to the installer and to `/play`. A profile setup page registers the invite when it opens and marks it signed up once the profile is deployed. The Explorer registers an invite only for an account it creates itself, when a referrer reached it, the catalyst answered that the account has no profile and Decentraland's peer, in the environment the referral requests go to, confirms it has none, and the client login report waits until the registration is answered.
+- Decision: The invite, download and jump pages carry the referrer to the installer and to `/play`. Sites sends a signed-in account without a named profile to a profile setup page, which registers the invite when it opens and marks it signed up once the profile is deployed. The Explorer registers an invite only for an account it creates itself, when a referrer reached it, the catalyst answered that the account has no profile and Decentraland's peer, in the environment the referral requests go to, confirms it has none, and the client login report waits until the registration is answered.
 
 ## Context
 
@@ -16,6 +16,35 @@ counts no day. The PATCH needs the row the POST made.
 
 ## Decision
 
+- After every sign-in (wallet, email, WalletConnect, desktop shell, social and
+  in-app wallet returns), for a visitor who arrives already signed in, and
+  before a request page loads a request or hands over a session, Sites reads
+  the account's profile (`apps/sites/src/features/auth/setup/profile-gate.ts`).
+  A deep-link request page checks the site session's account, and again
+  when it changes before the hand-over. Any other request page checks the
+  signing account: the site's email or social account, or the browser
+  wallet's connected one, before the request loads and again when it
+  changes until then, and at approval the account that signs, before it
+  signs; a change once the request loads never stops the load. Only the site
+  session's account goes to the setup; another signing account is sent to
+  sign in as itself, which sets it up and returns, or, beside another
+  account's session, is told to sign in with it. A framed request page
+  checks nothing. A profile whose first avatar has a `name` field goes on.
+  A missing or unnamed one goes to
+  `/auth/quick-setup?redirectTo=…&referrer=…`, or straight to the target
+  when the target is that setup. A profile that can't be read stops the
+  sign-in with a retry, so a default never replaces a profile the account
+  may have. The read asks the node, then the DAO peer of its network (see
+  below), which the sign-in pages' loaders take from the node's `/about`.
+- The setup is skipped on a phone, for the `alternative`, `ios`, `android` and
+  `creator-hub` sign-in targets, and, under the `dapps-onboarding-to-explorer`
+  flag, for a sign-in whose target is a request page or the sign-in itself,
+  or that has no target. A return from the social provider skips it only
+  when its target is a request page or the sign-in page. The app asking for
+  the sign-in then makes the profile.
+- The referrer reaches the sign-in as the `referrer` query of the invite's
+  link and of the Explorer's sign-in link, and through the social provider's
+  OAuth state.
 - The invite, download, download-success and jump pages carry the referrer
   on: the download page's links and the server-rendered download links take
   the URL's `referrer`, and the download-success page adds it to the installer
@@ -98,6 +127,11 @@ counts no day. The PATCH needs the row the POST made.
 
 ## Consequences
 
+- Every new account that signs in on the web without a skipping target goes
+  through the setup page, invited or not.
+- A sign-in waits for the profile read, and stops while it fails.
+- A visitor who signs in with a referrer but already has a named profile is
+  not registered.
 - An invited account registered in the Explorer has its login days counted
   from the first day.
 - A phone that opens the app from a jump page carries no referrer: only the

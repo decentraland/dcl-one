@@ -5,6 +5,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "@/data/lib/catalyst/social/profile.test-utils"; // The profile check every signed-in visit makes first: these accounts have a named profile.
 import { getIdentity, setIdentity } from "@/data/lib/auth/session";
 
 import MagicCallback from "./MagicCallback";

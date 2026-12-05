@@ -9,6 +9,7 @@ import {
   finishMagicSignIn,
   isConsumedSession,
   mobileSignInFromState,
+  referrerFromState,
   returnFromState,
   socialMethodFromState,
   startMagicSignIn,
@@ -86,6 +87,16 @@ describe("social sign-in through Magic", () => {
         customData: JSON.stringify({ redirectTo: "/shop?a=1", nonce, loginMethod: "x" }),
       },
     ]);
+  });
+
+  it("carries an invite's referrer through the provider, and reads it back from the callback's state", async () => {
+    const referrer = `0x${"ab".repeat(20)}`;
+    await startMagicSignIn("pk_example123", "google", "/download", null, referrer);
+    const customData = (sdk.state.loginWithRedirect[0] as { customData: string }).customData;
+    expect(JSON.parse(customData)).toMatchObject({ redirectTo: "/download", loginMethod: "google", referrer });
+    expect(referrerFromState(btoa(JSON.stringify({ customData })))).toBe(referrer);
+    expect(referrerFromState(btoa(JSON.stringify({ customData: JSON.stringify({ referrer: "alice.dcl.eth" }) })))).toBeNull();
+    expect(referrerFromState(null)).toBeNull();
   });
 
   it("accepts the return of the sign-in this tab started, once, and no other", async () => {

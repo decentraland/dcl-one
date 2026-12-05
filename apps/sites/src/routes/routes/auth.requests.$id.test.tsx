@@ -7,6 +7,12 @@ import {
 } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// The node's rollout flags: none on, so the loader reads no live service.
+vi.mock("@/data/lib/feature-flags.server", () => ({ dappsFlags: async () => ({}) }));
+// The node's /about, for the network's peer: none, so the loader reads no live service.
+vi.mock("@/data/lib/catalyst/node-network.server", () => ({ nodeAbout: async () => undefined, daoPeerUrl: () => null }));
+
+import "@/data/lib/catalyst/social/profile.test-utils"; // The profile check every signed-in visit makes first: these accounts have a named profile.
 import type { AuthIdentity } from "@/data/lib/auth/types";
 
 import {

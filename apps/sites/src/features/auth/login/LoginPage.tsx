@@ -50,6 +50,7 @@ import {
   type ConnectionOption,
 } from "./options";
 import { safeRedirectTarget } from "./redirect";
+import { nextAfterSignIn, PROFILE_UNKNOWN_MESSAGE } from "../setup/profile-gate";
 import { useAuthTracker, type LoginType } from "../telemetry";
 
 const BACKGROUNDS = [background1, background2, background3, background4, background5, background6];
@@ -214,7 +215,8 @@ function EmailInput({ busy, error, onSubmit, onChange }: { busy: boolean; error:
   );
 }
 
-type Modal = { state: ConnectionState; detail: string | null; pairing: PairingCode | null };
+/** `retry`, when set, is what the modal's Try again does instead of a new sign-in. */
+type Modal = { state: ConnectionState; detail: string | null; pairing: PairingCode | null; retry?: () => void };
 type Client = { userAgent: string; touch: number; injected: boolean; metamask: boolean; desktopShell: boolean };
 
 export type LoginPageProps = {
@@ -229,6 +231,15 @@ export type LoginPageProps = {
   walletSwitch?: boolean;
   /** A link for someone without an account yet: the title asks them to create one, until they say they have one. */
   newUser?: boolean;
+  /**
+   * The invite's referrer (a wallet address), if the link carries one: it rides on to the profile setup, which registers
+   * the invite.
+   */
+  referrer?: string | null;
+  /** The `dapps-onboarding-to-explorer` rollout: the Explorer's own sign-ins leave the profile to its onboarding. */
+  onboardingToExplorer?: boolean;
+  /** The Decentraland peer of this node's network (`daoPeerUrl`), for the profile check. */
+  daoPeer?: string | null;
   /**
    * The mobile app's sign-in (/auth/mobile): the page signs the player in as usual, with a session of `sessionMs`, then
    * hands it to `onSignedIn` instead of going on to the site. A signed-in visitor is not sent on, and a social sign-in
@@ -261,6 +272,9 @@ export default function LoginPage({
   loginMethod = null,
   walletSwitch = false,
   newUser = false,
+  referrer = null,
+  onboardingToExplorer = false,
+  daoPeer = null,
   handoff,
   authApiUrl = null,
 }: LoginPageProps) {
@@ -292,6 +306,11 @@ export default function LoginPage({
   const walletConnect = useRef<AbortController | null>(null);
   // Each sign-in attempt's number; closing the modal or starting another makes an older attempt's answers stale.
   const attempt = useRef(0);
+  // The running profile check, aborted when the reader closes the modal or leaves the page.
+  const profileCheck = useRef<AbortController | null>(null);
+  // Whether the method picked in the Explorer was started, or must not be: a visitor who arrived signed in never has it
+  // started, even once the arrival's check is closed.
+  const requested = useRef(false);
 
   // The phone's own option set and the browser's wallet are the browser's to report: they settle after hydration, so
   // the server's markup and the first client render agree.
@@ -307,16 +326,48 @@ export default function LoginPage({
   useEffect(() => () => {
     attempt.current++;
     walletConnect.current?.abort();
+    profileCheck.current?.abort();
   }, []);
-  // A reader who is already signed in goes straight on, as upstream sends them.
+  // Once signed in: an account without a named profile sets one up first, unless the app that asked for the sign-in
+  // makes it; one whose profile can't be read stops here, with a retry, rather than risk a default replacing it.
+  // `mine`: the attempt the check belongs to; its answer is dropped once the reader has moved on.
+  const afterSignIn = useCallback(
+    (identity: AuthIdentity | null, go: (href: string) => void, mine: number = attempt.current) => {
+      const onTo = safeRedirectTarget(redirectTo, new URL(window.location.href));
+      if (!identity) {
+        go(onTo);
+        return;
+      }
+      profileCheck.current?.abort();
+      const check = new AbortController();
+      profileCheck.current = check;
+      void nextAfterSignIn(identity.signer, { redirectTo, referrer, onboardingToExplorer, daoPeer, signal: check.signal }).then((gate) => {
+        if (check.signal.aborted || attempt.current !== mine) return;
+        if (gate.kind === "ready") go(onTo);
+        else if (gate.kind === "setup") go(gate.href);
+        else {
+          const retry = () => {
+            if (!daoPeer) return window.location.reload();
+            setModal({ state: "redirecting", detail: null, pairing: null });
+            afterSignIn(identity, go, ++attempt.current);
+          };
+          setModal({ state: "error-generic", detail: PROFILE_UNKNOWN_MESSAGE, pairing: null, retry });
+        }
+      });
+    },
+    [redirectTo, referrer, onboardingToExplorer, daoPeer],
+  );
+
+  // A reader who is already signed in goes on once their profile is checked.
   // The store is read directly: during hydration `useAuth` still reports the server's empty session.
   useEffect(() => {
     // The mobile app's sign-in wants a session of its own, whatever this browser holds.
     if (handoff) return;
     const identity = getIdentity();
-    if (identity && !isIdentityExpired(identity)) {
-      window.location.replace(safeRedirectTarget(redirectTo, new URL(window.location.href)));
-    }
+    if (!identity || isIdentityExpired(identity)) return;
+    requested.current = true;
+    setModal({ state: "redirecting", detail: null, pairing: null });
+    afterSignIn(identity, (href) => window.location.replace(href));
     // Only the session the page opens with counts: a sign-in made here navigates on its own.
   }, []);
 
@@ -331,7 +382,10 @@ export default function LoginPage({
   );
 
   const target = useCallback(() => safeRedirectTarget(redirectTo, new URL(window.location.href)), [redirectTo]);
-  const returnToSite = useCallback(() => window.location.assign(target()), [target]);
+  const returnToSite = useCallback(
+    () => afterSignIn(getIdentity(), (href) => window.location.assign(href)),
+    [afterSignIn],
+  );
   const metamask = client?.metamask ?? false;
   // A session made, but the device's clock is off from the relay's: what would have happened next waits on the warning.
   const [clockWarning, setClockWarning] = useState<{ proceed: () => void } | null>(null);
@@ -349,9 +403,9 @@ export default function LoginPage({
         return;
       }
       setModal({ state: "redirecting", detail: null, pairing: null });
-      returnToSite();
+      afterSignIn(identity ?? getIdentity(), (href) => window.location.assign(href));
     },
-    [handoff, returnToSite],
+    [handoff, afterSignIn],
   );
 
   // As upstream's sign-in does once a session is made: a clock the relay would disagree with is said before going on,
@@ -403,7 +457,7 @@ export default function LoginPage({
         }
         setModal({ state: "redirecting", detail: null, pairing: null });
         try {
-          await startMagicSignIn(magicApiKey, option, target(), handoff?.mobile ?? null);
+          await startMagicSignIn(magicApiKey, option, target(), handoff?.mobile ?? null, handoff ? null : referrer);
         } catch (err) {
           tracker.loginError(err, "Social sign-in");
           if (live()) setModal({ state: "error-generic", detail: err instanceof Error ? err.message : null, pairing: null });
@@ -482,12 +536,11 @@ export default function LoginPage({
         }
       }
     },
-    [auth, finish, handoff, magicApiKey, sessionMs, signedIn, target, tracker],
+    [auth, finish, handoff, magicApiKey, referrer, sessionMs, signedIn, target, tracker],
   );
 
   // The method picked in the Explorer, started once, as its button would; one the layout doesn't offer, or
   // one that fails or is closed, leaves the page's own options.
-  const requested = useRef(false);
   useEffect(() => {
     if (requested.current || client == null || client.desktopShell) return;
     requested.current = true;
@@ -501,6 +554,7 @@ export default function LoginPage({
     attempt.current++;
     walletConnect.current?.abort();
     walletConnect.current = null;
+    profileCheck.current?.abort();
     setModal(null);
     setPending(null);
   }, []);
@@ -647,6 +701,10 @@ export default function LoginPage({
           pairing={modal.pairing}
           onClose={closeModal}
           onTryAgain={() => {
+            if (modal.retry) {
+              modal.retry();
+              return;
+            }
             const retry = pending;
             closeModal();
             if (retry) void connect(retry.option, retry.walletRdns);

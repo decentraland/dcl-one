@@ -12,6 +12,14 @@ export function parseReferrer(value: string | null | undefined): string | null {
 }
 
 /**
+ * The referrer a sign-in carries: the one the social provider brought back in its state, which wins, or else the
+ * query's `referrer`. Each is used only when it is a wallet address.
+ */
+export function signInReferrer(search: URLSearchParams, fromState: string | null = null): string | null {
+  return parseReferrer(fromState) ?? parseReferrer(search.get("referrer"));
+}
+
+/**
  * Keeps a valid referrer for this tab, so it survives the invite → download hop when the query loses it; anything else
  * clears the stored one, so an earlier invite is never reused. Session storage, not local: a short scope.
  */
