@@ -174,13 +174,14 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         "comms-livekit-ban-removal",
         "comms-voice-expiration",
         "comms-streaming-cleanup",
+        "comms-webhook-compaction",
     ];
     let holder = || async {
         sqlx::query_scalar::<_, i32>(
             "SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
              AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
              AND classid=hashtext($1)::oid AND objid IN (SELECT hashtext(job)::oid FROM unnest($2::text[]) job)
-             GROUP BY pid HAVING count(*)=4",
+             GROUP BY pid HAVING count(*)=cardinality($2::text[])",
         ).bind(db.name()).bind(&jobs[..]).fetch_optional(&db.pool).await.unwrap()
     };
     let (mut primary, primary_url) = start(true);
@@ -200,7 +201,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         }
     })
     .await
-    .expect("primary holds the four cleanup leases");
+    .expect("primary holds all cleanup leases");
     // A primary running bundled maintenance needs this lock even when a
     // newer worker owns the place-removal lease.
     let mut bundled = db.pool.begin().await.unwrap();
@@ -281,7 +282,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     .await
     .expect("standby took the cleanup leases and completed the same event");
     eprintln!(
-        "successor held the four leases in {:?} and completed place removal {event} in {:?}",
+        "successor held the cleanup leases in {:?} and completed place removal {event} in {:?}",
         acquired_after.unwrap(),
         completed_after.unwrap()
     );
@@ -291,7 +292,11 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     );
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted AND classid=hashtext($2)::oid")
         .bind(successor).bind(db.name()).fetch_one(&db.pool).await.unwrap();
-    assert_eq!(held, 4, "only the cleanup leases run on the standby");
+    assert_eq!(
+        held,
+        jobs.len() as i64,
+        "only the cleanup leases run on the standby"
+    );
     bundled.rollback().await.unwrap();
     standby.kill().await.unwrap();
     db.drop().await;
