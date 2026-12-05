@@ -6544,23 +6544,31 @@ So a fold touches the seller-less bids in three cases:
   past `shop.bid_fold_mark` (the walk's block the previous fold read, written
   by the fold's own statement) and at or below the walk. They are read
   through `nft_bid_seller_unknown_created_idx`.
-- **A transfer was written below the walk.** A statement trigger on
-  `shop.nft_event` queues the token in `shop.bid_seller_queue` for each
-  transfer inserted at or below that network's nft cursor: a backfill, a
-  sales history repair, a window read after a publication. The forward walk
-  writes its window before it advances the cursor, so its rows queue
-  nothing, and a bid they precede was created past the mark.
+- **A transfer was written below the walk or the mark.** A statement trigger
+  on `shop.nft_event` queues the token in `shop.bid_seller_queue` for each
+  transfer inserted at or below the higher of that network's nft cursor and
+  the mark: a backfill, a sales history repair, a window read after a
+  publication, or the walk again over blocks a rewind took back while the
+  mark stayed (an earlier binary's fold read the rewind). The forward walk
+  writes its window before it advances the cursor, so a row past both queues
+  nothing, and a bid it precedes was created past the mark.
 - **The contract stopped being owed a backfill.** Its backfill completed, or
   a rewind deleted its row. Statement triggers on `shop.nft_contract` queue it
   in `shop.bid_seller_recheck_contract`.
 
-The fold deletes the queue rows of its network on its statement's snapshot,
-so a row queued meanwhile waits for the next fold. Triggers fill both queues
-whichever binary writes. A database that gains the mark revisits every
-seller-less bid at or below the walk on its first fold, and from then on
-only these. The open bids an acceptance drops are read from the acceptances
-past the fold's cursor. A full fold reads every acceptance, so a database
-folded before that rule converges at its next rebuild.
+The open bids an acceptance drops are read from the acceptances past the
+fold's cursor, and from `shop.bid_acceptance_queue`: a statement trigger on
+`shop.sale_event` queues every acceptance written at or below the sales
+walk's last block (a sales history repair). A full fold reads every
+acceptance, so a database folded before that rule converges at its next
+rebuild.
+
+Triggers fill the three queues whichever binary writes, appending one row per
+writing statement, never merging into a row already queued. The fold deletes
+the rows of its network that its statement's snapshot sees, so a writer still
+in flight keeps its own row, with the change it reports, for the next fold. A
+database that gains the mark revisits every seller-less bid at or below the
+walk on its first fold, and from then on only these.
 
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is

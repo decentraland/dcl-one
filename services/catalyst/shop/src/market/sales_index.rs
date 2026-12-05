@@ -399,12 +399,13 @@ pub async fn insert_events(
 /// - every (token, bidder) a bid event past `$2` touched (the events past
 ///   it read as a range of the primary key: a `kind` predicate there would
 ///   let the planner take the partial bidder index over every key);
-/// - the open bids on a token with an acceptance past `$2` after them (the
-///   contract drops the token's other bids without an event). A full fold
-///   (`$2` = -1) takes every acceptance, so a database folded before the
-///   rule converges at its next rebuild. The acceptances are read first, on
-///   their own partial index: as one join, a generic plan scanned every open
-///   bid;
+/// - the open bids on a token with an acceptance after them (the contract
+///   drops the token's other bids without an event): the acceptances past
+///   `$2`, and those written below the sales walk since the last fold (a
+///   repair: `shop.bid_acceptance_queue`). A full fold (`$2` = -1) takes every
+///   acceptance, so a database folded before the rule converges at its next
+///   rebuild. The acceptances are read first, on their own partial index: as
+///   one join, a generic plan scanned every open bid;
 /// - every bid created past `$5`, the lowest point the nft walk rewound to
 ///   since the last fold (`shop.bid_seller_recheck`): its inferred seller
 ///   may name an owner the rewind took away;
@@ -414,12 +415,14 @@ pub async fn insert_events(
 ///   only while its history is bound to the chain, out of quarantine and not
 ///   diverged) has passed since the block the last fold saw
 ///   (`shop.bid_fold_mark`, written by this statement with what it read),
-///   the ones on a token a transfer was written for below the walk
-///   (`shop.bid_seller_queue`), and the ones on a contract that stopped
-///   being owed a backfill (`shop.bid_seller_recheck_contract`). Triggers
-///   fill both queues, whichever binary wrote, and this statement deletes
-///   the rows it read, on its own snapshot: a row queued meanwhile waits for
-///   the next fold.
+///   the ones on a token a transfer was written for at or below the walk or
+///   the mark (`shop.bid_seller_queue`), and the ones on a contract that
+///   stopped being owed a backfill (`shop.bid_seller_recheck_contract`).
+///
+/// Triggers fill the three queues whichever binary wrote, one row per
+/// writing statement, and this statement deletes the rows it read, on its
+/// own snapshot: a row queued by a writer still in flight waits for the next
+/// fold, with the change it reports.
 ///
 /// The latest `bid_created` of a key defines the bid; the latest event at or
 /// after it, its status, `invalidated` when another bid on the token was
@@ -443,12 +446,17 @@ const FOLD_BIDS_SQL: &str = concat!(include_str!("bid_fold_nft.sql"), "mark AS (
     DELETE FROM shop.bid_seller_queue WHERE network = $1 RETURNING contract_address, token_id
 ), queued_contracts AS (
     DELETE FROM shop.bid_seller_recheck_contract WHERE network = $1 RETURNING contract_address
+), queued_acceptances AS (
+    DELETE FROM shop.bid_acceptance_queue WHERE network = $1
+    RETURNING contract_address, token_id, block_number, log_index
 ), past AS MATERIALIZED (
     SELECT kind, contract_address, token_id, buyer FROM shop.sale_event
     WHERE network = $1 AND block_number > $2
 ), accepted AS MATERIALIZED (
     SELECT contract_address, token_id, block_number, log_index FROM shop.sale_event
     WHERE network = $1 AND kind = 'bid_accepted' AND block_number > $2
+    UNION
+    SELECT contract_address, token_id, block_number, log_index FROM queued_acceptances
 ), touched AS (
     SELECT contract_address, token_id, buyer AS bidder FROM past WHERE kind <> 'mint'
     UNION

@@ -18035,19 +18035,25 @@ CREATE TABLE shop.bid_fold_mark (
 -- fold": a range of `created_block` past `bid_fold_mark`.
 CREATE INDEX nft_bid_seller_unknown_created_idx ON shop.nft_bid (network, created_block) WHERE seller IS NULL;
 
--- Tokens a transfer was written for at or below the nft walk's last block:
--- history before the walk's cursor (a backfill, a sales history repair, a
--- window read after a publication), whichever binary wrote it. The forward
--- walk writes its window before it advances the cursor, so its rows sit
--- past it and queue nothing; the bids it precedes are created past the
--- fold's mark. The next bids fold infers again the seller of the token's
--- bids that have none, then deletes the rows it read.
+-- Tokens a transfer was written for at or below the higher of the nft walk's
+-- last block and the bids fold's mark: history the fold may already have
+-- read past (a backfill, a sales history repair, a window read after a
+-- publication, or the walk again over blocks a rewind took back), whichever
+-- binary wrote it. The forward walk writes its window before it advances the
+-- cursor, so a row past both is the forward walk's, and the bids it precedes
+-- were created past the mark. Appended once per writing statement, never
+-- merged into a row already queued: the next bids fold deletes only the rows
+-- its snapshot sees, so a writer still in flight keeps its own. The fold
+-- infers again the seller of the token's bids that have none.
 CREATE TABLE shop.bid_seller_queue (
+    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     network text NOT NULL,
     contract_address varchar(42) NOT NULL,
-    token_id numeric(78,0) NOT NULL,
-    PRIMARY KEY (network, contract_address, token_id)
+    token_id numeric(78,0) NOT NULL
 );
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX bid_seller_queue_network_idx ON shop.bid_seller_queue (network);
 
 CREATE FUNCTION shop.queue_bid_seller_tokens() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -18056,8 +18062,8 @@ BEGIN
     SELECT DISTINCT i.network, i.contract_address, i.token_id
     FROM inserted i
     JOIN shop.chain_cursor c ON c.indexer = 'nft' AND c.network = i.network
-    WHERE i.kind = 'transfer' AND i.block_number <= c.last_block
-    ON CONFLICT DO NOTHING;
+    LEFT JOIN shop.bid_fold_mark m ON m.network = i.network
+    WHERE i.kind = 'transfer' AND i.block_number <= GREATEST(c.last_block, m.nft_indexed);
     RETURN NULL;
 END;
 $$;
@@ -18071,13 +18077,16 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_tokens();
 -- fold's seller lookup reads: a backfill begun and not yet up to the block
 -- before the walk took the contract), because the backfill completed or a
 -- rewind deleted the contract's row, whichever binary did it: their bids
--- without a seller may now have one. The next bids fold infers it again,
--- then deletes the rows it read.
+-- without a seller may now have one. Appended, as `bid_seller_queue` is; the
+-- next bids fold infers those sellers again.
 CREATE TABLE shop.bid_seller_recheck_contract (
+    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     network text NOT NULL,
-    contract_address varchar(42) NOT NULL,
-    PRIMARY KEY (network, contract_address)
+    contract_address varchar(42) NOT NULL
 );
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX bid_seller_recheck_contract_network_idx ON shop.bid_seller_recheck_contract (network);
 
 CREATE FUNCTION shop.queue_bid_seller_contracts() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -18089,15 +18098,13 @@ BEGIN
         WHERE o.backfill_from_block IS NOT NULL
           AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1
           AND NOT (n.backfill_from_block IS NOT NULL
-                   AND COALESCE(n.backfilled_to_block, n.backfill_from_block - 1) < n.walked_from_block - 1)
-        ON CONFLICT DO NOTHING;
+                   AND COALESCE(n.backfilled_to_block, n.backfill_from_block - 1) < n.walked_from_block - 1);
     ELSE
         INSERT INTO shop.bid_seller_recheck_contract (network, contract_address)
         SELECT o.network, o.contract_address
         FROM old_rows o
         WHERE o.backfill_from_block IS NOT NULL
-          AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1
-        ON CONFLICT DO NOTHING;
+          AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1;
     END IF;
     RETURN NULL;
 END;
@@ -18112,6 +18119,42 @@ CREATE TRIGGER nft_contract_bid_seller_delete
 AFTER DELETE ON shop.nft_contract
 REFERENCING OLD TABLE AS old_rows
 FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_contracts();
+
+-- Bid acceptances written at or below the sales walk's last block: history
+-- the bids fold has read past (a sales history repair), whichever binary
+-- wrote it. The forward walk writes its window before it advances the
+-- cursor, so its acceptances sit past the fold's `since`, where the fold
+-- reads them itself. Appended, as `bid_seller_queue` is; the next bids fold
+-- revisits the open bids on the token created before each one (the accepted
+-- one and the ones the contract dropped).
+CREATE TABLE shop.bid_acceptance_queue (
+    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL
+);
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX bid_acceptance_queue_network_idx ON shop.bid_acceptance_queue (network);
+
+CREATE FUNCTION shop.queue_bid_acceptances() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.bid_acceptance_queue (network, contract_address, token_id, block_number, log_index)
+    SELECT i.network, i.contract_address, i.token_id, i.block_number, i.log_index
+    FROM inserted i
+    JOIN shop.chain_cursor c ON c.indexer = 'sales' AND c.network = i.network
+    WHERE i.kind = 'bid_accepted' AND i.block_number <= c.last_block;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER sale_event_bid_acceptance_queue
+AFTER INSERT ON shop.sale_event
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_acceptances();
 
 -- The venues a sale's royalties are computed for, with the cut the pinned
 -- contracts charge (`royaltiesCutPerMillion()`, read once at start and

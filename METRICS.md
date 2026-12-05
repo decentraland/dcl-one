@@ -105,8 +105,9 @@ buffers, 1.4 s).
 - The acceptances past the cursor are read first, then joined to their
   token's open bids.
 - The seller-less bids are revisited only when the walk passed them, a
-  transfer was written below the walk, or their contract stopped being owed
-  a backfill: a mark and two trigger-fed queues.
+  transfer was written below the walk or the mark, or their contract stopped
+  being owed a backfill: a mark and two trigger-fed queues. Acceptances a
+  repair writes below the sales walk are queued by a trigger too.
 - The events past the cursor are read as a range of the primary key.
 
 **Method:**
@@ -127,8 +128,8 @@ buffers, 1.4 s).
 | Open bids an acceptance dropped | custom | 17,397 | 2 | 1,855 | 2 |
 | Open bids an acceptance dropped | generic | | 2 | | 2 |
 | Seller-less bids | custom | 46 | marks and queues | 271,933 | marks and queues |
-| Whole statement, idle | custom | 17,566 | 26 (0.8 ms) | 276,179 (2.2 s) | 16 (0.2 ms) |
-| Whole statement, idle | generic | | 16 (0.1 ms) | | 16 (0.1 ms) |
+| Whole statement, idle | custom | 17,566 | 28 (0.8 ms) | 276,179 (2.2 s) | 18 (0.2 ms) |
+| Whole statement, idle | generic | | 18 (0.2 ms) | | 18 (0.1 ms) |
 
 The acceptances arm joined in one statement took 2,775 buffers on Polygon
 under a generic plan, and 1,105 on Ethereum. Reading the acceptances first
