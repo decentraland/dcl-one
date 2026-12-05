@@ -7194,6 +7194,14 @@
           "kind": "regular"
         },
         {
+          "name": "InWorldManaMark.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "InWorldManaMark.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ManaPill.tsx",
           "kind": "regular"
         },
@@ -17558,11 +17566,11 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameCard.module.css",
-      "sha256": "148c04592e885b7e32b1abc8f897723ae58a6ac0347243c8baae183055311a35"
+      "sha256": "c9845ee15bd22e9820bb823fa45b36b3943a0d1cfc0c4dc169fc74bf444726fe"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameCard.tsx",
-      "sha256": "7b18957726a6c5c6e30ececda9d516e25e74c99712d90012bb293463ee0c0c7a"
+      "sha256": "a1f453ebf35c35774f46696ae0877b4b03c8dd14384e2e637e29efea98f8057e"
     },
     {
       "path": "library/ui/apps/shop/useShopQuery.ts",

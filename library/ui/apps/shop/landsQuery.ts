@@ -12,9 +12,8 @@ export interface ShopLand {
   /** Its contract and token id, which also key its card. */
   contract: string
   tokenId: string
-  /** "Parcel x,y", or the estate's name. */
+  /** "Parcel x,y", or the estate's name (its size where it has none). */
   name: string
-  kind: 'parcel' | 'estate'
   /** Its map picture (the node's mirror of it where there is one), when the index has one. */
   image: string | null
   owner: string
@@ -26,7 +25,7 @@ export interface ShopLand {
 /** The key every page of Lands is cached under. */
 export const LANDS_KEY = ['shop', 'lands'] as const
 
-export const landQueries = {
+const landQueries = {
   /** A page of the LAND on sale, most recently listed first. */
   page: (page: number) =>
     queryOptions({
@@ -43,8 +42,7 @@ export const landQueries = {
             {
               contract: r.nft.contractAddress.toLowerCase(),
               tokenId: r.nft.tokenId,
-              name: d.kind === 'parcel' ? `Parcel ${d.x},${d.y}` : r.nft.name,
-              kind: d.kind,
+              name: d.kind === 'parcel' ? `Parcel ${d.x},${d.y}` : r.nft.name.trim() || estateBySize(d.size),
               // Through the serving node's map mirror where it has one, as the web Shop's LAND cards draw it.
               image: nodeMapImage(r.nft.image) ?? null,
               owner: r.nft.owner,
@@ -58,6 +56,9 @@ export const landQueries = {
       staleTime: 60_000
     })
 }
+
+/** An unnamed estate's title, by its size: the web card has its coordinates badge to fall back on, the in-world card none. */
+const estateBySize = (size: number): string => (size >= 1 ? `Estate (${size} ${size === 1 ? 'parcel' : 'parcels'})` : 'Estate')
 
 /** How many pages `total` LAND take (one when there are none). */
 export const landPageCount = (total: number): number =>

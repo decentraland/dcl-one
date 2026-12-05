@@ -29,7 +29,3 @@
 .buy:hover {
   border-color: var(--white-30);
 }
-/* Ethereum MANA's mark (ManaPill), in Decentraland's red, as the Marketplace draws it. */
-.ethereumMana {
-  color: var(--brand);
-}

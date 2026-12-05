@@ -72,9 +72,11 @@ function serve(routes: Routes = {}): ReturnType<typeof vi.fn> {
     }
     if (path.endsWith('/shop-api/v1/nfts')) {
       if (routes.resales === 'down') return new Response('', { status: 503 })
-      const page = typeof routes.resales === 'function' ? await routes.resales(Number(url.searchParams.get('skip') ?? 0)) : routes.resales
+      const skip = Number(url.searchParams.get('skip') ?? 0)
+      const page = typeof routes.resales === 'function' ? await routes.resales(skip) : routes.resales
       const names = page?.names ?? []
-      return Response.json({ data: names.map((n, i) => resaleRow(n.name, n.priceWei, String(i + 1))), total: page?.total ?? names.length })
+      // Token ids by position in the whole list, so no two pages share one.
+      return Response.json({ data: names.map((n, i) => resaleRow(n.name, n.priceWei, String(skip + i + 1))), total: page?.total ?? names.length })
     }
     if (path.endsWith('/shop-api/v1/credit-quotes')) return routes.quoteDown ? new Response('', { status: 503 }) : Response.json({ items: [], amounts: [routes.credits ?? '94'] })
     if (path.includes('/rpc/')) {
@@ -491,6 +493,87 @@ describe('the in-world Shop’s Names', () => {
     serve({ flags: MARKETPLACE_ON, resales: { names: [] } })
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('No NAMEs on resale right now')).toBeInTheDocument()
+  })
+
+  it('leaves the pick behind on another page, and takes no pick from the last page while the next one loads', async () => {
+    let answerSecond: () => void = () => {}
+    const second = new Promise<void>((resolve) => (answerSecond = resolve))
+    serve({
+      flags: MARKETPLACE_ON,
+      resales: async (skip) => {
+        if (skip === 0) return { names: [{ name: 'Cattie', priceWei: '12500000000000000000' }], total: 30 }
+        await second
+        return { names: [{ name: 'Pixel', priceWei: '500000000000000000000' }], total: 30 }
+      }
+    })
+    const { props } = renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Cattie.dcl.eth' }))
+    expect(toldTag(props)).toEqual({ name: 'Cattie', claimed: true })
+    // Another page leaves the pick behind at once.
+    await userEvent.click(screen.getByRole('button', { name: '2' }))
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
+    // While it loads, the last page's cards stay on screen, dimmed and disabled: a press on one picks nothing.
+    expect(screen.getByRole('button', { name: 'Cattie.dcl.eth' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Cattie.dcl.eth' }))
+    expect(screen.getByRole('button', { name: 'Cattie.dcl.eth' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(toldTag(props)).not.toEqual({ name: 'Cattie', claimed: true })
+    answerSecond()
+    expect(await screen.findByRole('button', { name: 'Pixel.dcl.eth' })).toBeEnabled()
+    expect(screen.queryByRole('complementary')).toBeNull()
+  })
+
+  // Closing takes the pick, and its nametag, away at once. Names then opens again on UNIQUE NAME (the close resets the tab,
+  // which also lets the pick go), so this pins what the player sees, not which of the two lets it go.
+  it('leaves the pick behind when the Shop closes, so it opens again with none', async () => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'Cattie', priceWei: '12500000000000000000' }] } })
+    const { props, rerender } = renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Cattie.dcl.eth' }))
+    expect(toldTag(props)).toEqual({ name: 'Cattie', claimed: true })
+    rerender({ shop: { open: false, toggle: props.shop.toggle } })
+    expect(toldTag(props)).toBeNull()
+    expect(screen.queryByRole('complementary')).toBeNull()
+    rerender({ shop: { open: true, toggle: props.shop.toggle } })
+    // Names opens again on UNIQUE NAME; RESALE NAME then has nothing picked.
+    expect(await screen.findByRole('button', { name: 'Unique name' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    expect(await screen.findByRole('button', { name: 'Cattie.dcl.eth' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
+  })
+
+  // Each with its card's accessible name, read with its spaces trimmed.
+  it.each([
+    ['other characters', 'not_a_name!', 'not_a_name!.dcl.eth'],
+    ['padding', ' Ada ', 'Ada .dcl.eth'],
+    ['one character', 'a', 'a.dcl.eth'],
+    ['16 characters', 'abcdefghijklmnop', 'abcdefghijklmnop.dcl.eth']
+  ])('shows the player\'s own nametag for a picked NAME the registrar\'s rule wouldn\'t take as listed (%s)', async (_, listed, card) => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: listed, priceWei: '12500000000000000000' }] } })
+    const { props } = renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.click(await screen.findByRole('button', { name: card }))
+    // Its panel opens as for any other, but the engine is never told that name, nor its trimmed form.
+    expect(screen.getByRole('complementary', { name: listed.trim() })).toBeInTheDocument()
+    expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
+    const told = vi.mocked(props.nametag).mock.calls.map(([tag]) => (tag as { name?: string } | null)?.name)
+    expect(told).not.toContain(listed)
+    expect(told).not.toContain(listed.trim())
+  })
+
+  it('shows a picked NAME of 15 letters and digits, in its own case, over the avatar', async () => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'AbcDefGhi012Jkl', priceWei: '12500000000000000000' }] } })
+    const { props } = renderShop()
+    await openNames()
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'AbcDefGhi012Jkl.dcl.eth' }))
+    expect(toldTag(props)).toEqual({ name: 'AbcDefGhi012Jkl', claimed: true })
   })
 
   it('pages RESALE NAME through the list, newest listings first', async () => {

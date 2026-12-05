@@ -359,13 +359,20 @@ describe('buying in the in-world Shop', () => {
     renderShop()
     await userEvent.click(await screen.findByRole('tab', { name: 'Names' }))
     expect(await screen.findByRole('status', { name: 'Ethereum MANA balance: 150' })).toBeTruthy()
+    const manaReads = (): number => shell.request.mock.calls.filter(([method, params]) => method === 'shop.balance' && (params as { mana?: boolean } | undefined)?.mana === true).length
+    const before = manaReads()
     ethereumMana = '50000000000000000000'
-    // A rehearsal spent nothing: the balance stays as read.
+    // A rehearsal spent nothing: once its event is handled (a tick), nothing was read again.
     emit({ operation: 'name-sim', name: 'mojito', mode: 'simulation', state: 'succeeded', items: [] })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(manaReads() - before).toBe(0)
     expect(screen.getByRole('status', { name: 'Ethereum MANA balance: 150' })).toBeTruthy()
+    // A live registration spent MANA: one read again, its own.
     emit({ operation: 'name-live', name: 'mojito', mode: 'live', state: 'succeeded', items: [] })
     expect(await screen.findByRole('status', { name: 'Ethereum MANA balance: 50' })).toBeTruthy()
+    expect(manaReads() - before).toBe(1)
   })
 
   it('shows the MANA the shell names beside the Credits, to two decimals and never rounded up, and none under a hundredth', async () => {
