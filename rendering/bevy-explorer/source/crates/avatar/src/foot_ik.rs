@@ -11,10 +11,10 @@ use texture_camera::CameraLayers;
 
 use crate::{
     animate::{ActiveEmote, EmoteProp},
-    find_bone,
+    find_bones, ik_rig_probe_target,
     pause_hidden::PausedAnimation,
     two_bone_ik::solve_two_bone,
-    AvatarShape,
+    AvatarProcessed, AvatarShape, IkRigProbed,
 };
 
 /// World/default render layer. Avatars whose `CameraLayers` doesn't include
@@ -128,13 +128,21 @@ fn foot_ik_console_command(
 pub(crate) fn cache_foot_ik_rig(
     mut commands: Commands,
     config: Res<FootIkConfig>,
-    needs_rig: Query<(Entity, Option<&CameraLayers>), (With<AvatarShape>, Without<FootIkRig>)>,
+    needs_rig: Query<
+        (
+            Entity,
+            Option<Ref<Children>>,
+            Option<&IkRigProbed<FootIkRig>>,
+            Option<&CameraLayers>,
+        ),
+        (With<AvatarShape>, Without<FootIkRig>),
+    >,
     has_rig: Query<(Entity, &FootIkRig, Option<&CameraLayers>), With<AvatarShape>>,
+    processed: Query<(), With<AvatarProcessed>>,
     children_q: Query<&Children>,
     name_q: Query<&Name>,
     props_q: Query<(), With<EmoteProp>>,
     globals: Query<&GlobalTransform>,
-    mut log_counter: Local<u32>,
 ) {
     // Invalidate any cached rig whose bones no longer exist (e.g. a wearable
     // reload despawned the old armature), or whose avatar has flipped to a
@@ -159,17 +167,29 @@ pub(crate) fn cache_foot_ik_rig(
         }
     }
 
-    for (avatar, layers) in &needs_rig {
+    for (avatar, children, probed, layers) in &needs_rig {
         if is_display_only(layers) {
             continue;
         }
-        let hips = find_bone(avatar, "avatar_hips", &children_q, &name_q, &props_q);
-        let lu = find_bone(avatar, "avatar_leftupleg", &children_q, &name_q, &props_q);
-        let ll = find_bone(avatar, "avatar_leftleg", &children_q, &name_q, &props_q);
-        let lf = find_bone(avatar, "avatar_leftfoot", &children_q, &name_q, &props_q);
-        let ru = find_bone(avatar, "avatar_rightupleg", &children_q, &name_q, &props_q);
-        let rl = find_bone(avatar, "avatar_rightleg", &children_q, &name_q, &props_q);
-        let rf = find_bone(avatar, "avatar_rightfoot", &children_q, &name_q, &props_q);
+        let Some(current_build) = ik_rig_probe_target(children.as_ref(), probed, &processed) else {
+            continue;
+        };
+
+        let [hips, lu, ll, lf, ru, rl, rf] = find_bones(
+            avatar,
+            [
+                "avatar_hips",
+                "avatar_leftupleg",
+                "avatar_leftleg",
+                "avatar_leftfoot",
+                "avatar_rightupleg",
+                "avatar_rightleg",
+                "avatar_rightfoot",
+            ],
+            &children_q,
+            &name_q,
+            &props_q,
+        );
 
         if let (Some(hips), Some(lu), Some(ll), Some(lf), Some(ru), Some(rl), Some(rf)) =
             (hips, lu, ll, lf, ru, rl, rf)
@@ -178,25 +198,33 @@ pub(crate) fn cache_foot_ik_rig(
                 "foot_ik: cached rig for {:?} (hips: {:?}, l: {:?}/{:?}/{:?}, r: {:?}/{:?}/{:?})",
                 avatar, hips, lu, ll, lf, ru, rl, rf
             );
-            commands.entity(avatar).try_insert((
-                FootIkRig {
-                    hips,
-                    left: LegBones {
-                        upper: lu,
-                        lower: ll,
-                        foot: lf,
+            commands
+                .entity(avatar)
+                .try_insert((
+                    FootIkRig {
+                        hips,
+                        left: LegBones {
+                            upper: lu,
+                            lower: ll,
+                            foot: lf,
+                        },
+                        right: LegBones {
+                            upper: ru,
+                            lower: rl,
+                            foot: rf,
+                        },
                     },
-                    right: LegBones {
-                        upper: ru,
-                        lower: rl,
-                        foot: rf,
-                    },
-                },
-                FootIkRuntime::default(),
-            ));
-        } else if config.enabled {
-            *log_counter = log_counter.wrapping_add(1);
-            if *log_counter % 120 == 1 {
+                    FootIkRuntime::default(),
+                ))
+                .try_remove::<IkRigProbed<FootIkRig>>();
+        } else {
+            commands
+                .entity(avatar)
+                .try_insert(IkRigProbed::<FootIkRig>::new(current_build));
+            if config.enabled
+                && current_build.is_some()
+                && probed.is_none_or(|p| p.processed_build != current_build)
+            {
                 let mut all_names = Vec::new();
                 collect_descendant_names(avatar, &children_q, &name_q, &mut all_names, 0);
                 warn!(

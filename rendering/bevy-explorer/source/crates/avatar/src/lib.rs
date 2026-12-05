@@ -2656,32 +2656,97 @@ fn scale_below(
     Some(scale)
 }
 
-/// The first entity under `root`, `root` included, whose lowercased name is `target_lower`,
-/// depth first and skipping the emote props under it (`EmoteProp`), which carry an armature of
-/// their own: how the IK rigs find the avatar's bones.
-pub(crate) fn find_bone(
+/// Records the latest processed build already probed for an IK rig when no rig was found,
+/// preventing per-frame DFS scans while waiting for a body to finish loading or on bodies
+/// missing the required bones.
+#[derive(Component)]
+pub(crate) struct IkRigProbed<R: Send + Sync + 'static> {
+    pub(crate) processed_build: Option<Entity>,
+    _marker: std::marker::PhantomData<fn() -> R>,
+}
+
+impl<R: Send + Sync + 'static> IkRigProbed<R> {
+    pub(crate) fn new(processed_build: Option<Entity>) -> Self {
+        Self {
+            processed_build,
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+/// Returns `Some(current_build)` if an avatar needs an IK bone probe this frame, or `None` if
+/// the current processed build was already probed and `Children` has not changed since.
+pub(crate) fn ik_rig_probe_target<R: Send + Sync + 'static>(
+    children: Option<&Ref<Children>>,
+    probed: Option<&IkRigProbed<R>>,
+    processed: &Query<(), With<AvatarProcessed>>,
+) -> Option<Option<Entity>> {
+    let current_build =
+        children.and_then(|kids| kids.iter().rev().find(|&c| processed.contains(c)));
+    let children_changed = children.is_some_and(DetectChanges::is_changed);
+    if probed.is_some_and(|p| p.processed_build == current_build) && !children_changed {
+        None
+    } else {
+        Some(current_build)
+    }
+}
+
+/// Finds up to `N` bones by ASCII case-insensitive name in a single DFS over `root`, skipping
+/// `EmoteProp` subtrees and stopping early once every target has been matched.
+pub(crate) fn find_bones<const N: usize>(
     root: Entity,
-    target_lower: &str,
+    targets: [&str; N],
     children: &Query<&Children>,
     names: &Query<&Name>,
     props: &Query<(), With<EmoteProp>>,
-) -> Option<Entity> {
-    if props.contains(root) {
-        return None;
-    }
-    if let Ok(name) = names.get(root) {
-        if name.as_str().to_lowercase() == target_lower {
-            return Some(root);
+) -> [Option<Entity>; N] {
+    fn visit<const N: usize>(
+        entity: Entity,
+        targets: &[&str; N],
+        found: &mut [Option<Entity>; N],
+        remaining: &mut usize,
+        children: &Query<&Children>,
+        names: &Query<&Name>,
+        props: &Query<(), With<EmoteProp>>,
+    ) {
+        if *remaining == 0 || props.contains(entity) {
+            return;
         }
-    }
-    if let Ok(kids) = children.get(root) {
-        for k in kids {
-            if let Some(found) = find_bone(*k, target_lower, children, names, props) {
-                return Some(found);
+        if let Ok(name) = names.get(entity) {
+            let s = name.as_str();
+            for (slot, target) in found.iter_mut().zip(targets.iter()) {
+                if slot.is_none() && s.eq_ignore_ascii_case(target) {
+                    *slot = Some(entity);
+                    *remaining -= 1;
+                    break;
+                }
+            }
+            if *remaining == 0 {
+                return;
+            }
+        }
+        if let Ok(kids) = children.get(entity) {
+            for &k in kids {
+                visit(k, targets, found, remaining, children, names, props);
+                if *remaining == 0 {
+                    return;
+                }
             }
         }
     }
-    None
+
+    let mut found = [None; N];
+    let mut remaining = N;
+    visit(
+        root,
+        &targets,
+        &mut found,
+        &mut remaining,
+        children,
+        names,
+        props,
+    );
+    found
 }
 
 /// How far a skinned mesh reaches above the head bone, along that bone and in its units, read
