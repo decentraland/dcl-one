@@ -300,6 +300,76 @@ pub fn creator_profiles(
         .collect()
 }
 
+/// Profiles for the addresses already selected by the creators ranking.
+/// A cold rail only needs a profile and its exact NAME claim per address.
+pub(super) async fn ranked_profiles(
+    state: &SharedState,
+    sources: &str,
+    addresses: &[String],
+) -> Option<HashMap<String, CreatorProfile>> {
+    if addresses.is_empty() {
+        return Some(HashMap::new());
+    }
+    let key = directory_key(sources);
+    if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
+        let wanted = addresses.iter().cloned().collect();
+        return Some(creator_profiles(&directory, &wanted, &state.denylist));
+    }
+    let deadline = tokio::time::Instant::now() + DIRECTORY_WAIT;
+    let read = async {
+        let seek_key = "ranked-creator-profiles";
+        let id = state
+            .readers
+            .begin_refresh(seek_key, DIRECTORY_RETRY_AFTER)?;
+        let mut claim = RefreshClaim::new(Arc::clone(state), seek_key.into(), id);
+        let mut read = catalogue::profile_preflight(state, deadline).await.ok()?;
+        if read.sources() != sources {
+            // A handover is a healthy read. The new source can seek immediately.
+            claim.succeeded();
+            return None;
+        }
+        catalogue::limit_statement_to(&mut read.tx, deadline)
+            .await
+            .ok()?;
+        let rows = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(addresses)
+            .fetch_all(&mut *read.tx)
+            .await
+            .ok()?;
+        let mut profiles = HashMap::with_capacity(rows.len());
+        let mut entities = Vec::with_capacity(rows.len());
+        for row in rows {
+            let entity: String = row.get("entity_id");
+            let visible = non_denylisted(&entity, &state.denylist);
+            let name: Option<String> = row.get("name");
+            let face: Option<String> = row.get("face");
+            profiles.insert(
+                row.get("address"),
+                CreatorProfile {
+                    name: name.filter(|_| visible).unwrap_or_default(),
+                    face: visible
+                        .then(|| face_url(state, &entity, face.as_deref()))
+                        .flatten(),
+                    claimed: visible && row.get("claimed"),
+                },
+            );
+            if visible {
+                entities.push(entity);
+            }
+        }
+        claim.succeeded();
+        read.note(state);
+        state.warm_faces(entities);
+        Some(profiles)
+    };
+    if let Ok(Some(profiles)) = tokio::time::timeout_at(deadline, read).await {
+        return Some(profiles);
+    }
+    let directory = state.readers.kept_within(&key, DIRECTORY_STALE_FOR)?;
+    let wanted = addresses.iter().cloned().collect();
+    Some(creator_profiles(&directory, &wanted, &state.denylist))
+}
+
 /// A creator the dropdown can offer.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "market/"))]
@@ -890,6 +960,61 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn ranked_profiles_releases_a_blocked_preflight_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.collection_projection IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        assert!(
+            ranked_profiles(&state, "mirror", &["missing".to_string()])
+                .await
+                .is_none()
+        );
+        // The blocker still owns one connection. The seek must release the other.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            sqlx::query("SELECT 1").execute(&pool),
+        )
+        .await
+        .expect("seek released its backend")
+        .unwrap();
+        lock.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ranked_profiles_can_seek_immediately_after_a_source_handover() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        sqlx::query(
+            "INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
+            SELECT m,n,'test',timezone('UTC',now()) FROM unnest(ARRAY['collections','items']) m
+            CROSS JOIN unnest(ARRAY['ethereum','matic']) n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let addresses = ["missing".to_string()];
+        assert!(
+            ranked_profiles(&state, "index:ethereum|index:matic", &addresses)
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            ranked_profiles(&state, "mirror", &addresses).await,
+            Some(HashMap::new())
+        );
+    }
+
     /// A feed never waits long on the creator directory. With none read yet and that read held up
     /// (the items table locked), it answers without profiles within `DIRECTORY_WAIT` while the
     /// read carries on and fills the directory; once expired, the old copy answers at once while
@@ -1260,6 +1385,18 @@ mod tests {
                 .is_some_and(|f| f.ends_with(&format!("profile-images/entities/{entity}/face.png"))),
             "{entry:?}"
         );
+        let page_addresses = [creator.clone(), contract.clone()];
+        let page = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(&page_addresses[..])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].get::<String, _>("address"), entry.address);
+        assert_eq!(page[0].get::<Option<String>, _>("name"), entry.name);
+        assert_eq!(page[0].get::<bool, _>("claimed"), entry.claimed);
+        assert_eq!(page[0].get::<String, _>("entity_id"), entity);
+        assert_eq!(face_url(&state, &entity, page[0].get("face")), entry.face);
         let hits = rank_creators(&directory, "quackmas", 4);
         assert_eq!(
             hits.first().map(|h| h.address.as_str()),
@@ -1290,6 +1427,22 @@ mod tests {
                 face: None,
                 claimed: false
             }
+        );
+        sqlx::query(
+            "UPDATE shop.items SET search_is_collection_approved=false WHERE lower(creator)=$1",
+        )
+        .bind(&creator)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let withdrawn = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(std::slice::from_ref(&creator))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(
+            withdrawn.is_empty(),
+            "a withdrawn creator has no directory profile"
         );
         state.denylist.set_remote(listed, Vec::<String>::new());
         sqlx::query("DELETE FROM shop.nft WHERE contract_address = $1")

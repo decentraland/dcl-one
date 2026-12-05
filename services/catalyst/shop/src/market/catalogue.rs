@@ -677,7 +677,7 @@ pub async fn begin_checked(
     scope: Option<Network>,
     access: Access,
 ) -> Result<CatalogueRead, Refusal> {
-    let read = open(state, purpose, needs, scope, access).await?;
+    let read = open(state, purpose, needs, scope, access, None).await?;
     read.note(state);
     Ok(read)
 }
@@ -689,6 +689,7 @@ async fn open(
     needs: &[Mirror],
     scope: Option<Network>,
     access: Access,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<CatalogueRead, Refusal> {
     let failed = |e: sqlx::Error| {
         tracing::error!(error = %e, "catalogue snapshot read failed");
@@ -705,6 +706,11 @@ async fn open(
     .execute(&mut *tx)
     .await
     .map_err(failed)?;
+    if let Some(deadline) = deadline {
+        limit_statement_to(&mut tx, deadline)
+            .await
+            .map_err(failed)?;
+    }
     let states = read_states(&mut tx).await.map_err(failed)?;
     let now = Utc::now();
     let configured = state.settings.collection_networks();
@@ -813,9 +819,42 @@ pub async fn preflight(
     needs: &[Mirror],
     scope: Option<Network>,
 ) -> Result<CatalogueRead, Response> {
-    open(state, purpose, needs, scope, Access::ReadOnly)
+    open(state, purpose, needs, scope, Access::ReadOnly, None)
         .await
         .map_err(Refusal::into_response)
+}
+
+/// A short optional description read shares one deadline with the enrichment query.
+pub(super) async fn profile_preflight(
+    state: &MarketplaceState,
+    deadline: tokio::time::Instant,
+) -> Result<CatalogueRead, Response> {
+    open(
+        state,
+        Purpose::Describe,
+        &[Mirror::Items],
+        None,
+        Access::ReadOnly,
+        Some(deadline),
+    )
+    .await
+    .map_err(Refusal::into_response)
+}
+
+pub(super) async fn limit_statement_to(
+    c: &mut PgConnection,
+    deadline: tokio::time::Instant,
+) -> sqlx::Result<()> {
+    // PostgreSQL treats 0 as unlimited. The client's deadline also bounds pool acquisition.
+    let millis = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis()
+        .max(1);
+    sqlx::query("SELECT set_config('statement_timeout',$1,true)")
+        .bind(format!("{millis}ms"))
+        .execute(c)
+        .await?;
+    Ok(())
 }
 
 /// The fixtures that hand a network to the collections index.
