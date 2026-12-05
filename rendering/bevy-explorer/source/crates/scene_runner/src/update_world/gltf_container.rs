@@ -183,14 +183,15 @@ fn clip_table(
 #[derive(Resource, Default)]
 pub struct GltfNameCache(HashMap<AssetId<Gltf>, GltfNames>);
 
-/// Keep the name cache honest across asset lifetime changes. `Modified` needs care: dropping
-/// the source is itself a mutation and fires it, so only a reload — which repopulates
-/// `source` — invalidates the entry.
-fn maintain_gltf_name_cache(
+/// Removes from the name cache and the shared models an asset that is gone or was read again.
+/// A `Modified` asset without a `source` had its source dropped, not a reload, and stays.
+fn maintain_gltf_caches(
     mut events: EventReader<AssetEvent<Gltf>>,
     mut cache: ResMut<GltfNameCache>,
+    mut shared: ResMut<SharedGltfs>,
     gltfs: Res<Assets<Gltf>>,
 ) {
+    let mut gone: HashSet<AssetId<Gltf>> = HashSet::default();
     for ev in events.read() {
         match ev {
             // deliberately not `Unused`: an unused asset can be resurrected by a fresh
@@ -198,16 +199,21 @@ fn maintain_gltf_name_cache(
             // would leave the next container with no names at all. `AssetId` is
             // generational, so an entry kept until `Removed` can never match a later asset.
             AssetEvent::Removed { id } => {
-                cache.0.remove(id);
+                gone.insert(*id);
             }
             AssetEvent::Modified { id }
                 if gltfs.get(*id).is_some_and(|gltf| gltf.source.is_some()) =>
             {
-                cache.0.remove(id);
+                gone.insert(*id);
             }
             _ => (),
         }
     }
+    if gone.is_empty() {
+        return;
+    }
+    cache.0.retain(|id, _| !gone.contains(id));
+    shared.0.retain(|_, id| !gone.contains(id));
 }
 
 impl Plugin for GltfDefinitionPlugin {
@@ -228,15 +234,16 @@ impl Plugin for GltfDefinitionPlugin {
         );
 
         app.init_resource::<GltfNameCache>()
+            .init_resource::<SharedGltfs>()
             .init_resource::<SharedMeshes>();
         app.add_systems(Update, update_gltf.in_set(SceneSets::PostLoop));
         app.add_systems(
             Update,
-            retry_repaired_gltfs
+            (retry_repaired_gltfs, maintain_gltf_caches)
                 .in_set(SceneSets::PostLoop)
                 .before(update_gltf),
         );
-        app.add_systems(Update, (maintain_gltf_name_cache, maintain_shared_meshes));
+        app.add_systems(Update, maintain_shared_meshes);
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
         app.add_systems(Update, check_gltfs_ready.in_set(SceneSets::PostInit));
         app.add_systems(
@@ -312,6 +319,71 @@ fn extras_collider_mask(extras: &str) -> Option<u32> {
 
 #[derive(Component)]
 pub struct GltfHandle(Handle<Gltf>);
+
+/// The url a glTF file's bytes are read from, when every read of it gives the same bytes
+/// (`IpfsIo::immutable_source_url`): two models with the same `GltfUrl` hold the same file.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct GltfUrl(String);
+
+/// The glTF assets scenes share, by their [`GltfUrl`]. It holds only assets whose file
+/// references no other file.
+#[derive(Resource, Default)]
+pub(crate) struct SharedGltfs(HashMap<GltfUrl, AssetId<Gltf>>);
+
+impl SharedGltfs {
+    /// The number of models scenes can share.
+    pub(crate) fn models(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The asset a container whose model loaded as `h_gltf` from `url` takes instead: the live
+    /// asset shared under `url`, when that is another. Otherwise `h_gltf` is shared from then on,
+    /// when its file references no other.
+    fn adopt(
+        &mut self,
+        asset_server: &AssetServer,
+        url: GltfUrl,
+        h_gltf: &Handle<Gltf>,
+        references_no_file: bool,
+    ) -> Option<Handle<Gltf>> {
+        if let Some(h_shared) = self
+            .0
+            .get(&url)
+            .and_then(|shared| asset_server.get_id_handle(*shared))
+        {
+            return (h_shared.id() != h_gltf.id()).then_some(h_shared);
+        }
+        if references_no_file {
+            self.0.insert(url, h_gltf.id());
+        }
+        None
+    }
+}
+
+/// True when the glTF's file references no other file: every buffer and image is in the file
+/// or in a `data:` uri. False once its source is dropped.
+fn references_no_file(gltf: &Gltf) -> bool {
+    gltf.source.as_ref().is_some_and(|source| {
+        let json = source.as_json();
+        uris_in_file(
+            json.buffers
+                .iter()
+                .map(|buffer| buffer.uri.as_deref())
+                .chain(json.images.iter().map(|image| image.uri.as_deref())),
+        )
+    })
+}
+
+/// True when each uri is absent (the data is in the file) or a data uri the glTF loader decodes
+/// itself: `data:<mime>,<data>`. A `data:` uri without a comma is resolved as a file.
+fn uris_in_file<'a>(uris: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    uris.into_iter().all(|uri| {
+        uri.is_none_or(|uri| {
+            uri.strip_prefix("data:")
+                .is_some_and(|rest| rest.contains(','))
+        })
+    })
+}
 
 /// The bounds the materials of a root's glTF containers clip to, on a root with no
 /// `RendererSceneContext`: a scene's stand-in (`scene_lod`), whose containers this path loads and
@@ -450,7 +522,14 @@ fn update_gltf(
         Changed<GltfDefinition>,
     >,
     unprocessed_gltfs: Query<
-        (Entity, &SceneEntity, &GltfHandle, &GltfDefinition),
+        (
+            Entity,
+            &SceneEntity,
+            &GltfHandle,
+            Ref<GltfDefinition>,
+            Option<&GltfPart>,
+            Option<&GltfSource>,
+        ),
         (With<GltfDefinition>, Without<GltfLoaded>),
     >,
     scene_contents: Query<(
@@ -469,6 +548,7 @@ fn update_gltf(
     containing_scenes: ContainingScene,
     oow_player: Query<Entity, (With<OutOfWorld>, With<PrimaryUser>)>,
     no_render_app: Option<Res<NoRenderApp>>,
+    mut shared_gltfs: ResMut<SharedGltfs>,
 ) {
     let immediate_scene = oow_player
         .single()
@@ -549,6 +629,13 @@ fn update_gltf(
         } else {
             RenderAssetTransferPriority::Priority(0)
         };
+        // the shared asset for this file's url, when one is loaded; never for a colliders part.
+        // The url costs a blocking context read, so it is taken only while a model is shared
+        let shared = (part != Some(&GltfPart::Colliders) && !shared_gltfs.0.is_empty())
+            .then(|| ipfas.content_file_source_url(&gltf.0.src, content_hash))
+            .flatten()
+            .and_then(|url| shared_gltfs.0.get(&GltfUrl(url)).copied())
+            .and_then(|id| ipfas.asset_server().get_id_handle(id));
         let h_gltf = if part == Some(&GltfPart::Colliders) {
             Ok(
                 ipfas.load_content_file_colliders::<Gltf, GltfLoaderSettings>(
@@ -557,6 +644,8 @@ fn update_gltf(
                     collider_gltf_loader_settings,
                 ),
             )
+        } else if let Some(h_gltf) = shared {
+            Ok(h_gltf)
         } else {
             ipfas.load_content_file_with_settings::<Gltf, GltfLoaderSettings>(
                 &gltf.0.src,
@@ -584,7 +673,13 @@ fn update_gltf(
             .remove::<GltfLoaded>();
     }
 
-    for (ent, scene_ent, h_gltf, def) in unprocessed_gltfs.iter() {
+    for (ent, scene_ent, h_gltf, def, part, source) in unprocessed_gltfs.iter() {
+        // a definition that differs from the source acted on has its new model queued above, so
+        // this handle is the old one. The source is written by deferred commands, so it still
+        // holds the previous value this frame. An equal value put again keeps its handle
+        if def.is_changed() && source.is_none_or(|source| source.0 != def.0) {
+            continue;
+        }
         match ipfas.load_state(h_gltf.0.id()) {
             bevy::asset::LoadState::Loaded => (),
             bevy::asset::LoadState::Failed(e) => {
@@ -612,26 +707,47 @@ fn update_gltf(
         };
         let gltf_scene_handle = gltf.default_scene.as_ref();
 
-        // validate texture types
-        for h_mat in gltf.materials.iter() {
-            let Some(mat) = base_mats.get_mut(h_mat) else {
+        let id = h_gltf.0.id();
+        let url = (part != Some(&GltfPart::Colliders))
+            .then(|| ipfas.asset_server().get_path(id))
+            .flatten()
+            .and_then(|path| ipfas.ipfs().immutable_source_url(path.path()))
+            .map(GltfUrl);
+        if let Some(url) = url {
+            if let Some(h_shared) = shared_gltfs.adopt(
+                ipfas.asset_server(),
+                url,
+                &h_gltf.0,
+                references_no_file(gltf),
+            ) {
+                commands.entity(ent).try_insert(GltfHandle(h_shared));
                 continue;
-            };
+            }
+        }
 
-            if let Some(h_base) = mat.base_color_texture.as_ref() {
-                if let Some(LoadState::Loading) = ipfas.asset_server().get_load_state(h_base) {
-                    continue;
-                }
-
-                if let Some(texture) = images.get(h_base) {
-                    if texture.texture_descriptor.format.sample_type(None, None)
+        // validate texture types. A mutable borrow marks the material changed, so it is taken
+        // only to disable a texture
+        for h_mat in gltf.materials.iter() {
+            let invalid = base_mats
+                .get(h_mat)
+                .and_then(|mat| mat.base_color_texture.as_ref())
+                .filter(|h_base| {
+                    !matches!(
+                        ipfas.asset_server().get_load_state(*h_base),
+                        Some(LoadState::Loading)
+                    )
+                })
+                .and_then(|h_base| images.get(h_base))
+                .is_some_and(|texture| {
+                    texture.texture_descriptor.format.sample_type(None, None)
                         != Some(bevy::render::render_resource::TextureSampleType::Float {
                             filterable: true,
                         })
-                    {
-                        warn!("invalid format for base color texture, disabling");
-                        mat.base_color_texture = None;
-                    }
+                });
+            if invalid {
+                warn!("invalid format for base color texture, disabling");
+                if let Some(mat) = base_mats.get_mut(h_mat) {
+                    mat.base_color_texture = None;
                 }
             }
         }
@@ -1687,8 +1803,7 @@ pub(crate) fn update_ready_gltfs(
     }
 
     // now that nothing borrows `gltfs`, release the parsed documents + GLB blobs whose
-    // names we just cached. `get_mut` marks the asset Modified; nothing listens for that
-    // on Gltf, and maintain_gltf_name_cache distinguishes it from a real reload.
+    // names we just cached. `get_mut` marks the asset Modified.
     for id in drop_sources {
         if let Some(gltf) = gltfs.get_mut(id) {
             gltf.source = None;
