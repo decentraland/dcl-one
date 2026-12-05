@@ -108,6 +108,7 @@ describe("a relayed request's owner", () => {
       owner.settle(SENT);
       // The refusal lands without a turn of the timers, so the first retry isn't due yet.
       for (let turn = 0; turn < 100 && owner.view().delivery !== "failed"; turn += 1) await Promise.resolve();
+      expect(owner.view().delivery).toBe("failed");
     });
 
     describe("and a page shows it before the first retry is due", () => {
