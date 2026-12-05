@@ -3,6 +3,8 @@ import {
   Button,
   ConnectionStatus,
   CountBadge,
+  EventEntry,
+  eventEntryBadge,
   ItemLabel,
   Modal,
   ModalActions,
@@ -28,6 +30,7 @@ import {
   DclLogo,
   MaskIcon,
   ScrollThumb,
+  type ScrollThumbProps,
   StarWalletIcon,
   textClasses
 } from '@dcl/one-ui'
@@ -179,6 +182,59 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
 }
 
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'EventEntry',
+    group: 'Feedback',
+    components: ['EventEntry'],
+    summary:
+      'An event notification with Web panel, Explorer panel and floating Explorer appearances.',
+    examples: [
+      {
+        id: 'web',
+        title: 'Unread Web notification',
+        render: () => (
+          <EventEntry
+            variant="web"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            unread
+            badge={eventEntryBadge('events_started')}
+          />
+        )
+      },
+      {
+        id: 'explorer',
+        title: 'Read Explorer notification',
+        render: () => (
+          <EventEntry
+            variant="explorer"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            unread={false}
+            badge={eventEntryBadge('events_started')}
+          />
+        )
+      },
+      {
+        id: 'floating',
+        title: 'Floating Explorer notification',
+        render: () => (
+          <EventEntry
+            variant="floating"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            badge={eventEntryBadge('events_started')}
+            openLabel="The Art Bazaar is live!. The community event has started."
+            onOpen={() => undefined}
+            onDismiss={() => undefined}
+          />
+        )
+      }
+    ]
+  },
   {
     name: 'ModalCard',
     group: 'Feedback',
@@ -594,6 +650,20 @@ export const feedbackEntries: GalleryEntry[] = [
     components: ['EmptyState'],
     examples: [
       {
+        id: 'large',
+        title: "The design system's large empty state: a 96px icon wash and a 48px action",
+        render: () => (
+          <EmptyState
+            size="lg"
+            iconWash
+            icon={<span aria-hidden="true">♡</span>}
+            title="Nothing saved yet"
+            subtitle="Tap the heart on any item to save it here and find it later."
+            actions={[{ label: 'EXPLORE THE SHOP', onClick: () => {} }]}
+          />
+        )
+      },
+      {
         id: 'variants',
         title: 'Inline, an error with an action, and a card with two actions',
         render: () => (
@@ -752,12 +822,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark and solid, beside a list that scrolls',
+        title: 'Outline, dark, solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="solid" />
+            <ScrollThumbExample tone="web" />
           </div>
         )
       }
@@ -1003,7 +1074,7 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone }: { tone: 'outline' | 'dark' | 'solid' }) {
+function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone']> }) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>

@@ -75,6 +75,9 @@ pub fn apply(app: &mut App, launch: &LaunchOptions, config: &AppConfig, boot_ser
         services: _,
         preview,
         log_fps,
+        // sizes the task pool, which exists before plugins run (lib.rs desktop_default_plugins;
+        // web.rs engine_start spawns the workers; bin/headless.rs)
+        compute_threads: _,
     } = launch;
 
     app.insert_resource(PreviewMode {
@@ -113,9 +116,6 @@ pub fn apply_client(
         imposter_source,
         bevy_variants,
         gpu_bytes_per_frame,
-        // sizes the task pool, which exists before plugins run (lib.rs desktop_default_plugins;
-        // web.rs engine_start spawns the workers)
-        compute_threads: _,
         // the app assembly (lib.rs) inserts `common::autopilot::Autopilot`: only it knows the
         // CSV destination, a native flag or a web page param
         autopilot: _,

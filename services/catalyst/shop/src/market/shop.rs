@@ -29,6 +29,8 @@
 mod queries;
 use queries::ReferenceItem;
 pub(crate) use queries::coupon_pairings;
+#[cfg(test)]
+pub(crate) use queries::trades_read_by;
 pub use queries::{
     FeedClock, build_importable_listings_sql, build_items_by_keys_sql, build_legacy_listings_sql,
     build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
@@ -2656,18 +2658,28 @@ mod tests {
             "{}",
             legacy.sql
         );
+        // The parts of the open-trade CTE a read of `f` builds.
+        let trades_parts = |f: &UnifiedCatalogFilters| {
+            crate::market::catalog::unified_trades_cte_for_listing(
+                "$1",
+                "$2",
+                None,
+                f.base.listing_type,
+                Some(&|kind| trades_read_by(f, kind)),
+            )
+            .matches("UNION ALL")
+            .count()
+        };
+        let grouped = parse_unified_filters(&pairs(&[("groupBy", "item")]));
         let unified = build_unified_items_sql(
-            &parse_unified_filters(&pairs(&[("groupBy", "item")])),
+            &grouped,
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
         // Two branches of the feed's own, besides the open-trade CTE's parts.
-        let trades_parts = crate::market::catalog::unified_trades_cte("$1", "$2")
-            .matches("UNION ALL")
-            .count();
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts,
+            2 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2680,15 +2692,16 @@ mod tests {
             "{}",
             unified.sql
         );
+        let native_filters = parse_unified_filters(&pairs(&[("source", "native")]));
         let native = build_unified_listings_sql(
-            &parse_unified_filters(&pairs(&[("source", "native")])),
+            &native_filters,
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
         assert!(
             native.sql.matches("UNION ALL").count()
                 == if native.sql.contains("unified_trades AS (") {
-                    trades_parts
+                    trades_parts(&native_filters)
                 } else {
                     0
                 }

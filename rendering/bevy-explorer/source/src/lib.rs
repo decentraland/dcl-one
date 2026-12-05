@@ -1011,7 +1011,7 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
     // count, not from what IO and async leave over (bevy assigns those first).
     let compute_threads = decentraland_app_config
         .arguments
-        .client
+        .launch
         .compute_threads
         .unwrap_or_else(|| (bevy::tasks::available_parallelism() / 2).clamp(2, 8));
     DefaultPlugins

@@ -506,7 +506,7 @@ pub fn engine_start(
     glue_url: String,
 ) -> Result<JsValue, JsValue> {
     let compute_threads = parse_options(&options)?
-        .client
+        .launch
         .compute_threads
         .map_or_else(default_compute_threads, |n| n as u32);
     let config = web_worker_config(glue_url, options, compute_threads);

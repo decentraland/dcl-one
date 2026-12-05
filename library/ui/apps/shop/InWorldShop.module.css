@@ -64,10 +64,17 @@
 .inModal .preview {
   height: 100%;
 }
+/* The engine draws the avatar's stage only inside the frame short of its rounded corners (`.engineClip`): the strip
+   under the avatar's window that it leaves is the page's own backdrop, so no square corner shows through. */
 .inModal .cutout {
   mask-size:
     100% 100%,
-    573px calc(100% - 68px);
+    573px calc(100% - 68px - var(--r-xl));
+}
+.engineClip {
+  position: absolute;
+  inset: var(--r-xl) 0;
+  pointer-events: none;
 }
 .inModal .avatarLoading {
   top: 50%;
@@ -223,6 +230,22 @@
   background: var(--panel);
 }
 
+/* A section's title (Figma section-header): heading/2 in Text/Primary, its count after it in Text/Secondary. */
+.sectionTitle {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 8px;
+  height: 40px;
+  margin: 0;
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
+  line-height: 40px;
+  color: var(--text);
+}
+.sectionCount {
+  color: var(--silver);
+}
 .body {
   display: flex;
   flex: 1;
