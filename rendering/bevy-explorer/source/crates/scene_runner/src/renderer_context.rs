@@ -11,7 +11,7 @@ use dcl_component::{
     DclReader, DclWriter, SceneComponentId, SceneCrdtTimestamp, SceneEntityId, ToDclWriter,
 };
 use dcl_types::{
-    interface::{CrdtStore, CrdtType},
+    interface::{crdt_context::live_table_entry, CrdtStore, CrdtType},
     RendererResponse, SceneId, SceneLogMessage, SceneResourceCounters, SceneWake,
 };
 use scene_material::{BoundRegion, SceneBounds};
@@ -319,16 +319,12 @@ impl RendererSceneContext {
     }
 
     fn entity_entry_mut(&mut self, id: u16) -> &mut (u16, Option<Entity>) {
-        let id = id as usize;
-        if id >= self.live_entities.len() {
-            let len = if self.lazy_entity_table {
-                id + 1
-            } else {
-                SceneEntityId::LIVE_TABLE_LEN
-            };
-            self.live_entities.resize(len, UNSEEN_ENTITY);
-        }
-        &mut self.live_entities[id]
+        live_table_entry(
+            &mut self.live_entities,
+            self.lazy_entity_table,
+            id,
+            UNSEEN_ENTITY,
+        )
     }
 
     pub fn associate_bevy_entity(&mut self, scene_entity: SceneEntityId, bevy_entity: Entity) {
@@ -577,5 +573,17 @@ mod live_table_tests {
         let mut context = context(false);
         associated_and_seen_dead(&mut context, SceneEntityId::new(600, 0));
         assert_eq!(context.live_entities.len(), SceneEntityId::LIVE_TABLE_LEN);
+    }
+
+    // growing by doubling would take a table past the whole table's size
+    #[test]
+    fn a_lazy_table_never_holds_more_than_the_whole_table() {
+        let mut context = context(true);
+        for id in [40_000, u16::MAX] {
+            context.set_dead(SceneEntityId::new(id, 0));
+        }
+        assert_eq!(context.live_entities.len(), SceneEntityId::LIVE_TABLE_LEN);
+        assert!(context.live_entities.capacity() <= SceneEntityId::LIVE_TABLE_LEN);
+        assert!(context.is_dead(SceneEntityId::new(u16::MAX, 0)));
     }
 }
