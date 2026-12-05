@@ -4249,6 +4249,32 @@ async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
                 .0,
         );
     }
+    // Give the cheapest trade two equal-price payments with different
+    // beneficiaries. The lower beneficiary wins on both read paths.
+    sqlx::query(
+        "WITH payment AS (
+            INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address, beneficiary)
+            SELECT trade_id, direction, asset_type, contract_address, $2
+            FROM shop.trade_assets WHERE trade_id=$1::uuid AND direction='received' RETURNING id)
+         INSERT INTO shop.trade_assets_erc20 (asset_id, amount)
+         SELECT id, 100000000000000000 FROM payment",
+    )
+    .bind(&offers[1])
+    .bind(WALLET_B)
+    .execute(pool)
+    .await
+    .unwrap();
+    super::trade_listing::drain_all(pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shop.trade_listing_legs WHERE trade_id=$1::uuid",
+        )
+        .bind(&offers[1])
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
     let ids = ["1", "01", "2", "2", "3", "0-extra"]
         .map(|id| format!("{contract}-{id}"))
         .to_vec();
@@ -4301,7 +4327,11 @@ async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
             .collect();
         if sort == ShopSortBy::Newest {
             assert_eq!(expected.len(), 3);
-            assert_eq!(expected.last().unwrap()["trade_id"], offers[1]);
+            let cheapest = expected.last().unwrap();
+            assert_eq!(cheapest["trade_id"], offers[1]);
+            assert_eq!(cheapest["trade_beneficiary"], WALLET_B);
+            assert_eq!(cheapest["trade_price"], "100000000000000000");
+            assert_eq!(cheapest["price_credits"], 1);
         }
         let mut batch = ItemFilters {
             ids: ids.clone(),

@@ -745,10 +745,12 @@ pub fn build_items_query(
             let rate_p = b.bind_string(rate.to_string());
             // The credit feed carries an item's cheapest open item order at the
             // value its credit price is computed from (`price_credits_expr`).
+            // Equal-price payments of one trade can name different beneficiaries.
             let offer_order = if catalog.is_some() {
                 format!(
                     "CASE WHEN u.received_asset_type = {usd} THEN u.amount_received \
-                          ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC",
+                          ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC, u.received_asset_type ASC, \
+                          u.amount_received ASC, u.beneficiary COLLATE \"C\" ASC NULLS LAST",
                     usd = ASSET_TYPE_USD_PEGGED_MANA,
                 )
             } else {

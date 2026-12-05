@@ -197,6 +197,26 @@ async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
     .execute(pool)
     .await
     .unwrap();
+    // Before 0119 every item-detail update journals its old and new assets.
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+                INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+            ELSE
+                INSERT INTO shop.trade_listing_dirty (network, kind, asset_id)
+                SELECT n.network, 'asset', w.asset_id
+                FROM (SELECT o.asset_id FROM old_rows o UNION SELECT n.asset_id FROM new_rows n) w
+                CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+            END IF;
+            RETURN NULL;
+        END;
+        $$;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let asset: uuid::Uuid = sqlx::query_scalar("WITH t AS (
         INSERT INTO shop.trades(network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since)
         VALUES ('MATIC',137,'signature','hash','{}','seller','public_item_order',now(),now()) RETURNING id),
@@ -204,12 +224,33 @@ async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
         SELECT id,'sent',4,'first' FROM t RETURNING id)
         INSERT INTO shop.trade_assets_item(asset_id,item_id) SELECT id,'7' FROM a RETURNING asset_id")
         .fetch_one(pool).await.unwrap();
+    let journal = "SELECT id, network, kind FROM shop.trade_listing_dirty ORDER BY id";
+    let before: Vec<(i64, String, String)> = sqlx::query_as(journal).fetch_all(pool).await.unwrap();
+    assert!(!before.is_empty());
     let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await
         .unwrap();
     assert_eq!(changes.steps, ["0119_shop_trade_item_contract"]);
+    let after: Vec<(i64, String, String)> = sqlx::query_as(journal).fetch_all(pool).await.unwrap();
+    assert_eq!(after, before);
+    sqlx::query("UPDATE shop.trade_assets_item SET item_id='8' WHERE asset_id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shop.trade_listing_dirty WHERE id>$1 AND kind='asset' AND asset_id=$2",
+        )
+        .bind(before.last().unwrap().0)
+        .bind(asset)
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
     let key =
-        "SELECT contract_address FROM shop.trade_assets_item WHERE asset_id=$1 AND item_id='7'";
+        "SELECT contract_address FROM shop.trade_assets_item WHERE asset_id=$1 AND item_id='8'";
     assert_eq!(
         sqlx::query_scalar::<_, String>(key)
             .bind(asset)

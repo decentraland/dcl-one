@@ -18795,6 +18795,14 @@ $$;
 CREATE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    -- The listing already reads the contract from the parent asset. Filling
+    -- its copy on the item detail leaves the projected leg unchanged.
+    IF TG_TABLE_NAME = 'trade_assets_item' THEN
+        IF NOT EXISTS (SELECT FROM old_rows o FULL JOIN new_rows n USING (asset_id)
+                       WHERE o.item_id IS DISTINCT FROM n.item_id) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
     IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
         INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
     ELSE
