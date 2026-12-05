@@ -107,14 +107,20 @@ fn manage_player_visibility(
             .length();
 
         // the photo camera may pass through the head; the avatar stays whole for the photo
-        #[allow(clippy::collapsible_else_if)]
-        if distance < 0.5 && !photo_mode {
-            layers.0 = layers
-                .0
-                .clone()
-                .with(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)
-                .without(0);
-        } else {
+        let hide_from_main_camera = distance < 0.5 && !photo_mode;
+        let has_main = layers.0.intersects(&RenderLayers::layer(0));
+        let has_light = layers
+            .0
+            .intersects(&RenderLayers::layer(PRIMARY_AVATAR_LIGHT_LAYER_INDEX));
+        if hide_from_main_camera {
+            if has_main || !has_light {
+                layers.0 = layers
+                    .0
+                    .clone()
+                    .with(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)
+                    .without(0);
+            }
+        } else if !has_main || has_light {
             layers.0 = layers
                 .0
                 .clone()
