@@ -641,12 +641,15 @@ async fn fill_v3_digests(
 /// found by testing every trade of the network against its verdict (a pass
 /// that found none read 274k buffers on Polygon):
 /// - the trades inserted since the last fold, in `shop.trade_fold_queue`. A
-///   trigger on `shop.trades` fills it. The statement deletes the network's
-///   rows on its own snapshot, so a trade queued meanwhile waits for the next
-///   pass. It folds those that still have no folded row: one an earlier
-///   binary already folded is left as it is;
-/// - the verdicts at `folded_block = -1` (a new digest, a rewind), through
-///   `trade_chain_state_unfolded_idx`.
+///   trigger on `shop.trades` fills it, and another queues a trade again
+///   under its new network when an update changes it. The statement deletes
+///   the network's rows on its own snapshot, so a trade queued meanwhile
+///   waits for the next pass. It folds those that still have no folded row:
+///   one an earlier binary already folded is left as it is;
+/// - the verdicts at `folded_block = -1` (a new digest, a rewind) whose trade
+///   is on the network, through `trade_chain_state_unfolded_idx`. The trade's
+///   network decides, as it did for the scan, not the one the verdict was
+///   folded on: the fold writes the trade's network and its own block.
 ///
 /// A rewind or a rebuild clears the cursor's `fold_through`, so the next
 /// fold has `since = -1` and refolds every trade, the ones whose verdict a
@@ -670,7 +673,8 @@ touched AS (
     SELECT q.trade_id AS id FROM queued q
     WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = q.trade_id AND s.folded_block >= 0)
   UNION
-    SELECT trade_id FROM shop.trade_chain_state WHERE network = $1 AND folded_block < 0
+    SELECT s.trade_id FROM shop.trade_chain_state s JOIN shop.trades t ON t.id = s.trade_id
+    WHERE s.folded_block < 0 AND lower(t.network) = $1
   UNION
     SELECT t.id FROM shop.trades t WHERE lower(t.network) = $1 AND $2 < 0
   UNION
@@ -2527,6 +2531,225 @@ ON CONFLICT (trade_id) DO UPDATE SET
         assert_eq!(queued(pool).await, vec![(stray.clone(), "polygon".into())]);
         assert_eq!(fold_both(pool, m, 0, 0).await, 0);
         assert_eq!(queued(pool).await, vec![(stray, "polygon".into())]);
+        db.drop().await;
+    }
+
+    /// A trade whose network is corrected is folded where it now is, as
+    /// main's scan folded it, on both networks and whichever passes first:
+    /// one queued with no verdict, one whose verdict a new digest set to -1,
+    /// and one whose folded verdict a rewind of its old network set to -1.
+    /// An update of another column queues nothing.
+    #[tokio::test]
+    async fn a_corrected_trade_is_folded_on_its_new_network() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_fold_moves").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let (m, e) = (ChainNet::Matic, ChainNet::Ethereum);
+        let trade = async |n: u32, network: &str| {
+            sqlx::query_scalar::<_, String>(
+                "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                     expires_at, effective_since, contract) \
+                 VALUES ($1, 137, $2, $2, jsonb_build_object('uses', 1), \
+                     '0x00000000000000000000000000000000000000a1', 'public_nft_order', \
+                     timezone('UTC', now()) + interval '1 day', timezone('UTC', now()) - interval '1 day', \
+                     '0x00000000000000000000000000000000000000c1') \
+                 RETURNING id::text",
+            )
+            .bind(network)
+            .bind(format!("0x{n:064x}"))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        let run = async |sql: &str, id: &str| {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+                .bind(id)
+                .execute(pool)
+                .await
+                .unwrap();
+        };
+        let held = async |id: &str| -> (String, i64) {
+            sqlx::query_as(
+                "SELECT network, folded_block FROM shop.trade_chain_state WHERE trade_id = $1::uuid",
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        let x = trade(1, "ethereum").await;
+        let y = trade(2, "ethereum").await;
+        let z = trade(3, "matic").await;
+        assert_eq!(fold_both(pool, e, 0, 10).await, 2);
+        assert_eq!(fold_both(pool, m, 0, 20).await, 1);
+        // x was folded on Ethereum before; start it over with no verdict.
+        run(
+            "DELETE FROM shop.trade_chain_state WHERE trade_id = $1::uuid",
+            &x,
+        )
+        .await;
+        run(
+            "UPDATE shop.trades SET network = 'MATIC' WHERE id = $1::uuid",
+            &x,
+        )
+        .await;
+        run(
+            "UPDATE shop.trade_chain_state SET folded_block = -1 WHERE trade_id = $1::uuid",
+            &y,
+        )
+        .await;
+        run(
+            "UPDATE shop.trades SET network = 'matic' WHERE id = $1::uuid",
+            &y,
+        )
+        .await;
+        run(
+            "UPDATE shop.trades SET network = 'Ethereum' WHERE id = $1::uuid",
+            &z,
+        )
+        .await;
+        let before = queued(pool).await;
+        run(
+            "UPDATE shop.trades SET checks = checks || '{\"uses\": 1}' WHERE id = $1::uuid",
+            &z,
+        )
+        .await;
+        assert_eq!(queued(pool).await, before, "another column queues nothing");
+        let mut want = vec![
+            (x.clone(), "matic".to_string()),
+            (y.clone(), "matic".to_string()),
+            (z.clone(), "ethereum".to_string()),
+        ];
+        want.sort();
+        assert_eq!(before, want, "each corrected trade queued where it now is");
+
+        // The old network passes first: neither statement touches them.
+        assert_eq!(fold_both(pool, e, 10, 11).await, 0, "z's verdict is folded");
+        assert_eq!(held(&y).await, ("ethereum".into(), -1));
+        assert_eq!(fold_both(pool, m, 20, 21).await, 2);
+        assert_eq!(held(&x).await, ("matic".into(), 21));
+        assert_eq!(
+            held(&y).await,
+            ("ethereum".into(), 21),
+            "folded at Matic's block; the upsert keeps the network the row was written with, as main's"
+        );
+
+        // A rewind of Matic sets the verdicts stored under it to -1, z's
+        // included: z is refolded by Ethereum's fold, where it now is, at
+        // Ethereum's block.
+        let mut conn = pool.acquire().await.unwrap();
+        TradeEventsIndex::mainnet(m)
+            .rewind(&mut conn, 15)
+            .await
+            .unwrap();
+        drop(conn);
+        assert_eq!(held(&z).await, ("matic".into(), -1));
+        assert_eq!(fold_both(pool, m, 15, 22).await, 1, "x, not z");
+        assert_eq!(held(&z).await, ("matic".into(), -1));
+        assert_eq!(fold_both(pool, e, 11, 12).await, 1);
+        assert_eq!(
+            held(&z).await,
+            ("matic".into(), 12),
+            "refolded at Ethereum's block, under the network the row was written with"
+        );
+        db.drop().await;
+    }
+
+    /// An upgrade under a REPEATABLE READ default still queues a trade
+    /// committed while the migration waited for its lock on `shop.trades`:
+    /// the migration runs READ COMMITTED, so the seed's statement sees it,
+    /// and the first incremental fold writes its verdict as main's scan does.
+    #[tokio::test]
+    async fn an_upgrade_queues_a_trade_committed_while_it_waited() {
+        let Some(db) =
+            crate::market::tests::support::OwnDb::create("trade_fold_upgrade_race").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::raw_sql(
+            "DROP TRIGGER trades_queue_fold ON shop.trades; \
+             DROP TRIGGER trades_requeue_fold ON shop.trades; \
+             DROP FUNCTION shop.queue_trade_fold(); \
+             DROP FUNCTION shop.requeue_trade_fold(); \
+             DROP TABLE shop.trade_fold_queue; \
+             DROP INDEX shop.trade_chain_state_unfolded_idx",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        let trade: String = sqlx::query_scalar(
+            "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                 expires_at, effective_since) \
+             VALUES ('matic', 137, 'held', 'held', '{}', '0x00000000000000000000000000000000000000a1', \
+                 'public_nft_order', timezone('UTC', now()) + interval '1 day', timezone('UTC', now())) \
+             RETURNING id::text",
+        )
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+        let repeatable = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("default_transaction_isolation", "repeatable read")]),
+            )
+            .await
+            .unwrap();
+        let isolation: String = sqlx::query_scalar("SHOW default_transaction_isolation")
+            .fetch_one(&repeatable)
+            .await
+            .unwrap();
+        assert_eq!(isolation, "repeatable read");
+        let migration = tokio::spawn({
+            let repeatable = repeatable.clone();
+            async move {
+                crate::db::schema_migrate::migrate(
+                    &repeatable,
+                    crate::db::SCHEMA_SQL,
+                    crate::db::MIGRATIONS_SQL,
+                )
+                .await
+            }
+        });
+        let waiting = async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiting > 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), waiting)
+            .await
+            .expect("the migration waits for the open insert");
+        writer.commit().await.unwrap();
+        migration.await.unwrap().unwrap();
+        repeatable.close().await;
+        assert_eq!(
+            queued(pool).await,
+            vec![(trade.clone(), "matic".to_string())]
+        );
+        assert_eq!(fold_both(pool, ChainNet::Matic, 0, 10).await, 1);
+        let folded: i64 = sqlx::query_scalar(
+            "SELECT folded_block FROM shop.trade_chain_state WHERE trade_id = $1::uuid",
+        )
+        .bind(&trade)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(folded, 10);
         db.drop().await;
     }
 

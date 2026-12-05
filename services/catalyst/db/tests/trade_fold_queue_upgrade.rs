@@ -104,7 +104,9 @@ async fn the_object_pass_queues_every_trade_without_a_verdict_once() {
     // The layout before the queue.
     sqlx::raw_sql(
         "DROP TRIGGER trades_queue_fold ON shop.trades; \
+         DROP TRIGGER trades_requeue_fold ON shop.trades; \
          DROP FUNCTION shop.queue_trade_fold(); \
+         DROP FUNCTION shop.requeue_trade_fold(); \
          DROP TABLE shop.trade_fold_queue; \
          DROP INDEX shop.trade_chain_state_unfolded_idx",
     )
@@ -130,8 +132,16 @@ async fn the_object_pass_queues_every_trade_without_a_verdict_once() {
             schema: "shop".into(),
             name: "queue_trade_fold".into(),
         },
+        schema_migrate::Object::Function {
+            schema: "shop".into(),
+            name: "requeue_trade_fold".into(),
+        },
         schema_migrate::Object::Trigger {
             name: "trades_queue_fold".into(),
+            table: "shop.trades".into(),
+        },
+        schema_migrate::Object::Trigger {
+            name: "trades_requeue_fold".into(),
             table: "shop.trades".into(),
         },
     ] {
@@ -142,7 +152,7 @@ async fn the_object_pass_queues_every_trade_without_a_verdict_once() {
     want.sort();
     assert_eq!(queued(pool).await, want);
     let unfolded: Vec<String> = sqlx::query_scalar(
-        "SELECT trade_id::text FROM shop.trade_chain_state WHERE network = 'matic' AND folded_block < 0",
+        "SELECT trade_id::text FROM shop.trade_chain_state WHERE folded_block < 0",
     )
     .fetch_all(pool)
     .await

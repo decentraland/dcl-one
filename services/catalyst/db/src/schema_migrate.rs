@@ -1143,6 +1143,13 @@ async fn migrate_in_one(
     let linted = lint_steps(&steps)?;
     let plan = plan(sql)?;
     let mut tx = pool.begin().await?;
+    // Each statement takes its own snapshot whatever the database's or the
+    // role's default: a seed that follows a `CREATE TRIGGER` must see every
+    // row committed while the trigger waited for its lock, and REPEATABLE
+    // READ would fix the snapshot at the stamp's read, before that lock.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
     let mut stamp = read_stamp(&mut tx).await?;
     let mut done = Migrated::default();
     if let Some(release) = release

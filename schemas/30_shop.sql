@@ -16731,17 +16731,21 @@ CREATE TABLE shop.trade_chain_state (
 
 -- A v3 cancellation names the digest: WHERE digest = ANY($1) (the fold's touched set).
 CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHERE digest IS NOT NULL;
--- The verdicts waiting for a refold: WHERE network = $1 AND folded_block < 0.
--- The digest step sets -1 on a new digest, and a rewind on every verdict of
--- the network; the fold sets the block it folded. Empty between passes.
-CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (network) WHERE folded_block < 0;
+-- The verdicts waiting for a refold: WHERE folded_block < 0, joined to their
+-- trade on the fold's network (the trade's network, not the one the verdict
+-- was folded on: a corrected trade refolds on its new network). The digest
+-- step sets -1 on a new digest, and a rewind on every verdict of the
+-- network; the fold sets the block it folded. Empty between passes.
+CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (trade_id) WHERE folded_block < 0;
 
 -- The trades inserted since the trade-events fold last ran on their
 -- network: the fold's work for trades with no verdict row, recorded when a
 -- trade arrives instead of found by reading every trade. `network` is the
--- trade's in lower case, the fold's key. A statement trigger fills it from
--- every writer of `shop.trades`; the fold deletes the rows of its network in
--- the statement that folds them. A trade on no walked network stays queued.
+-- trade's in lower case, the fold's key. Statement triggers fill it from
+-- every writer of `shop.trades`, and queue a trade again under its new
+-- network when an update changes it; the fold deletes the rows of its
+-- network in the statement that folds them. A trade on no walked network
+-- stays queued.
 CREATE TABLE shop.trade_fold_queue (
     trade_id uuid PRIMARY KEY REFERENCES shop.trades(id) ON DELETE CASCADE,
     network text NOT NULL
@@ -16764,10 +16768,33 @@ AFTER INSERT ON shop.trades
 REFERENCING NEW TABLE AS inserted
 FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_fold();
 
+-- A trade whose network an update changes is queued under the new one (the
+-- row it had moves): a trade with no verdict, or one at -1, is folded where
+-- it now is. A trade whose verdict is folded is dropped by the fold, as
+-- before. A trigger with transition tables takes no column list, so this
+-- runs on every update of `shop.trades` and compares the networks.
+CREATE FUNCTION shop.requeue_trade_fold() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_fold_queue (trade_id, network)
+    SELECT n.id, lower(n.network)
+    FROM updated n JOIN previous o ON o.id = n.id
+    WHERE lower(n.network) IS DISTINCT FROM lower(o.network)
+    ON CONFLICT (trade_id) DO UPDATE SET network = EXCLUDED.network;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_requeue_fold
+AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS previous NEW TABLE AS updated
+FOR EACH STATEMENT EXECUTE FUNCTION shop.requeue_trade_fold();
+
 -- An upgraded database queues, once, every trade that has no verdict row.
--- It runs only when the object pass creates the queue, after the trigger,
--- whose lock on `shop.trades` holds back concurrent inserts until the
--- migration commits.
+-- It runs only when the object pass creates the queue, after the triggers,
+-- whose lock on `shop.trades` holds back concurrent writes until the
+-- migration commits. The migration runs READ COMMITTED, so this statement's
+-- own snapshot sees every trade committed while the lock was awaited.
 INSERT INTO shop.trade_fold_queue (trade_id, network)
 SELECT t.id, lower(t.network) FROM shop.trades t
 WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id);

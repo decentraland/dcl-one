@@ -6711,12 +6711,15 @@ The trades with no folded verdict are read from two places, not found by
 testing every trade:
 - **`shop.trade_fold_queue`.** It holds one row per trade inserted since
   the fold last ran on its network, keyed by the trade's network in lower
-  case. A statement trigger on `shop.trades` fills it for every writer. The
-  fold deletes its network's rows on its statement's snapshot and folds the
-  trades among them that still have no folded verdict. A trade on no walked
-  network stays queued.
+  case. A statement trigger on `shop.trades` fills it for every writer.
+  Another queues a trade again under its new network when an update
+  changes it, moving its row. The fold deletes its network's rows on its
+  statement's snapshot and folds the trades among them that still have no
+  folded verdict. A trade on no walked network stays queued.
 - **`trade_chain_state_unfolded_idx`.** It indexes the verdicts at
-  `folded_block = -1`: a new digest, or a rewind.
+  `folded_block = -1`: a new digest, or a rewind. The fold takes those whose
+  trade is on its network, by the trade's network as the full scan read it,
+  not by the network stored on the verdict.
 
 A rebuild deletes the network's verdicts and refolds every trade, so it
 needs neither. The signature arm looks up each event's trade by its unique
@@ -6724,10 +6727,13 @@ needs neither. The signature arm looks up each event's trade by its unique
 expected many events past the cursor.
 
 When the object pass creates the queue on an upgraded database, it queues
-every trade with no verdict row. It runs after the trigger, whose lock on
-`shop.trades` holds back concurrent inserts until the migration commits. A
-fold from an earlier binary leaves the queue in place. The next fold drops
-those rows without refolding the trades it already folded.
+every trade with no verdict row. It runs after the triggers, whose lock on
+`shop.trades` holds back concurrent writes until the migration commits. The
+migration sets READ COMMITTED before its first statement, whatever the
+database's default, so the seed's own snapshot sees every trade committed
+while the lock was awaited. A fold from an earlier binary leaves the queue in
+place. The next fold drops those rows without refolding the trades it already
+folded.
 
 Invariants:
 
