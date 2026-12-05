@@ -297,6 +297,9 @@ struct LegEngState {
 struct FootIkRuntime {
     /// Animation-driven IK strength, ramped toward 1.0 while in an idle pose.
     anim_w: f32,
+    /// Whether the previous frame ran the raycast + smoothing step (`anim_w > 1e-4`), so resuming
+    /// from an inactive walk/emote snaps `last_final_rel` instead of clamping against stale Y.
+    was_active: bool,
     /// Per-leg engagement + rate-limited final-Y state.
     legs: [LegEngState; 2],
 }
@@ -394,18 +397,6 @@ fn apply_foot_ik(
             *runtime = FootIkRuntime::default();
             continue;
         }
-        // Phase 1: fresh globals (see `read_avatar_globals`).
-        let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
-            continue;
-        };
-        let avatar_global = g.avatar;
-        // Scale world-unit thresholds by the avatar's Y scale so a non-unit
-        // avatar (e.g. shrunk/grown via wearable or emote) still plants its
-        // feet correctly. The IK math itself already operates in world space
-        // via GlobalTransform-derived positions, so limb lengths and the
-        // pelvis-drop math don't need any scale fixup — only these tuned
-        // thresholds do. Y-scale only: shear isn't expected on avatars.
-        let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
 
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
@@ -417,12 +408,39 @@ fn apply_foot_ik(
             .map(|e| e.transition_seconds())
             .unwrap_or(config.min_transition_seconds)
             .max(config.min_transition_seconds);
+        let prev_w_anim = runtime.anim_w;
         runtime.anim_w = if target > runtime.anim_w {
             (runtime.anim_w + dt / transition).min(target)
         } else {
             (runtime.anim_w - dt / transition).max(target)
         };
         let w_anim = runtime.anim_w;
+
+        // When IK strength has fully ramped out and is not ramping back in, skip
+        // the 10 TransformHelper walks and ground raycasts. Clear `was_active` and
+        // `legs[i].engaged` so stale engagement never leaks onto unreachable ground
+        // when idle resumes; on the first active frame rising from `prev_w_anim <= 1e-4`,
+        // snap `engaged` to `target_eng` so `w_anim` controls ramp-in cleanly.
+        if w_anim <= 1e-4 && target == 0.0 {
+            runtime.was_active = false;
+            for leg in &mut runtime.legs {
+                leg.engaged = 0.0;
+            }
+            continue;
+        }
+        // Phase 1: fresh globals (see `read_avatar_globals`).
+        let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
+            continue;
+        };
+        let was_active = std::mem::replace(&mut runtime.was_active, true);
+        let avatar_global = g.avatar;
+        // Scale world-unit thresholds by the avatar's Y scale so a non-unit
+        // avatar (e.g. shrunk/grown via wearable or emote) still plants its
+        // feet correctly. The IK math itself already operates in world space
+        // via GlobalTransform-derived positions, so limb lengths and the
+        // pelvis-drop math don't need any scale fixup — only these tuned
+        // thresholds do. Y-scale only: shear isn't expected on avatars.
+        let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
 
         // Bound the raycasts to scenes containing *this* avatar's position, plus the ground
         // outside any scene.
@@ -473,13 +491,15 @@ fn apply_foot_ik(
 
         for i in 0..2 {
             let state = &mut runtime.legs[i];
-            let was_engaged = state.engaged > 1e-3;
+            let was_engaged = was_active && state.engaged > 1e-3;
 
             let target_eng = match raw[i].as_ref() {
                 Some(p) if p.reach_ok => 1.0,
                 _ => 0.0,
             };
-            state.engaged = if target_eng > state.engaged {
+            state.engaged = if !was_active && prev_w_anim <= 1e-4 {
+                target_eng
+            } else if target_eng > state.engaged {
                 (state.engaged + eng_step).min(target_eng)
             } else {
                 (state.engaged - eng_step).max(target_eng)
