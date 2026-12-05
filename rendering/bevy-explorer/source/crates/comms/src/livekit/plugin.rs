@@ -138,6 +138,35 @@ pub(super) struct PlayerUpdateTask {
     pub task: JoinHandle<Result<(), mpsc::error::SendError<NetworkUpdate>>>,
 }
 
+impl PlayerUpdateTasks {
+    /// Enqueues `update` directly via `try_send` when no fallback sends are queued, falling back
+    /// to an async task on `Full` (or while earlier fallback tasks exist) to preserve FIFO order
+    /// and backpressure.
+    pub(super) fn send(
+        &mut self,
+        sender: mpsc::Sender<NetworkUpdate>,
+        update: NetworkUpdate,
+        runtime: &LivekitRuntime,
+    ) {
+        let update = if self.0.is_empty() {
+            match sender.try_send(update) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Full(update)) => update,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    debug_panic!("Failed to send PlayerUpdate due to closed channel.");
+                }
+            }
+        } else {
+            update
+        };
+        let task = runtime.spawn(async move { sender.send(update).await });
+        self.0.push(PlayerUpdateTask {
+            runtime: runtime.clone(),
+            task,
+        });
+    }
+}
+
 fn start_livekit(
     mut commands: Commands,
     mut room_events: EventReader<StartLivekit>,
@@ -218,6 +247,9 @@ mod stale_start_tests {
 }
 
 fn verify_player_update_tasks(mut player_update_tasks: PlayerUpdateTasksMut) {
+    if player_update_tasks.is_empty() {
+        return;
+    }
     let mut done = vec![];
     for (
         i,
