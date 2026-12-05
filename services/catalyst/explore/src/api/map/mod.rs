@@ -573,7 +573,7 @@ pub struct MapState {
     tiles_cache: ResponseCache,
     tiles_flights: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The tile bodies being built ([`tiles::MAX_CONCURRENT_BUILDS`]).
-    tile_builds: tokio::sync::Semaphore,
+    tile_builds: Arc<tokio::sync::Semaphore>,
     /// Parcel data documents Shop answered, by LAND token id (`None`: the
     /// token has none), so a document request rarely takes a connection.
     parcel_docs: crate::shared::cache::TtlMap<String, Option<ParcelData>>,
@@ -588,6 +588,9 @@ pub struct MapState {
     #[cfg(test)]
     pub(crate) observation_hook:
         parking_lot::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    /// Invoked once on the blocking pool before serializing a tiles response.
+    #[cfg(test)]
+    pub(crate) tiles_build_hook: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Default for MapState {
@@ -613,7 +616,7 @@ impl MapState {
                 TILES_CACHE_BYTES,
             ),
             tiles_flights: Default::default(),
-            tile_builds: tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS),
+            tile_builds: Arc::new(tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS)),
             parcel_docs: crate::shared::cache::TtlMap::bounded(PARCEL_DOC_TTL, PARCEL_DOC_ENTRIES),
             parcel_reads: tokio::sync::Semaphore::new(PARCEL_READS),
             parcel_refused_until: parking_lot::Mutex::new(None),
@@ -621,6 +624,8 @@ impl MapState {
             tiles_builds: Default::default(),
             #[cfg(test)]
             observation_hook: Default::default(),
+            #[cfg(test)]
+            tiles_build_hook: Default::default(),
         }
     }
 
@@ -674,7 +679,7 @@ impl MapState {
     }
 
     /// The slots a tiles miss builds its body in.
-    pub(super) fn tile_builds(&self) -> &tokio::sync::Semaphore {
+    pub(super) fn tile_builds(&self) -> &Arc<tokio::sync::Semaphore> {
         &self.tile_builds
     }
 
