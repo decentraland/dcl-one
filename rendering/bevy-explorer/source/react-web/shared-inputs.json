@@ -10870,7 +10870,15 @@
       "path": "library/ui/components/ParcelAtlas",
       "entries": [
         {
+          "name": "InteractiveParcelMap.bench.ts",
+          "kind": "regular"
+        },
+        {
           "name": "InteractiveParcelMap.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "InteractiveParcelMap.test.tsx",
           "kind": "regular"
         },
         {
@@ -13491,7 +13499,7 @@
     },
     {
       "path": "library/shop/land/tiles.ts",
-      "sha256": "053acf28305bcb8202909291360f33591c5a99d89847ccd4ea03b04b5feea177"
+      "sha256": "30ef2e46b12c815535ec58c96a0c10e47234ff94d88c65b7944ce9a228e2e1c7"
     },
     {
       "path": "library/shop/model/address.ts",
@@ -20075,7 +20083,7 @@
     },
     {
       "path": "library/ui/components/ParcelAtlas/InteractiveParcelMap.tsx",
-      "sha256": "a283f271898affed3a3fdbf0608dd1a442899e9c463bb60ceccfb26712e5f8b3"
+      "sha256": "ed7a2e1a90525faeaf37747350786416c10a15b645564aa47cc72c208f176c40"
     },
     {
       "path": "library/ui/components/ParcelAtlas/ParcelAtlas.module.css",
