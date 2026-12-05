@@ -60,8 +60,10 @@ pub mod eip712;
 pub mod errors;
 pub mod handlers;
 pub mod meta_tx;
+pub mod metrics;
 pub mod oracle;
 pub mod relayer;
+mod request_limit;
 pub mod rpc;
 pub mod signer;
 pub mod transaction;
@@ -151,8 +153,10 @@ pub struct Settings {
     pub collections_fetch_interval: Duration,
     /// `RPC_ENDPOINT_POLYGON`: the collections chain's JSON-RPC (the old `RPC_URL`).
     pub polygon_rpc_url: Option<String>,
-    /// `MAX_GAS_PRICE_ALLOWED_IN_WEI`: the gas-price ceiling of the relay.
+    /// `MAX_GAS_PRICE_ALLOWED_IN_WEI`: the gas-price ceiling when the live flag is absent or disabled.
     pub max_gas_price_allowed_in_wei: Option<u128>,
+    /// Proxies allowed to supply the client address for the relay's burst limit.
+    pub trusted_proxy_cidrs: Vec<ipnet::IpNet>,
     /// `MAX_GAS_LIMIT` (1500000): the direct signer's gas cap; 0 disables it.
     pub max_gas_limit: u64,
     /// `RELAYER_MAX_FEE_PER_GAS_WEI`: the highest fee per gas the relay's collections-chain
@@ -230,6 +234,7 @@ impl Settings {
             collections_fetch_interval: Duration::from_millis(3_600_000),
             polygon_rpc_url: None,
             max_gas_price_allowed_in_wei: None,
+            trusted_proxy_cidrs: Vec::new(),
             max_gas_limit: 1_500_000,
             relayer_max_fee_per_gas_wei: None,
             trial_mode: false,
@@ -464,6 +469,8 @@ pub struct State {
     /// The NAMEs chain signer (Ethereum), when the key and `ETH_RPC_URL` are set.
     pub eth_signer: Option<Arc<DirectSigner>>,
     pub relayer_control: Arc<RelayerControl>,
+    /// Shared by every relay mount; 30 requests per fixed 60-second window.
+    request_limit: request_limit::RequestLimiter,
 }
 
 pub type SharedState = Arc<State>;
@@ -647,7 +654,13 @@ impl State {
             contracts,
             eth_signer,
             relayer_control,
+            request_limit: request_limit::RequestLimiter::new(),
         })
+    }
+
+    pub fn with_flags(mut self, flags: Arc<crate::market::features::DappsFlags>) -> Self {
+        self.transaction = self.transaction.with_flags(flags);
+        self
     }
 }
 

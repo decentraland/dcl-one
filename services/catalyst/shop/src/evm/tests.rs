@@ -7,6 +7,7 @@
 //! mirror envelope and the direct signer's raw transaction. One live check
 //! runs only with `ECONOMY_LIVE_RPC_URL`.
 
+mod relay_policy;
 mod takeover;
 
 use std::sync::{Arc, Mutex};
@@ -51,6 +52,7 @@ const COLLECTION: &str = "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0";
 const VICTIM: &str = "0x1111111111111111111111111111111111111111";
 const BUYER: &str = "0x3333333333333333333333333333333333333333";
 const FS: &[u8] = &[0xaa, 0xbb, 0xcc, 0xdd];
+const OZ_BROADCASTER: &str = "0x00000000000000000000000000000000000a11ce";
 const ADMIN: &str = "economy-admin-under-test";
 /// The NAME the fake registrar reports as registered (to VICTIM); every other NAME is available.
 const REGISTERED_NAME: &str = "taken";
@@ -283,9 +285,19 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
     (format!("http://{addr}"), raws)
 }
 
-/// The relayer list of a fake OZ relayer that lists no relayer accounts.
-fn empty_relayer_list(app: axum::Router) -> axum::Router {
+/// The configured broadcaster of the fake OZ relay.
+fn own_relayer_detail(app: axum::Router) -> axum::Router {
     app.route(
+        "/api/v1/relayers/{relayer_id}",
+        axum::routing::get(|| async {
+            Json(json!({ "data": { "address": OZ_BROADCASTER, "network_type": "evm" } }))
+        }),
+    )
+}
+
+/// A complete empty list, alongside the configured relayer detail endpoint.
+fn empty_relayer_list(app: axum::Router) -> axum::Router {
+    own_relayer_detail(app).route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
             Json(json!({ "success": true, "data": [], "pagination": { "total_items": 0 } }))
@@ -1568,7 +1580,7 @@ async fn spawn_oz_listing(account: String) -> (String, Arc<std::sync::atomic::At
     use std::sync::atomic::{AtomicUsize, Ordering};
     let submissions = Arc::new(AtomicUsize::new(0));
     let counted = submissions.clone();
-    let app = axum::Router::new()
+    let app = own_relayer_detail(axum::Router::new())
         .route(
             "/api/v1/relayers/",
             axum::routing::get(move || {
@@ -3051,8 +3063,7 @@ enum RpcFault {
     /// The send reaches the node, and the caller gets a JSON-RPC revert error, as from a gateway
     /// that retried a send the node had already taken, or a node that simulates.
     AnswerTheSendWithARevert,
-    /// The relayer's own gas estimation reverts (the buyer's simulation passes): the relay has
-    /// reserved the slot and refuses before it signs or sends anything.
+    /// Simulation as the relayer reverts, before quota or any send.
     RevertTheRelayersEstimate,
     /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
@@ -3250,8 +3261,7 @@ async fn an_error_answered_to_the_send_is_never_a_refusal() {
     assert_eq!(rows, 1, "the reservation still counts against the quota");
 }
 
-/// The control: a refusal proven before any send (the relayer's gas estimation reverts, after the
-/// slot was reserved) is still a 400 that releases the slot, and nothing reaches the node.
+/// A simulation refusal is a 400 without a quota reservation or any send.
 #[tokio::test]
 async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
@@ -6481,7 +6491,10 @@ async fn a_dead_look_is_confirmed_by_the_database_clock() {
     crate::evm::REPLICA_CLOCK_SKEW_SECS.with(|skew| skew.set(11 * 60));
     let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
     crate::evm::REPLICA_CLOCK_SKEW_SECS.with(|skew| skew.set(0));
-    assert_eq!(status, 504, "a replica clock ahead confirms nothing: {reply}");
+    assert_eq!(
+        status, 504,
+        "a replica clock ahead confirms nothing: {reply}"
+    );
     assert_eq!(recorded_purchase(&pool, &key).await.status, "sent");
 
     age_dead_look(&pool, &key, 9, None).await;

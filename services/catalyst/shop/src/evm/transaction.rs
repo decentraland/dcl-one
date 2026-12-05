@@ -346,6 +346,7 @@ pub struct TransactionComponent {
     upstream: Option<UpstreamForwarder>,
     chain: Option<Arc<ChainComponent>>,
     relayer_control: Arc<RelayerControl>,
+    flags: Option<Arc<crate::market::features::DappsFlags>>,
 }
 
 impl TransactionComponent {
@@ -364,7 +365,13 @@ impl TransactionComponent {
             upstream,
             chain,
             relayer_control,
+            flags: None,
         }
+    }
+
+    pub fn with_flags(mut self, flags: Arc<crate::market::features::DappsFlags>) -> Self {
+        self.flags = Some(flags);
+        self
     }
 
     pub fn has_oz_relayer(&self) -> bool {
@@ -399,14 +406,14 @@ impl TransactionComponent {
     pub(crate) async fn authorize_relay(&self) -> Result<AuthorizedRelay<'_>, ApiError> {
         let provider = match self.broadcast_route().await? {
             BroadcastRoute::Disabled => return Err(ApiError::RelayerUnavailable(
-                "Broadcasting is currently disabled by the operator (relayer toggle is OFF). Validation passed; the \
+                "Broadcasting is currently disabled by the operator (relayer toggle is OFF). The \
                  meta-transaction was not broadcast.".into(),
             )),
             BroadcastRoute::Oz => Provider::Oz(self.relayer.as_ref().expect("provisioned OZ relayer")),
             BroadcastRoute::Direct => Provider::Direct(self.signer.as_ref().expect("provisioned direct signer")),
             BroadcastRoute::Upstream => Provider::Upstream(self.upstream.as_ref().expect("provisioned upstream")),
             BroadcastRoute::None => return Err(ApiError::RelayerUnavailable(
-                "No relayer is provisioned for the selected signer preference. Validation passed; broadcast is \
+                "No relayer is provisioned for the selected signer preference. Broadcast is \
                  unavailable. Set OZ_RELAYER_URL/OZ_RELAYER_ID/OZ_RELAYER_API_KEY, META_TX_BROADCAST_ENABLED=true with \
                  RELAYER_PRIVATE_KEY_FILE (+ RPC_ENDPOINT_POLYGON), or on a testnet relay TRANSACTIONS_UPSTREAM_URL, \
                  to enable broadcasting.".into(),
@@ -443,6 +450,29 @@ impl TransactionComponent {
             now,
         )
         .await
+    }
+
+    /// A cheap refusal for an authenticated wallet already at its cap. This is
+    /// advisory: the locked reservation still decides admission under concurrency.
+    async fn check_user_quota(&self, cap: i64, sender: &MetaTxSender) -> Result<(), ApiError> {
+        let window_start = super::now() - chrono::Duration::seconds(QUOTA_WINDOW_SECS);
+        let used: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT 1 FROM economy.transactions \
+             WHERE user_address = $1 AND created_at >= $2 LIMIT $3) used",
+        )
+        .bind(sender.as_str())
+        .bind(window_start)
+        .bind(cap.max(0))
+        .fetch_one(&self.pool)
+        .await?;
+        if used >= cap {
+            return Err(ApiError::QuotaReached {
+                message: format!("Max amount of transactions reached for address. Quota: {used}"),
+                quota: cap,
+                retry_at: retry_at(&self.pool, Some(sender.as_str()), window_start, cap).await,
+            });
+        }
+        Ok(())
     }
 
     /// [`Self::reserve_quota`] for a call that is no sale or credits spend: it
@@ -607,8 +637,9 @@ impl TransactionComponent {
         contracts: &ContractsComponent,
         tx: &TransactionData,
     ) -> Result<(MetaTxSender, Option<VerifiedSignature>), ApiError> {
-        self.check_function_selector(tx)?;
-        check_nested_meta_tx(tx)?;
+        self.check_function_selector(tx)
+            .inspect_err(|_| super::metrics::validation("selector"))?;
+        check_nested_meta_tx(tx).inspect_err(|_| super::metrics::validation("nested"))?;
         let sender = MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])?;
         // A trial's relayer pays gas for the trial's buyers only (unless it relays for every
         // wallet, CREDITS_TRIAL_RELAY_ALL_WALLETS), judged on the userAddress the meta-transaction
@@ -621,20 +652,19 @@ impl TransactionComponent {
                 "this relay serves only the test's buyers (CREDITS_TRIAL_MODE)".into(),
             ));
         }
-        check_refused_method(settings, tx)?;
-        self.check_self_relay(&sender).await?;
+        check_refused_method(settings, tx)
+            .inspect_err(|_| super::metrics::validation("refused_method"))?;
+        self.check_self_relay(&sender)
+            .await
+            .inspect_err(|_| super::metrics::validation("self_relay"))?;
         self.check_contract_address(contracts, tx).await?;
         check_sale_price(settings, tx)?;
-        let verified = if self.chain.is_some() {
-            tokio::try_join!(
-                self.check_meta_tx_signature(tx),
-                self.check_gas_price(settings),
-                self.check_transaction(tx)
-            )?
-            .0
-        } else {
-            self.check_meta_tx_signature(tx).await?
-        };
+        let verified = self.check_meta_tx_signature(tx).await?;
+        self.check_user_quota(settings.max_transactions_per_day, &sender)
+            .await?;
+        if self.chain.is_some() {
+            self.check_gas_price(settings).await?;
+        }
         Ok((sender, verified))
     }
 
@@ -725,6 +755,7 @@ impl TransactionComponent {
             },
         )?;
         let nonce = nonce.ok_or_else(|| {
+            super::metrics::validation("unsupported_target");
             ApiError::InvalidContractAddress(format!(
                 "The target does not implement meta-transactions. Contract address: {contract:#x}"
             ))
@@ -734,11 +765,13 @@ impl TransactionComponent {
             None => {
                 let chain_id = chain.get_chain_id().await.map_err(chain_unavailable)?;
                 let audited = audited_domain_for(chain_id, contract).ok_or_else(|| {
+                    super::metrics::validation("unverifiable_target");
                     ApiError::InvalidContractAddress(format!(
                         "The target reports no EIP-712 domain separator and none is recorded for it, so the signature \
                          cannot be verified. Contract address: {contract:#x}"
                     ))
                 })?;
+                super::metrics::validation("audited_domain");
                 (
                     build_domain_separator(audited.name, audited.version, contract, chain_id),
                     audited.struct_kind,
@@ -752,13 +785,36 @@ impl TransactionComponent {
             &decoded.function_signature,
             struct_kind,
         );
-        let recovered = recover_meta_tx_signer(digest, &decoded.signature).map_err(|_| {
-            ApiError::InvalidTransaction(
-                "The meta-transaction signature was not produced by the userAddress it carries."
-                    .into(),
-            )
-        })?;
-        if recovered != decoded.user_address {
+        let recovered = recover_meta_tx_signer(digest, &decoded.signature).ok();
+        if recovered != Some(decoded.user_address) {
+            // Diagnosis only: neither neighboring nonce can authorize a relay.
+            // Checked arithmetic handles zero and the largest contract nonce.
+            for signed_nonce in [nonce.checked_sub(U256::ONE), nonce.checked_add(U256::ONE)]
+                .into_iter()
+                .flatten()
+            {
+                let candidate = meta_tx_digest(
+                    domain_separator,
+                    signed_nonce,
+                    decoded.user_address,
+                    &decoded.function_signature,
+                    struct_kind,
+                );
+                if recover_meta_tx_signer(candidate, &decoded.signature).ok()
+                    == Some(decoded.user_address)
+                {
+                    super::metrics::validation(if signed_nonce < nonce {
+                        "stale_nonce"
+                    } else {
+                        "future_nonce"
+                    });
+                    return Err(ApiError::NonceMismatch {
+                        expected_nonce: nonce,
+                        signed_nonce,
+                    });
+                }
+            }
+            super::metrics::validation("invalid_signature");
             return Err(ApiError::InvalidTransaction(format!(
                 "The meta-transaction signature was not produced by the userAddress it carries, checking it against that \
                  account's nonce {nonce} on the target."
@@ -800,9 +856,21 @@ impl TransactionComponent {
         Ok(())
     }
 
-    async fn check_transaction(&self, tx: &TransactionData) -> Result<(), ApiError> {
-        let chain = self.chain.as_ref().expect("chain gated");
-        let from = tx.from.trim().parse::<Address>().ok();
+    pub(crate) async fn check_transaction(
+        &self,
+        tx: &TransactionData,
+        authorized: &AuthorizedRelay<'_>,
+    ) -> Result<(), ApiError> {
+        // An upstream relay owns the broadcaster and its simulation. Local routes must
+        // simulate the same provider captured for dispatch, never the meta-tx user.
+        let from = match authorized.provider {
+            Provider::Direct(signer) => signer.relayer_address(),
+            Provider::Oz(relayer) => relayer.broadcast_address().await?,
+            Provider::Upstream(_) => return Ok(()),
+        };
+        let chain = self.chain.as_ref().ok_or_else(|| {
+            ApiError::RelayerUnavailable("The relay's chain is not configured.".into())
+        })?;
         let to = tx.params[0].trim().parse::<Address>().map_err(|_| {
             ApiError::InvalidContractAddress(format!(
                 "Invalid contract address. Contract address: {}",
@@ -810,7 +878,7 @@ impl TransactionComponent {
             ))
         })?;
         let data = hex_to_bytes(&tx.params[1]).unwrap_or_default();
-        match chain.estimate_gas(from, to, &data).await {
+        match chain.estimate_gas(Some(from), to, &data).await {
             Ok(_) => Ok(()),
             Err(ChainError::Revert(message)) => {
                 let detail = self
@@ -841,7 +909,7 @@ impl TransactionComponent {
     }
 
     async fn check_gas_price(&self, settings: &Settings) -> Result<(), ApiError> {
-        let Some(max_allowed) = settings.max_gas_price_allowed_in_wei else {
+        let Some(max_allowed) = self.gas_price_ceiling(settings)? else {
             return Ok(());
         };
         let chain = self.chain.as_ref().expect("chain gated");
@@ -855,6 +923,26 @@ impl TransactionComponent {
             )));
         }
         Ok(())
+    }
+
+    fn gas_price_ceiling(&self, settings: &Settings) -> Result<Option<u128>, ApiError> {
+        match self
+            .flags
+            .as_ref()
+            .and_then(|flags| flags.variant_value("max-gas-price-allowed"))
+        {
+            None => Ok(settings.max_gas_price_allowed_in_wei),
+            Some(value) => value
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                .map(Some)
+                .ok_or_else(|| {
+                    ApiError::RelayerUnavailable(
+                        "The max-gas-price-allowed feature flag must contain a decimal wei value."
+                            .into(),
+                    )
+                }),
+        }
     }
 }
 
@@ -879,13 +967,37 @@ impl AuthorizedRelay<'_> {
     }
 
     pub(crate) async fn send(self, tx: &TransactionData) -> Result<String, ApiError> {
-        match self.provider {
+        let provider = match self.provider {
+            Provider::Oz(_) => "oz",
+            Provider::Direct(_) => "direct",
+            Provider::Upstream(_) => "upstream",
+        };
+        super::metrics::dispatch(provider, "started");
+        let started = std::time::Instant::now();
+        let result = match self.provider {
             Provider::Oz(relayer) => relayer.send_meta_transaction(tx).await,
             Provider::Direct(signer) => signer.send_meta_transaction(tx).await,
             Provider::Upstream(_) => Err(ApiError::RelayerUnavailable(
                 "Upstream forwarding requires the original HTTP request.".into(),
             )),
+        };
+        let outcome = match &result {
+            Ok(_) => "hash_observed",
+            Err(ApiError::RelayerRefused(_) | ApiError::RelayReverted(_)) => "refused",
+            Err(ApiError::BroadcastFailed { .. }) => "failed_with_hash",
+            Err(ApiError::RelayerTimeout(_)) => "timeout",
+            Err(_) => "error",
+        };
+        if result.as_ref().err().is_some_and(|error| {
+            error
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("insufficient funds")
+        }) {
+            super::metrics::provider_event(provider, "no_balance");
         }
+        super::metrics::dispatch_finished(provider, outcome, started.elapsed());
+        result
     }
 }
 

@@ -94,6 +94,15 @@ impl DappsFlags {
         self.snapshot.enabled(APP, feature)
     }
 
+    /// An enabled variant's payload value. A malformed or missing payload remains
+    /// distinguishable from an absent flag, so policy readers can fail closed.
+    pub fn variant_value(&self, feature: &str) -> Option<Value> {
+        let key = format!("{APP}-{feature}");
+        let doc = self.snapshot.document();
+        (doc["flags"][&key].as_bool() == Some(true))
+            .then(|| doc["variants"][&key]["payload"]["value"].clone())
+    }
+
     /// Whether this node takes a Credits part (see [`CREDITS_MANA_SPLIT`]).
     pub fn credits_mana_split(&self) -> bool {
         self.enabled(CREDITS_MANA_SPLIT)
@@ -118,6 +127,15 @@ impl DappsFlags {
         let (doc, sourced) = self.snapshot.held();
         let mut doc = (*doc).clone();
         doc["flags"][format!("{APP}-{feature}")] = json!(on);
+        self.snapshot.replace_sourced(doc, sourced);
+    }
+
+    pub fn set_variant_for_tests(&self, feature: &str, value: Value) {
+        let (doc, sourced) = self.snapshot.held();
+        let mut doc = (*doc).clone();
+        let key = format!("{APP}-{feature}");
+        doc["flags"][&key] = json!(true);
+        doc["variants"][&key] = json!({ "payload": { "value": value } });
         self.snapshot.replace_sourced(doc, sourced);
     }
 }
@@ -160,12 +178,8 @@ impl MarketplaceState {
     /// A `dapps` variant's payload value while its flag is on (`@dcl/features-component` `getFeatureVariant`);
     /// `None` while the flag is off, unset, or the document is not held (see the module doc).
     pub fn dapps_variant(&self, feature: &str) -> Option<String> {
-        let key = format!("{APP}-{feature}");
-        let doc = self.dapps_flags.snapshot.document();
-        if doc["flags"][&key].as_bool() != Some(true) {
-            return None;
-        }
-        doc["variants"][&key]["payload"]["value"]
+        self.dapps_flags
+            .variant_value(feature)?
             .as_str()
             .map(str::to_string)
     }

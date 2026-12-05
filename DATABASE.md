@@ -4617,9 +4617,15 @@ operator authority. The write gates alone do not remove it.
 
 The successful read admits an operation; an off switch does not retract
 already-authorized external calls or chain transactions. The meta-transaction
-handler captures its provider once after quota reservation and uses that
-choice for dispatch. A refused control read releases the reservation and
-answers `not_sent`. Broker, escrow and NAME routes check enabled and retain
+handler captures its provider before gas simulation and quota reservation and
+uses that choice for both simulation and dispatch. A refused control read
+answers `not_sent` without reserving quota. After signature verification, an
+advisory bounded count of `economy.transactions` by `user_address` and the
+rolling 24-hour `created_at` window refuses already-exhausted wallets before
+gas reads and simulation. It uses the existing user/time index, takes no lock
+and never admits a call: the locked reservation still enforces the cap under
+concurrency. The precheck adds one indexed read per validated request; workload
+rates and production latency are unmeasured. Broker, escrow and NAME routes check enabled and retain
 their required direct signer. A local meta-transaction provider requires RPC
 signature verification regardless of the current control value.
 

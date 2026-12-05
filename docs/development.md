@@ -160,7 +160,35 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    The check runs at every start, whether or not the relay is used: a build that carries it refuses to start the
    whole node while the variable is set. From here on, the node pays the relayed gas. Set `RELAYER_MAX_FEE_PER_GAS_WEI`
    and `MAX_GAS_PRICE_ALLOWED_IN_WEI`, without which the direct signer is uncapped, and alert on the relayer
-   account's balance.
+   account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's decimal wei
+   payload from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot; when absent or disabled it uses
+   `MAX_GAS_PRICE_ALLOWED_IN_WEI`. An enabled flag with an invalid payload refuses relay requests with 503.
+   The snapshot's existing refresh, local override and stale-answer rules apply. The network-gas ceiling is
+   separate from the direct signer's signed fee cap.
+
+   Simulation uses the broadcaster captured for dispatch: the direct signer's address or the configured
+   OZ relayer's address (`GET /api/v1/relayers/{id}`, one bounded read per request). An unreadable OZ address
+   refuses the request before quota; testnet upstream forwarding leaves broadcaster simulation to that server.
+   Both relay mounts share one process-local limit of 30 requests per fixed 60-second window, with
+   IPv6 clients grouped by /64. Only `HTTP_TRUSTED_PROXY_CIDRS` may supply `X-Real-IP`; otherwise the socket
+   peer counts. A missing client address shares a bounded fallback bucket. Windows start when the relay state is created; replicas have independent limits.
+   This is separate from the atomic per-wallet daily quota. Exhausted authenticated wallets are refused
+   before gas reads and simulation, with the reservation still enforcing the quota under concurrency.
+
+   A signature matching the preceding or following nonce is still refused with `code=invalid_transaction`
+   and `reason=stale_meta_transaction_nonce`, plus decimal `expectedNonce` and `signedNonce`. Other invalid
+   signatures receive no nonce-race reason. `not_sent=true` remains the retry-safety signal; a throttled
+   named approval request omits it because that request's earlier relay outcome has not been read.
+   See [relay metrics](../services/catalyst/docs/metrics/relay.md) for operational signals.
+
+
+   Collection admission reads the dynamic `shop.collections` catalogue in Catalyst's PostgreSQL
+   (`DATABASE_URL`). The collections index folds chain events into that catalogue; where the mirror owns
+   it, the mirror refreshes it from the configured collections subgraph. Publication means the index has
+   exposed a consistent processed snapshot, tracked in `shop.collection_projection` and `shop.chain_cursor`,
+   not that the catalogue is a file or frozen. The relay checks this readiness, membership and recognized
+   collection code; a new collection becomes eligible once the owning source has processed it. The separate
+   configured contract-address list (`CONTRACT_ADDRESSES_URL` or the bundled JSON) is another admission path.
 2. Deploy a build that stores each V3 trade's digest (`shop.trades.trade_digest`) and run `catalyst schema migrate`.
    Every route that lists, prices or reports trade status waits for the trade-events index to be current on both
    networks (`MARKETPLACE_TRADE_EVENTS_INDEX_ENABLED`).

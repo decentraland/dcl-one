@@ -286,6 +286,7 @@ impl ContractsComponent {
             anchor = %anchor.map(|a| format!("{a:#x}")).unwrap_or_else(|| "not a proxy".into()),
             "economy: the collections mirror lists an address that does not run Decentraland collection code"
         );
+        super::metrics::validation("untrusted_collection_code");
         Ok(false)
     }
 
@@ -303,6 +304,12 @@ impl ContractsComponent {
     }
 
     async fn fetch_whitelist(&self) -> Result<Arc<Vec<String>>, ApiError> {
+        let result = self.read_whitelist().await;
+        super::metrics::refresh("address_list", result.is_ok());
+        result
+    }
+
+    async fn read_whitelist(&self) -> Result<Arc<Vec<String>>, ApiError> {
         let Some(url) = self.addresses_url.as_deref() else {
             let json: Value = serde_json::from_slice(ADDRESSES_JSON)
                 .map_err(|e| ApiError::Internal(format!("addresses.json: {e}")))?;

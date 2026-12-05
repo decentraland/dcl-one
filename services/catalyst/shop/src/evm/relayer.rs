@@ -235,7 +235,9 @@ impl Relayer {
         if !due(self.accounts.lock().as_ref()) {
             return Ok(());
         }
-        let error = match self.fetch_accounts().await {
+        let fetched = self.fetch_accounts().await;
+        super::metrics::refresh("relayer_accounts", fetched.is_ok());
+        let error = match fetched {
             Ok(accounts) => {
                 *self.accounts.lock() = Some(StoredAccounts {
                     until: Instant::now() + ACCOUNTS_REFRESH,
@@ -313,6 +315,22 @@ impl Relayer {
             }
         }
         Err(format!("more than {ACCOUNTS_MAX_PAGES} pages of relayers"))
+    }
+
+    /// The configured relayer's broadcaster, rather than an arbitrary account
+    /// in the API key's list. A missing address cannot safely be simulated.
+    pub(crate) async fn broadcast_address(&self) -> Result<Address, ApiError> {
+        let result = self.fetch_own_account().await;
+        super::metrics::refresh("broadcast_address", matches!(result, Ok(Some(_))));
+        result
+            .map_err(|_| {
+                ApiError::RelayerUnavailable(
+                    "Could not read the configured relayer's address.".into(),
+                )
+            })?
+            .ok_or_else(|| {
+                ApiError::RelayerUnavailable("The configured relayer has no EVM address.".into())
+            })
     }
 
     async fn fetch_own_account(&self) -> Result<Option<Address>, String> {
@@ -419,6 +437,7 @@ impl Relayer {
                 )));
             }
         };
+        super::metrics::provider_event("oz", &tx_data.status);
         if FAILED_STATUSES.contains(&tx_data.status.as_str())
             && let Some(err) = tx_data.broadcast_failure()
         {
@@ -490,6 +509,7 @@ impl Relayer {
                 continue;
             };
             if FAILED_STATUSES.contains(&data.status.as_str()) {
+                super::metrics::provider_event("oz", &data.status);
                 if let Some(err) = data.broadcast_failure() {
                     return Err(err);
                 }
