@@ -181,6 +181,54 @@ impl Database {
     }
 }
 #[tokio::test]
+async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let step = "0118_builder_terms_forward_claim";
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::query("ALTER TABLE builder.terms_acceptances DROP COLUMN forward_claim")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(step)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO builder.terms_acceptances (id, collection_id, signer, event, body, attempts, next_attempt_at)
+         VALUES (gen_random_uuid(), gen_random_uuid(), 'creator', 'publish_collection_tos',
+                 '{\"email\":\"creator@example.org\"}', 5, '2026-12-01 03:04:05')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let before: String =
+        sqlx::query_scalar("SELECT to_jsonb(t)::text FROM builder.terms_acceptances t")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let applied = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(applied.steps, [step]);
+    let replay = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(replay.is_empty());
+    let after: (String, Option<uuid::Uuid>) = sqlx::query_as(
+        "SELECT (to_jsonb(t) - 'forward_claim')::text, forward_claim FROM builder.terms_acceptances t",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(after, (before, None));
+    db.close().await;
+}
+
+#[tokio::test]
 async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
     let Some(db) = Database::with_schema("").await else {
         return;
