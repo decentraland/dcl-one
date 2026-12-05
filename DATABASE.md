@@ -9980,11 +9980,12 @@ builds it from its own indexes.
   4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
   and parse, 50 to 130 MB of transient memory). The build and every reload
   also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
-  once, off the async workers. On the mainnet grid that is about 0.5 s to
-  serialize them (11 MB and 35 MB, freed once compressed) and 0.13 s to
-  compress them to 1.40 MB and 2.73 MB. Those 4.1 MB stay resident with the
-  grid, twice while a swap holds the old grid. Every request for the whole
-  grid is answered from them and none walks or serializes the tiles:
+  once, off the async workers. Each body is written from the tiles straight
+  into the compressor, so its identity form (11 MB and 35 MB on the mainnet
+  grid) is never held. They compress to 1.40 MB and 2.73 MB. Those 4.1 MB
+  stay resident with the grid, twice while a swap holds the old grid. Every
+  request for the whole grid is answered from them and none walks or
+  serializes the tiles:
   - a client that takes gzip gets the stored bytes;
   - any other client gets them inflated in 64 KiB chunks as it reads (about
     100 KiB transient per request; a whole v1 or v2 response took 8 ms or
