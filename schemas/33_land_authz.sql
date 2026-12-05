@@ -219,8 +219,9 @@ CREATE TABLE land_authz.index_cursor (
 
 -- The rank data the folds keep on token_right (minted_*, estate_size) and its
 -- totals, with the history that produced them: a reader ranks by them only
--- while the row names its cursor's registries, its `rewrites` and its
--- published `folded_block` (`ranked_through`), and otherwise reads as before.
+-- while the row names its cursor's registries and its `rewrites`, folded
+-- (`ranked_through`) at or past the published `folded_block` with no event
+-- past that block, and otherwise reads as before.
 -- A fold writes the row in its own transaction, never index_cursor, whose
 -- walk, publication and block-time repair do not wait on a fold.
 CREATE TABLE land_authz.token_rank (

@@ -10471,13 +10471,14 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 **When they change:**
 - Each fold that changes rights or memberships recomputes every active estate's size and both counts in its transaction. A fold with nothing to fold only moves `ranked_through`.
-- A fold whose row doesn't name the cursor's registries, its `rewrites` and its own `since` recomputes every right's first transfer as well. That happens after an older writer folded, a rewind, or a fold left unpublished.
-- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A walk, a replay rewind or the block-time repair can move the cursor while the fold runs (a reorg rewind locks the row `FOR UPDATE` and waits for the fold); the row then names the history the fold started from, and readers don't match it.
+- A fold extends the row when it names the cursor's registries and `rewrites` at a height from the fold's own `since` to the cursor's `last_block`. A fold left unpublished stamped a height past `since`, and the next fold from `since` re-folds every token touched past it. Any other row (an older writer published past its height, or a rewind) makes the fold recompute every right's first transfer as well.
+- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A walk, a replay rewind or the block-time repair can move the cursor while the fold runs (a reorg rewind locks the row `FOR UPDATE` and waits for the fold); the row then names the history the fold started from.
 - Nothing is ranked until the history's block times are repaired.
 - The fold never writes `index_cursor`, whose walk, publication and block-time repair don't wait on a fold.
 
 **When a read ranks.** Only when, on its snapshot:
-- `token_rank` names the cursor's registries, its `rewrites` and its published `folded_block`;
+- `token_rank` names the cursor's registries and its `rewrites`, at or past the published `folded_block`;
+- no event lies past `folded_block`. Every fold since the publication then folded nothing, so the rank describes the published rights: a fold committed but not yet published, or one whose pass skipped the publication, keeps the read ranked;
 - `history_timestamps_ready` is set.
 
 The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
