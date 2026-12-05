@@ -99,15 +99,6 @@ struct Args {
     )]
     scene_threads: Option<usize>,
 
-    /// Threads running the engine's systems (Bevy's compute pool); absent = sized for the scenes a
-    /// server runs, else what the core count gives
-    #[arg(
-        long,
-        value_name = "n",
-        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..), help_heading = HEADLESS
-    )]
-    compute_threads: Option<usize>,
-
     /// Scene tick rate
     #[arg(
         long,
@@ -498,11 +489,16 @@ fn main() -> AppExit {
         ..default()
     });
 
-    // a pod sees the node's cores, not its share of them: size the pools for the scenes it runs
+    // a pod sees the node's cores, not its share of them: size the pools for the scenes it
+    // runs, which the scene threads bound
     let mut task_pools = TaskPoolPlugin::default();
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("BOUNDED_POOLS") {
-        let one_scene = scene_threads(&args) <= 2;
-        let (compute, async_compute, io) = if one_scene { (1, 1, 2) } else { (2, 1, 4) };
+        let few_scene_threads = scene_threads(&args) <= 2;
+        let (compute, async_compute, io) = if few_scene_threads {
+            (1, 1, 2)
+        } else {
+            (2, 1, 4)
+        };
         let options = &mut task_pools.task_pool_options;
         for (policy, threads) in [
             (&mut options.compute, compute),
@@ -513,7 +509,8 @@ fn main() -> AppExit {
             policy.max_threads = threads;
         }
     }
-    if let Some(threads) = args.compute_threads {
+    if let Some(threads) = args.launch.compute_threads {
+        let threads = threads.max(1);
         task_pools.task_pool_options.compute.min_threads = threads;
         task_pools.task_pool_options.compute.max_threads = threads;
     }
