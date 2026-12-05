@@ -440,6 +440,44 @@ creation reads. Deployment contention, provider catch-up and the job's
 pass and retry intervals can extend the cutover. The historical RPC
 walk is measured separately in [Ethereum collections-v1 first walk](#ethereum-collections-v1-first-walk).
 
+## Collections creation read before the publication (2026-12-05)
+
+**Fault:** a pass that walked a new Polygon collection published its fold with
+the collection still waiting for its creation read (`pending = 1`). Every
+catalogue read covering Polygon, priced or not, then answered 503 until the gate before
+the next attempt read it and a later pass published again, about 20 to 30
+seconds. On the development deployment that happened about 11 times a day,
+and five of the eleven failures the feed warmer recorded in a day fell within
+seconds of a collection's creation.
+
+**Fix:** the pass takes the creation reads of the collections walked since
+the standing publication before it publishes, and a projection that would
+still count a waiting collection rolls its publishing transaction back. The
+standing publication keeps serving. The pass waits 10 seconds at most for
+the read.
+
+**Method:** `EXPLAIN (ANALYZE, BUFFERS)` on the development deployment's
+database, read-only, with 6,250 walked Polygon collections, all read. The
+prepared statements ran with `plan_cache_mode` forced to the generic plan and
+to the custom one. The RPC time is 20 runs of the read the pass sends for one
+collection: five `eth_call`s in one JSON-RPC batch, pinned to the finalized
+block's hash. They ran from a workstation to the public Decentraland Polygon
+relay, one second apart.
+
+| What the pass reads | Plan | Buffers | ms |
+| --- | --- | ---: | ---: |
+| The gate's read of every walked collection without a read (before each attempt, unchanged) | custom | 6,548 | 12.3 to 28.5 |
+| The pass's range, 150 blocks walked since the publication, no creation | generic | 4 | 0.12 |
+| The pass's range, 3,600 blocks | generic | 8 | 0.15 |
+| The pass's range holding one creation, with its read | generic | 7 | 0.16 |
+| The same range without the CTE (planner takes `collection_event_replay_idx`) | generic | 1,469 | 10.1 |
+
+The five calls took 419 ms at the median (p95 749 ms, minimum 89 ms,
+maximum 788 ms), all answered. So a pass with no creation adds the bounded
+range alone. A pass that walks one publishes the collection about half a
+second later than its fold would have published, and no read is refused in
+between.
+
 ## Marketplace v1 items before listing enrichment
 
 On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
