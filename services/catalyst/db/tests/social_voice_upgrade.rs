@@ -181,6 +181,79 @@ impl Database {
     }
 }
 #[tokio::test]
+async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER trade_item_parent_contract ON shop.trade_assets_item;
+        DROP FUNCTION shop.trade_item_parent_contract();
+        ALTER TABLE shop.trade_assets_item DROP COLUMN contract_address;
+        ALTER TABLE shop.trade_assets DROP CONSTRAINT trade_assets_id_contract_key;
+        DELETE FROM meta.schema_steps WHERE step='0119_shop_trade_item_contract';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let asset: uuid::Uuid = sqlx::query_scalar("WITH t AS (
+        INSERT INTO shop.trades(network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since)
+        VALUES ('MATIC',137,'signature','hash','{}','seller','public_item_order',now(),now()) RETURNING id),
+        a AS (INSERT INTO shop.trade_assets(trade_id,direction,asset_type,contract_address)
+        SELECT id,'sent',4,'first' FROM t RETURNING id)
+        INSERT INTO shop.trade_assets_item(asset_id,item_id) SELECT id,'7' FROM a RETURNING asset_id")
+        .fetch_one(pool).await.unwrap();
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, ["0119_shop_trade_item_contract"]);
+    let key =
+        "SELECT contract_address FROM shop.trade_assets_item WHERE asset_id=$1 AND item_id='7'";
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "first"
+    );
+    sqlx::query("UPDATE shop.trade_assets SET contract_address='second' WHERE id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "second"
+    );
+    sqlx::query("DELETE FROM shop.trade_assets WHERE id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
     let Some(db) = Database::with_schema("").await else {
         return;
@@ -499,6 +572,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0116_rate_limit_buckets_unlogged",
             "0117_land_authz_token_rank",
             "0118_builder_terms_forward_claim",
+            "0119_shop_trade_item_contract",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
