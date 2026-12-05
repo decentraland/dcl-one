@@ -216,6 +216,33 @@ impl CumulativeAxisData {
     }
 }
 
+enum ActionInputs<'a> {
+    Single(std::slice::Iter<'a, InputIdentifier>),
+    AnyScene {
+        entries: bevy::platform::collections::hash_map::Iter<'a, Action, Vec<InputIdentifier>>,
+        current: std::slice::Iter<'a, InputIdentifier>,
+    },
+}
+
+impl<'a> Iterator for ActionInputs<'a> {
+    type Item = &'a InputIdentifier;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Single(iter) => iter.next(),
+            Self::AnyScene { entries, current } => loop {
+                if let Some(item) = current.next() {
+                    return Some(item);
+                }
+                let (action, inputs) = entries.next()?;
+                if matches!(action, Action::Scene(_)) {
+                    *current = inputs.iter();
+                }
+            },
+        }
+    }
+}
+
 #[derive(SystemParam)]
 pub struct InputManager<'w, 's> {
     map: Res<'w, InputMap>,
@@ -254,16 +281,16 @@ impl InputManager<'_, '_> {
             || self.key_input.get_just_pressed().len() != 0
     }
 
-    fn inputs(&self, action: Action) -> impl Iterator<Item = &InputIdentifier> {
-        self.map
-            .inputs
-            .iter()
-            .filter(move |(a, _)| {
-                (**a == action)
-                    || (matches!(a, Action::Scene(_))
-                        && action == Action::Scene(CommonInputAction::IaAny))
-            })
-            .flat_map(|(_, v)| v.iter())
+    fn inputs(&self, action: Action) -> ActionInputs<'_> {
+        if action == Action::Scene(CommonInputAction::IaAny) {
+            ActionInputs::AnyScene {
+                entries: self.map.inputs.iter(),
+                current: [].iter(),
+            }
+        } else {
+            let slice = self.map.inputs.get(&action).map_or(&[][..], Vec::as_slice);
+            ActionInputs::Single(slice.iter())
+        }
     }
 
     pub fn check_priority(&self, input: &InputIdentifier, priority: InputPriority) -> bool {
@@ -960,6 +987,10 @@ fn handle_system_input_stream(
     senders.extend(new_senders);
 
     senders.retain(|s| !s.is_closed());
+
+    if pressed.is_empty() && !input_manager.any_just_acted() {
+        return;
+    }
 
     let new_pressed = SystemAction::iter()
         .filter(|a| {
