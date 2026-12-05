@@ -29,7 +29,8 @@
   pointer-events: none;
 }
 .card:hover::after,
-.card:has(:focus-visible)::after {
+.card:has(:focus-visible)::after,
+.card[data-selected]::after {
   opacity: 1;
 }
 .hit {

@@ -16,3 +16,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* Ethereum MANA's mark (ShopManaMark), in Decentraland's red, as the Marketplace draws it; the glyph draws in currentColor. */
+.ethereumMana {
+  color: var(--brand);
+}
