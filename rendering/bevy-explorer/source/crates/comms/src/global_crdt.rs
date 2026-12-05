@@ -1663,11 +1663,9 @@ fn handle_foreign_audio(
         // A call's peers are heard flat through the call, not spatially as well. Skipping after
         // the availability events are read keeps a long skip from filling their channel.
         #[cfg(feature = "livekit")]
-        let in_call_with = call_rooms.iter().any(|index| {
-            index.contains_key(&crate::livekit::participant::ParticipantIndex::key(
-                &format!("{:#x}", player.address),
-            ))
-        });
+        let in_call_with = call_rooms
+            .iter()
+            .any(|index| index.get_by_prefixed_address(player.address).is_some());
         #[cfg(not(feature = "livekit"))]
         let in_call_with = false;
         if in_call_with || blocked_or_banned {

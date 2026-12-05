@@ -990,7 +990,7 @@ fn participant_metadata_changed(
     let Some(address) = participant_address(participant) else {
         return;
     };
-    let Some(&entity) = index.get(&ParticipantIndex::key(participant.identity().as_str())) else {
+    let Some(entity) = index.get(participant.identity().as_str()) else {
         return;
     };
     let metadata = Metadata::parse(metadata);

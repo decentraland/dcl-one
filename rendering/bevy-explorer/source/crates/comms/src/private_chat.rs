@@ -168,7 +168,7 @@ pub struct PrivateChatRouterChanged;
 
 /// Whether the server's message router is in the private chat room whose participants `index` lists.
 pub fn router_in_room(index: &ParticipantIndex) -> bool {
-    index.contains_key(&ParticipantIndex::key(&message_router_identity()))
+    index.contains_key(&message_router_identity())
 }
 
 /// A DM addressed to the local user, after the topic and rate checks.
@@ -326,10 +326,7 @@ fn participant_metadata_changed(
     let Ok(index) = rooms.get(*room) else {
         return;
     };
-    let Some(entity) = index
-        .get(&ParticipantIndex::key(participant.identity().as_str()))
-        .copied()
-    else {
+    let Some(entity) = index.get(participant.identity().as_str()) else {
         return;
     };
     let Ok(mut privacy) = participants.get_mut(entity) else {

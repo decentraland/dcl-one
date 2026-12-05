@@ -208,7 +208,8 @@ fn participant_disconnected(
         &participant.member_identity(),
     );
 
-    // a same-identity rejoin that already owns the index keeps its membership
+    // another entity under the same identity (a rejoin, or the session that stays) keeps the
+    // membership
     if departure.leaves {
         if let Some(address) = participant.identity().as_str().as_h160() {
             let transport_id = *room_entity;
@@ -277,20 +278,20 @@ fn admit_member<M: RoomMember>(
             commands.entity(entity).despawn();
         }
     }
-    let key = ParticipantIndex::key(&member.member_identity());
+    let identity = member.member_identity();
     let mut cmd = commands.spawn((member, <HostedBy as Relationship>::from(room)));
     if local {
         cmd.insert(Local);
     }
     let entity = cmd.id();
     if let Ok(mut index) = indexes.get_mut(room) {
-        index.insert(key, entity);
+        index.admit(&identity, entity);
     }
     Some(entity)
 }
 
-/// Despawns the departing member, found by sid. The index entry is cleared on removal, only
-/// while it still names that entity.
+/// Despawns the departing member, found by sid. Its removal takes only that entity out of the
+/// index; other entities under the identity stay indexed.
 fn depart_member<M: RoomMember>(
     commands: &mut Commands,
     index: &ParticipantIndex,
@@ -308,8 +309,7 @@ fn depart_member<M: RoomMember>(
                 .ok()
                 .map(|member| (entity, member.member_sid()))
         });
-    let indexed = index.get(&ParticipantIndex::key(identity)).copied();
-    let departure = plan_departure(hosted, &sid, indexed);
+    let departure = plan_departure(hosted, &sid, index.entities_for_identity(identity));
     if let Some(entity) = departure.despawn {
         commands.entity(entity).despawn();
     }
@@ -337,11 +337,11 @@ struct Departure {
 }
 
 /// The leaving participant is found by sid among the room's participants. The player leaves the
-/// transport only if no other entity (a same-identity rejoin) holds its index entry.
+/// transport only if no other entity stays indexed under its identity.
 fn plan_departure<S: PartialEq>(
     hosted: impl IntoIterator<Item = (Entity, S)>,
     sid: &S,
-    indexed: Option<Entity>,
+    indexed: &[Entity],
 ) -> Departure {
     let despawn = hosted
         .into_iter()
@@ -349,7 +349,7 @@ fn plan_departure<S: PartialEq>(
         .map(|(entity, _)| entity);
     Departure {
         despawn,
-        leaves: indexed.is_none() || indexed == despawn,
+        leaves: indexed.iter().all(|&entity| Some(entity) == despawn),
     }
 }
 
@@ -367,12 +367,9 @@ fn participant_entity_removed<M: RoomMember>(
     let identity = participant.member_identity();
     match maybe_hosted {
         Some(hosted) => {
-            // a rejoin under the same identity may have replaced the entry already
+            // only this entity leaves the index; a rejoin under the same identity stays
             if let Ok(mut index) = indexes.get_mut(hosted.get()) {
-                let key = ParticipantIndex::key(&identity);
-                if index.get(&key) == Some(&trigger.target()) {
-                    index.remove(&key);
-                }
+                index.remove_entity(&identity, trigger.target());
             }
             rate_limiter.windows.remove(&(hosted.get(), identity));
         }
@@ -408,10 +405,7 @@ fn participant_connection_quality_changed(
         connection_quality
     );
 
-    let Some(entity) = index
-        .get(&ParticipantIndex::key(participant.identity().as_str()))
-        .copied()
-    else {
+    let Some(entity) = index.get(participant.identity().as_str()) else {
         error!(
             "No entity referent to '{}' ({}).",
             participant.sid(),
@@ -735,7 +729,7 @@ mod tests {
     #[test]
     fn an_unknown_sid_despawns_nothing_and_spares_a_live_rejoin() {
         let new = Entity::from_raw(2);
-        let departure = plan_departure([(new, "PA_new")], &"PA_old", Some(new));
+        let departure = plan_departure([(new, "PA_new")], &"PA_old", &[new]);
         assert_eq!(departure.despawn, None);
         assert!(!departure.leaves);
     }
@@ -873,9 +867,7 @@ mod tests {
     }
 
     fn indexed(world: &World, room: Entity) -> Option<&'static str> {
-        let entity = *world
-            .get::<ParticipantIndex>(room)?
-            .get(&ParticipantIndex::key("0xabc"))?;
+        let entity = world.get::<ParticipantIndex>(room)?.get("0xabc")?;
         Some(world.get::<Member>(entity)?.sid)
     }
 
@@ -930,6 +922,25 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_session_leaving_first_keeps_the_older_one_indexed() {
+        let (mut world, room) = room_world();
+        join(&mut world, room, "PA_old", false);
+        join(&mut world, room, "PA_new", false);
+
+        leave(&mut world, room, "PA_new");
+
+        assert_eq!(members(&mut world), vec![("PA_old", false)]);
+        assert_eq!(indexed(&world, room), Some("PA_old"));
+        assert_eq!(world.resource::<Leaves>().0, vec![false]);
+
+        leave(&mut world, room, "PA_old");
+
+        assert!(members(&mut world).is_empty());
+        assert_eq!(indexed(&world, room), None);
+        assert_eq!(world.resource::<Leaves>().0, vec![false, true]);
+    }
+
+    #[test]
     fn a_departure_before_the_rejoin_leaves_and_the_rejoin_is_indexed_afresh() {
         let (mut world, room) = room_world();
         join(&mut world, room, "PA_old", false);
@@ -942,6 +953,42 @@ mod tests {
         assert_eq!(members(&mut world), vec![("PA_new", false)]);
         assert_eq!(indexed(&world, room), Some("PA_new"));
         assert_eq!(world.resource::<Leaves>().0, vec![true]);
+    }
+
+    #[test]
+    fn a_rejoin_keeps_both_entities_indexed_until_old_leaves() {
+        let (mut world, room) = room_world();
+        join(&mut world, room, "PA_old", false);
+        assert_eq!(
+            world
+                .get::<ParticipantIndex>(room)
+                .unwrap()
+                .entities_for_identity("0xabc")
+                .len(),
+            1
+        );
+
+        // Reconnect before PA_old departs: both entities stay indexed in admission order.
+        join(&mut world, room, "PA_new", false);
+        let indexed_sids: Vec<&'static str> = world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .entities_for_identity("0xabc")
+            .iter()
+            .map(|&e| world.get::<Member>(e).unwrap().sid)
+            .collect();
+        assert_eq!(indexed_sids, vec!["PA_old", "PA_new"]);
+
+        // Once PA_old departs, only PA_new remains indexed.
+        leave(&mut world, room, "PA_old");
+        let remaining_sids: Vec<&'static str> = world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .entities_for_identity("0xabc")
+            .iter()
+            .map(|&e| world.get::<Member>(e).unwrap().sid)
+            .collect();
+        assert_eq!(remaining_sids, vec!["PA_new"]);
     }
 
     #[test]

@@ -261,12 +261,14 @@ pub struct ScreenshareVideo;
 
 #[derive(Event)]
 pub struct TrackPublished {
+    pub room: Entity,
     pub participant: Participant,
     pub track: RemoteTrackPublication,
 }
 
 #[derive(Event)]
 pub struct TrackUnpublished {
+    pub room: Entity,
     pub participant: Participant,
     pub track: RemoteTrackPublication,
 }

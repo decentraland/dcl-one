@@ -48,10 +48,10 @@ use crate::voice_chat::VoiceRoomTrack;
 use crate::{
     global_crdt::{PlayerMessage, PlayerUpdate},
     livekit::{
-        participant::{ActiveSpeaker, HostedBy, LivekitParticipant},
+        participant::{ActiveSpeaker, HostedBy, LivekitParticipant, ParticipantIndex},
         plugin::PlayerUpdateTasksMut,
         track::{
-            Audio, Camera, LivekitTrack, Microphone, PublishedBy, ScreenshareAudio,
+            Audio, Camera, LivekitTrack, Microphone, PublishedBy, Publishing, ScreenshareAudio,
             ScreenshareVideo, SubscribeToAudioTrack, SubscribeToTrack, Subscribed, Subscribing,
             TrackPublished, TrackSubscribed, TrackUnpublished, TrackUnsubscribed,
             UnsubscribeToTrack, Unsubscribed, Unsubscribing, Video,
@@ -135,25 +135,36 @@ impl Plugin for LivekitTrackPlugin {
 fn track_published(
     trigger: Trigger<TrackPublished>,
     mut commands: Commands,
+    rooms: Query<&ParticipantIndex>,
     participants: Query<(Entity, &LivekitParticipant, &HostedBy, Has<ActiveSpeaker>)>,
     scene_rooms: Query<&crate::SceneRoom>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut player_update_tasks: PlayerUpdateTasksMut,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    let TrackPublished { participant, track } = trigger.event();
+    let TrackPublished {
+        room: event_room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((participant_entity, _, hosted_by, has_active_speaker)) = participants
-        .iter()
-        .find(|(_, livekit_participant, _, _)| livekit_participant.sid() == participant.sid())
-    else {
+    let identity = participant.identity();
+    let identity_str = identity.as_str();
+
+    let found = rooms.get(*event_room).ok().and_then(|index| {
+        index.find_by_sid(
+            &participants,
+            identity_str,
+            &participant.sid(),
+            |(_, p, _, _)| p,
+        )
+    });
+
+    let Some((participant_entity, _, hosted_by, has_active_speaker)) = found else {
         debug_panic!("No participant entity with sid {}.", participant.sid());
     };
 
     let room_entity = hosted_by.get();
-
-    let identity = participant.identity();
-    let identity_str = identity.as_str();
 
     debug!(
         "{} ({}) published {:?} ({:?}) track {}.",
@@ -277,43 +288,46 @@ fn track_published(
 fn track_unpublished(
     trigger: Trigger<TrackUnpublished>,
     mut commands: Commands,
-    tracks: Query<(Entity, &LivekitTrack, &PublishedBy)>,
-    participants: Query<(Entity, &LivekitParticipant, &HostedBy)>,
+    rooms: Query<&ParticipantIndex>,
+    tracks: Query<(Entity, &LivekitTrack)>,
+    participants: Query<(&LivekitParticipant, &HostedBy, Option<&Publishing>)>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut player_update_tasks: PlayerUpdateTasksMut,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    let TrackUnpublished { participant, track } = trigger.event();
+    let TrackUnpublished {
+        room: event_room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((participant_entity, _, hosted_by)) = participants
-        .iter()
-        .find(|(_, livekit_participant, _)| livekit_participant.sid() == participant.sid())
-    else {
+    let found = rooms.get(*event_room).ok().and_then(|index| {
+        index.find_by_sid(
+            &participants,
+            participant.identity().as_str(),
+            &participant.sid(),
+            |(p, _, _)| p,
+        )
+    });
+
+    let Some((_, hosted_by, publishing)) = found else {
         debug_panic!("No participant entity with sid {}.", participant.sid());
     };
     let room_entity = hosted_by.get();
 
-    let Some((entity, published_by)) =
-        tracks
-            .iter()
-            .find_map(|(entity, livekit_track, published_by)| {
-                if livekit_track.sid() == track.sid() {
-                    Some((entity, published_by))
-                } else {
-                    None
-                }
-            })
+    let Some(entity) = publishing
+        .into_iter()
+        .flat_map(|publishing| tracks.iter_many(publishing.collection()))
+        .find_map(|(entity, livekit_track)| {
+            if livekit_track.sid() == track.sid() {
+                Some(entity)
+            } else {
+                None
+            }
+        })
     else {
         debug_panic!("No track entity with sid {}.", track.sid());
     };
-
-    if published_by.get() != participant_entity {
-        debug_panic!(
-            "Unpublished track {} was not published by {}.",
-            track.sid(),
-            participant.sid()
-        );
-    }
 
     debug!(
         "{} ({}) unpublished {:?} track {}.",

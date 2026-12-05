@@ -1,6 +1,6 @@
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
-use common::{debug_panic, structs::AudioDecoderError, util::AsH160};
+use common::{debug_panic, structs::AudioDecoderError};
 use tokio::sync::{mpsc, oneshot};
 #[cfg(not(target_arch = "wasm32"))]
 use {
@@ -15,9 +15,9 @@ use crate::{
     global_crdt::ChannelControl,
     livekit::{
         participant::{
-            ActiveSpeakersChanged, HostingParticipants, LivekitParticipant, ParticipantConnected,
-            ParticipantConnectionQuality, ParticipantDisconnected, ParticipantMetadataChanged,
-            ParticipantPayload,
+            ActiveSpeakersChanged, LivekitParticipant, ParticipantConnected,
+            ParticipantConnectionQuality, ParticipantDisconnected, ParticipantIndex,
+            ParticipantMetadataChanged, ParticipantPayload,
         },
         room::{
             Connected, Connecting, ConnectingLivekitRoom, Disconnected, LivekitRoom, Reconnecting,
@@ -281,6 +281,7 @@ fn process_room_events(
                         });
                         for publication in &publications {
                             commands.trigger(track::TrackPublished {
+                                room: entity,
                                 participant: Participant::Remote(participant.clone()),
                                 track: publication.clone(),
                             });
@@ -391,6 +392,7 @@ fn process_room_events(
                     participant,
                 } => {
                     commands.trigger(track::TrackPublished {
+                        room: entity,
                         participant: Participant::Remote(participant.clone()),
                         track: publication.clone(),
                     });
@@ -400,6 +402,7 @@ fn process_room_events(
                     participant,
                 } => {
                     commands.trigger(track::TrackUnpublished {
+                        room: entity,
                         participant: Participant::Remote(participant.clone()),
                         track: publication.clone(),
                     });
@@ -541,7 +544,7 @@ type SubscribeToAudio = (
 fn subscribe_to_voice(
     In(input): In<SubscribeToAudio>,
     mut commands: Commands,
-    rooms: Query<(&LivekitRoom, Option<&HostingParticipants>)>,
+    rooms: Query<(&LivekitRoom, &ParticipantIndex)>,
     participants: Query<(&LivekitParticipant, &track::Publishing)>,
     tracks: Query<Entity, With<track::Microphone>>,
 ) {
@@ -550,30 +553,19 @@ fn subscribe_to_voice(
     #[cfg(target_arch = "wasm32")]
     let (room_entity, address, _) = input;
 
-    let Ok((room, maybe_hosting)) = rooms.get(room_entity) else {
+    let Ok((room, index)) = rooms.get(room_entity) else {
         debug_panic!("{} is not an well formed room.", room_entity);
     };
 
-    let Some(hosting) = maybe_hosting else {
+    if index.is_empty() {
         error!(
             "Trying to subscribe to voice in room {}, but there are not participants.",
             room.name()
         );
         return;
-    };
+    }
 
-    let Some((participant, publishing)) =
-        participants
-            .iter_many(hosting.collection())
-            .find(|(participant, _)| {
-                participant
-                    .identity()
-                    .as_str()
-                    .as_h160()
-                    .filter(|participant_address| participant_address == &address)
-                    .is_some()
-            })
-    else {
+    let Some((participant, publishing)) = index.find_by_address(&participants, address) else {
         error!(
             "No participant with address {} in room {}.",
             address,
@@ -602,34 +594,23 @@ fn subscribe_to_voice(
 fn unsubscribe_to_voice(
     In((room_entity, address)): In<(Entity, Address)>,
     mut commands: Commands,
-    rooms: Query<(&LivekitRoom, Option<&HostingParticipants>)>,
+    rooms: Query<(&LivekitRoom, &ParticipantIndex)>,
     participants: Query<(&LivekitParticipant, &track::Publishing)>,
     tracks: Query<Entity, With<track::Microphone>>,
 ) {
-    let Ok((room, maybe_hosting)) = rooms.get(room_entity) else {
+    let Ok((room, index)) = rooms.get(room_entity) else {
         debug_panic!("{} is not an well formed room.", room_entity);
     };
 
-    let Some(hosting) = maybe_hosting else {
+    if index.is_empty() {
         error!(
             "Trying to subscribe to voice in room {}, but there are not participants.",
             room.name()
         );
         return;
-    };
+    }
 
-    let Some((participant, publishing)) =
-        participants
-            .iter_many(hosting.collection())
-            .find(|(participant, _)| {
-                participant
-                    .identity()
-                    .as_str()
-                    .as_h160()
-                    .filter(|participant_address| participant_address == &address)
-                    .is_some()
-            })
-    else {
+    let Some((participant, publishing)) = index.find_by_address(&participants, address) else {
         error!(
             "No participant with address {} in room {}.",
             address,
