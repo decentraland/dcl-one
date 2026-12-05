@@ -974,15 +974,18 @@ mod tests {
 
     #[test]
     fn a_limit_above_the_candidate_count_keeps_every_eligible_neighbour() {
-        let m = matrix(&[&[0, 1, 2], &[0, 1, 2], &[0, 1, 2]], 3);
+        let m = matrix(&[&[0, 1, 2], &[0, 1, 2], &[0, 1, 2], &[0, 1]], 3);
+        let candidates = [false, true, true];
         let rows = build_co_ownership_neighbors(
             &m,
-            &[false, true, true],
+            &candidates,
             CoOwnershipOptions {
                 neighbors_per_item: usize::MAX,
                 ..options(3)
             },
         );
+        let default_rows = build_co_ownership_neighbors(&m, &candidates, options(3));
+        assert_eq!(rows, default_rows);
         let pairs: Vec<_> = rows.iter().map(|row| (row.item, row.neighbor)).collect();
         assert_eq!(pairs, [(0, 1), (0, 2), (1, 2), (2, 1)]);
     }
