@@ -1,7 +1,14 @@
 pub mod name_color;
 pub mod outfits;
 
-use std::{io::Read, path::PathBuf, sync::Arc};
+use std::{
+    io::Read,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 use alloy_core::primitives::Address;
 use anyhow::anyhow;
@@ -135,6 +142,18 @@ const PROFILE_REQUEST_BATCH: usize = 100;
 /// it). Live foreign players touch their entry every frame, so this only reaps departed
 /// peers and addresses scenes/ui asked about once.
 const PROFILE_EVICT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// Cadence for sweeping idle cache entries for eviction when no fetch work is due.
+const PROFILE_EVICT_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+static NEXT_PROFILE_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_profile_revision() -> u64 {
+    NEXT_PROFILE_REVISION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Last `ProfileEntry::revision` reconciled onto a `ForeignPlayer` entity.
+#[derive(Component, Default)]
+pub struct SyncedProfileRevision(u64);
 
 /// Where held profile data came from. Declared in ascending order of authority so the
 /// derived `Ord` ranks them: an equal-version answer only displaces held data when it
@@ -166,6 +185,8 @@ struct ProfileEntry {
     announced: u32,
     /// best data we hold and where it came from
     data: Option<(Box<UserProfile>, ProfileSource)>,
+    /// monotonic counter bumped whenever `data` changes; 0 while unset
+    revision: u64,
     /// the most any reader has asked of this address
     wanted: ProfileTier,
     /// the compact tier's answer, held only while no full data is
@@ -184,6 +205,12 @@ struct ProfileEntry {
 impl ProfileEntry {
     fn profile(&self) -> Option<&UserProfile> {
         self.data.as_ref().map(|(profile, _)| profile.as_ref())
+    }
+
+    fn set_data(&mut self, profile: UserProfile, source: ProfileSource) {
+        self.data = Some((Box::new(profile), source));
+        self.compact = None;
+        self.revision = next_profile_revision();
     }
 
     /// nothing better to look for. A compact reader takes any data; a full reader takes
@@ -231,10 +258,13 @@ impl ProfileEntry {
     }
 
     /// raise what readers need; asking for more than was fetched makes the next fetch due
-    fn want(&mut self, tier: ProfileTier) {
+    fn want(&mut self, tier: ProfileTier) -> bool {
         if tier > self.wanted {
             self.wanted = tier;
             self.next_fetch = None;
+            true
+        } else {
+            false
         }
     }
 
@@ -259,8 +289,7 @@ impl ProfileEntry {
             }
         };
         if improvement {
-            self.data = Some((Box::new(profile), source));
-            self.compact = None;
+            self.set_data(profile, source);
         }
         improvement
     }
@@ -285,18 +314,20 @@ impl ProfileEntry {
     /// an answer at `version` displaces it, a lagging one at `version - 1` ties and loses.
     /// Only the cache's ranking sees the lowered version; the content keeps the real one.
     /// Newer data (a local edit made since) is left alone.
-    fn refetch_deployed(&mut self, version: u32) {
+    fn refetch_deployed(&mut self, version: u32) -> bool {
         let Some((profile, _)) = self.data.as_mut() else {
-            return;
+            return false;
         };
         if profile.version != version {
-            return;
+            return false;
         }
         let Some(lowered) = version.checked_sub(1) else {
-            return;
+            return false;
         };
         profile.version = lowered;
+        self.revision = next_profile_revision();
         self.next_fetch = None;
+        true
     }
 
     /// ask the peer directly when we're missing or behind the announcement: for guests
@@ -347,6 +378,12 @@ pub struct ProfileCache {
     /// the compact source answered a compact POST as an unknown route: compact readers are
     /// served from full profiles for the rest of the session
     compact_unsupported: bool,
+    /// an entry was created, raised, re-announced, or finished a batch since the last scan
+    fetch_dirty: bool,
+    /// earliest `next_fetch` among unsatisfied idle entries, so steady-state frames skip scanning
+    next_retry_at: Option<web_time::Instant>,
+    /// last time `entries` was swept for eviction
+    last_evict_sweep: Option<web_time::Instant>,
 }
 
 #[derive(Default)]
@@ -392,12 +429,58 @@ fn profile_requests(
 }
 
 impl ProfileCache {
+    /// the entry for `address`, created if missing, marked as accessed at `now` by a reader that
+    /// needs `tier` of it
+    fn touch_at(
+        &mut self,
+        address: Address,
+        tier: ProfileTier,
+        now: web_time::Instant,
+    ) -> &mut ProfileEntry {
+        let mut dirty = false;
+        let entry = self.entries.entry(address).or_insert_with(|| {
+            dirty = true;
+            ProfileEntry::default()
+        });
+        entry.last_access = Some(now);
+        if entry.want(tier) {
+            dirty = true;
+        }
+        if dirty {
+            self.fetch_dirty = true;
+        }
+        entry
+    }
+
     /// the entry for `address`, created if missing, marked as accessed now by a reader that
     /// needs `tier` of it
     fn touch(&mut self, address: Address, tier: ProfileTier) -> &mut ProfileEntry {
-        let entry = self.entries.entry(address).or_default();
-        entry.last_access = Some(web_time::Instant::now());
-        entry.want(tier);
+        self.touch_at(address, tier, web_time::Instant::now())
+    }
+
+    fn announce_at(
+        &mut self,
+        address: Address,
+        version: u32,
+        now: web_time::Instant,
+    ) -> &mut ProfileEntry {
+        let mut dirty = false;
+        let entry = self.entries.entry(address).or_insert_with(|| {
+            dirty = true;
+            ProfileEntry::default()
+        });
+        entry.last_access = Some(now);
+        if entry.want(ProfileTier::Full) {
+            dirty = true;
+        }
+        if version > entry.announced {
+            entry.announced = version;
+            entry.next_fetch = None;
+            dirty = true;
+        }
+        if dirty {
+            self.fetch_dirty = true;
+        }
         entry
     }
 
@@ -445,8 +528,7 @@ impl ProfileCache {
                 return;
             }
             entry.announced = profile.version;
-            entry.data = Some((Box::new(profile), ProfileSource::Catalyst));
-            entry.compact = None;
+            entry.set_data(profile, ProfileSource::Catalyst);
         }
     }
 
@@ -458,8 +540,10 @@ impl ProfileCache {
         if !is_senders_own(sender, &profile.content) {
             return false;
         }
-        self.touch(sender, ProfileTier::Full)
-            .apply(profile, ProfileSource::Peer);
+        let entry = self.touch(sender, ProfileTier::Full);
+        if entry.apply(profile, ProfileSource::Peer) && !entry.satisfied() {
+            self.fetch_dirty = true;
+        }
         true
     }
 
@@ -476,6 +560,7 @@ impl ProfileCache {
                 entry.next_fetch = None;
             }
         }
+        self.fetch_dirty = true;
     }
 
     /// a compact POST failed in some other way (a server error, a body that isn't the list, a
@@ -488,6 +573,7 @@ impl ProfileCache {
                 entry.want(ProfileTier::Full);
             }
         }
+        self.fetch_dirty = true;
     }
 
     fn server_snapshots(&self, profile: &UserProfile) -> Option<AvatarSnapshots> {
@@ -536,11 +622,8 @@ impl ProfileManager<'_, '_> {
     /// Record that this address' profile is claimed to exist at `version`; a version
     /// ahead of what we hold makes the fetch cascade due immediately.
     pub fn announce(&mut self, address: Address, version: u32) {
-        let entry = self.cache.touch(address, ProfileTier::Full);
-        if version > entry.announced {
-            entry.announced = version;
-            entry.next_fetch = None;
-        }
+        self.cache
+            .announce_at(address, version, web_time::Instant::now());
     }
 
     pub fn get_image(
@@ -583,7 +666,9 @@ impl ProfileManager<'_, '_> {
     /// fields (the snapshots) only arrive that way.
     pub fn refetch_deployed(&mut self, address: Address, version: u32) {
         if let Some(entry) = self.cache.entries.get_mut(&address) {
-            entry.refetch_deployed(version);
+            if entry.refetch_deployed(version) {
+                self.cache.fetch_dirty = true;
+            }
         }
     }
 
@@ -1101,6 +1186,7 @@ fn drive_profile_fetches(
             None => true,
         });
     let now = web_time::Instant::now();
+    let mut batches_landed = !landed.is_empty();
     for (addresses, result, elapsed) in landed {
         match result {
             Ok(found) => {
@@ -1134,6 +1220,7 @@ fn drive_profile_fetches(
         let Some(results) = batch.complete() else {
             return true;
         };
+        batches_landed = true;
         let elapsed = started.elapsed();
         for (address, result) in results {
             let Some(entry) = entries.get_mut(&address) else {
@@ -1161,17 +1248,32 @@ fn drive_profile_fetches(
                 }
             }
             if !entry.satisfied() {
-                entry.next_fetch = Some(web_time::Instant::now() + PROFILE_FETCH_RETRY);
+                entry.next_fetch = Some(now + PROFILE_FETCH_RETRY);
             }
         }
         false
     });
+
+    if batches_landed {
+        cache.fetch_dirty = true;
+    }
+
+    let retry_due = cache.next_retry_at.is_some_and(|at| at <= now);
+    let evict_due = cache
+        .last_evict_sweep
+        .is_none_or(|at| now.saturating_duration_since(at) >= PROFILE_EVICT_SWEEP_INTERVAL);
+    if !cache.fetch_dirty && !retry_due && !evict_due {
+        return;
+    }
+    cache.fetch_dirty = false;
+    cache.last_evict_sweep = Some(now);
 
     // evict stale entries, except the local player's (so a same-version local edit isn't
     // replaced by a lagging catalyst answer), and collect due entries into batches
     let compact_unsupported = cache.compact_unsupported;
     let mut full = Vec::new();
     let mut compact = Vec::new();
+    let mut next_retry_at: Option<web_time::Instant> = None;
     cache.entries.retain(|address, entry| {
         if entry.evictable(now) && Some(*address) != local {
             debug!("evicting stale profile entry for {address:#x}");
@@ -1184,9 +1286,14 @@ fn drive_profile_fetches(
                 ProfileTier::Full => full.push(*address),
                 ProfileTier::Compact => compact.push(*address),
             }
+        } else if !entry.satisfied() && entry.fetching.is_none() {
+            if let Some(at) = entry.next_fetch {
+                next_retry_at = Some(next_retry_at.map_or(at, |cur| cur.min(at)));
+            }
         }
         true
     });
+    cache.next_retry_at = next_retry_at;
     if full.is_empty() && compact.is_empty() {
         return;
     }
@@ -1207,7 +1314,7 @@ fn drive_profile_fetches(
             requests.aggregated += 1;
         }
         batches.push((
-            web_time::Instant::now(),
+            now,
             IoTaskPool::get().spawn_compat(fetch_profiles(
                 lambdas.clone(),
                 chunk.to_vec(),
@@ -1219,7 +1326,7 @@ fn drive_profile_fetches(
         requests.compact += 1;
         compact_batches.push(CompactBatch {
             addresses: chunk.to_vec(),
-            started: web_time::Instant::now(),
+            started: now,
             task: IoTaskPool::get().spawn_compat(fetch_compact_profiles(
                 compact_base.clone(),
                 chunk.to_vec(),
@@ -1232,40 +1339,58 @@ fn drive_profile_fetches(
 fn request_missing_profiles(
     mut commands: Commands,
     missing: Query<(Entity, &ForeignPlayer), Without<UserProfile>>,
-    versioned: Query<(Entity, &ForeignPlayer, &UserProfile)>,
+    mut versioned: Query<(
+        Entity,
+        &ForeignPlayer,
+        &UserProfile,
+        Option<&mut SyncedProfileRevision>,
+    )>,
     mut manager: ProfileManager,
     mut contexts: Query<&mut GlobalCrdtState>,
     transports: Query<&Transport>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
+    let instant_now = web_time::Instant::now();
 
     // resolved players: push cache movement, but diff before any push — only real
     // changes reach the entity/scenes
-    for (ent, player, current) in versioned.iter() {
-        manager.announce(player.address, player.profile_version);
-        let Some(entry) = manager.cache.entries.get_mut(&player.address) else {
-            continue;
-        };
+    for (ent, player, current, synced) in versioned.iter_mut() {
+        let entry = manager
+            .cache
+            .announce_at(player.address, player.profile_version, instant_now);
+        let entry_rev = entry.revision;
 
-        if let Some(data) = entry.profile() {
-            if data.version >= current.version && data != current {
-                let was_guest = profile_is_guest(current);
-                let is_guest = profile_is_guest(data);
-                if was_guest != is_guest {
-                    if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
-                        global_crdt.update_crdt(
-                            SceneComponentId::PLAYER_IDENTITY_DATA,
-                            CrdtType::LWW_ANY,
-                            player.scene_id,
-                            &PbPlayerIdentityData {
-                                address: format!("{:#x}", player.address),
-                                is_guest,
-                            },
-                        );
+        if entry_rev == 0 || synced.as_deref().is_none_or(|s| s.0 != entry_rev) {
+            if let Some(data) = entry.profile() {
+                if data.version >= current.version && data != current {
+                    let was_guest = profile_is_guest(current);
+                    let is_guest = profile_is_guest(data);
+                    if was_guest != is_guest {
+                        if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
+                            global_crdt.update_crdt(
+                                SceneComponentId::PLAYER_IDENTITY_DATA,
+                                CrdtType::LWW_ANY,
+                                player.scene_id,
+                                &PbPlayerIdentityData {
+                                    address: format!("{:#x}", player.address),
+                                    is_guest,
+                                },
+                            );
+                        }
+                    }
+                    commands
+                        .entity(ent)
+                        .try_insert((data.clone(), SyncedProfileRevision(entry_rev)));
+                } else if entry_rev != 0 {
+                    if let Some(mut synced) = synced {
+                        synced.0 = entry_rev;
+                    } else {
+                        commands
+                            .entity(ent)
+                            .try_insert(SyncedProfileRevision(entry_rev));
                     }
                 }
-                commands.entity(ent).try_insert(data.clone());
             }
         }
 
@@ -1278,10 +1403,9 @@ fn request_missing_profiles(
     // announced version — a name beats a truncated address, and the fetch cascade keeps
     // working toward the announced version
     for (ent, player) in missing.iter() {
-        manager.announce(player.address, player.profile_version);
-        let Some(entry) = manager.cache.entries.get_mut(&player.address) else {
-            continue;
-        };
+        let entry = manager
+            .cache
+            .announce_at(player.address, player.profile_version, instant_now);
 
         if let Some(data) = entry.profile() {
             if let Ok(mut global_crdt) = contexts.get_mut(player.context) {
@@ -1295,7 +1419,9 @@ fn request_missing_profiles(
                     },
                 );
             }
-            commands.entity(ent).try_insert(data.clone());
+            commands
+                .entity(ent)
+                .try_insert((data.clone(), SyncedProfileRevision(entry.revision)));
         }
 
         if entry.wants_p2p(now) && send_profile_request(player, &transports) {
@@ -1435,7 +1561,11 @@ fn pipe_profile_changes_to_scene(
 
 pub fn process_profile_events(
     mut commands: Commands,
-    mut players: Query<(&mut ForeignPlayer, Option<&mut UserProfile>)>,
+    mut players: Query<(
+        &mut ForeignPlayer,
+        Option<&mut UserProfile>,
+        Option<&mut SyncedProfileRevision>,
+    )>,
     mut events: EventReader<ProfileEvent>,
     mut last_sent_request: Local<HashMap<Entity, f64>>,
     time: Res<Time>,
@@ -1499,7 +1629,7 @@ pub fn process_profile_events(
                 }
             }
             ProfileEventType::Version(v) => {
-                if let Ok((mut player, _)) = players.get_mut(ev.sender) {
+                if let Ok((mut player, _, _)) = players.get_mut(ev.sender) {
                     if player.profile_version != v.profile_version {
                         player.profile_version = v.profile_version;
                     }
@@ -1510,7 +1640,7 @@ pub fn process_profile_events(
                 }
             }
             ProfileEventType::Response(r) => {
-                if let Ok((mut player, maybe_profile)) = players.get_mut(ev.sender) {
+                if let Ok((mut player, maybe_profile, maybe_synced)) = players.get_mut(ev.sender) {
                     let serialized_profile: SerializedProfile =
                         match serde_json::from_str(&r.serialized_profile) {
                             Ok(p) => p,
@@ -1569,9 +1699,18 @@ pub fn process_profile_events(
                     if let Some(mut existing_profile) = maybe_profile {
                         if existing_profile.as_ref() != &profile {
                             *existing_profile = profile;
+                            if let Some(mut synced) = maybe_synced {
+                                synced.0 = 0;
+                            } else {
+                                commands
+                                    .entity(ev.sender)
+                                    .try_insert(SyncedProfileRevision(0));
+                            }
                         }
                     } else {
-                        commands.entity(ev.sender).try_insert(profile);
+                        commands
+                            .entity(ev.sender)
+                            .try_insert((profile, SyncedProfileRevision(0)));
                     }
                 } else {
                     warn!("profile update for unknown player {:?}", ev.sender);
