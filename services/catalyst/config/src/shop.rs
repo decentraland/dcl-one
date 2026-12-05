@@ -207,10 +207,6 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
     pub marketplace_catalog_cache_ttl_secs: u64,
 
-    /// Warm the default Shop feeds. When omitted, follows the catalog cache switch.
-    #[arg(long, env = "MARKETPLACE_FEED_WARMER_ENABLED", action = clap::ArgAction::Set)]
-    pub marketplace_feed_warmer_enabled: Option<bool>,
-
     // The marketplace chain indexes (src/marketplace/{chain_walk,nft_index,
     // trade_events}): eth_getLogs over the TRADE_RPC_URLS entry of each chain
     // (1=, 137=; ETH_RPC_URL for Ethereum when the list has none), the item

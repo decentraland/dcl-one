@@ -4955,8 +4955,7 @@ nodes, sort methods and memory.
 Workload: the Shop's default feeds, newest first and one row per item
 (`/v3/catalog/unified?groupBy=item`, with and without `listingType=primary`,
 for all items, wearables and emotes), and the Sites newest and deals rails.
-They are the Shop's first page in world and on the web, and the feed warmer
-reads the six default feeds every minute. Each read builds the
+They are the Shop's first page in world and on the web. Each read builds the
 `unified_trades` CTE for the trade kinds it lists and the received payments
 its branches take (`shop_queries::trades_read_by`): USD-pegged MANA for the
 native branch, MANA for the legacy one, item orders only unless the read
@@ -7778,28 +7777,6 @@ shorten the interval and trigger a fresh read. The partial
 `legacy_order_open_expiry_idx (network, expires_at)` supplies the first
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
-
-The Shop reads its default feeds every 60 s when `MARKETPLACE_FEED_WARMER_ENABLED`
-is true. When omitted, the warmer follows the v1 cache setting (a positive TTL enables it). The database's cache is shared, so one process
-in the fleet does it: the warmer is a fleet-wide job (`shop-feed-warmer`)
-that runs under its lease. An API replica, which runs no fleet jobs, stands
-it down.
-- **The feeds** are the first pages the Shop's clients open on
-  `/v3/catalog/unified`: All, wearable and emote, newest first, on sale, one
-  row per item, 48 to a page. Each is read twice: as is, and with
-  `listingType=primary`, which the clients send for a visitor without the
-  Marketplace.
-- **How it reads.** It is the route's own read, one feed at a time. The first
-  pass runs within 60 s of taking the lease, at a random point. Its page
-  statement runs under a 60 s bound, where a request's is 10 s, so a cold
-  page is read in full.
-- **Pass outcome.** A pass is the job's success only when it read all six
-  feeds. A failed read, or a pass cut short by shutdown, is a failed pass.
-  After failures the wait doubles, up to 15 minutes.
-- **What it does and doesn't do.** It answers no request: every request
-  still reads live under its own bound, with its own gate and proofs. It only
-  keeps the pages those feeds touch in the database's cache, so a request
-  finds them cold less often.
 
 The transaction holds a pooled connection, so a reader never waits on
 anything else while it holds it:

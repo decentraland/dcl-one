@@ -421,7 +421,6 @@ fn market_settings(url: &str, eth_url: &str, writes: bool) -> Settings {
         mirrors_enabled: true,
         mirror_pages_per_tick: 1,
         catalog_cache_ttl: Duration::ZERO,
-        feed_warmer_enabled: false,
         admin_token: Some("s3cr3t".to_string()),
         ..MarketSettings::default()
     })
@@ -2240,10 +2239,6 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         assert_eq!(cache, expected, "{uri}");
     }
     selling.readers.end_refresh(&directory, hold, true);
-
-    // The Shop feed warmer reads the default feeds the route answers.
-    super::feed_warmer::served::the_default_feeds_are_read_under_the_warming_bound(&selling, &pool)
-        .await;
 
     sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
         .bind(WALLET_A)
