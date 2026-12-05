@@ -289,6 +289,13 @@ pub struct SceneColliderData {
     /// overlaps.
     collider_set: ColliderSet,
     scaled_collider: bimap::BiMap<ColliderId, ColliderHandle>,
+    /// Secondary index from scene entity to its active collider handles, kept in sync with
+    /// `scaled_collider` across `set_collider` and `remove_collider` so per-entity queries avoid
+    /// scanning every collider in the scene.
+    entity_colliders: HashMap<SceneEntityId, Vec<ColliderHandle>>,
+    /// Reverse slot map into `entity_colliders` so removing a collider from a multipart entity
+    /// swaps out in O(1) without scanning its handle list.
+    entity_collider_slots: HashMap<ColliderHandle, usize>,
     collider_state: HashMap<ColliderId, ColliderState>,
     bvh: BroadPhaseBvh,
     changes: ColliderChanges,
@@ -515,7 +522,30 @@ impl SceneColliderData {
         let handle = self.collider_set.insert(new_collider);
         self.changes.changed(handle, groups);
         self.scaled_collider.insert(id.to_owned(), handle);
+        self.index_entity_collider(id.entity, handle);
         debug!("set {id:?} collider");
+    }
+
+    fn index_entity_collider(&mut self, entity: SceneEntityId, handle: ColliderHandle) {
+        let handles = self.entity_colliders.entry(entity).or_default();
+        let slot = handles.len();
+        handles.push(handle);
+        self.entity_collider_slots.insert(handle, slot);
+    }
+
+    fn unindex_entity_collider(&mut self, entity: SceneEntityId, handle: ColliderHandle) {
+        if let Some(slot) = self.entity_collider_slots.remove(&handle) {
+            if let Some(handles) = self.entity_colliders.get_mut(&entity) {
+                debug_assert_eq!(handles.get(slot), Some(&handle));
+                handles.swap_remove(slot);
+                if let Some(&moved) = handles.get(slot) {
+                    self.entity_collider_slots.insert(moved, slot);
+                }
+                if handles.is_empty() {
+                    self.entity_colliders.remove(&entity);
+                }
+            }
+        }
     }
 
     /// Ground heightfield over a regular grid centred on `centre`. `heights` is row-major with
@@ -1446,36 +1476,40 @@ impl SceneColliderData {
 
     /// Like [`closest_point_to`] but operates across all colliders attached to
     /// `entity` whose collision groups intersect `collision_mask`, and returns
-    /// the specific [`ColliderId`] that produced the nearest point.
+    /// the specific [`ColliderId`] that produced the nearest point. Ties at
+    /// equal squared distance are broken deterministically by [`ColliderId`].
     pub fn closest_point_to_entity(
         &self,
         origin: Vec3,
         entity: SceneEntityId,
         collision_mask: u32,
     ) -> Option<(Vec3, ColliderId)> {
+        let handles = self.entity_colliders.get(&entity)?;
         let mask = Group::from_bits_truncate(collision_mask);
         let groups = InteractionGroups::new(mask, mask, InteractionTestMode::And);
         let origin_pt = origin.as_dvec3().into();
-        let mut best: Option<(f64, Vec3, ColliderId)> = None;
-        for (cid, handle) in self.scaled_collider.iter() {
-            if cid.entity != entity {
-                continue;
-            }
-            let Some(collider) = self.collider_set.get(*handle) else {
+        let mut best: Option<(f64, Vec3, &ColliderId)> = None;
+        for &handle in handles {
+            let Some(collider) = self.collider_set.get(handle) else {
                 continue;
             };
             if !collider.is_enabled() || !collider.collision_groups().test(groups) {
                 continue;
             }
+            let Some(cid) = self.get_id(handle) else {
+                continue;
+            };
             let proj = collider
                 .shape()
                 .project_point(collider.position(), &origin_pt, true);
             let d2 = (proj.point - origin_pt).norm_squared();
-            if best.as_ref().is_none_or(|(prev_d2, _, _)| d2 < *prev_d2) {
-                best = Some((d2, DVec3::from(proj.point).as_vec3(), cid.clone()));
+            if best.as_ref().is_none_or(|(prev_d2, _, prev_id)| {
+                d2 < *prev_d2 || (d2 == *prev_d2 && cid < *prev_id)
+            }) {
+                best = Some((d2, DVec3::from(proj.point).as_vec3(), cid));
             }
         }
-        best.map(|(_, p, id)| (p, id))
+        best.map(|(_, p, id)| (p, id.clone()))
     }
 
     /// Centre of a collider's axis-aligned bounding box in world space.
@@ -1500,11 +1534,11 @@ impl SceneColliderData {
     }
 
     pub fn remove_collider(&mut self, id: &ColliderId) {
-        if let Some(handle) = self.scaled_collider.get_by_left(id) {
+        if let Some(handle) = self.scaled_collider.get_by_left(id).copied() {
             let groups = self
                 .collider_set
                 .remove(
-                    *handle,
+                    handle,
                     &mut self.dummy_rapier_structs.0,
                     &mut self.dummy_rapier_structs.1,
                     false,
@@ -1512,7 +1546,8 @@ impl SceneColliderData {
                 .map_or(InteractionGroups::none(), |removed| {
                     removed.collision_groups()
                 });
-            self.changes.removed(*handle, groups);
+            self.changes.removed(handle, groups);
+            self.unindex_entity_collider(id.entity, handle);
         }
 
         self.scaled_collider.remove_by_left(id);
@@ -2633,5 +2668,427 @@ mod tests {
                 assert!((h - y).abs() < 1e-3, "x {x}: {h} vs the floor {y}");
             }
         }
+    }
+
+    fn boxed_collider(mask: u32, half_extents: Vec3, centre: Vec3) -> Collider {
+        let layers = Group::from_bits_truncate(mask);
+        ColliderBuilder::cuboid(
+            f64::from(half_extents.x),
+            f64::from(half_extents.y),
+            f64::from(half_extents.z),
+        )
+        .translation(centre.as_dvec3().into())
+        .collision_groups(InteractionGroups::new(
+            layers,
+            layers,
+            InteractionTestMode::And,
+        ))
+        .build()
+    }
+
+    fn assert_entity_index_matches_bimap(colliders: &SceneColliderData) {
+        let mut expected: HashMap<SceneEntityId, HashSet<ColliderHandle>> = HashMap::new();
+        for (cid, &handle) in colliders.scaled_collider.iter() {
+            expected.entry(cid.entity).or_default().insert(handle);
+        }
+        assert_eq!(colliders.entity_colliders.len(), expected.len());
+        assert_eq!(
+            colliders.entity_collider_slots.len(),
+            colliders.scaled_collider.len()
+        );
+        for (entity, handles) in &colliders.entity_colliders {
+            assert!(
+                !handles.is_empty(),
+                "entity {entity:?} retained an empty handle list"
+            );
+            let indexed: HashSet<ColliderHandle> = handles.iter().copied().collect();
+            assert_eq!(
+                indexed.len(),
+                handles.len(),
+                "entity {entity:?} had duplicate handles"
+            );
+            assert_eq!(expected.get(entity), Some(&indexed));
+            for (slot, &handle) in handles.iter().enumerate() {
+                assert_eq!(
+                    colliders.entity_collider_slots.get(&handle),
+                    Some(&slot),
+                    "slot map mismatch for {entity:?} handle {handle:?}"
+                );
+            }
+        }
+    }
+
+    fn brute_force_closest(
+        colliders: &SceneColliderData,
+        origin: Vec3,
+        entity: SceneEntityId,
+        collision_mask: u32,
+    ) -> Option<(Vec3, ColliderId)> {
+        let mask = Group::from_bits_truncate(collision_mask);
+        let groups = InteractionGroups::new(mask, mask, InteractionTestMode::And);
+        let origin_pt = origin.as_dvec3().into();
+        let mut best: Option<(f64, Vec3, &ColliderId)> = None;
+        for (cid, handle) in colliders.scaled_collider.iter() {
+            if cid.entity != entity {
+                continue;
+            }
+            let Some(collider) = colliders.collider_set.get(*handle) else {
+                continue;
+            };
+            if !collider.is_enabled() || !collider.collision_groups().test(groups) {
+                continue;
+            }
+            let proj = collider
+                .shape()
+                .project_point(collider.position(), &origin_pt, true);
+            let d2 = (proj.point - origin_pt).norm_squared();
+            if best.as_ref().is_none_or(|(prev_d2, _, prev_id)| {
+                d2 < *prev_d2 || (d2 == *prev_d2 && cid < *prev_id)
+            }) {
+                best = Some((d2, DVec3::from(proj.point).as_vec3(), cid));
+            }
+        }
+        best.map(|(_, p, id)| (p, id.clone()))
+    }
+
+    #[test]
+    fn entity_collider_index_tracks_lifecycle_and_matches_bimap() {
+        let pointer = ColliderLayer::ClPointer as u32;
+        let physics = ColliderLayer::ClPhysics as u32;
+        let mut colliders = SceneColliderData::default();
+        let mut world = World::new();
+        let ent_a = world.spawn_empty().id();
+        let ent_b = world.spawn_empty().id();
+
+        let scene_a = SceneEntityId::from_proto_u32(512);
+        let scene_b = SceneEntityId::from_proto_u32(513);
+        let a_near = ColliderId::new(scene_a, Some("near".to_owned()), 0);
+        let a_far = ColliderId::new(scene_a, Some("far".to_owned()), 1);
+        let a_physics = ColliderId::new(scene_a, Some("phys".to_owned()), 2);
+        let b_only = ColliderId::new(scene_b, Some("other".to_owned()), 0);
+
+        // Initial registration across multiple entities and layers.
+        colliders.set_collider(
+            &a_far,
+            boxed_collider(pointer, Vec3::splat(0.5), Vec3::new(10.0, 0.0, 0.0)),
+            Some(ent_a),
+        );
+        colliders.set_collider(
+            &a_near,
+            boxed_collider(pointer, Vec3::splat(0.5), Vec3::new(3.0, 0.0, 0.0)),
+            Some(ent_a),
+        );
+        colliders.set_collider(
+            &a_physics,
+            boxed_collider(physics, Vec3::splat(0.5), Vec3::new(1.0, 0.0, 0.0)),
+            Some(ent_a),
+        );
+        colliders.set_collider(
+            &b_only,
+            boxed_collider(pointer, Vec3::splat(0.5), Vec3::new(0.5, 0.0, 0.0)),
+            Some(ent_b),
+        );
+        assert_entity_index_matches_bimap(&colliders);
+
+        let origin = Vec3::ZERO;
+        assert_eq!(
+            colliders.closest_point_to_entity(origin, scene_a, pointer),
+            brute_force_closest(&colliders, origin, scene_a, pointer),
+        );
+        let (pt, hit_id) = colliders
+            .closest_point_to_entity(origin, scene_a, pointer)
+            .unwrap();
+        assert_eq!(hit_id, a_near);
+        assert!((pt - Vec3::new(2.5, 0.0, 0.0)).length() < 1e-4);
+
+        // Physics query hits the physics collider on scene_a.
+        let (_, phys_hit) = colliders
+            .closest_point_to_entity(origin, scene_a, physics)
+            .unwrap();
+        assert_eq!(phys_hit, a_physics);
+
+        // Replacement moves a_near farther away so a_far becomes nearest.
+        colliders.set_collider(
+            &a_near,
+            boxed_collider(pointer, Vec3::splat(0.5), Vec3::new(20.0, 0.0, 0.0)),
+            Some(ent_a),
+        );
+        assert_entity_index_matches_bimap(&colliders);
+        assert_eq!(
+            colliders.closest_point_to_entity(origin, scene_a, pointer),
+            brute_force_closest(&colliders, origin, scene_a, pointer),
+        );
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(origin, scene_a, pointer)
+                .unwrap()
+                .1,
+            a_far
+        );
+
+        // Shape/transform update disables a_far when scaled below threshold, falling back to a_near.
+        colliders.update_collider_transform(
+            &a_far,
+            &GlobalTransform::from(
+                Transform::from_xyz(10.0, 0.0, 0.0).with_scale(Vec3::splat(0.001)),
+            ),
+        );
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(origin, scene_a, pointer)
+                .unwrap()
+                .1,
+            a_near
+        );
+        // Scaling a_far back up re-enables it in place.
+        colliders.update_collider_transform(
+            &a_far,
+            &GlobalTransform::from(Transform::from_xyz(4.0, 0.0, 0.0).with_scale(Vec3::splat(2.0))),
+        );
+        assert_eq!(
+            colliders.closest_point_to_entity(origin, scene_a, pointer),
+            brute_force_closest(&colliders, origin, scene_a, pointer),
+        );
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(origin, scene_a, pointer)
+                .unwrap()
+                .1,
+            a_far
+        );
+
+        // Ownership transfer: ent_b takes over a_far; removing for ent_a leaves it intact.
+        colliders.set_collider(
+            &a_far,
+            boxed_collider(pointer, Vec3::splat(0.5), Vec3::new(2.0, 0.0, 0.0)),
+            Some(ent_b),
+        );
+        colliders.remove_collider_of(&a_far, ent_a);
+        assert_entity_index_matches_bimap(&colliders);
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(origin, scene_a, pointer)
+                .unwrap()
+                .1,
+            a_far
+        );
+
+        // Removing for the actual owner removes a_far and leaves the other colliders on scene_a.
+        colliders.remove_collider_of(&a_far, ent_b);
+        assert_entity_index_matches_bimap(&colliders);
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(origin, scene_a, pointer)
+                .unwrap()
+                .1,
+            a_near
+        );
+
+        // Removing every collider of scene_a clears its index entry completely.
+        colliders.remove_collider(&a_near);
+        colliders.remove_collider(&a_physics);
+        assert_entity_index_matches_bimap(&colliders);
+        assert!(!colliders.entity_colliders.contains_key(&scene_a));
+        assert!(colliders
+            .closest_point_to_entity(origin, scene_a, pointer)
+            .is_none());
+        // scene_b remains untouched.
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(origin, scene_b, pointer)
+                .unwrap()
+                .1,
+            b_only
+        );
+    }
+
+    #[test]
+    fn equal_distance_colliders_select_lowest_id_deterministically() {
+        let pointer = ColliderLayer::ClPointer as u32;
+        let entity = SceneEntityId::from_proto_u32(600);
+        let id_low = ColliderId::new(entity, Some("a".to_owned()), 0);
+        let id_mid = ColliderId::new(entity, Some("b".to_owned()), 1);
+        let id_high = ColliderId::new(entity, Some("c".to_owned()), 2);
+
+        for order in [
+            [&id_low, &id_mid, &id_high],
+            [&id_high, &id_mid, &id_low],
+            [&id_mid, &id_high, &id_low],
+        ] {
+            let mut colliders = SceneColliderData::default();
+            for (idx, id) in order.iter().enumerate() {
+                let pos = match idx {
+                    0 => Vec3::new(3.0, 0.0, 0.0),
+                    1 => Vec3::new(-3.0, 0.0, 0.0),
+                    _ => Vec3::new(0.0, 0.0, 3.0),
+                };
+                colliders.set_collider(id, boxed_collider(pointer, Vec3::splat(0.5), pos), None);
+            }
+            let (_, winner) = colliders
+                .closest_point_to_entity(Vec3::ZERO, entity, pointer)
+                .unwrap();
+            assert_eq!(winner, id_low);
+
+            // Removing the lowest id promotes the next lowest deterministically.
+            colliders.remove_collider(&id_low);
+            let (_, next_winner) = colliders
+                .closest_point_to_entity(Vec3::ZERO, entity, pointer)
+                .unwrap();
+            assert_eq!(next_winner, id_mid);
+        }
+    }
+
+    #[test]
+    fn despawning_entity_removes_collider_from_entity_index() {
+        let pointer = ColliderLayer::ClPointer as u32;
+        let mut world = World::new();
+        world.add_observer(on_collider_removed::<CtCollider>);
+        let root = world.spawn(SceneColliderData::default()).id();
+        let scene_entity = SceneEntityId::from_proto_u32(700);
+        let container = ContainerEntity {
+            container: root,
+            root,
+            container_id: scene_entity,
+        };
+        let id = ColliderId::new(scene_entity, Some("part".to_owned()), 0);
+        let child = world
+            .spawn((
+                container,
+                HasCollider::<CtCollider>(id.clone(), Default::default()),
+            ))
+            .id();
+        world
+            .get_mut::<SceneColliderData>(root)
+            .unwrap()
+            .set_collider(
+                &id,
+                boxed_collider(pointer, Vec3::splat(0.5), Vec3::new(1.0, 0.0, 0.0)),
+                Some(child),
+            );
+        assert!(world
+            .get::<SceneColliderData>(root)
+            .unwrap()
+            .closest_point_to_entity(Vec3::ZERO, scene_entity, pointer)
+            .is_some());
+
+        world.entity_mut(child).despawn();
+
+        let colliders = world.get::<SceneColliderData>(root).unwrap();
+        assert_entity_index_matches_bimap(colliders);
+        assert!(colliders
+            .closest_point_to_entity(Vec3::ZERO, scene_entity, pointer)
+            .is_none());
+    }
+
+    #[test]
+    fn multipart_entity_removal_keeps_slot_index_consistent() {
+        const PART_COUNT: usize = 4096;
+        let pointer = ColliderLayer::ClPointer as u32;
+        let entity = SceneEntityId::from_proto_u32(750);
+        let ids: Vec<ColliderId> = (0..PART_COUNT)
+            .map(|i| ColliderId::new(entity, Some("part".to_owned()), i as u32))
+            .collect();
+
+        // Insertion-order removal (the glTF teardown order).
+        let mut colliders = SceneColliderData::default();
+        for (i, id) in ids.iter().enumerate() {
+            colliders.set_collider(
+                id,
+                boxed_collider(
+                    pointer,
+                    Vec3::splat(0.25),
+                    Vec3::new(1.0 + i as f32, 0.0, 0.0),
+                ),
+                None,
+            );
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(Vec3::ZERO, entity, pointer)
+                .unwrap()
+                .1,
+            ids[0]
+        );
+
+        let mid = PART_COUNT / 2;
+        for id in &ids[..mid] {
+            colliders.remove_collider(id);
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        assert_eq!(
+            colliders
+                .closest_point_to_entity(Vec3::ZERO, entity, pointer)
+                .unwrap()
+                .1,
+            ids[mid]
+        );
+
+        for id in &ids[mid..] {
+            colliders.remove_collider(id);
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        assert!(colliders.entity_colliders.is_empty());
+        assert!(colliders.entity_collider_slots.is_empty());
+        assert!(colliders
+            .closest_point_to_entity(Vec3::ZERO, entity, pointer)
+            .is_none());
+
+        // Reverse-order removal.
+        for (i, id) in ids.iter().enumerate() {
+            colliders.set_collider(
+                id,
+                boxed_collider(
+                    pointer,
+                    Vec3::splat(0.25),
+                    Vec3::new(1.0 + i as f32, 0.0, 0.0),
+                ),
+                None,
+            );
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        for id in ids.iter().rev() {
+            colliders.remove_collider(id);
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        assert!(colliders.entity_colliders.is_empty());
+        assert!(colliders.entity_collider_slots.is_empty());
+
+        // Mixed order with in-place overwrites.
+        let subset = &ids[..512];
+        for (i, id) in subset.iter().enumerate() {
+            colliders.set_collider(
+                id,
+                boxed_collider(
+                    pointer,
+                    Vec3::splat(0.25),
+                    Vec3::new(1.0 + i as f32, 0.0, 0.0),
+                ),
+                None,
+            );
+        }
+        for (i, id) in subset.iter().enumerate().step_by(3) {
+            colliders.set_collider(
+                id,
+                boxed_collider(
+                    pointer,
+                    Vec3::splat(0.25),
+                    Vec3::new(1000.0 + i as f32, 0.0, 0.0),
+                ),
+                None,
+            );
+        }
+        assert_entity_index_matches_bimap(&colliders);
+
+        for id in subset.iter().step_by(2) {
+            colliders.remove_collider(id);
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        for id in subset.iter().skip(1).step_by(2).rev() {
+            colliders.remove_collider(id);
+        }
+        assert_entity_index_matches_bimap(&colliders);
+        assert!(colliders.entity_colliders.is_empty());
+        assert!(colliders.entity_collider_slots.is_empty());
     }
 }

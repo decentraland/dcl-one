@@ -28,7 +28,7 @@ use {
 #[cfg(not(target_arch = "wasm32"))]
 use crate::livekit::{
     kira_bridge::kira_thread,
-    livekit_bridge::{livekit_video_thread, AudioTrackKiraBridge, I420BufferExt},
+    livekit_bridge::{livekit_video_thread, AudioPumpCancel, AudioTrackKiraBridge, I420BufferExt},
     track::{AudioStreamingHandle, LivekitTrackTask, OpenAudioSender, VideoFrameReceiver},
     LivekitAudioManager,
 };
@@ -44,10 +44,10 @@ use crate::voice_chat::VoiceRoomTrack;
 use crate::{
     global_crdt::{PlayerMessage, PlayerUpdate},
     livekit::{
-        participant::{ActiveSpeaker, HostedBy, LivekitParticipant},
+        participant::{ActiveSpeaker, HostedBy, LivekitParticipant, ParticipantIndex},
         plugin::{PlayerUpdateTask, PlayerUpdateTasksMut},
         track::{
-            Audio, Camera, LivekitTrack, Microphone, PublishedBy, ScreenshareAudio,
+            Audio, Camera, LivekitTrack, Microphone, PublishedBy, Publishing, ScreenshareAudio,
             ScreenshareVideo, SubscribeToAudioTrack, SubscribeToTrack, Subscribed, Subscribing,
             TrackPublished, TrackSubscribed, TrackUnpublished, TrackUnsubscribed,
             UnsubscribeToTrack, Unsubscribed, Unsubscribing, Video,
@@ -114,25 +114,67 @@ impl Plugin for LivekitTrackPlugin {
     }
 }
 
+/// Resolves a track entity published by `participant_sid` in `room` through the room's
+/// `ParticipantIndex` and that participant's `Publishing` relationship.
+fn find_published_track_by_sid<P, T>(
+    room: Entity,
+    participant_sid: &str,
+    rooms: &Query<&ParticipantIndex>,
+    participants: &Query<(&P, Option<&Publishing>)>,
+    tracks: &Query<(Entity, &T)>,
+    matches_participant: impl Fn(&P) -> bool,
+    matches_track: impl Fn(&T) -> bool,
+) -> Option<(Entity, Entity)>
+where
+    P: Component,
+    T: Component,
+{
+    let index = rooms.get(room).ok()?;
+    let participant_entity = index.get_by_sid(participant_sid)?;
+    let (participant, publishing) = participants.get(participant_entity).ok()?;
+    if !matches_participant(participant) {
+        return None;
+    }
+    let publishing = publishing?;
+    let track_entity = tracks
+        .iter_many(publishing.collection())
+        .find_map(|(entity, track)| matches_track(track).then_some(entity))?;
+    Some((participant_entity, track_entity))
+}
+
 fn track_published(
     trigger: Trigger<TrackPublished>,
     mut commands: Commands,
-    participants: Query<(Entity, &LivekitParticipant, &HostedBy, Has<ActiveSpeaker>)>,
+    rooms: Query<&ParticipantIndex>,
+    participants: Query<(&LivekitParticipant, Has<ActiveSpeaker>)>,
     scene_rooms: Query<&crate::SceneRoom>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut player_update_tasks: PlayerUpdateTasksMut,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    let TrackPublished { participant, track } = trigger.event();
+    let TrackPublished {
+        room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((participant_entity, _, hosted_by, has_active_speaker)) = participants
-        .iter()
-        .find(|(_, livekit_participant, _, _)| livekit_participant.sid() == participant.sid())
+    let participant_sid = participant.sid();
+    let Some((participant_entity, has_active_speaker)) = rooms
+        .get(*room)
+        .ok()
+        .and_then(|index| index.get_by_sid(participant_sid.as_str()))
+        .and_then(|entity| {
+            participants
+                .get(entity)
+                .ok()
+                .filter(|(livekit_participant, _)| livekit_participant.sid() == participant_sid)
+                .map(|(_, has_active_speaker)| (entity, has_active_speaker))
+        })
     else {
-        debug_panic!("No participant entity with sid {}.", participant.sid());
+        debug_panic!("No participant entity with sid {}.", participant_sid);
     };
 
-    let room_entity = hosted_by.get();
+    let room_entity = *room;
 
     let identity = participant.identity();
     let identity_str = identity.as_str();
@@ -221,7 +263,7 @@ fn track_published(
         };
         #[cfg(target_arch = "wasm32")]
         if track.source() == TrackSource::Microphone {
-            entity_cmd.try_insert(ProximityMicrophone);
+            entity_cmd.try_insert(ProximityMicrophone::default());
         }
         let task = livekit_runtime.spawn(async move {
             sender
@@ -247,43 +289,37 @@ fn track_published(
 fn track_unpublished(
     trigger: Trigger<TrackUnpublished>,
     mut commands: Commands,
-    tracks: Query<(Entity, &LivekitTrack, &PublishedBy)>,
-    participants: Query<(Entity, &LivekitParticipant, &HostedBy)>,
+    rooms: Query<&ParticipantIndex>,
+    participants: Query<(&LivekitParticipant, Option<&Publishing>)>,
+    tracks: Query<(Entity, &LivekitTrack)>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut player_update_tasks: PlayerUpdateTasksMut,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    let TrackUnpublished { participant, track } = trigger.event();
+    let TrackUnpublished {
+        room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((participant_entity, _, hosted_by)) = participants
-        .iter()
-        .find(|(_, livekit_participant, _)| livekit_participant.sid() == participant.sid())
-    else {
-        debug_panic!("No participant entity with sid {}.", participant.sid());
-    };
-    let room_entity = hosted_by.get();
-
-    let Some((entity, published_by)) =
-        tracks
-            .iter()
-            .find_map(|(entity, livekit_track, published_by)| {
-                if livekit_track.sid() == track.sid() {
-                    Some((entity, published_by))
-                } else {
-                    None
-                }
-            })
-    else {
-        debug_panic!("No track entity with sid {}.", track.sid());
-    };
-
-    if published_by.get() != participant_entity {
+    let participant_sid = participant.sid();
+    let track_sid = track.sid();
+    let Some((_, entity)) = find_published_track_by_sid(
+        *room,
+        participant_sid.as_str(),
+        &rooms,
+        &participants,
+        &tracks,
+        |livekit_participant| livekit_participant.sid() == participant_sid,
+        |livekit_track| livekit_track.sid() == track_sid,
+    ) else {
         debug_panic!(
-            "Unpublished track {} was not published by {}.",
-            track.sid(),
-            participant.sid()
+            "No track entity with sid {} published by {}.",
+            track_sid,
+            participant_sid
         );
-    }
+    };
+    let room_entity = *room;
 
     debug!(
         "{} ({}) unpublished {:?} track {}.",
@@ -330,18 +366,31 @@ fn track_unpublished(
 fn track_subscribed(
     trigger: Trigger<TrackSubscribed>,
     mut commands: Commands,
+    rooms: Query<&ParticipantIndex>,
+    participants: Query<(&LivekitParticipant, Option<&Publishing>)>,
     tracks: Query<(Entity, &LivekitTrack)>,
 ) {
-    let TrackSubscribed { track } = trigger.event();
+    let TrackSubscribed {
+        room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((entity, _)) = tracks
-        .iter()
-        .find(|(_, subscribing)| subscribing.sid() == track.sid())
-    else {
-        debug_panic!("No subscribing track with sid {}.", track.sid());
+    let participant_sid = participant.sid();
+    let track_sid = track.sid();
+    let Some((_, entity)) = find_published_track_by_sid(
+        *room,
+        participant_sid.as_str(),
+        &rooms,
+        &participants,
+        &tracks,
+        |livekit_participant| livekit_participant.sid() == participant_sid,
+        |subscribing| subscribing.sid() == track_sid,
+    ) else {
+        debug_panic!("No subscribing track with sid {}.", track_sid);
     };
 
-    debug!("Subscribed to track {}.", track.sid());
+    debug!("Subscribed to track {}.", track_sid);
     // the page's snapshot now carries the subscribed RemoteTrack
     #[cfg(target_arch = "wasm32")]
     commands.entity(entity).try_insert(LivekitTrack {
@@ -353,18 +402,31 @@ fn track_subscribed(
 fn track_unsubscribed(
     trigger: Trigger<TrackUnsubscribed>,
     mut commands: Commands,
+    rooms: Query<&ParticipantIndex>,
+    participants: Query<(&LivekitParticipant, Option<&Publishing>)>,
     tracks: Query<(Entity, &LivekitTrack)>,
 ) {
-    let TrackUnsubscribed { track } = trigger.event();
+    let TrackUnsubscribed {
+        room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((entity, _)) = tracks
-        .iter()
-        .find(|(_, unsubscribing)| unsubscribing.sid() == track.sid())
-    else {
-        debug_panic!("No unsubscribing track with sid {}.", track.sid());
+    let participant_sid = participant.sid();
+    let track_sid = track.sid();
+    let Some((_, entity)) = find_published_track_by_sid(
+        *room,
+        participant_sid.as_str(),
+        &rooms,
+        &participants,
+        &tracks,
+        |livekit_participant| livekit_participant.sid() == participant_sid,
+        |unsubscribing| unsubscribing.sid() == track_sid,
+    ) else {
+        debug_panic!("No unsubscribing track with sid {}.", track_sid);
     };
 
-    debug!("Unsubscribed to track {}.", track.sid());
+    debug!("Unsubscribed to track {}.", track_sid);
     #[cfg(target_arch = "wasm32")]
     commands.entity(entity).try_insert(LivekitTrack {
         track: track.clone(),
@@ -564,7 +626,7 @@ fn audio_track_is_now_subscribed(
         debug_panic!("A subscribed audio track did not have a audio RemoteTrack.");
     };
 
-    let decoder = AudioTrackKiraBridge::new(audio, 48_000);
+    let (decoder, cancel) = AudioTrackKiraBridge::new(audio, 48_000);
 
     // a call's voices follow the voice chat volume, casts and streams the streaming volume
     let in_voice_room = published_by
@@ -587,43 +649,63 @@ fn audio_track_is_now_subscribed(
 
     commands
         .entity(entity)
-        .try_insert(AudioStreamingHandle { handle });
+        .try_insert((AudioStreamingHandle { handle }, cancel));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn audio_track_unsubscribed(
     trigger: Trigger<OnRemove, Subscribed>,
     mut commands: Commands,
-    mut tracks: Query<&mut AudioStreamingHandle>,
+    mut tracks: Query<(
+        Option<&mut AudioStreamingHandle>,
+        Option<&mut AudioPumpCancel>,
+    )>,
 ) {
-    if let Ok(mut handle) = tracks.get_mut(trigger.target()) {
+    let entity = trigger.target();
+    let Ok((maybe_handle, maybe_cancel)) = tracks.get_mut(entity) else {
+        return;
+    };
+    if let Some(mut handle) = maybe_handle {
         handle.stop(Default::default());
-        commands
-            .entity(trigger.target())
-            .try_remove::<AudioStreamingHandle>();
+        commands.entity(entity).try_remove::<AudioStreamingHandle>();
+    }
+    if let Some(mut cancel) = maybe_cancel {
+        cancel.cancel();
+        commands.entity(entity).try_remove::<AudioPumpCancel>();
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn audio_track_unpublished(
     trigger: Trigger<OnDespawn, Audio>,
-    mut tracks: Query<(&LivekitTrack, Option<&mut AudioStreamingHandle>), With<Audio>>,
+    mut tracks: Query<
+        (
+            &LivekitTrack,
+            Option<&mut AudioStreamingHandle>,
+            Option<&mut AudioPumpCancel>,
+        ),
+        With<Audio>,
+    >,
 ) {
     let entity = trigger.target();
-    let Ok((livekit_track, maybe_audio_streaming_handle)) = tracks.get_mut(entity) else {
+    let Ok((livekit_track, maybe_audio_streaming_handle, maybe_cancel)) = tracks.get_mut(entity)
+    else {
         debug_panic!("Audio track did not have LivekitTrack.");
     };
 
-    let Some(mut audio_streaming_sound) = maybe_audio_streaming_handle else {
+    if let Some(mut audio_streaming_sound) = maybe_audio_streaming_handle {
+        debug!("Stopping audio track {}.", livekit_track.sid());
+        audio_streaming_sound.stop(Default::default());
+    } else {
         trace!(
             "Audio track {} did not have AudioStreamingHandle.",
             livekit_track.sid()
         );
-        return;
-    };
+    }
 
-    debug!("Stopping audio track {}.", livekit_track.sid());
-    audio_streaming_sound.stop(Default::default());
+    if let Some(mut cancel) = maybe_cancel {
+        cancel.cancel();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -954,9 +1036,49 @@ fn update_track_volume(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-#[derive(Component)]
-pub(in crate::livekit) struct ProximityMicrophone;
+/// Marks a remote microphone track that participates in spatial proximity panning on web and
+/// stores the last `(pan, volume)` pushed across the worker-to-page bridge for its current
+/// subscription. Reset automatically by `Subscribed::on_insert` and dropped when the track
+/// entity despawns.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Component, Default)]
+pub(in crate::livekit) struct ProximityMicrophone {
+    last_sent: Option<(f32, f32)>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl ProximityMicrophone {
+    const EPSILON: f32 = 1e-4;
+
+    fn approx_eq(a: f32, b: f32) -> bool {
+        if a.is_nan() && b.is_nan() {
+            return true;
+        }
+        if a.is_finite() && b.is_finite() {
+            (a - b).abs() <= Self::EPSILON
+        } else {
+            a.to_bits() == b.to_bits()
+        }
+    }
+
+    pub(in crate::livekit) fn should_send(&mut self, pan: f32, volume: f32) -> bool {
+        if let Some((prev_pan, prev_volume)) = self.last_sent {
+            let mute_transition = (prev_volume == 0.0) != (volume == 0.0);
+            if !mute_transition
+                && Self::approx_eq(prev_pan, pan)
+                && Self::approx_eq(prev_volume, volume)
+            {
+                return false;
+            }
+        }
+        self.last_sent = Some((pan, volume));
+        true
+    }
+
+    pub(in crate::livekit) fn reset(&mut self) {
+        self.last_sent = None;
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 fn update_track_volume(
@@ -1051,7 +1173,40 @@ mod browser_volume_tests {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod selected_video_tests {
+    use std::{
+        pin::Pin,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        task::{Context, Poll},
+        time::{Duration, Instant},
+    };
+
+    use common::structs::AudioDecoderError;
+    use futures_lite::Stream;
+    use kira::sound::streaming::Decoder;
+    use livekit::webrtc::prelude::AudioFrame;
+
     use super::*;
+
+    struct PendingLiveAudioStream {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Stream for PendingLiveAudioStream {
+        type Item = AudioFrame<'static>;
+
+        fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PendingLiveAudioStream {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn repeated_subscription_keeps_frames_until_actual_unsubscribe() {
@@ -1073,5 +1228,249 @@ mod selected_video_tests {
         assert!(app.world().get::<VideoFrameReceiver>(track).is_some());
         app.world_mut().entity_mut(track).remove::<Subscribed>();
         assert!(app.world().get::<VideoFrameReceiver>(track).is_none());
+    }
+
+    #[test]
+    fn unsubscribing_audio_track_cancels_pump_and_wakes_decoder_on_live_silent_source() {
+        let mut app = App::new();
+        app.add_observer(audio_track_unsubscribed);
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (mut bridge, cancel) = AudioTrackKiraBridge::from_stream(
+            PendingLiveAudioStream {
+                dropped: dropped.clone(),
+            },
+            48_000,
+            4,
+            Duration::from_millis(100),
+            || false,
+            "track-unsub-live-silent".into(),
+        );
+
+        let track = app.world_mut().spawn((Audio, Subscribed, cancel)).id();
+
+        // Simulate Kira's decoder thread owning `bridge` while blocked inside `blocking_recv()`.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let decode_handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = bridge.decode();
+            let _ = done_tx.send(result);
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+
+        // Follow the exact `track_unsubscribed` transition: inserting `Unsubscribed` removes
+        // `Subscribed` via its component hook and invokes `audio_track_unsubscribed`.
+        app.world_mut().entity_mut(track).insert(Unsubscribed);
+        app.world_mut().flush();
+
+        assert!(app.world().get::<Subscribed>(track).is_none());
+        assert!(app.world().get::<Unsubscribed>(track).is_some());
+        assert!(app.world().get::<AudioPumpCancel>(track).is_none());
+
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("decoder stayed blocked in blocking_recv after track unsubscribe");
+        assert!(matches!(result, Err(AudioDecoderError::StreamClosed)));
+        decode_handle.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !dropped.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn despawning_audio_track_cancels_pump_and_wakes_decoder_on_live_silent_source() {
+        let mut world = World::new();
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (mut bridge, cancel) = AudioTrackKiraBridge::from_stream(
+            PendingLiveAudioStream {
+                dropped: dropped.clone(),
+            },
+            48_000,
+            4,
+            Duration::from_millis(100),
+            || false,
+            "track-despawn-live-silent".into(),
+        );
+
+        let track = world.spawn((Audio, Subscribed, cancel)).id();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let decode_handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = bridge.decode();
+            let _ = done_tx.send(result);
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+
+        world.entity_mut(track).despawn();
+
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("decoder stayed blocked in blocking_recv after track despawn");
+        assert!(matches!(result, Err(AudioDecoderError::StreamClosed)));
+        decode_handle.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !dropped.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod owner_lookup_tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    #[derive(Component)]
+    struct StubParticipant(&'static str);
+
+    #[derive(Component)]
+    struct StubTrack(&'static str);
+
+    #[test]
+    fn published_track_lookup_routes_through_room_participant_index_and_publishing() {
+        let mut world = World::new();
+        let room_a = world.spawn(ParticipantIndex::default()).id();
+        let room_b = world.spawn(ParticipantIndex::default()).id();
+
+        let old_peer = world.spawn(StubParticipant("PA_old")).id();
+        let new_peer = world.spawn(StubParticipant("PA_new")).id();
+        let other_room_peer = world.spawn(StubParticipant("PA_other")).id();
+
+        world
+            .get_mut::<ParticipantIndex>(room_a)
+            .unwrap()
+            .insert_member("0xabc", "PA_old".to_owned(), old_peer);
+        world
+            .get_mut::<ParticipantIndex>(room_a)
+            .unwrap()
+            .insert_member("0xabc", "PA_new".to_owned(), new_peer);
+        world
+            .get_mut::<ParticipantIndex>(room_b)
+            .unwrap()
+            .insert_member("0xabc", "PA_other".to_owned(), other_room_peer);
+
+        let old_track = world.spawn((StubTrack("TR_1"), PublishedBy(old_peer))).id();
+        let new_track = world.spawn((StubTrack("TR_2"), PublishedBy(new_peer))).id();
+        let other_track = world
+            .spawn((StubTrack("TR_1"), PublishedBy(other_room_peer)))
+            .id();
+
+        let lookup = |world: &mut World,
+                      room: Entity,
+                      participant_sid: &'static str,
+                      track_sid: &'static str| {
+            world
+                .run_system_once(
+                    move |rooms: Query<&ParticipantIndex>,
+                          participants: Query<(&StubParticipant, Option<&Publishing>)>,
+                          tracks: Query<(Entity, &StubTrack)>| {
+                        find_published_track_by_sid(
+                            room,
+                            participant_sid,
+                            &rooms,
+                            &participants,
+                            &tracks,
+                            |p| p.0 == participant_sid,
+                            |t| t.0 == track_sid,
+                        )
+                    },
+                )
+                .unwrap()
+        };
+
+        // Finds each track through its owning room and publishing participant.
+        assert_eq!(
+            lookup(&mut world, room_a, "PA_old", "TR_1"),
+            Some((old_peer, old_track))
+        );
+        assert_eq!(
+            lookup(&mut world, room_a, "PA_new", "TR_2"),
+            Some((new_peer, new_track))
+        );
+        assert_eq!(
+            lookup(&mut world, room_b, "PA_other", "TR_1"),
+            Some((other_room_peer, other_track))
+        );
+
+        // Wrong publisher or wrong room never resolves another participant's track.
+        assert_eq!(lookup(&mut world, room_a, "PA_new", "TR_1"), None);
+        assert_eq!(lookup(&mut world, room_b, "PA_old", "TR_1"), None);
+    }
+
+    #[test]
+    fn proximity_microphone_pan_state_resets_automatically_on_subscription() {
+        let mut world = World::new();
+        let track_a = world
+            .spawn((ProximityMicrophone::default(), Subscribed))
+            .id();
+        let track_b = world
+            .spawn((ProximityMicrophone::default(), Subscribed))
+            .id();
+
+        // Initial send always fires for each track independently.
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.5, 0.8));
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_b)
+            .unwrap()
+            .should_send(0.5, 0.4));
+
+        // Steady-state identical or sub-epsilon values are suppressed.
+        assert!(!world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.5, 0.8));
+        assert!(!world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.50005, 0.80005));
+
+        // Meaningful pan or volume changes and exact mute/unmute transitions send.
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.8));
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.00005));
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.0));
+        assert!(!world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.0));
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.00005));
+
+        // Re-inserting `Subscribed` resets `ProximityMicrophone` via its component hook with no
+        // external cache resource or parallel observer.
+        world.entity_mut(track_a).insert(Subscribed);
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.00005));
+        assert!(!world
+            .get_mut::<ProximityMicrophone>(track_b)
+            .unwrap()
+            .should_send(0.5, 0.4));
     }
 }

@@ -2541,4 +2541,140 @@ mod pointer_target_tests {
         assert_eq!(hit.container, behind_the_notch);
         assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
     }
+
+    #[test]
+    fn proximity_candidates_preserve_mask_selection_and_occlusion_paths() {
+        use dcl_component::proto_components::sdk::components::{
+            pb_pointer_events::Info, PbPointerEvents,
+        };
+
+        let mut world = World::new();
+        let mut colliders = SceneColliderData::default();
+
+        let target_scene_id = SceneEntityId::from_proto_u32(520);
+        let wall_scene_id = SceneEntityId::from_proto_u32(521);
+
+        let pointer_layers = Group::from_bits_truncate(ColliderLayer::ClPointer as u32);
+        let physics_layers = Group::from_bits_truncate(ColliderLayer::ClPhysics as u32);
+        let make_box = |layers: Group, half: Vec3, centre: Vec3| {
+            ColliderBuilder::cuboid(f64::from(half.x), f64::from(half.y), f64::from(half.z))
+                .translation(centre.as_dvec3().into())
+                .collision_groups(InteractionGroups::new(
+                    layers,
+                    layers,
+                    InteractionTestMode::And,
+                ))
+                .build()
+        };
+
+        // Physics-only hitbox closer to the player must be ignored by proximity selection.
+        let phys_id = ColliderId::new(target_scene_id, Some("phys".to_owned()), 0);
+        colliders.set_collider(
+            &phys_id,
+            make_box(physics_layers, Vec3::splat(0.25), Vec3::new(0.0, 1.0, -1.0)),
+            None,
+        );
+
+        // Two pointer colliders on the same entity: wide panel whose nearest point at (-1.5, 1, -2.0)
+        // is occluded by a small pillar, while its AABB centre at (0.0, 1.0, -2.5) is unobstructed.
+        let far_ptr = ColliderId::new(target_scene_id, Some("far".to_owned()), 1);
+        colliders.set_collider(
+            &far_ptr,
+            make_box(pointer_layers, Vec3::splat(0.5), Vec3::new(0.0, 1.0, -8.0)),
+            None,
+        );
+        let near_ptr = ColliderId::new(target_scene_id, Some("near".to_owned()), 2);
+        colliders.set_collider(
+            &near_ptr,
+            make_box(
+                pointer_layers,
+                Vec3::new(2.0, 0.5, 0.5),
+                Vec3::new(0.0, 1.0, -2.5),
+            ),
+            None,
+        );
+
+        // Occluder covering only the left side where a player standing at x = -1.5 projects onto near_ptr,
+        // leaving the ray to near_ptr's AABB centre (0.0, 1.0, -2.5) clear.
+        let pillar_id = ColliderId::new(wall_scene_id, Some("pillar".to_owned()), 0);
+        colliders.set_collider(
+            &pillar_id,
+            make_box(
+                physics_layers,
+                Vec3::new(0.3, 1.5, 0.2),
+                Vec3::new(-1.5, 1.0, -1.0),
+            ),
+            None,
+        );
+
+        let scene = world.spawn(colliders).id();
+        let mut pointers = ScenePointers::default();
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        let mut live = LiveScenes::default();
+        live.scenes.insert("scene".to_owned(), scene);
+        world.insert_resource(pointers);
+        world.insert_resource(live);
+        world.init_resource::<PortableScenes>();
+        world.init_resource::<ProximityCandidates>();
+
+        // Player facing -Z at (-1.5, 0, 0): player_center = (-1.5, 0.9, 0).
+        world.spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_xyz(-1.5, 0.0, 0.0),
+        ));
+        world.spawn((
+            PrimaryCamera::default(),
+            GlobalTransform::from_xyz(-1.5, 1.6, 0.0),
+        ));
+
+        let pe = PointerEvents::from(PbPointerEvents {
+            pointer_events: vec![Entry {
+                event_type: PointerEventType::PetDown as i32,
+                event_info: Some(Info {
+                    max_distance: Some(5.0),
+                    ..Default::default()
+                }),
+                interaction_type: Some(InteractionType::Proximity as i32),
+            }],
+        });
+        let target_entity = world
+            .spawn((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id: target_scene_id,
+                },
+                pe,
+            ))
+            .id();
+
+        world.run_system_once(collect_proximity_candidates).unwrap();
+        let candidates = &world.resource::<ProximityCandidates>().0;
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].entity, target_entity);
+        // Anchored on near_ptr's AABB centre rather than far_ptr or phys_id.
+        assert!((candidates[0].entity_position - Vec3::new(0.0, 1.0, -2.5)).length() < 1e-3);
+
+        // Extending the occluder across the centre blocks both rays and excludes the candidate.
+        world
+            .get_mut::<SceneColliderData>(scene)
+            .unwrap()
+            .set_collider(
+                &pillar_id,
+                make_box(
+                    physics_layers,
+                    Vec3::new(4.0, 2.0, 0.2),
+                    Vec3::new(0.0, 1.0, -1.0),
+                ),
+                None,
+            );
+        world.run_system_once(collect_proximity_candidates).unwrap();
+        assert!(world.resource::<ProximityCandidates>().0.is_empty());
+    }
 }

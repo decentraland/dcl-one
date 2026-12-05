@@ -7,7 +7,7 @@ use common::sync::MutexExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::Notify,
+    sync::{Notify, Semaphore},
     time::timeout,
 };
 
@@ -944,6 +944,7 @@ async fn a_download_that_matches_its_hash_is_read_and_cached() {
             .await
             .unwrap();
         assert_eq!(bytes.as_ref(), b"x");
+        io.flush_cache_writes().await;
         assert_eq!(std::fs::read(dir.join(&hash)).unwrap(), b"x");
         std::fs::remove_file(dir.join(&hash)).unwrap();
         std::fs::remove_dir(dir).unwrap();
@@ -971,4 +972,700 @@ async fn a_name_the_hash_check_cannot_verify_is_read_and_not_cached() {
     })
     .await
     .expect("an unverifiable download did not finish");
+}
+
+#[tokio::test]
+async fn download_delivers_verified_bytes_while_background_cache_write_is_blocked() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-nonblocking");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(1, 8, 1024);
+        let blocker = io
+            .cache_writer
+            .concurrency_semaphore()
+            .acquire_owned()
+            .await
+            .unwrap();
+
+        let server = Server::start().await;
+        let hash = crate::content_hash::raw_cid(b"x");
+        let key = CacheKey::Content(hash.clone());
+        let bytes = download_x(&io, &server, "same", key.clone()).await.unwrap();
+        assert_eq!(bytes.as_ref(), b"x");
+        // Disk file is not published yet while the single writer permit is held,
+        // yet immediate reads still hit the pending entry in memory.
+        assert!(!dir.join(&hash).exists());
+        assert!(io.is_cached(&hash));
+        assert_eq!(
+            io.read_disk_cache(&key).await.unwrap().as_deref(),
+            Some(&b"x"[..])
+        );
+
+        drop(blocker);
+        io.flush_cache_writes().await;
+        assert_eq!(std::fs::read(dir.join(&hash)).unwrap(), b"x");
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_file(dir.join(&hash)).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    })
+    .await
+    .expect("download stalled on blocked background cache write");
+}
+
+#[tokio::test]
+async fn background_cache_writer_bounds_pending_jobs_and_retained_bytes() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-bounds");
+        Arc::get_mut(&mut io).unwrap().cache_writer = BackgroundCacheWriter::with_limits(1, 2, 10);
+        let blocker = io
+            .cache_writer
+            .concurrency_semaphore()
+            .acquire_owned()
+            .await
+            .unwrap();
+
+        // Single payload larger than the byte budget is skipped without reserving capacity.
+        let oversized = SharedBytes(Arc::new(vec![b'L'; 11]));
+        io.schedule_cache_write(
+            &CacheKey::Url("oversized".into()),
+            oversized,
+            "http://example/oversized",
+        );
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+
+        // Fill byte and job budgets with two 5-byte writes.
+        io.schedule_cache_write(
+            &CacheKey::Url("first".into()),
+            SharedBytes(Arc::new(b"12345".to_vec())),
+            "http://example/first",
+        );
+        io.schedule_cache_write(
+            &CacheKey::Url("second".into()),
+            SharedBytes(Arc::new(b"67890".to_vec())),
+            "http://example/second",
+        );
+        assert_eq!(io.cache_writer.pending_stats(), (2, 10));
+
+        // Additional write when saturated is skipped cleanly.
+        io.schedule_cache_write(
+            &CacheKey::Url("dropped".into()),
+            SharedBytes(Arc::new(b"z".to_vec())),
+            "http://example/dropped",
+        );
+        assert_eq!(io.cache_writer.pending_stats(), (2, 10));
+
+        drop(blocker);
+        io.flush_cache_writes().await;
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        assert_eq!(std::fs::read(dir.join("first")).unwrap(), b"12345");
+        assert_eq!(std::fs::read(dir.join("second")).unwrap(), b"67890");
+        assert!(!dir.join("oversized").exists());
+        assert!(!dir.join("dropped").exists());
+
+        // After draining, capacity is restored for new writes.
+        io.schedule_cache_write(
+            &CacheKey::Url("after".into()),
+            SharedBytes(Arc::new(b"ok".to_vec())),
+            "http://example/after",
+        );
+        io.flush_cache_writes().await;
+        assert_eq!(std::fs::read(dir.join("after")).unwrap(), b"ok");
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("bounded cache writer did not drain");
+}
+
+#[tokio::test]
+async fn forgetting_a_pending_cache_key_prevents_stale_background_publish() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-forget");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(1, 8, 1024);
+        let blocker = io
+            .cache_writer
+            .concurrency_semaphore()
+            .acquire_owned()
+            .await
+            .unwrap();
+
+        let key = CacheKey::Url("bad-url".into());
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"corrupt".to_vec())),
+            "http://example/bad",
+        );
+        assert!(io.is_cached(key.name()));
+        assert!(io.forget_disk_cache(&key).await.unwrap());
+        assert!(!io.is_cached(key.name()));
+        assert!(io.read_disk_cache(&key).await.unwrap().is_none());
+
+        drop(blocker);
+        io.flush_cache_writes().await;
+        assert!(!dir.join(key.name()).exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        std::fs::remove_dir(dir).unwrap();
+    })
+    .await
+    .expect("forgotten pending write was not cancelled");
+}
+
+#[tokio::test]
+async fn overlapping_url_writes_keep_newest_and_content_writes_deduplicate() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-overlap");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(1, 8, 1024);
+        let blocker = io
+            .cache_writer
+            .concurrency_semaphore()
+            .acquire_owned()
+            .await
+            .unwrap();
+
+        let url_key = CacheKey::Url("mutable".into());
+        io.schedule_cache_write(
+            &url_key,
+            SharedBytes(Arc::new(b"older".to_vec())),
+            "http://example/mutable",
+        );
+        io.schedule_cache_write(
+            &url_key,
+            SharedBytes(Arc::new(b"newer".to_vec())),
+            "http://example/mutable",
+        );
+        assert_eq!(
+            io.read_disk_cache(&url_key).await.unwrap().as_deref(),
+            Some(&b"newer"[..])
+        );
+
+        let hash = crate::content_hash::raw_cid(b"same");
+        let content_key = CacheKey::Content(hash.clone());
+        io.schedule_cache_write(
+            &content_key,
+            SharedBytes(Arc::new(b"same".to_vec())),
+            "http://example/content",
+        );
+        let stats_before_dup = io.cache_writer.pending_stats();
+        io.schedule_cache_write(
+            &content_key,
+            SharedBytes(Arc::new(b"same".to_vec())),
+            "http://example/content",
+        );
+        assert_eq!(io.cache_writer.pending_stats(), stats_before_dup);
+
+        drop(blocker);
+        io.flush_cache_writes().await;
+        assert_eq!(std::fs::read(dir.join("mutable")).unwrap(), b"newer");
+        assert_eq!(std::fs::read(dir.join(&hash)).unwrap(), b"same");
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("overlapping background cache writes did not settle");
+}
+
+#[tokio::test]
+async fn in_flight_amortized_cleanup_bounds_dead_entries_and_scales_threshold() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+
+        // Dropping unpolled tasks leaves dead weak entries until the threshold triggers a prune.
+        for i in 0..IN_FLIGHT_PRUNE_MIN_ENTRIES {
+            let name = format!("dead-{i}");
+            let (reader, task) = io.share_download(
+                CacheKey::Url(name.clone()),
+                1,
+                name.clone().into(),
+                server.url(&name),
+                None,
+            );
+            drop(task);
+            drop(reader);
+        }
+        assert_eq!(
+            io.in_flight.lock_ignore_poison().len(),
+            IN_FLIGHT_PRUNE_MIN_ENTRIES
+        );
+
+        // Next insert sweeps all dead entries and keeps only the new live entry.
+        let (live_reader, live_task) = io.share_download(
+            CacheKey::Url("live".into()),
+            1,
+            "live".into(),
+            server.url("live"),
+            None,
+        );
+        assert_eq!(io.in_flight.lock_ignore_poison().len(), 1);
+        assert_eq!(
+            io.in_flight.lock_ignore_poison().next_prune_len(),
+            IN_FLIGHT_PRUNE_MIN_ENTRIES
+        );
+        drop(live_task);
+        drop(live_reader);
+
+        // With many live concurrent downloads, the threshold grows to avoid repeated full scans,
+        // and shrinks back once entries self-remove on completion/cancellation.
+        let blocker = io.request_slots.try_acquire().unwrap();
+        let live_count = IN_FLIGHT_PRUNE_MIN_ENTRIES + 20;
+        let mut readers = Vec::with_capacity(live_count);
+        for i in 0..live_count {
+            let name = format!("active-{i}");
+            readers.push(shared(&io, &server, &name, "scene"));
+        }
+        assert!(io.in_flight.lock_ignore_poison().next_prune_len() > IN_FLIGHT_PRUNE_MIN_ENTRIES);
+
+        drop(readers);
+        until(|| io.in_flight.lock_ignore_poison().is_empty()).await;
+        assert_eq!(
+            io.in_flight.lock_ignore_poison().next_prune_len(),
+            IN_FLIGHT_PRUNE_MIN_ENTRIES
+        );
+        drop(blocker);
+    })
+    .await
+    .expect("amortized in_flight cleanup test did not finish");
+}
+
+#[tokio::test]
+async fn eviction_racing_with_post_sync_background_publish_leaves_no_stale_file() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-evict-race");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(2, 8, 1024);
+
+        let synced = Arc::new(Semaphore::new(0));
+        let resume = Arc::new(Semaphore::new(0));
+        {
+            let synced = synced.clone();
+            let resume = resume.clone();
+            io.cache_writer
+                .set_before_commit_hook(Some(Box::new(move |key, _gen| {
+                    if key == "evict-race" {
+                        let synced = synced.clone();
+                        let resume = resume.clone();
+                        Some(Box::pin(async move {
+                            synced.add_permits(1);
+                            resume.acquire().await.unwrap().forget();
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        let key = CacheKey::Url("evict-race".into());
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"stale".to_vec())),
+            "http://example/evict-race",
+        );
+
+        // Wait until the background writer has finished `write_all` + `sync_all` and paused
+        // immediately before acquiring the per-key commit lock.
+        synced.acquire().await.unwrap().forget();
+
+        // Evict while the synced staging file is waiting to rename.
+        assert!(io.forget_disk_cache(&key).await.unwrap());
+        resume.add_permits(1);
+        io.flush_cache_writes().await;
+        io.cache_writer.set_before_commit_hook(None);
+
+        assert!(!dir.join("evict-race").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        std::fs::remove_dir(dir).unwrap();
+    })
+    .await
+    .expect("post-sync eviction race test did not finish");
+}
+
+#[tokio::test]
+async fn older_writer_finishing_sync_after_newer_publish_cannot_overwrite_newer_bytes() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-order-race");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(2, 8, 1024);
+
+        let older_synced = Arc::new(Semaphore::new(0));
+        let release_older = Arc::new(Semaphore::new(0));
+        {
+            let older_synced = older_synced.clone();
+            let release_older = release_older.clone();
+            io.cache_writer
+                .set_before_commit_hook(Some(Box::new(move |key, generation| {
+                    if key == "order-race" && generation == Some(1) {
+                        let older_synced = older_synced.clone();
+                        let release_older = release_older.clone();
+                        Some(Box::pin(async move {
+                            older_synced.add_permits(1);
+                            release_older.acquire().await.unwrap().forget();
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        let key = CacheKey::Url("order-race".into());
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"older".to_vec())),
+            "http://example/order-race",
+        );
+        // Generation 1 pauses right after `sync_all`, before acquiring the commit lock.
+        older_synced.acquire().await.unwrap().forget();
+
+        // Generation 2 runs to completion and publishes `b"newer"` while generation 1 is paused.
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"newer".to_vec())),
+            "http://example/order-race",
+        );
+        until(|| dir.join("order-race").exists()).await;
+        assert_eq!(std::fs::read(dir.join("order-race")).unwrap(), b"newer");
+
+        // Now allow generation 1 to reach the commit lock; it must see it is stale and clean up
+        // its staging file without overwriting `b"newer"`.
+        release_older.add_permits(1);
+        io.flush_cache_writes().await;
+        io.cache_writer.set_before_commit_hook(None);
+
+        assert_eq!(std::fs::read(dir.join("order-race")).unwrap(), b"newer");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("overlapping publish ordering test did not finish");
+}
+
+#[tokio::test]
+async fn completed_newer_generation_releases_retained_bytes_while_older_generation_is_paused() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-byte-accounting");
+        // Budget fits generation 1 (5 bytes) + generation 2 (13 bytes) exactly.
+        Arc::get_mut(&mut io).unwrap().cache_writer = BackgroundCacheWriter::with_limits(2, 8, 18);
+
+        let older_paused = Arc::new(Semaphore::new(0));
+        let release_older = Arc::new(Semaphore::new(0));
+        {
+            let older_paused = older_paused.clone();
+            let release_older = release_older.clone();
+            io.cache_writer
+                .set_before_commit_hook(Some(Box::new(move |key, generation| {
+                    if key == "accounting" && generation == Some(1) {
+                        let older_paused = older_paused.clone();
+                        let release_older = release_older.clone();
+                        Some(Box::pin(async move {
+                            older_paused.add_permits(1);
+                            release_older.acquire().await.unwrap().forget();
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        let key = CacheKey::Url("accounting".into());
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"older".to_vec())),
+            "http://example/accounting",
+        );
+        older_paused.acquire().await.unwrap().forget();
+
+        // Generation 2 supersedes generation 1 and completes while generation 1 remains paused.
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"newer-payload".to_vec())),
+            "http://example/accounting",
+        );
+        until(|| io.cache_writer.pending_stats().0 == 1).await;
+
+        // Only the paused older job remains accounted for, and the completed generation's
+        // retained buffer has been cleared from the pending table.
+        assert_eq!(io.cache_writer.pending_stats(), (1, 5));
+        assert!(io.cache_writer.pending_bytes("accounting").is_none());
+        assert!(!io.cache_writer.has_pending("accounting"));
+        assert_eq!(
+            io.read_disk_cache(&key).await.unwrap().as_deref(),
+            Some(b"newer-payload".as_slice())
+        );
+
+        // Admission can now reuse the freed 13-byte quota without overcommitting memory.
+        let other_key = CacheKey::Url("other".into());
+        io.schedule_cache_write(
+            &other_key,
+            SharedBytes(Arc::new(b"thirteenbytes".to_vec())),
+            "http://example/other",
+        );
+        until(|| dir.join("other").exists()).await;
+        assert_eq!(std::fs::read(dir.join("other")).unwrap(), b"thirteenbytes");
+
+        release_older.add_permits(1);
+        io.flush_cache_writes().await;
+        io.cache_writer.set_before_commit_hook(None);
+
+        assert_eq!(
+            std::fs::read(dir.join("accounting")).unwrap(),
+            b"newer-payload"
+        );
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("retained byte accounting test did not finish");
+}
+
+#[tokio::test]
+async fn cancelled_eviction_keeps_commit_lock_until_unlink_finishes_preserving_fresh_publish() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-cancel-evict");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(2, 8, 1024);
+
+        let key = CacheKey::Url("evict-cancel".into());
+        std::fs::write(dir.join("evict-cancel"), b"stale").unwrap();
+
+        let unlink_entered = Arc::new(Semaphore::new(0));
+        let release_unlink = Arc::new(Semaphore::new(0));
+        {
+            let unlink_entered = unlink_entered.clone();
+            let release_unlink = release_unlink.clone();
+            io.cache_writer
+                .set_before_forget_unlink_hook(Some(Box::new(move |path| {
+                    if path.file_name().and_then(|n| n.to_str()) == Some("evict-cancel") {
+                        let unlink_entered = unlink_entered.clone();
+                        let release_unlink = release_unlink.clone();
+                        Some(Box::pin(async move {
+                            unlink_entered.add_permits(1);
+                            release_unlink.acquire().await.unwrap().forget();
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        let publish_synced = Arc::new(Semaphore::new(0));
+        {
+            let publish_synced = publish_synced.clone();
+            io.cache_writer
+                .set_before_commit_hook(Some(Box::new(move |k, _gen| {
+                    if k == "evict-cancel" {
+                        let publish_synced = publish_synced.clone();
+                        Some(Box::pin(async move {
+                            publish_synced.add_permits(1);
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        // Start eviction, wait until the non-cancellable unlink task owns the commit guard, then
+        // drop the caller's future before the unlink runs.
+        let forget_task = tokio::spawn({
+            let io = io.clone();
+            let key = key.clone();
+            async move { io.forget_disk_cache(&key).await }
+        });
+        unlink_entered.acquire().await.unwrap().forget();
+        forget_task.abort();
+        let _ = forget_task.await;
+
+        // Schedule a fresh publish for the same key while the cancelled unlink is still pending.
+        io.schedule_cache_write(
+            &key,
+            SharedBytes(Arc::new(b"fresh".to_vec())),
+            "http://example/evict-cancel",
+        );
+        publish_synced.acquire().await.unwrap().forget();
+
+        // While the cancelled unlink has not finished, it must still hold the commit lock so the
+        // fresh write cannot rename ahead of it and then get unlinked.
+        assert_eq!(std::fs::read(dir.join("evict-cancel")).unwrap(), b"stale");
+
+        release_unlink.add_permits(1);
+        io.flush_cache_writes().await;
+        io.cache_writer.set_before_forget_unlink_hook(None);
+        io.cache_writer.set_before_commit_hook(None);
+
+        assert_eq!(std::fs::read(dir.join("evict-cancel")).unwrap(), b"fresh");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("cancelled eviction interleaving test did not finish");
+}
+
+#[tokio::test]
+async fn trim_cache_does_not_block_on_stalled_background_writer_and_prevents_post_trim_publish() {
+    timeout(LIMIT, async {
+        let (mut io, dir) = cache_fixture("bg-trim-nonblocking");
+        Arc::get_mut(&mut io).unwrap().cache_writer =
+            BackgroundCacheWriter::with_limits(1, 8, 1024);
+
+        // Existing cached file larger than the trim budget.
+        std::fs::write(dir.join("existing"), b"0123456789").unwrap();
+
+        let active_paused = Arc::new(Semaphore::new(0));
+        let release_active = Arc::new(Semaphore::new(0));
+        {
+            let active_paused = active_paused.clone();
+            let release_active = release_active.clone();
+            io.cache_writer
+                .set_before_commit_hook(Some(Box::new(move |key, generation| {
+                    if key == "paused-fill" && generation.is_some() {
+                        let active_paused = active_paused.clone();
+                        let release_active = release_active.clone();
+                        Some(Box::pin(async move {
+                            active_paused.add_permits(1);
+                            release_active.acquire().await.unwrap().forget();
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        // First write occupies the single I/O permit and pauses before `trim_lock.read()`,
+        // modeling a writer stalled in staging/`sync_all`; second write sits queued behind it.
+        io.schedule_cache_write(
+            &CacheKey::Url("paused-fill".into()),
+            SharedBytes(Arc::new(b"active-bytes".to_vec())),
+            "http://example/paused-fill",
+        );
+        active_paused.acquire().await.unwrap().forget();
+        io.schedule_cache_write(
+            &CacheKey::Url("queued-fill".into()),
+            SharedBytes(Arc::new(b"queued-bytes".to_vec())),
+            "http://example/queued-fill",
+        );
+
+        // `trim_cache` must return immediately while the stalled background writer is still paused.
+        tokio::task::spawn_blocking({
+            let io = io.clone();
+            move || io.trim_cache(5)
+        })
+        .await
+        .unwrap();
+
+        assert!(io.cache_writer.is_closed());
+        // The queued job aborts once the semaphore closes, leaving only the paused writer live.
+        until(|| io.cache_writer.pending_stats().0 == 1).await;
+        assert!(!dir.join("existing").exists());
+        assert!(!dir.join("paused-fill").exists());
+        assert!(!dir.join("queued-fill").exists());
+        // Only the paused writer's `.part-*` staging file remains on disk before it resumes.
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].starts_with("paused-fill.part-"));
+
+        // Release the stalled writer; it must see the closed gate under `trim_lock.read()`, skip
+        // renaming, and remove its `.part-*` staging file.
+        release_active.add_permits(1);
+        io.flush_cache_writes().await;
+        io.cache_writer.set_before_commit_hook(None);
+
+        assert!(!dir.join("paused-fill").exists());
+        assert!(!dir.join("queued-fill").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+
+        // No new background writes are accepted or renamed after trim completes.
+        io.schedule_cache_write(
+            &CacheKey::Url("after-trim".into()),
+            SharedBytes(Arc::new(b"late-bytes".to_vec())),
+            "http://example/after-trim",
+        );
+        assert_eq!(io.cache_writer.pending_stats(), (0, 0));
+        assert!(!dir.join("after-trim").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("stalled background writer vs trim_cache test did not finish");
+}
+
+#[tokio::test]
+async fn direct_cache_bytes_overlapping_trim_cache_does_not_publish_after_trim() {
+    timeout(LIMIT, async {
+        let (io, dir) = cache_fixture("direct-trim-race");
+
+        // Existing cached file larger than the trim budget.
+        std::fs::write(dir.join("existing"), b"0123456789").unwrap();
+
+        let direct_paused = Arc::new(Semaphore::new(0));
+        let release_direct = Arc::new(Semaphore::new(0));
+        {
+            let direct_paused = direct_paused.clone();
+            let release_direct = release_direct.clone();
+            io.cache_writer
+                .set_before_commit_hook(Some(Box::new(move |key, generation| {
+                    if key == "direct-fill" && generation.is_none() {
+                        let direct_paused = direct_paused.clone();
+                        let release_direct = release_direct.clone();
+                        Some(Box::pin(async move {
+                            direct_paused.add_permits(1);
+                            release_direct.acquire().await.unwrap().forget();
+                        }))
+                    } else {
+                        None
+                    }
+                })));
+        }
+
+        let direct_task = tokio::spawn({
+            let io = io.clone();
+            async move { io.cache_bytes("direct-fill", b"direct-bytes").await }
+        });
+
+        // Wait until direct `cache_bytes` finished `write_all` + `sync_all` and paused right
+        // before `trim_lock.read()`.
+        direct_paused.acquire().await.unwrap().forget();
+
+        // `trim_cache` must finish immediately while the direct writer is paused before rename.
+        tokio::task::spawn_blocking({
+            let io = io.clone();
+            move || io.trim_cache(5)
+        })
+        .await
+        .unwrap();
+
+        assert!(!dir.join("existing").exists());
+        assert!(!dir.join("direct-fill").exists());
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].starts_with("direct-fill.part-"));
+
+        // Release direct `cache_bytes`; it must see the closed gate under `trim_lock.read()`,
+        // skip renaming into the trimmed directory, and delete its `.part-*` staging file.
+        release_direct.add_permits(1);
+        direct_task.await.unwrap().unwrap();
+        io.cache_writer.set_before_commit_hook(None);
+
+        assert!(!dir.join("direct-fill").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Subsequent direct `cache_bytes` calls after trim are skipped cleanly.
+        io.cache_bytes("after-trim-direct", b"late-bytes")
+            .await
+            .unwrap();
+        assert!(!dir.join("after-trim-direct").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    })
+    .await
+    .expect("direct cache_bytes vs trim_cache test did not finish");
 }

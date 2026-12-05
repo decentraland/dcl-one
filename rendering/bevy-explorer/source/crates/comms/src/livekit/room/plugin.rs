@@ -281,6 +281,7 @@ fn process_room_events(
                         });
                         for publication in &publications {
                             commands.trigger(track::TrackPublished {
+                                room: entity,
                                 participant: Participant::Remote(participant.clone()),
                                 track: publication.clone(),
                             });
@@ -391,6 +392,7 @@ fn process_room_events(
                     participant,
                 } => {
                     commands.trigger(track::TrackPublished {
+                        room: entity,
                         participant: Participant::Remote(participant.clone()),
                         track: publication.clone(),
                     });
@@ -400,15 +402,32 @@ fn process_room_events(
                     participant,
                 } => {
                     commands.trigger(track::TrackUnpublished {
+                        room: entity,
                         participant: Participant::Remote(participant.clone()),
                         track: publication.clone(),
                     });
                 }
-                RoomEvent::TrackSubscribed { publication, .. } => {
-                    commands.trigger(track::TrackSubscribed { track: publication });
+                RoomEvent::TrackSubscribed {
+                    publication,
+                    participant,
+                    ..
+                } => {
+                    commands.trigger(track::TrackSubscribed {
+                        room: entity,
+                        participant: Participant::Remote(participant),
+                        track: publication,
+                    });
                 }
-                RoomEvent::TrackUnsubscribed { publication, .. } => {
-                    commands.trigger(track::TrackUnsubscribed { track: publication });
+                RoomEvent::TrackUnsubscribed {
+                    publication,
+                    participant,
+                    ..
+                } => {
+                    commands.trigger(track::TrackUnsubscribed {
+                        room: entity,
+                        participant: Participant::Remote(participant),
+                        track: publication,
+                    });
                 }
                 RoomEvent::ConnectionQualityChanged {
                     quality,

@@ -456,7 +456,7 @@ fn update_scrollables(
                     },
                 );
             }
-        } else {
+        } else if style.left != Val::Px(0.0) {
             // or if we don't need a scrollbar, make sure the content position is at zero
             style.left = Val::Px(0.0);
         }
@@ -481,11 +481,13 @@ fn update_scrollables(
                     },
                 );
             }
-        } else {
+        } else if style.top != Val::Px(0.0) {
             style.top = Val::Px(0.0);
         }
 
-        scrollable.content_size = child_size;
+        if scrollable.content_size != child_size {
+            scrollable.content_size = child_size;
+        }
     }
 
     // make sure we only update a single scrollable. when the cursor is over overlapping panels
@@ -524,11 +526,14 @@ fn update_scrollables(
             continue;
         };
 
-        style.display = if info.visible {
+        let display = if info.visible {
             Display::Flex
         } else {
             Display::None
         };
+        if style.display != display {
+            style.display = display;
+        }
 
         if info.redraw {
             // parent either moved, was resized or the content size changed. in any case, reposition/resize the bars
@@ -588,11 +593,14 @@ fn update_scrollables(
             continue;
         };
 
-        style.display = if info.visible {
+        let display = if info.visible {
             Display::Flex
         } else {
             Display::None
         };
+        if style.display != display {
+            style.display = display;
+        }
 
         // if anything changes we will redraw the slider and re-paginate the content
         let mut update_position = false;
@@ -636,7 +644,10 @@ fn update_scrollables(
             let mut style = nodes.get_mut(info.content).unwrap().1;
             let offset = info.slide_amount * -slider.position;
             if slider.vertical {
-                style.top = Val::Px(offset.y.floor());
+                let top = Val::Px(offset.y.floor());
+                if style.top != top {
+                    style.top = top;
+                }
                 let position = slider.position;
                 commands
                     .entity(slider.parent)
@@ -645,7 +656,10 @@ fn update_scrollables(
                         pos.v = position;
                     });
             } else {
-                style.left = Val::Px(offset.x.floor());
+                let left = Val::Px(offset.x.floor());
+                if style.left != left {
+                    style.left = left;
+                }
                 let position = slider.position;
                 commands
                     .entity(slider.parent)
@@ -810,7 +824,10 @@ fn update_scrollables(
         let mut style = nodes.get_mut(info.content).unwrap().1;
         let offset = info.slide_amount * -position;
         if vertical {
-            style.top = Val::Px(offset.y.floor());
+            let top = Val::Px(offset.y.floor());
+            if style.top != top {
+                style.top = top;
+            }
             commands
                 .entity(entity)
                 .default_and_modify_component(move |pos: &mut ScrollPosition| {
@@ -818,7 +835,10 @@ fn update_scrollables(
                 })
                 .try_insert(DataChanged);
         } else {
-            style.left = Val::Px(offset.x.floor());
+            let left = Val::Px(offset.x.floor());
+            if style.left != left {
+                style.left = left;
+            }
             commands
                 .entity(entity)
                 .default_and_modify_component(move |pos: &mut ScrollPosition| {
@@ -978,5 +998,187 @@ impl DuiTemplate for TwoWayScrollTemplate {
         );
 
         ctx.render_template(commands, "scrollable-base", props)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::inputs::InputMap;
+    use input_manager::{CumulativeAxisData, InputPriorities};
+
+    fn setup_scrollable_app(
+        parent_size: Vec2,
+        content_size: Vec2,
+        scrollable: Scrollable,
+    ) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.init_resource::<InputMap>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<CumulativeAxisData>()
+            .init_resource::<InputPriorities>()
+            .add_event::<WindowResized>()
+            .add_event::<ScrollTargetEvent>()
+            .add_systems(Update, update_scrollables);
+
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+
+        let content_computed = ComputedNode {
+            size: content_size,
+            ..Default::default()
+        };
+        let content = app
+            .world_mut()
+            .spawn((content_computed, Node::default()))
+            .id();
+
+        let parent_computed = ComputedNode {
+            size: parent_size,
+            ..Default::default()
+        };
+        let parent = app
+            .world_mut()
+            .spawn((
+                scrollable,
+                ScrollContent(content),
+                parent_computed,
+                GlobalTransform::IDENTITY,
+                Interaction::None,
+                ComputedNodeTarget::default(),
+            ))
+            .id();
+
+        (app, parent, content)
+    }
+
+    #[test]
+    fn non_overflowing_scrollable_does_not_dirty_node_on_steady_state() {
+        let (mut app, parent, content) = setup_scrollable_app(
+            Vec2::new(300.0, 200.0),
+            Vec2::new(200.0, 100.0),
+            Scrollable::new().with_direction(ScrollDirection::Vertical(StartPosition::Start)),
+        );
+
+        // First frame initializes left/top to 0.0 and records content_size.
+        app.update();
+        assert_eq!(app.world().get::<Node>(content).unwrap().left, Val::Px(0.0));
+        assert_eq!(app.world().get::<Node>(content).unwrap().top, Val::Px(0.0));
+
+        // Subsequent steady-state frames must not mark Node or Scrollable changed.
+        app.world_mut().increment_change_tick();
+        let before_tick = app.world().read_change_tick();
+        app.update();
+        let after_tick = app.world().read_change_tick();
+
+        let content_node = app.world().entity(content).get_ref::<Node>().unwrap();
+        assert!(
+            !content_node
+                .last_changed()
+                .is_newer_than(before_tick, after_tick),
+            "steady-state content Node should not be marked changed"
+        );
+        let scrollable_ref = app.world().entity(parent).get_ref::<Scrollable>().unwrap();
+        assert!(
+            !scrollable_ref
+                .last_changed()
+                .is_newer_than(before_tick, after_tick),
+            "steady-state Scrollable should not be marked changed"
+        );
+    }
+
+    #[test]
+    fn overflowing_scrollable_stabilizes_and_still_responds_to_interaction() {
+        let (mut app, parent, content) = setup_scrollable_app(
+            Vec2::new(300.0, 200.0),
+            Vec2::new(250.0, 600.0),
+            Scrollable::new().with_direction(ScrollDirection::Vertical(StartPosition::Start)),
+        );
+
+        // Frame 1 spawns the vertical bar and slider and sets initial offsets.
+        app.update();
+        // Frame 2 lets the newly spawned bar and slider run through the steady-state pass once.
+        app.update();
+
+        let bar = app
+            .world_mut()
+            .query_filtered::<Entity, With<ScrollBar>>()
+            .single(app.world())
+            .unwrap();
+        let slider = app
+            .world_mut()
+            .query_filtered::<Entity, With<Slider>>()
+            .single(app.world())
+            .unwrap();
+
+        // Steady-state frame must not dirty content, bar, or slider Nodes.
+        app.world_mut().increment_change_tick();
+        let before_steady = app.world().read_change_tick();
+        app.update();
+        let after_steady = app.world().read_change_tick();
+        for (label, ent) in [("content", content), ("bar", bar), ("slider", slider)] {
+            let node_ref = app.world().entity(ent).get_ref::<Node>().unwrap();
+            assert!(
+                !node_ref
+                    .last_changed()
+                    .is_newer_than(before_steady, after_steady),
+                "steady-state {label} Node should not be marked changed"
+            );
+        }
+
+        // Active scroll event updates content offset and slider position.
+        app.world_mut()
+            .resource_mut::<Events<ScrollTargetEvent>>()
+            .send(ScrollTargetEvent {
+                scrollable: parent,
+                position: ScrollTarget::Literal(Vec2::new(0.0, 0.5)),
+            });
+        app.world_mut().increment_change_tick();
+        let before_scroll = app.world().read_change_tick();
+        app.update();
+        let after_scroll = app.world().read_change_tick();
+
+        assert_eq!(
+            app.world().get::<Node>(content).unwrap().top,
+            Val::Px(-200.0)
+        );
+        assert!(app
+            .world()
+            .entity(content)
+            .get_ref::<Node>()
+            .unwrap()
+            .last_changed()
+            .is_newer_than(before_scroll, after_scroll));
+
+        // Toggling bar visibility updates bar and slider Display, then settles again.
+        app.world_mut()
+            .get_mut::<Scrollable>(parent)
+            .unwrap()
+            .vertical_bar = false;
+        app.update();
+        assert_eq!(app.world().get::<Node>(bar).unwrap().display, Display::None);
+        assert_eq!(
+            app.world().get::<Node>(slider).unwrap().display,
+            Display::None
+        );
+
+        app.world_mut().increment_change_tick();
+        let after_hide = app.world().read_change_tick();
+        app.update();
+        let settled_tick = app.world().read_change_tick();
+        assert!(!app
+            .world()
+            .entity(bar)
+            .get_ref::<Node>()
+            .unwrap()
+            .last_changed()
+            .is_newer_than(after_hide, settled_tick));
+        assert!(!app
+            .world()
+            .entity(slider)
+            .get_ref::<Node>()
+            .unwrap()
+            .last_changed()
+            .is_newer_than(after_hide, settled_tick));
     }
 }

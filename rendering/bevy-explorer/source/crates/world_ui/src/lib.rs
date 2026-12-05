@@ -234,7 +234,60 @@ pub fn add_worldui_materials(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetResize {
+    pub new_size: UVec2,
+    pub truncated: bool,
+}
+
+pub fn plan_target_resize(
+    old_size: UVec2,
+    req_size: UVec2,
+    max_size: UVec2,
+) -> Option<TargetResize> {
+    let new_size = req_size.min(max_size).max(old_size);
+    if new_size == old_size {
+        return None;
+    }
+    Some(TargetResize {
+        new_size,
+        truncated: req_size.cmpgt(max_size).any(),
+    })
+}
+
 pub fn update_worldui_materials(
+    changed: Query<
+        &WorldUiMaterialRef,
+        Or<(
+            Changed<WorldUiMaterialRef>,
+            Changed<ComputedNode>,
+            Changed<GlobalTransform>,
+        )>,
+    >,
+    all: Query<(Entity, &WorldUiMaterialRef, &ComputedNode, &GlobalTransform)>,
+    quads: Query<(&MeshMaterial3d<TextShapeMaterial>, &mut Aabb)>,
+    mats: ResMut<Assets<TextShapeMaterial>>,
+    images: ResMut<Assets<Image>>,
+    cameras: Query<(&mut Camera, &mut Projection, &WorldUiRenderTarget)>,
+    frame: Res<FrameCount>,
+    render_device: Res<RenderCapabilities>,
+    prev_changed_targets: Local<HashSet<AssetId<Image>>>,
+) {
+    update_worldui_materials_inner(
+        changed,
+        all,
+        quads,
+        mats,
+        images,
+        cameras,
+        frame.0,
+        render_device.limits().max_texture_dimension_2d,
+        prev_changed_targets,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_worldui_materials_inner(
     changed: Query<
         &WorldUiMaterialRef,
         Or<(
@@ -248,8 +301,8 @@ pub fn update_worldui_materials(
     mut mats: ResMut<Assets<TextShapeMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut cameras: Query<(&mut Camera, &mut Projection, &WorldUiRenderTarget)>,
-    frame: Res<FrameCount>,
-    render_device: Res<RenderCapabilities>,
+    frame: u32,
+    max_texture_dimension_2d: u32,
     mut prev_changed_targets: Local<HashSet<AssetId<Image>>>,
 ) {
     let mut changed_targets = std::mem::take(&mut *prev_changed_targets);
@@ -284,7 +337,7 @@ pub fn update_worldui_materials(
         }
         debug!(
             "[{}] img {:?}, {ent:?} uvs set to {} (size: {}, translation: {})",
-            frame.0,
+            frame,
             ref_mat.1,
             required_uvs,
             node.size(),
@@ -303,6 +356,7 @@ pub fn update_worldui_materials(
         }
     }
 
+    let max_size = UVec2::splat(max_texture_dimension_2d);
     *prev_changed_targets = target_sizes
         .into_iter()
         .filter_map(|(id, req_size)| {
@@ -311,29 +365,27 @@ pub fn update_worldui_materials(
                 return None;
             };
 
-            if image.size().cmplt(req_size).any() {
-                let max_size = UVec2::splat(render_device.limits().max_texture_dimension_2d);
-                if req_size.cmpge(max_size).any() {
-                    warn!(
-                        "too many textshapes, truncating image {} to {}",
-                        req_size, max_size
-                    );
-                    // TODO: split out to separate textures
-                }
-                let req_size = req_size.min(max_size).max(image.size());
-                debug!("resized to {}", req_size);
-                images.get_mut(id).unwrap().texture_descriptor.size = Extent3d {
-                    width: req_size.x,
-                    height: req_size.y,
-                    depth_or_array_layers: 1,
-                };
-                for (mut camera, mut projection, target) in cameras.iter_mut() {
-                    if target.0.id() == id {
-                        set_camera_target_size(&mut camera, &mut projection, req_size);
-                    }
+            let resize = plan_target_resize(image.size(), req_size, max_size)?;
+            if resize.truncated {
+                warn!(
+                    "too many textshapes, truncating image {} to {}",
+                    req_size, max_size
+                );
+                // TODO: split out to separate textures
+            }
+            debug!("resized to {}", resize.new_size);
+            images.get_mut(id).unwrap().texture_descriptor.size = Extent3d {
+                width: resize.new_size.x,
+                height: resize.new_size.y,
+                depth_or_array_layers: 1,
+            };
+            for (mut camera, mut projection, target) in cameras.iter_mut() {
+                if target.0.id() == id {
+                    set_camera_target_size(&mut camera, &mut projection, resize.new_size);
                 }
             }
-
+            // Re-run one follow-up frame after an actual target resize so layout and UVs
+            // converge against the new render target size.
             Some(id)
         })
         .collect();
@@ -384,5 +436,324 @@ impl MaterialExtension for TextQuad {
 impl ImposterBakeMaterialExtension for TextQuad {
     fn imposter_fragment_shader() -> bevy::render::render_resource::ShaderRef {
         STANDARD_BAKE_HANDLE.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Resource)]
+    struct TestMaxTextureDim(u32);
+
+    fn run_update_worldui(
+        changed: Query<
+            &WorldUiMaterialRef,
+            Or<(
+                Changed<WorldUiMaterialRef>,
+                Changed<ComputedNode>,
+                Changed<GlobalTransform>,
+            )>,
+        >,
+        all: Query<(Entity, &WorldUiMaterialRef, &ComputedNode, &GlobalTransform)>,
+        quads: Query<(&MeshMaterial3d<TextShapeMaterial>, &mut Aabb)>,
+        mats: ResMut<Assets<TextShapeMaterial>>,
+        images: ResMut<Assets<Image>>,
+        cameras: Query<(&mut Camera, &mut Projection, &WorldUiRenderTarget)>,
+        frame: Res<FrameCount>,
+        max_dim: Res<TestMaxTextureDim>,
+        prev_changed_targets: Local<HashSet<AssetId<Image>>>,
+    ) {
+        update_worldui_materials_inner(
+            changed,
+            all,
+            quads,
+            mats,
+            images,
+            cameras,
+            frame.0,
+            max_dim.0,
+            prev_changed_targets,
+        );
+    }
+
+    fn setup_world_ui_app(
+        max_dim: u32,
+    ) -> (
+        App,
+        Handle<Image>,
+        Handle<TextShapeMaterial>,
+        Entity,
+        Entity,
+    ) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<FrameCount>()
+            .init_asset::<Image>()
+            .init_asset::<TextShapeMaterial>()
+            .insert_resource(TestMaxTextureDim(max_dim))
+            .add_systems(Update, run_update_worldui);
+
+        let mut image = Image::new_fill(
+            Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 0],
+            TextureFormat::Bgra8UnormSrgb,
+            RenderAssetUsages::all(),
+        );
+        image.data = None;
+        image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+        let image_handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+
+        let mat_handle = app
+            .world_mut()
+            .resource_mut::<Assets<TextShapeMaterial>>()
+            .add(TextShapeMaterial {
+                base: SceneMaterial {
+                    base: StandardMaterial::default(),
+                    extension: SceneBound::new(&SceneBounds::default(), 0.0),
+                },
+                extension: TextQuad {
+                    data: TextQuadData {
+                        uvs: Vec4::ZERO,
+                        valign: 0.0,
+                        halign: 0.0,
+                        pix_per_m: 100.0,
+                        add_y_pix: 0.0,
+                        vertex_billboard: 0,
+                        _pad0: 0,
+                        _pad1: 0,
+                        _pad2: 0,
+                    },
+                },
+            });
+
+        let camera = app
+            .world_mut()
+            .spawn((
+                WorldUiRenderTarget(image_handle.clone()),
+                Camera {
+                    target: RenderTarget::Image(image_handle.clone().into()),
+                    ..Default::default()
+                },
+                Projection::Orthographic(OrthographicProjection::default_2d()),
+            ))
+            .id();
+
+        let ui_node = app
+            .world_mut()
+            .spawn((
+                WorldUiMaterialRef(mat_handle.id(), image_handle.id()),
+                ComputedNode::default(),
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
+
+        // Drain initial AssetEvent::Added events so tests observe only update mutations.
+        app.world_mut()
+            .resource_mut::<Events<AssetEvent<Image>>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<Events<AssetEvent<TextShapeMaterial>>>()
+            .clear();
+
+        (app, image_handle, mat_handle, camera, ui_node)
+    }
+
+    fn set_ui_extent(app: &mut App, ui_node: Entity, width: f32, height: f32) {
+        let node = ComputedNode {
+            size: Vec2::new(width, height),
+            ..Default::default()
+        };
+        app.world_mut().entity_mut(ui_node).insert((
+            node,
+            GlobalTransform::from_translation(Vec3::new(width * 0.5, height * 0.5, 0.0)),
+        ));
+    }
+
+    fn count_image_modified(app: &mut App, id: AssetId<Image>) -> usize {
+        let events = app.world().resource::<Events<AssetEvent<Image>>>();
+        let mut reader = events.get_cursor();
+        let count = reader
+            .read(events)
+            .filter(|ev| matches!(ev, AssetEvent::Modified { id: ev_id } if *ev_id == id))
+            .count();
+        app.world_mut()
+            .resource_mut::<Events<AssetEvent<Image>>>()
+            .clear();
+        count
+    }
+
+    #[test]
+    fn plan_target_resize_handles_growth_cap_and_steady_state() {
+        let max_size = UVec2::splat(256);
+
+        assert_eq!(
+            plan_target_resize(UVec2::new(16, 16), UVec2::new(128, 64), max_size),
+            Some(TargetResize {
+                new_size: UVec2::new(128, 64),
+                truncated: false,
+            })
+        );
+        assert_eq!(
+            plan_target_resize(UVec2::new(128, 64), UVec2::new(128, 64), max_size),
+            None
+        );
+
+        // Exact cap resizes without truncation, and repeating the exact cap is a no-op.
+        assert_eq!(
+            plan_target_resize(UVec2::new(16, 16), UVec2::new(256, 64), max_size),
+            Some(TargetResize {
+                new_size: UVec2::new(256, 64),
+                truncated: false,
+            })
+        );
+        assert_eq!(
+            plan_target_resize(UVec2::new(256, 64), UVec2::new(256, 64), max_size),
+            None
+        );
+
+        // Overgrowth past cap clamps once and stabilizes on subsequent frames.
+        assert_eq!(
+            plan_target_resize(UVec2::new(16, 16), UVec2::new(512, 64), max_size),
+            Some(TargetResize {
+                new_size: UVec2::new(256, 64),
+                truncated: true,
+            })
+        );
+        assert_eq!(
+            plan_target_resize(UVec2::new(256, 64), UVec2::new(512, 64), max_size),
+            None
+        );
+
+        // While X is already capped, genuine growth on Y still resizes Y.
+        assert_eq!(
+            plan_target_resize(UVec2::new(256, 64), UVec2::new(512, 128), max_size),
+            Some(TargetResize {
+                new_size: UVec2::new(256, 128),
+                truncated: true,
+            })
+        );
+        assert_eq!(
+            plan_target_resize(UVec2::new(256, 128), UVec2::new(512, 128), max_size),
+            None
+        );
+    }
+
+    #[test]
+    fn resize_requeues_once_and_stabilizes_without_image_mutation() {
+        let (mut app, image_handle, _mat, camera, ui_node) = setup_world_ui_app(256);
+
+        set_ui_extent(&mut app, ui_node, 120.0, 64.0);
+        app.update();
+
+        assert_eq!(count_image_modified(&mut app, image_handle.id()), 1);
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image_handle)
+                .unwrap()
+                .size(),
+            UVec2::new(120, 64)
+        );
+        assert_eq!(
+            app.world()
+                .get::<Camera>(camera)
+                .unwrap()
+                .computed
+                .target_info
+                .as_ref()
+                .unwrap()
+                .physical_size,
+            UVec2::new(120, 64)
+        );
+
+        // Follow-up frame after resize converges without mutating the image again.
+        app.update();
+        assert_eq!(count_image_modified(&mut app, image_handle.id()), 0);
+
+        // Steady-state frames remain quiet with no requeue or image modification.
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(count_image_modified(&mut app, image_handle.id()), 0);
+        }
+    }
+
+    #[test]
+    fn capped_overgrowth_and_other_axis_growth_remain_stable() {
+        let (mut app, image_handle, _mat, camera, ui_node) = setup_world_ui_app(256);
+
+        // Overgrow X past the 256 cap.
+        set_ui_extent(&mut app, ui_node, 512.0, 64.0);
+        app.update();
+        assert_eq!(count_image_modified(&mut app, image_handle.id()), 1);
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image_handle)
+                .unwrap()
+                .size(),
+            UVec2::new(256, 64)
+        );
+
+        // Follow-up and steady-state frames must not mutate the capped image again.
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(count_image_modified(&mut app, image_handle.id()), 0);
+        }
+
+        // Further overgrowth on the already-capped axis does not mutate the image.
+        set_ui_extent(&mut app, ui_node, 640.0, 64.0);
+        app.update();
+        assert_eq!(count_image_modified(&mut app, image_handle.id()), 0);
+
+        // Genuine growth on the uncapped Y axis still resizes once and updates the camera.
+        set_ui_extent(&mut app, ui_node, 640.0, 128.0);
+        app.update();
+        assert_eq!(count_image_modified(&mut app, image_handle.id()), 1);
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image_handle)
+                .unwrap()
+                .size(),
+            UVec2::new(256, 128)
+        );
+        assert_eq!(
+            app.world()
+                .get::<Camera>(camera)
+                .unwrap()
+                .computed
+                .target_info
+                .as_ref()
+                .unwrap()
+                .physical_size,
+            UVec2::new(256, 128)
+        );
+
+        // Subsequent frames settle with zero image mutations.
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(count_image_modified(&mut app, image_handle.id()), 0);
+        }
+    }
+
+    #[test]
+    fn repeated_exact_cap_frames_do_not_reupload() {
+        let (mut app, image_handle, _mat, _camera, ui_node) = setup_world_ui_app(256);
+
+        set_ui_extent(&mut app, ui_node, 256.0, 256.0);
+        app.update();
+        assert_eq!(count_image_modified(&mut app, image_handle.id()), 1);
+
+        for _ in 0..3 {
+            set_ui_extent(&mut app, ui_node, 256.0, 256.0);
+            app.update();
+            assert_eq!(count_image_modified(&mut app, image_handle.id()), 0);
+        }
     }
 }

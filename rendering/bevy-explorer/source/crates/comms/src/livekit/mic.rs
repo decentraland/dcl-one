@@ -6,6 +6,8 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[cfg(any(target_arch = "wasm32", test))]
+use alloy_core::primitives::Address;
 use bevy::{
     ecs::{relationship::Relationship, system::SystemParam},
     prelude::*,
@@ -15,14 +17,12 @@ use common::structs::AppConfig;
 #[cfg(any(target_arch = "wasm32", test))]
 use common::structs::MicrophoneDevices;
 use common::structs::{AudioSettings, ClientWindowFocus, MicState, SystemAudio};
+#[cfg(any(target_arch = "wasm32", test))]
+use livestream_manager::AudioTransmitterVolume;
 use tokio::{sync::oneshot, task::JoinHandle};
 use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
-use {
-    bevy::render::view::RenderLayers,
-    common::{util::AsH160, util::VolumePanning},
-    livestream_manager::AudioTransmitterVolume,
-};
+use {bevy::render::view::RenderLayers, common::util::VolumePanning};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     cpal::{
@@ -43,10 +43,16 @@ use {
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::global_crdt::{LocalAudioFrame, LocalAudioSource};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use crate::livekit::{
+    participant::ParticipantIndex,
+    track::{plugin::ProximityMicrophone, PublishedBy, Publishing, Subscribed},
+};
 #[cfg(target_arch = "wasm32")]
 use crate::{
     global_crdt::{ForeignAudioSource, ForeignPlayer, NearbyPanning, VoicePan},
     livekit::{
+        participant::ParticipantIndex,
         track::{plugin::ProximityMicrophone, LivekitTrack, Publishing, Subscribed},
         web::{
             prompt_microphone_permission, setup_microphone_permission, AudioCaptureOptions,
@@ -916,6 +922,81 @@ fn reconcile_publications(
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+trait ProximityAudioTrack: Component {
+    fn is_track_ready(&self) -> bool;
+    fn apply_pan_and_volume(&self, panning: f32, volume: f32);
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ProximityAudioTrack for LivekitTrack {
+    fn is_track_ready(&self) -> bool {
+        self.track().is_some()
+    }
+
+    fn apply_pan_and_volume(&self, panning: f32, volume: f32) {
+        if let Some(track) = self.track() {
+            track.pan_and_volume(panning, volume);
+        }
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[allow(clippy::too_many_arguments)]
+fn route_proximity_tracks<T: ProximityAudioTrack>(
+    address: Address,
+    compute_pan_and_volume: impl FnOnce() -> (f32, f32),
+    proximity_rooms: &Query<&ParticipantIndex, (With<crate::Transport>, Without<VoiceRoom>)>,
+    participants: &Query<&Publishing>,
+    tracks: &mut Query<
+        (
+            &T,
+            Option<&AudioTransmitterVolume>,
+            &mut ProximityMicrophone,
+        ),
+        With<Subscribed>,
+    >,
+    settings: &AudioSettings,
+    mic_state: &MicState,
+    mutes: &crate::nearby_mutes::NearbyMutes,
+) -> bool {
+    let has_proximity_publisher = proximity_rooms
+        .iter()
+        .any(|index| !index.entities_by_address(address).is_empty());
+    if !has_proximity_publisher {
+        return false;
+    }
+
+    let (raw_volume, panning) = compute_pan_and_volume();
+    let volume = if mic_state.scene_blocked() || mutes.is_muted(address) {
+        0.0
+    } else {
+        raw_volume * settings.voice()
+    };
+
+    for room_index in proximity_rooms {
+        for &participant_entity in room_index.entities_by_address(address) {
+            let Ok(publishing) = participants.get(participant_entity) else {
+                continue;
+            };
+            let mut track_iter = tracks.iter_many_mut(publishing.collection());
+            while let Some((track, multiplier, mut proximity)) = track_iter.fetch_next() {
+                if !track.is_track_ready() {
+                    continue;
+                }
+                let multiplier =
+                    crate::livekit::track::transmitter_volume(multiplier.map(|value| **value));
+                let track_volume = volume * multiplier;
+                if proximity.should_send(panning, track_volume) {
+                    track.apply_pan_and_volume(panning, track_volume);
+                }
+            }
+        }
+    }
+
+    true
+}
+
 #[cfg(target_arch = "wasm32")]
 fn locate_foreign_streams(
     mut streams: Query<(
@@ -925,11 +1006,15 @@ fn locate_foreign_streams(
         &ForeignPlayer,
         &mut VoicePan,
     )>,
-    participants: Query<(&LivekitParticipant, &Publishing, &HostedBy)>,
-    proximity_rooms: Query<(), (With<crate::Transport>, Without<VoiceRoom>)>,
-    tracks: Query<
-        (&LivekitTrack, Option<&AudioTransmitterVolume>),
-        (With<Subscribed>, With<ProximityMicrophone>),
+    proximity_rooms: Query<&ParticipantIndex, (With<crate::Transport>, Without<VoiceRoom>)>,
+    participants: Query<&Publishing>,
+    mut tracks: Query<
+        (
+            &LivekitTrack,
+            Option<&AudioTransmitterVolume>,
+            &mut ProximityMicrophone,
+        ),
+        With<Subscribed>,
     >,
     pan: VolumePanning,
     settings: Res<AudioSettings>,
@@ -939,47 +1024,27 @@ fn locate_foreign_streams(
     time: Res<Time>,
 ) {
     for (emitter_transform, render_layers, source, player, mut voice_pan) in streams.iter_mut() {
-        if source.current_transport.is_some() {
-            let Some(publishing) = participants
-                .iter()
-                .filter_map(|(participant, publishing, room)| {
-                    if proximity_rooms.contains(room.get())
-                        && participant
-                            .identity()
-                            .as_str()
-                            .as_h160()
-                            .filter(|h160| *h160 == player.address)
-                            .is_some()
-                    {
-                        Some(publishing.collection().to_vec())
-                    } else {
-                        None
-                    }
-                })
-                .reduce(|mut accumulator, mut next| {
-                    accumulator.append(&mut next);
-                    accumulator
-                })
-            else {
-                error!("No participant with address {}.", player.address);
-                continue;
-            };
+        if source.current_transport.is_none() {
+            continue;
+        }
 
-            let (volume, panning) =
-                pan.volume_and_panning(emitter_transform.translation(), render_layers);
-            let volume = if mic_state.scene_blocked() || mutes.is_muted(player.address) {
-                0.0
-            } else {
-                volume * settings.voice()
-            };
-            let panning = voice_pan.update(panning, &panning_settings, time.delta_secs());
-            for (livekit_track, multiplier) in tracks.iter_many(publishing) {
-                if let Some(track) = livekit_track.track() {
-                    let multiplier =
-                        crate::livekit::track::transmitter_volume(multiplier.map(|value| **value));
-                    track.pan_and_volume(panning, volume * multiplier);
-                }
-            }
+        let routed = route_proximity_tracks(
+            player.address,
+            || {
+                let (volume, panning) =
+                    pan.volume_and_panning(emitter_transform.translation(), render_layers);
+                let panning = voice_pan.update(panning, &panning_settings, time.delta_secs());
+                (volume, panning)
+            },
+            &proximity_rooms,
+            &participants,
+            &mut tracks,
+            &settings,
+            &mic_state,
+            &mutes,
+        );
+        if !routed {
+            error!("No participant with address {}.", player.address);
         }
     }
 }
@@ -1720,5 +1785,260 @@ mod routing_tests {
         app.insert_resource(ClientWindowFocus::NoFocus);
         transmit(false);
         assert_eq!(chimes(&mut app), 1, "the player closes the mic while away");
+    }
+
+    #[test]
+    fn room_participant_indexes_resolve_proximity_peers_across_multiple_rooms() {
+        let mut world = World::new();
+        let addr_a = Address::from([0x11; 20]);
+        let addr_b = Address::from([0x22; 20]);
+        let id_a = format!("{addr_a:#x}");
+        let id_b = format!("{addr_b:#x}");
+
+        let p_island = world.spawn_empty().id();
+        let p_scene = world.spawn_empty().id();
+        let p_other = world.spawn_empty().id();
+
+        let mut island_index = ParticipantIndex::default();
+        island_index.insert_member(&id_a, "PA_island_a".to_owned(), p_island);
+        island_index.insert_member(&id_b, "PA_island_b".to_owned(), p_other);
+
+        let mut scene_index = ParticipantIndex::default();
+        scene_index.insert_member(&id_a, "PA_scene_a".to_owned(), p_scene);
+
+        let rooms = [&island_index, &scene_index];
+        let found_a: Vec<Entity> = rooms
+            .iter()
+            .flat_map(|index| index.entities_by_address(addr_a).iter().copied())
+            .collect();
+        assert_eq!(found_a, vec![p_island, p_scene]);
+        assert_eq!(island_index.entities_by_address(addr_b), &[p_other]);
+        assert!(scene_index.entities_by_address(addr_b).is_empty());
+
+        // Removing one room's participant leaves the other room's index intact.
+        island_index.remove_member(&id_a, "PA_island_a", p_island);
+        assert!(island_index.entities_by_address(addr_a).is_empty());
+        assert_eq!(scene_index.entities_by_address(addr_a), &[p_scene]);
+        assert_eq!(island_index.entities_by_address(addr_b), &[p_other]);
+    }
+
+    #[derive(Component, Clone, Default)]
+    struct StubProximityTrack {
+        ready: bool,
+        updates: Arc<Mutex<Vec<(f32, f32)>>>,
+    }
+
+    impl StubProximityTrack {
+        fn ready() -> Self {
+            Self {
+                ready: true,
+                updates: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn take_updates(&self) -> Vec<(f32, f32)> {
+            std::mem::take(&mut *self.updates.lock_ignore_poison())
+        }
+    }
+
+    impl ProximityAudioTrack for StubProximityTrack {
+        fn is_track_ready(&self) -> bool {
+            self.ready
+        }
+
+        fn apply_pan_and_volume(&self, panning: f32, volume: f32) {
+            self.updates.lock_ignore_poison().push((panning, volume));
+        }
+    }
+
+    #[test]
+    fn same_room_overlapping_sids_receive_gain_mute_and_scene_block_updates() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        let settings = AudioSettings {
+            master: 100,
+            voice: 100,
+            hear_nearby_voice: true,
+            ..Default::default()
+        };
+        world.insert_resource(settings);
+        world.insert_resource(MicState::default());
+        world.insert_resource(crate::nearby_mutes::NearbyMutes::default());
+
+        let address = Address::from([0x42; 20]);
+        let identity = format!("{address:#x}");
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let proximity_room = world
+            .spawn((
+                crate::Transport {
+                    transport_type: crate::TransportType::Livekit,
+                    sender: tx,
+                    control: None,
+                    context: Entity::PLACEHOLDER,
+                },
+                ParticipantIndex::default(),
+            ))
+            .id();
+        // A non-transport room with the same wallet must be ignored by proximity routing.
+        let non_transport_room = world.spawn(ParticipantIndex::default()).id();
+
+        let old_peer = world.spawn_empty().id();
+        let new_peer = world.spawn_empty().id();
+        let ignored_peer = world.spawn_empty().id();
+
+        {
+            let mut index = world.get_mut::<ParticipantIndex>(proximity_room).unwrap();
+            index.insert_member(&identity, "PA_old".to_owned(), old_peer);
+            index.insert_member(&identity, "PA_new".to_owned(), new_peer);
+        }
+        world
+            .get_mut::<ParticipantIndex>(non_transport_room)
+            .unwrap()
+            .insert_member(&identity, "PA_other".to_owned(), ignored_peer);
+
+        let old_sink = StubProximityTrack::ready();
+        let new_sink = StubProximityTrack::ready();
+        let unsubscribed_sink = StubProximityTrack::ready();
+        let ignored_sink = StubProximityTrack::ready();
+
+        world.spawn((
+            old_sink.clone(),
+            <PublishedBy as Relationship>::from(old_peer),
+            ProximityMicrophone::default(),
+            Subscribed,
+        ));
+        world.spawn((
+            unsubscribed_sink.clone(),
+            <PublishedBy as Relationship>::from(old_peer),
+            ProximityMicrophone::default(),
+        ));
+        world.spawn((
+            new_sink.clone(),
+            <PublishedBy as Relationship>::from(new_peer),
+            ProximityMicrophone::default(),
+            Subscribed,
+        ));
+        world.spawn((
+            ignored_sink.clone(),
+            <PublishedBy as Relationship>::from(ignored_peer),
+            ProximityMicrophone::default(),
+            Subscribed,
+        ));
+
+        let run_route = |world: &mut World, raw_volume: f32, panning: f32| {
+            world
+                .run_system_once(
+                    move |proximity_rooms: Query<
+                        &ParticipantIndex,
+                        (With<crate::Transport>, Without<VoiceRoom>),
+                    >,
+                          participants: Query<&Publishing>,
+                          mut tracks: Query<
+                        (
+                            &StubProximityTrack,
+                            Option<&AudioTransmitterVolume>,
+                            &mut ProximityMicrophone,
+                        ),
+                        With<Subscribed>,
+                    >,
+                          settings: Res<AudioSettings>,
+                          mic_state: Res<MicState>,
+                          mutes: Res<crate::nearby_mutes::NearbyMutes>| {
+                        route_proximity_tracks(
+                            address,
+                            || (raw_volume, panning),
+                            &proximity_rooms,
+                            &participants,
+                            &mut tracks,
+                            &settings,
+                            &mic_state,
+                            &mutes,
+                        )
+                    },
+                )
+                .unwrap()
+        };
+
+        // Initial routing updates BOTH overlapping-SID subscribed tracks, ignoring unsubscribed
+        // and non-transport tracks.
+        assert!(run_route(&mut world, 0.8, 0.25));
+        assert_eq!(old_sink.take_updates(), vec![(0.25, 0.8)]);
+        assert_eq!(new_sink.take_updates(), vec![(0.25, 0.8)]);
+        assert!(unsubscribed_sink.take_updates().is_empty());
+        assert!(ignored_sink.take_updates().is_empty());
+
+        // Identical steady-state input is suppressed by per-track change guarding on both tracks.
+        assert!(run_route(&mut world, 0.8, 0.25));
+        assert!(old_sink.take_updates().is_empty());
+        assert!(new_sink.take_updates().is_empty());
+
+        // Muting the wallet silences BOTH old-SID and new-SID subscribed tracks.
+        world
+            .resource_mut::<crate::nearby_mutes::NearbyMutes>()
+            .set_muted_for_test(address, true);
+        assert!(run_route(&mut world, 0.8, 0.25));
+        assert_eq!(old_sink.take_updates(), vec![(0.25, 0.0)]);
+        assert_eq!(new_sink.take_updates(), vec![(0.25, 0.0)]);
+
+        // Unmuting restores both tracks, and a scene block silences BOTH tracks again.
+        world
+            .resource_mut::<crate::nearby_mutes::NearbyMutes>()
+            .set_muted_for_test(address, false);
+        assert!(run_route(&mut world, 0.8, 0.25));
+        assert_eq!(old_sink.take_updates(), vec![(0.25, 0.8)]);
+        assert_eq!(new_sink.take_updates(), vec![(0.25, 0.8)]);
+
+        world.resource_mut::<MicState>().set_scene_disabled(true);
+        assert!(run_route(&mut world, 0.8, 0.25));
+        assert_eq!(old_sink.take_updates(), vec![(0.25, 0.0)]);
+        assert_eq!(new_sink.take_updates(), vec![(0.25, 0.0)]);
+
+        // Once the old SID departs, only the live rejoined SID continues receiving updates.
+        world
+            .get_mut::<ParticipantIndex>(proximity_room)
+            .unwrap()
+            .remove_member(&identity, "PA_old", old_peer);
+        world.resource_mut::<MicState>().set_scene_disabled(false);
+        assert!(run_route(&mut world, 0.6, 0.75));
+        assert!(old_sink.take_updates().is_empty());
+        assert_eq!(new_sink.take_updates(), vec![(0.75, 0.6)]);
+    }
+
+    #[test]
+    fn proximity_track_pan_state_lives_on_subscribed_track_and_resets_on_resubscribe() {
+        let mut world = World::new();
+        let track_a = world
+            .spawn((ProximityMicrophone::default(), Subscribed))
+            .id();
+        let track_b = world
+            .spawn((ProximityMicrophone::default(), Subscribed))
+            .id();
+
+        // Initial send fires, steady-state is suppressed, mute transitions and changes send.
+        {
+            let mut a = world.get_mut::<ProximityMicrophone>(track_a).unwrap();
+            assert!(a.should_send(0.5, 0.8));
+            assert!(!a.should_send(0.50005, 0.80005));
+            assert!(a.should_send(0.6, 0.0));
+            assert!(!a.should_send(0.6, 0.0));
+            assert!(a.should_send(0.6, 0.00005));
+        }
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_b)
+            .unwrap()
+            .should_send(0.5, 0.4));
+
+        // Re-inserting Subscribed resets the track's own pan state without touching sibling tracks.
+        world.entity_mut(track_a).insert(Subscribed);
+        assert!(world
+            .get_mut::<ProximityMicrophone>(track_a)
+            .unwrap()
+            .should_send(0.6, 0.00005));
+        assert!(!world
+            .get_mut::<ProximityMicrophone>(track_b)
+            .unwrap()
+            .should_send(0.5, 0.4));
     }
 }
