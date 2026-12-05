@@ -32,7 +32,7 @@ import { useSession } from '../session/SessionContext'
 import type { TravelOutcome } from '../session/useEngineSession'
 import { isWorldPlace, placeJumpLink, placeShareUrl } from './placeDetailFormat'
 import styles from './PlaceDetail.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, CardActionButton, MaskIcon } from '@dcl/one-ui'
 
 export type DetailPlace = DiscoverPlace & { connected_addresses?: string[] | null }
 
@@ -270,9 +270,7 @@ export function travelToPlace(place: DiscoverPlace, map: { teleportToPlace: (x: 
 
 function Toggle({ label, on, iconOn, iconOff, size, className, disabled, onClick }: { label: string; on: boolean; iconOn: string; iconOff: string; size: number; className: string; disabled?: boolean; onClick?: () => void }): React.JSX.Element {
   return (
-    <Button appearance="hud" size="bare" radius="md" variant="faint" className={className} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick}>
-      <MaskIcon src={on ? iconOn : iconOff} size={size} />
-    </Button>
+    <CardActionButton appearance="toggle" className={className} aria-label={label} aria-pressed={on} disabled={disabled} onClick={onClick} icon={<MaskIcon src={iconOff} size={size} />} pressedIcon={<MaskIcon src={iconOn} size={size} />} />
   )
 }
 
@@ -323,9 +321,7 @@ export function PlaceActionButtons({ actions, iconSize = 24, toggle, share }: { 
       <Toggle label="Dislike" on={votes.dislike} iconOn={dislikeSolid} iconOff={dislikeOutline} size={iconSize} className={toggle} disabled={busy.vote} onClick={actions.dislike} />
       <Toggle label="Favorite" on={votes.favorite} iconOn={favouriteSolid} iconOff={favouriteOutline} size={iconSize} className={toggle} disabled={busy.favorite} onClick={actions.favorite} />
       {actions.canPinHome && <Toggle label="Set as Home" on={isHome} iconOn={homeSolid} iconOff={homeOutline} size={iconSize} className={toggle} onClick={actions.toggleHome} />}
-      <Button appearance="hud" size="bare" radius="md" variant="faint" className={share} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, place, referrer)}>
-        <MaskIcon src={shareIcon} size={iconSize} />
-      </Button>
+      <CardActionButton appearance="toggle" className={share} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, place, referrer)} icon={<MaskIcon src={shareIcon} size={iconSize} />} />
     </>
   )
 }

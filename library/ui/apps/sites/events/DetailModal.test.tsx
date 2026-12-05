@@ -121,17 +121,16 @@ describe('when an event does not offer a reminder', () => {
     )
   })
 
-  it('should draw Calendar and Copy as large secondary-light icon buttons beside Jump In', () => {
+  it('should use the large responsive toggle appearance beside Jump In', () => {
     const calendar = screen.getByRole('link', { name: 'Add to calendar' })
     const copy = screen.getByRole('button', { name: 'Copy link' })
     expect(calendar).toHaveAttribute('href', 'https://example.com/calendar')
     expect(calendar).toHaveAttribute('target', '_blank')
     expect(calendar).toHaveAttribute('rel', expect.stringContaining('noopener'))
     for (const control of [calendar, copy]) {
-      expect(control).toHaveAttribute('data-variant', 'secondaryLight')
+      expect(control).toHaveAttribute('data-appearance', 'toggle')
       expect(control).toHaveAttribute('data-size', 'lg')
-      expect(control).toHaveAttribute('data-viewport', 'desktop')
-      expect(control).toHaveAttribute('data-icon-only', 'true')
+      expect(control).toHaveAttribute('data-viewport', 'responsive')
     }
   })
 })

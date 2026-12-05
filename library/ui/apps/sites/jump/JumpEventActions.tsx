@@ -1,4 +1,5 @@
 import { Button } from '../../../components/Button/Button'
+import { CardActionButton } from '../../../components/CardActionButton/CardActionButton'
 import { CalendarAddIcon, REMIND_BELL, ShareIcon } from './JumpIcons'
 import styles from './JumpEventActions.module.css'
 
@@ -84,16 +85,15 @@ function JumpEventActions(props: JumpEventActionsProps) {
       >
         Remind me
       </Button>
-      <Button
-        variant="outline"
+      <CardActionButton
+        appearance="toggle"
         size="md"
-        iconOnly
+        viewport="responsive"
         aria-label="Share"
         onClick={onShare}
+        icon={<ShareIcon className={styles.shareIcon} />}
         className={styles.share}
-      >
-        <ShareIcon className={styles.shareIcon} />
-      </Button>
+      />
       <span className={styles.status} role="status">
         {shareNotice}
       </span>
