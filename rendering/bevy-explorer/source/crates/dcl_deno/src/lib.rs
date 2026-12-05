@@ -48,7 +48,7 @@ pub const SCENE_V8_FLAGS_ENV: &str = "DCL_SCENE_V8_FLAGS";
 /// must be called from main thread on linux before any isolates are created
 pub fn init_runtime() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    configure_native_allocator();
+    trim_native_allocator();
     if let Ok(flags) = std::env::var(SCENE_V8_FLAGS_ENV) {
         // the first entry stands for the program name
         let args = std::iter::once(String::new())
@@ -65,51 +65,41 @@ pub fn init_runtime() {
     deno_core::JsRuntime::init_platform(None);
 }
 
-/// Cap on glibc malloc arenas, which hold V8's native allocations; the headless server sets it
-/// for its JS sidecar. Unset or 0 = glibc's own cap, 8 per core.
-pub const SCENE_MALLOC_ARENAS_ENV: &str = "DCL_SCENE_MALLOC_ARENAS";
-
-/// Seconds between returning freed native memory to the OS; the headless server sets it for its
-/// JS sidecar. Unset or 0 = never.
+/// Seconds between returning the scene host's freed native memory to the OS; the headless server
+/// sets it for its JS sidecar. Unset or 0 = never. The arena limit beside it is glibc's own
+/// `MALLOC_ARENA_MAX`.
 pub const SCENE_MALLOC_TRIM_SECS_ENV: &str = "DCL_SCENE_MALLOC_TRIM_SECS";
 
 /// V8 allocates its native memory with glibc malloc, whatever the Rust allocator is. What a
 /// scene frees stays in its arena as free pages until `malloc_trim` returns them; an arena whose
 /// thread exited is reused by the next thread.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn configure_native_allocator() {
-    let number = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok())
-            .filter(|n| *n > 0)
-    };
-    if let Some(arenas) = number(SCENE_MALLOC_ARENAS_ENV) {
-        // SAFETY: mallopt takes integers; called before V8 starts any thread
-        if unsafe {
-            libc::mallopt(
-                libc::M_ARENA_MAX,
-                libc::c_int::try_from(arenas).unwrap_or(libc::c_int::MAX),
-            )
-        } != 1
-        {
-            bevy::log::warn!("could not limit malloc arenas to {arenas}");
-        }
-    }
-    if let Some(secs) = number(SCENE_MALLOC_TRIM_SECS_ENV) {
-        let interval = std::time::Duration::from_secs(u64::from(secs));
-        let spawned = std::thread::Builder::new()
-            .name("malloc-trim".into())
-            .stack_size(64 * 1024)
-            .spawn(move || loop {
-                std::thread::sleep(interval);
-                // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
-                unsafe { libc::malloc_trim(0) };
-            });
-        if let Err(e) = spawned {
+fn trim_native_allocator() {
+    let secs = std::env::var(SCENE_MALLOC_TRIM_SECS_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0);
+    if let Some(secs) = secs {
+        if let Err(e) = start_malloc_trim(std::time::Duration::from_secs(secs)) {
             bevy::log::warn!("could not start the malloc trim thread: {e}");
         }
     }
+}
+
+/// Starts a thread that returns glibc malloc's freed memory to the OS every `interval`: freed
+/// memory stays in its arena until `malloc_trim`. The headless engine and the scene host both
+/// trim with it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn start_malloc_trim(interval: std::time::Duration) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("malloc-trim".into())
+        .stack_size(64 * 1024)
+        .spawn(move || loop {
+            std::thread::sleep(interval);
+            // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+            unsafe { libc::malloc_trim(0) };
+        })
+        .map(drop)
 }
 
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
