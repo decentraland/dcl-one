@@ -14,7 +14,9 @@
 //! older than [`EVICTABLE_AFTER_SECS`] does; only when none is that old is
 //! the forward answered with a retryable 429 and `Retry-After` (a forward
 //! the index already holds is settled unstored instead). Each signer may
-//! forward [`FORWARDS_PER_MINUTE`] a minute; before the signature is checked
+//! forward [`FORWARDS_PER_MINUTE`] a minute on the node, whatever process
+//! answers (a shared bucket); before the signature is checked, in each
+//! process's memory,
 //! a client source (a trusted proxy's `X-Real-IP`, or a public TCP peer; IPv6
 //! by /64) may send [`PREAUTH_PER_MINUTE`], an IPv6 /48
 //! [`PREAUTH_PER_MINUTE_PER_48`]; a private or loopback peer (an unlisted
@@ -59,6 +61,7 @@ use uuid::Uuid;
 use super::SharedState;
 use super::chain_walk::{self, ChainNet, INDEXER_MANA};
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::identity::Address;
 use crate::shared::limits::{KeyedLimiter, preauth_keys};
 use crate::shared::notifications::{NewNotification, insert_notifications};
@@ -153,8 +156,18 @@ pub fn router(state: SharedState) -> Router {
 
 /// Loose, before the signature is checked: per client source and IPv6 /48.
 static SOURCE_LIMITER: LazyLock<KeyedLimiter> = LazyLock::new(|| KeyedLimiter::new(LIMITER_KEYS));
-/// The real budget, per signer.
-static SIGNER_LIMITER: LazyLock<KeyedLimiter> = LazyLock::new(|| KeyedLimiter::new(LIMITER_KEYS));
+/// The scope of the signer budget in the shared store.
+const FORWARDS_SCOPE: &str = "shop.tip_forwards";
+/// The real budget, per signer: one for the node, spent only for a verified
+/// signer.
+static SIGNER_LIMITER: LazyLock<FleetLimiter> = LazyLock::new(|| {
+    FleetLimiter::new(
+        FORWARDS_SCOPE,
+        FORWARDS_PER_MINUTE,
+        std::time::Duration::from_secs(60),
+    )
+    .with_max_buckets(LIMITER_KEYS)
+});
 
 fn retry_later(status: StatusCode, message: &str, secs: i64) -> Response {
     let secs = secs.max(1);
@@ -236,7 +249,7 @@ async fn forward(
                 .into_response();
         }
     };
-    if !SIGNER_LIMITER.allow(&[(signer.clone(), FORWARDS_PER_MINUTE)]) {
+    if !SIGNER_LIMITER.allow(&state.pool, &signer).await {
         return retry_later(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded", 2);
     }
     let tx = match parse_body(&body) {
@@ -1023,7 +1036,15 @@ mod tests {
     /// signer has its own.
     #[tokio::test]
     async fn signed_forwards_are_limited_per_signer() {
-        let app = forward_app(&["192.0.2.0/24"]);
+        // Over a database: without one each spend waits out the store's
+        // deadline, long enough for the bucket to refill under the loop.
+        let mut settings = crate::market::Settings::for_tests();
+        settings.market.trusted_proxy_cidrs = vec!["192.0.2.0/24".parse().unwrap()];
+        let Some(state) = crate::market::tests::support::state_with_db(settings).await else {
+            eprintln!("SKIP: the signer's forward budget needs CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        let app = forward_router(state);
         for _ in 0..PREAUTH_PER_MINUTE + 10 {
             send_from(&app, "192.0.2.1", Some("198.51.100.66")).await;
         }
@@ -1044,6 +1065,39 @@ mod tests {
         assert_eq!(
             send_signed(&app, "192.0.2.1", Some("203.0.114.200"), Some(&other)).await,
             StatusCode::BAD_REQUEST
+        );
+    }
+
+    /// Two processes over one database give a signer one forward budget
+    /// between them: the peer limiter stands for the other process's.
+    #[tokio::test]
+    async fn two_processes_share_one_forward_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: the shared forward budget needs CATALYST_TEST_DATABASE_URL");
+            return;
+        };
+        // An hour's window on the peer, so its own bucket never refills here.
+        let peer = FleetLimiter::new(
+            FORWARDS_SCOPE,
+            FORWARDS_PER_MINUTE,
+            std::time::Duration::from_secs(3600),
+        );
+        let signer = format!("0x{}", uuid::Uuid::new_v4().simple());
+        let mut admitted = 0;
+        for attempt in 0..2 * FORWARDS_PER_MINUTE {
+            let allowed = if attempt % 2 == 0 {
+                SIGNER_LIMITER.allow(&pool, &signer).await
+            } else {
+                peer.allow(&pool, &signer).await
+            };
+            if allowed {
+                admitted += 1;
+            }
+        }
+        // The route's limiter refills over a minute: allow what returned.
+        assert!(
+            (FORWARDS_PER_MINUTE..=FORWARDS_PER_MINUTE + 2).contains(&admitted),
+            "the budget, not twice it: {admitted}"
         );
     }
 

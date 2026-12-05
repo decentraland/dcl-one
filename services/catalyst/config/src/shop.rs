@@ -165,7 +165,7 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "WERT_EXTRA_CONTRACTS")]
     pub wert_extra_contracts: Option<String>,
 
-    /// Wert signing budget per verified wallet and replica, with a 60-second refill window.
+    /// Wert signing budget per verified wallet for the node, with a 60-second refill window.
     #[arg(long, env = "WERT_SIGN_REQUESTS_PER_MINUTE", default_value_t = DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE)]
     pub wert_sign_requests_per_minute: NonZeroU32,
 
@@ -203,9 +203,13 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "TRANSAK_REFERRER_DOMAIN")]
     pub transak_referrer_domain: Option<String>,
 
-    /// 0 disables the catalog page cache and the Shop feed warmer (`shop::market::feed_warmer`).
+    /// Lifetime of the v1 catalog page cache. Set to zero to disable it.
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
     pub marketplace_catalog_cache_ttl_secs: u64,
+
+    /// Warm the default Shop feeds. When omitted, follows the catalog cache switch.
+    #[arg(long, env = "MARKETPLACE_FEED_WARMER_ENABLED", action = clap::ArgAction::Set)]
+    pub marketplace_feed_warmer_enabled: Option<bool>,
 
     // The marketplace chain indexes (src/marketplace/{chain_walk,nft_index,
     // trade_events}): eth_getLogs over the TRADE_RPC_URLS entry of each chain

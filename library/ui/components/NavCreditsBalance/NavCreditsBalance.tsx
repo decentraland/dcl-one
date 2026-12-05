@@ -4,15 +4,15 @@ import styles from './NavCreditsBalance.module.css'
 
 export type NavCreditsBalanceProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
   C,
-  { label: ReactNode; variant?: 'default' | 'shop' }
+  { label: ReactNode }
 >
 
 // from: decentraland-ui2@3.23.8:dist/components/Navbar (ShopCreditsIcon): the credits mark.
 function CreditsMark() {
   return (
     <svg
-      width={16}
-      height={16}
+      width={20}
+      height={20}
       viewBox="0 0 20 21"
       fill="none"
       aria-hidden="true"
@@ -33,7 +33,6 @@ function CreditsMark() {
 
 export function NavCreditsBalance<C extends ElementType = 'a'>({
   as,
-  variant,
   label,
   className,
   ...rest
@@ -42,9 +41,7 @@ export function NavCreditsBalance<C extends ElementType = 'a'>({
   return (
     <Link
       {...rest}
-      className={[styles.root, variant === 'shop' && styles.shop, className]
-        .filter(Boolean)
-        .join(' ')}
+      className={[styles.root, className].filter(Boolean).join(' ')}
     >
       <CreditsMark />
       {label}

@@ -69,17 +69,16 @@ export function ShopCatalogueManaAmount({
   )
 }
 
+/** A card's price. A Credits price shows only the Credits, never the MANA a web3 buyer could pay instead. */
 export function ShopCataloguePrice({
   price,
-  network,
-  compactView = false
+  network
 }: {
   price:
     | { kind: 'credits'; credits: number; compareAt: number | null; mana: ManaWei | null }
     | { kind: 'mana'; mana: ManaWei }
     | { kind: 'creditsUnavailable' | 'manaAtCheckout' | 'soldOut' | 'notForSale' }
   network?: 'polygon' | 'ethereum'
-  compactView?: boolean
 }) {
   switch (price.kind) {
     case 'credits':
@@ -93,11 +92,6 @@ export function ShopCataloguePrice({
           <ShopCatalogueCreditsAmount credits={price.credits} testId="card-price-now" />
           {price.compareAt ? (
             <ShopCatalogueCreditsAmount credits={price.compareAt} strike testId="card-price-was" />
-          ) : null}
-          {price.mana && !compactView ? (
-            <span className={`${styles.alternate} shop-price__or`} data-testid="card-price-mana">
-              {t('assetCard.orMana', { amount: formatMana(price.mana, { group: true }) })}
-            </span>
           ) : null}
         </span>
       )
