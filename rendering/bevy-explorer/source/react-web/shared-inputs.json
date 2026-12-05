@@ -5883,6 +5883,10 @@
       "path": "library/ui/apps/hud/test/browser",
       "entries": [
         {
+          "name": "event-actions.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "event-detail.tsx",
           "kind": "regular"
         },
@@ -15370,7 +15374,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventCard.module.css",
-      "sha256": "8632845d878d20993d8ce769aa565ead7e73809f947b7cd6473e78e4fb97ae74"
+      "sha256": "28b856fd8c885d42bde02cb67c05f5c2966b445378bccb2c67b77e029e42ca1b"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventCard.tsx",
@@ -16395,6 +16399,10 @@
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "sha256": "f21d9198421ac81f57ee14398efe4c349f97f34b9ab0759e699960dca4407c86"
+    },
+    {
+      "path": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "sha256": "a9f2ea379266d67ede8de03110e5e6bb57ad4c0a8f5ea85b3238020f2e5b8f9b"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-detail.tsx",
@@ -49664,6 +49672,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/features/events/EventCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/styles/page.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/apps/hud/styles/tokens.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/browser/event-actions.tsx",
+      "to": "library/ui/foundations/foundations.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/browser/event-detail.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -80551,6 +80619,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/browser/event-actions.tsx",
       "kind": "type"
     },
     {
