@@ -30,6 +30,8 @@ async fn op_comms_send_binary_single(
 
 #[op2]
 #[serde]
-async fn op_comms_recv_binary(state: Rc<RefCell<OpState>>) -> Result<Vec<Vec<u8>>, OpError> {
-    Ok(dcl_js::comms::op_comms_recv_binary(state).await?)
+async fn op_comms_recv_binary(state: Rc<RefCell<OpState>>) -> Result<Vec<super::Payload>, OpError> {
+    Ok(super::payloads(
+        dcl_js::comms::op_comms_recv_binary(state).await?,
+    ))
 }
