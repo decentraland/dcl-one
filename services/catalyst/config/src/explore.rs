@@ -138,8 +138,8 @@ pub struct ExploreConfig {
     /// this API; the mirror posture leaves those writes off by default.
     /// `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`; island,
     /// journey and a node with no posture leave it empty. Empty asks none
-    /// and scores every voter 0, and a node with user writes on logs a
-    /// startup warning.
+    /// and scores every voter 0: with user writes on, `NODE_POSTURE=mirror`
+    /// refuses to start and every other node logs a startup warning.
     #[arg(long, env = "SNAPSHOT_SCORE_URL", default_value = "")]
     pub snapshot_score_url: String,
 

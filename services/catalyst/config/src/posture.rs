@@ -1085,11 +1085,30 @@ const UNSCORED_VOTES: &str = "DATA_WRITES_ENABLED=true but SNAPSHOT_SCORE_URL is
 
 /// A node that takes user writes records favorites and likes with the
 /// voter's Snapshot voting power. With `SNAPSHOT_SCORE_URL` empty every
-/// local vote carries 0 and none moves `like_rate` or `like_score`, so
-/// that combination is warned about at startup.
-pub fn unscored_votes(config: &Config) -> Option<&'static str> {
-    (config.writes.data_writes_enabled && config.explore.snapshot_score_url.trim().is_empty())
-        .then_some(UNSCORED_VOTES)
+/// local vote carries 0 and none moves `like_rate` or `like_score`. A
+/// mirror has the score API as its default, so one that takes user writes
+/// with the URL blanked is refused; island, journey and a node with no
+/// posture ask no third party by default and get the warning returned here.
+/// The indexer records no vote, so only `serve` runs this.
+pub fn unscored_votes(config: &Config) -> anyhow::Result<Option<&'static str>> {
+    if !config.writes.data_writes_enabled || !config.explore.snapshot_score_url.trim().is_empty() {
+        return Ok(None);
+    }
+    let mirror = config
+        .node
+        .node_posture
+        .as_deref()
+        .is_some_and(|p| Posture::parse(p).ok() == Some(Posture::Mirror));
+    if mirror {
+        anyhow::bail!(
+            "{ENV}=mirror takes user writes (DATA_WRITES_ENABLED=true) and weighs each place like \
+             by the voter's Snapshot voting power, but SNAPSHOT_SCORE_URL is empty: every local \
+             favorite and like would be stored with 0 voting power and none would weigh in \
+             like_rate or like_score. Unset it to ask https://score.snapshot.org/, set it to \
+             another score API, or turn DATA_WRITES_ENABLED off"
+        );
+    }
+    Ok(Some(UNSCORED_VOTES))
 }
 
 /// Wearable and emote ownership is read from the nft index alone, which a
