@@ -229,8 +229,11 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
 - **`Last`**: CEF command drain, livekit room close on app exit, the web engine heartbeat, the
   profiler's frame fold and the benchmark summary. On app exit the hang detector's watchdog stops
   in `PostUpdate`, before the room close blocks, and again in `Last` for an exit sent there. An
-  exit that blocks in `Update` for 2.5 s or more (CEF shutdown, the content cache trim) logs hang
-  captures, and on Windows writes one minidump; the loop never runs again, so nothing is reported.
+  exit that blocks in `Update` for 2.5 s or more (CEF shutdown) logs hang captures, and on Windows
+  writes one minidump; the loop never runs again, so nothing is reported. The content cache trim
+  runs in `PostUpdate` unordered with the stop, so a long trim can race it. An exit sent after
+  `Last`, such as the pipelined renderer's when its render app is lost, reaches neither stop, and
+  the world's teardown runs with the watchdog live.
 - **`OnEnter`/`OnExit`**: a few states (transmitter, receiver, microphone).
 
 Other named sets: `RealmLifecycle` for systems that react to a realm change, `TerrainSet` in

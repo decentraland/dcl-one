@@ -1,6 +1,7 @@
 //! Minidumps of the whole process, written on Windows only into `hang-dumps` beside the session
-//! logs. The watchdog removes the dumps older than three days when it starts, so an earlier run's
-//! dumps outlive its crash report and a second instance's dumps are kept.
+//! logs. When it starts, the watchdog removes the dumps older than three days and all but the
+//! newest 30, so an earlier run's dumps outlive its crash report, a second instance's dumps are
+//! kept, and frequent restarts do not pile them up.
 //! The dump keeps every thread's stack, handles and unloaded modules, and no heap memory.
 //! `MiniDumpWriteDump` runs in this process, so it can deadlock on a loader lock that a suspended
 //! thread holds.
@@ -10,7 +11,7 @@ use std::{path::PathBuf, time::Duration};
 /// Whether this platform writes minidumps.
 pub const SUPPORTED: bool = cfg!(windows);
 
-/// Removes the dumps older than three days.
+/// Removes the dumps older than three days and all but the newest 30.
 pub fn remove_old() {
     #[cfg(windows)]
     windows_dumps::remove_old();
@@ -46,6 +47,8 @@ mod windows_dumps {
 
     /// How long a dump is kept.
     const KEPT_FOR: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+    /// The most dumps kept, newest first.
+    const KEPT_AT_MOST: usize = 30;
 
     fn dir() -> Option<PathBuf> {
         platform::project_directories().map(|dirs| dirs.data_local_dir().join("hang-dumps"))
@@ -58,17 +61,24 @@ mod windows_dumps {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
-        for path in entries
+        let mut dumps: Vec<(PathBuf, Duration)> = entries
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
-        {
-            let old = std::fs::metadata(&path)
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age > KEPT_FOR);
-            if old && path.extension().is_some_and(|ext| ext == "dmp") {
-                if let Err(e) = std::fs::remove_file(&path) {
+            .filter(|path| path.extension().is_some_and(|ext| ext == "dmp"))
+            .map(|path| {
+                // a dump whose age is unreadable is treated as new
+                let age = std::fs::metadata(&path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .unwrap_or_default();
+                (path, age)
+            })
+            .collect();
+        dumps.sort_by_key(|(_, age)| *age);
+        for (index, (path, age)) in dumps.iter().enumerate() {
+            if index >= KEPT_AT_MOST || *age > KEPT_FOR {
+                if let Err(e) = std::fs::remove_file(path) {
                     warn!("failed to remove an old hang minidump: {e}");
                 }
             }

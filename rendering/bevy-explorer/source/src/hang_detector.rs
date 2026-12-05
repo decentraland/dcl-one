@@ -55,7 +55,7 @@ impl Plugin for HangDetectorPlugin {
         let executable = sample::executable();
         if let Err(e) = std::thread::Builder::new()
             .name("hang-watchdog".to_owned())
-            .spawn(move || run_watchdog(&watched, sampler.as_ref(), executable.as_ref()))
+            .spawn(move || run_watchdog(watched, sampler.as_ref(), executable.as_ref()))
         {
             error!("the hang watchdog did not start: {e}");
             return;
@@ -124,7 +124,7 @@ struct RawCapture {
 }
 
 fn run_watchdog(
-    shared: &Shared,
+    shared: Arc<Shared>,
     sampler: Result<&MainThread, &String>,
     executable: Option<&(String, usize)>,
 ) {
@@ -165,25 +165,62 @@ fn run_watchdog(
                     "the main loop responded again after {:.2} s",
                     stalled_for.as_secs_f32()
                 );
-                let captures = std::mem::take(&mut captures)
-                    .into_iter()
-                    .map(|raw| Capture {
-                        threshold: raw.threshold,
-                        stack: raw.ips.map(|mut ips| {
-                            sample::drop_stale_link(&mut ips);
-                            sample::symbolicate(&ips)
-                        }),
-                        minidump: raw.minidump,
-                    })
-                    .collect();
                 hangs += 1;
-                shared.ended.lock_ignore_poison().push(MainLoopHang {
-                    number: hangs,
-                    stalled_for,
-                    captures,
-                });
+                report_ended(&shared, hangs, stalled_for, std::mem::take(&mut captures));
             }
         }
+    }
+}
+
+/// Symbolizes the hang's stacks on a thread of their own, since the first resolve loads debug
+/// information and can take seconds that the watchdog keeps polling through, then queues the hang
+/// for the main loop.
+fn report_ended(
+    shared: &Arc<Shared>,
+    number: u32,
+    stalled_for: Duration,
+    captures: Vec<RawCapture>,
+) {
+    let unresolved: Vec<_> = captures
+        .iter()
+        .map(|raw| (raw.threshold, raw.minidump.clone()))
+        .collect();
+    let queue = shared.clone();
+    let symbolize = move || {
+        let captures = captures
+            .into_iter()
+            .map(|raw| Capture {
+                threshold: raw.threshold,
+                stack: raw.ips.map(|mut ips| {
+                    sample::drop_stale_link(&mut ips);
+                    sample::symbolicate(&ips)
+                }),
+                minidump: raw.minidump,
+            })
+            .collect();
+        queue.ended.lock_ignore_poison().push(MainLoopHang {
+            number,
+            stalled_for,
+            captures,
+        });
+    };
+    if let Err(e) = std::thread::Builder::new()
+        .name("hang-symbols".to_owned())
+        .spawn(symbolize)
+    {
+        let captures = unresolved
+            .into_iter()
+            .map(|(threshold, minidump)| Capture {
+                threshold,
+                stack: Err(format!("the symbolizing thread did not start: {e}")),
+                minidump,
+            })
+            .collect();
+        shared.ended.lock_ignore_poison().push(MainLoopHang {
+            number,
+            stalled_for,
+            captures,
+        });
     }
 }
 

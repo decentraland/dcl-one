@@ -1515,9 +1515,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     hang of a run: each in-process dump suspends every thread of the hung process. Dumps are kept
     three days rather than cleared at start, so a crash report that names one can still find it.
   - macOS samples the main thread's stack from a signal handler, where Unity captures nothing.
-    Linux is not sampled: its builds keep no frame pointers, so a sample would hold the program
-    counter alone, and the signal would interrupt blocking calls that `SA_RESTART` does not
-    restart.
+    The signal can cut short a wait that `SA_RESTART` does not restart, at most three times a
+    hang and only while the loop is already stalled. Linux is not sampled: its builds keep no
+    frame pointers, so a sample would hold the program counter alone.
   - A capture's own time counts toward the stall while the loop is still stuck, so the 3.75 s and
     5 s captures come at those stall lengths. At most 10 hangs a run are reported, and a report's
     stack is cut at a line to keep the serialized event within Segment's 32 kB.
