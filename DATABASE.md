@@ -2681,7 +2681,8 @@ Tables and what they hold:
   the new ones it lacks, the newest kept up to the collection's item count
   and at most 40,000), so no acceptance is lost
   before it is forwarded. Each send reserves its row with a UUID for 60
-  seconds. Its result updates the row only while that UUID still owns it.
+  seconds. Settlement requires both the same reservation UUID and the sent body.
+  This also protects a changed body written by an older replica during an upgrade.
   Reacceptance replaces the reservation even when the payload is identical.
   An interrupted send can be retried after expiry without spending an
   attempt. A warehouse response lost before settlement can cause repeat
@@ -3159,7 +3160,9 @@ availability emails sets `SHOP_NOTIFY_SKIP_DELIVERY=true` on every worker. That 
 records due rows as skipped and leaves subscriptions pending, even on a replica with
 credentials. Use a consistent policy across replicas sharing an outbox. When switching
 policy, stop workers using the previous policy before starting the replacement senders.
-Previously skipped rows remain terminal.
+During the first upgrade, drain or upgrade every older fleet worker without mail
+credentials before letting delivery resume. An older worker can still acquire the
+delivery lease and permanently skip pending alerts. Previously skipped rows remain terminal.
 
 The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
@@ -8516,8 +8519,9 @@ per call it makes.
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
 `auth-api-identity-sweep` job runs every 30 seconds on the fleet lease
-holder. Each API replica pushes validation events and outcomes to its own
-connected sockets. The lease holder first ends stale relay claims, then
+holder. Keep at least one serving process with `FLEET_JOBS_ENABLED=true` in each
+active fleet so shared expiry runs. Each API replica pushes validation events
+and outcomes to its own connected sockets. The lease holder first ends stale relay claims, then
 deletes expired requests (a relayed one once past its `kept_until`),
 expired identities, tombstones older than 14 days and Magic deletion
 attempts older than a day. Cleanup covers attempts admitted by any replica

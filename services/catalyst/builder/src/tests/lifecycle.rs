@@ -2276,7 +2276,7 @@ async fn a_delivery_that_predates_a_merge_leaves_the_merged_acceptance_waiting()
         200
     );
     let stale = Uuid::new_v4();
-    let (row, _, _) = crate::terms::claim_due(&node.pool, stale, &[])
+    let (row, _, sent) = crate::terms::claim_due(&node.pool, stale, &[])
         .await
         .unwrap()
         .unwrap();
@@ -2286,8 +2286,16 @@ async fn a_delivery_that_predates_a_merge_leaves_the_merged_acceptance_waiting()
             .0,
         200
     );
+    // A replica running the older acceptance upsert changes the body while leaving
+    // the new worker's reservation in place.
+    sqlx::query("UPDATE builder.terms_acceptances SET forward_claim=$2 WHERE id=$1")
+        .bind(row)
+        .bind(stale)
+        .execute(&node.pool)
+        .await
+        .unwrap();
     assert!(
-        !crate::terms::settle(&node.pool, row, stale, crate::terms::Sent::Delivered)
+        !crate::terms::settle(&node.pool, row, stale, &sent, crate::terms::Sent::Delivered)
             .await
             .unwrap()
     );
@@ -2306,7 +2314,7 @@ async fn interrupted_terms_claim_preserves_attempts_and_fences_the_replaced_work
             .bind(id).bind(i32::try_from(pos).unwrap()).execute(&pool).await.unwrap();
     }
     let stale = Uuid::new_v4();
-    let (id, _, _) = crate::terms::claim_due(&pool, stale, &[])
+    let (id, _, sent) = crate::terms::claim_due(&pool, stale, &[])
         .await
         .unwrap()
         .unwrap();
@@ -2333,12 +2341,12 @@ async fn interrupted_terms_claim_preserves_attempts_and_fences_the_replaced_work
         .unwrap();
     assert_eq!(retried, id);
     assert!(
-        !crate::terms::settle(&pool, id, stale, crate::terms::Sent::Delivered)
+        !crate::terms::settle(&pool, id, stale, &sent, crate::terms::Sent::Delivered)
             .await
             .unwrap()
     );
     assert!(
-        crate::terms::settle(&pool, id, replacement, crate::terms::Sent::Delivered)
+        crate::terms::settle(&pool, id, replacement, &sent, crate::terms::Sent::Delivered)
             .await
             .unwrap()
     );

@@ -405,10 +405,12 @@ pub enum Outcome {
 /// The state transition for one claimed row's send result.
 pub fn outcome_of(claimed: &Claimed, result: Result<Option<String>, SendFailure>) -> Outcome {
     match result {
-        Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => Outcome::Retry {
-            after: backoff(claimed.attempts),
-            error: "email delivery not configured".to_owned(),
-        },
+        Err(SendFailure::NotConfigured | SendFailure::NoSigningKey) => outcome_after(
+            claimed.attempts,
+            Err(SendFailure::Transient(
+                "email delivery not configured".to_owned(),
+            )),
+        ),
         result => outcome_after(claimed.attempts, result),
     }
 }

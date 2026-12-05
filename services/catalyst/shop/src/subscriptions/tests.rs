@@ -695,10 +695,20 @@ async fn a_send_failure_retries_under_the_lease_and_a_dead_worker_never_loses_th
         outcome_of(&claimed, Err(SendFailure::Transient("x".into()))),
         Outcome::Failed(_)
     ));
+    for error in [SendFailure::NotConfigured, SendFailure::NoSigningKey] {
+        assert!(matches!(
+            outcome_of(&claimed, Err(error)),
+            Outcome::Failed(_)
+        ));
+    }
+    let first_claim = Claimed {
+        attempts: 1,
+        ..claimed
+    };
     assert_eq!(
-        outcome_of(&claimed, Err(SendFailure::NotConfigured)),
+        outcome_of(&first_claim, Err(SendFailure::NotConfigured)),
         Outcome::Retry {
-            after: backoff(MAX_ATTEMPTS),
+            after: backoff(1),
             error: "email delivery not configured".into()
         }
     );

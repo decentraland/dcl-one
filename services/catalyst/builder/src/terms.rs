@@ -223,6 +223,7 @@ pub(super) async fn settle(
     pool: &sqlx::PgPool,
     id: Uuid,
     token: Uuid,
+    body: &Value,
     outcome: Sent,
 ) -> sqlx::Result<bool> {
     let delivered = matches!(outcome, Sent::Delivered);
@@ -231,9 +232,9 @@ pub(super) async fn settle(
             attempts=CASE WHEN $3 THEN $4 ELSE attempts+1 END,
             forwarded_at=CASE WHEN $5 THEN timezone('UTC',clock_timestamp()) END,
             next_attempt_at=timezone('UTC',clock_timestamp()) + make_interval(mins => power(2,attempts)::int)
-         WHERE id=$1 AND forward_claim=$2",
+         WHERE id=$1 AND forward_claim=$2 AND body=$6",
     )
-    .bind(id).bind(token).bind(matches!(outcome, Sent::Refused)).bind(MAX_ATTEMPTS).bind(delivered)
+    .bind(id).bind(token).bind(matches!(outcome, Sent::Refused)).bind(MAX_ATTEMPTS).bind(delivered).bind(body)
     .execute(pool).await?.rows_affected();
     Ok(delivered && rows == 1)
 }
@@ -249,6 +250,7 @@ async fn forward(
         state.items.pool(),
         id,
         token,
+        body,
         send(state, event, body).await,
     )
     .await
