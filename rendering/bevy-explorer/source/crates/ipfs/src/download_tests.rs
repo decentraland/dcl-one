@@ -972,3 +972,66 @@ async fn a_name_the_hash_check_cannot_verify_is_read_and_not_cached() {
     .await
     .expect("an unverifiable download did not finish");
 }
+
+#[tokio::test]
+async fn in_flight_amortized_cleanup_bounds_dead_entries_and_scales_threshold() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+
+        // Dropping unpolled tasks leaves dead weak entries until the threshold triggers a prune.
+        for i in 0..IN_FLIGHT_PRUNE_MIN_ENTRIES {
+            let name = format!("dead-{i}");
+            let (reader, task) = io.share_download(
+                CacheKey::Url(name.clone()),
+                1,
+                name.clone().into(),
+                server.url(&name),
+                None,
+            );
+            drop(task);
+            drop(reader);
+        }
+        assert_eq!(
+            io.in_flight.lock_ignore_poison().len(),
+            IN_FLIGHT_PRUNE_MIN_ENTRIES
+        );
+
+        // Next insert sweeps all dead entries and keeps only the new live entry.
+        let (live_reader, live_task) = io.share_download(
+            CacheKey::Url("live".into()),
+            1,
+            "live".into(),
+            server.url("live"),
+            None,
+        );
+        assert_eq!(io.in_flight.lock_ignore_poison().len(), 1);
+        assert_eq!(
+            io.in_flight.lock_ignore_poison().next_prune_len(),
+            IN_FLIGHT_PRUNE_MIN_ENTRIES
+        );
+        drop(live_task);
+        drop(live_reader);
+
+        // With many live concurrent downloads, the threshold grows to avoid repeated full scans,
+        // and shrinks back once entries self-remove on completion/cancellation.
+        let blocker = io.request_slots.try_acquire().unwrap();
+        let live_count = IN_FLIGHT_PRUNE_MIN_ENTRIES + 20;
+        let mut readers = Vec::with_capacity(live_count);
+        for i in 0..live_count {
+            let name = format!("active-{i}");
+            readers.push(shared(&io, &server, &name, "scene"));
+        }
+        assert!(io.in_flight.lock_ignore_poison().next_prune_len() > IN_FLIGHT_PRUNE_MIN_ENTRIES);
+
+        drop(readers);
+        until(|| io.in_flight.lock_ignore_poison().is_empty()).await;
+        assert_eq!(
+            io.in_flight.lock_ignore_poison().next_prune_len(),
+            IN_FLIGHT_PRUNE_MIN_ENTRIES
+        );
+        drop(blocker);
+    })
+    .await
+    .expect("amortized in_flight cleanup test did not finish");
+}
