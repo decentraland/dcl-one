@@ -249,10 +249,6 @@ impl Toaster<'_, '_> {
     ) {
         self.do_add_toast(key, message, Some(on_click))
     }
-
-    pub fn clear_toast(&mut self, key: &str) {
-        self.toasts.0.remove(key);
-    }
 }
 
 pub struct Toast {
