@@ -1,4 +1,4 @@
-//! The OpenZeppelin Defender relayer: submit, poll the status until a hash
+//! The OpenZeppelin Relayer API: submit, poll the status until a hash
 //! is broadcast, cancel on the status-check budget. Every call goes through
 //! the shared guarded client; the API key travels as a bearer and is never
 //! logged.
@@ -617,17 +617,17 @@ impl Relayer {
     }
 }
 
+fn broadcaster_unknown() -> ApiError {
+    ApiError::RelayerUnavailable("Could not read the configured relayer's address.".into())
+}
+
+#[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap,
     reason = "test support"
 )]
-fn broadcaster_unknown() -> ApiError {
-    ApiError::RelayerUnavailable("Could not read the configured relayer's address.".into())
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

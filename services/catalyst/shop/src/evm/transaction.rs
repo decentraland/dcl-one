@@ -936,7 +936,7 @@ impl TransactionComponent {
             .as_ref()
             .and_then(|flags| flags.variant(MAX_GAS_PRICE_FLAG));
         let value = match &variant {
-            Some(variant) if variant["enabled"].as_bool() != Some(false) => {
+            Some(variant) if variant["enabled"].as_bool() == Some(true) => {
                 &variant["payload"]["value"]
             }
             _ => &Value::Null,
@@ -955,7 +955,7 @@ impl TransactionComponent {
 /// The `dapps` flag whose variant payload is the network gas-price ceiling in wei.
 const MAX_GAS_PRICE_FLAG: &str = "max-gas-price-allowed";
 
-/// A ceiling payload: a non-negative integer, as decimal digits or a JSON number.
+/// A ceiling payload: a non-negative integer encoded as decimal digits.
 fn decimal_wei(value: &Value) -> Option<u128> {
     match value {
         Value::String(digits)
@@ -963,7 +963,6 @@ fn decimal_wei(value: &Value) -> Option<u128> {
         {
             digits.parse().ok()
         }
-        Value::Number(number) => number.as_u64().map(u128::from),
         _ => None,
     }
 }

@@ -66,25 +66,17 @@ fn client_source_with(
     trusted_proxies: &[ipnet::IpNet],
     warned: &AtomicBool,
 ) -> Option<String> {
-    use crate::shared::client_ip::{distinct_client_ip, is_internal, is_trusted_proxy, source_key};
-    if let Some(p) = peer.map(|p| p.ip().to_canonical())
-        && !is_trusted_proxy(p, trusted_proxies)
-        && is_internal(p)
-        && headers.contains_key("x-real-ip")
-        && !warned.swap(true, Ordering::Relaxed)
-    {
+    use crate::shared::client_ip::{distinct_client_ip, is_internal, source_key};
+    let source = distinct_client_ip(headers, peer, trusted_proxies)
+        .filter(|ip| !ip.parse::<std::net::IpAddr>().is_ok_and(is_internal));
+    if source.is_none() && !warned.swap(true, Ordering::Relaxed) {
         tracing::warn!(
-            peer = %p,
-            "transaction relay: a private or loopback peer forwards X-Real-IP but is not in \
-             HTTP_TRUSTED_PROXY_CIDRS, so relay requests behind it get no per-client burst \
-             limit; list the backend proxy networks there"
+            "transaction relay: no distinct public client address is available; the per-client \
+             burst limit is skipped, while the per-wallet quota still applies; check \
+             HTTP_TRUSTED_PROXY_CIDRS and the proxy's X-Real-IP forwarding"
         );
     }
-    let ip = distinct_client_ip(headers, peer, trusted_proxies)?;
-    if ip.parse::<std::net::IpAddr>().is_ok_and(is_internal) {
-        return None;
-    }
-    Some(source_key(&ip))
+    source.map(|ip| source_key(&ip))
 }
 
 #[cfg(test)]
@@ -178,8 +170,8 @@ mod tests {
             "an unlisted private peer names no client"
         );
         assert!(
-            !warned.load(Ordering::Relaxed),
-            "no warning without X-Real-IP"
+            warned.load(Ordering::Relaxed),
+            "a missing distinct address warns even without X-Real-IP"
         );
         assert_eq!(source(&headers, peer("10.0.0.5:1"), &[]), None);
         assert!(

@@ -270,6 +270,7 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
     // even a generous variant value is ignored then.
     for variant in [
         json!({ "enabled": false, "payload": { "value": "2000000000" } }),
+        json!({ "payload": { "value": "2000000000" } }),
         json!({ "name": "no-payload", "enabled": true }),
         json!({ "payload": { "value": null } }),
         json!(null),
@@ -295,6 +296,7 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         json!(""),
         json!("-1"),
         json!(1.5),
+        json!(2_000_000_000u64),
         json!({}),
     ] {
         flags.set_variant_for_tests("max-gas-price-allowed", malformed.clone());
@@ -307,13 +309,6 @@ async fn relay_policy_gas_flag_precedes_configuration_and_updates_without_rebuil
         assert_eq!(body["not_sent"], true);
     }
     assert_eq!(raws.lock().unwrap().len(), 1, "no refused request was sent");
-    flags.set_variant_for_tests("max-gas-price-allowed", json!(2_000_000_000u64));
-    let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
-    assert_ne!(
-        body["code"], "high_congestion",
-        "a JSON integer is wei: {body}"
-    );
-    assert_ne!(status, 503, "{body}");
     cleanup_user(&pool, &user).await;
 }
 

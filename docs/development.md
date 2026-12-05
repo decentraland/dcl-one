@@ -161,8 +161,8 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    whole node while the variable is set. From here on, the node pays the relayed gas. Set `RELAYER_MAX_FEE_PER_GAS_WEI`
    and `MAX_GAS_PRICE_ALLOWED_IN_WEI`, without which the direct signer is uncapped, and alert on the relayer
    account's balance. The relay first uses the enabled `dapps-max-gas-price-allowed` variant's wei
-   payload (decimal digits or a JSON integer) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the
-   flag is off or absent, the variant says `"enabled": false`, or the variant has no payload value, it uses
+   payload (a decimal string) from Shop's live `SHOP_FEATURE_FLAGS_*` snapshot. When the
+   flag is off or absent, the variant is not enabled, or the variant has no payload value, it uses
    `MAX_GAS_PRICE_ALLOWED_IN_WEI`. A present payload value that is not a wei amount refuses relay requests
    with 503. The snapshot's existing refresh, local override and stale-answer rules apply. The network-gas
    ceiling is separate from the direct signer's signed fee cap.
@@ -185,7 +185,7 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    `Retry-After` in whole seconds, rounded up. IPv6 clients are grouped by /64. A client is a public socket
    peer, or the public `X-Real-IP` of a peer in `HTTP_TRUSTED_PROXY_CIDRS`. A request from an unlisted
    private or loopback peer, or one whose trusted proxy forwards no address or a private one, names no
-   client and is not burst-limited; the first unlisted private peer that forwards `X-Real-IP` logs one
+   client and is not burst-limited; the first request without a distinct public client address logs one
    warning naming `HTTP_TRUSTED_PROXY_CIDRS`. Windows start when the relay state is created; replicas have
    independent limits. This is separate from the atomic per-wallet daily quota. Exhausted authenticated
    wallets are refused before gas reads and simulation, with the reservation still enforcing the quota
