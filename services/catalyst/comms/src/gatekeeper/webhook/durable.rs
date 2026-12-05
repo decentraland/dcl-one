@@ -676,7 +676,7 @@ pub(in crate::gatekeeper) async fn compact(
 pub(in crate::gatekeeper) async fn compact_pass(
     pool: &PgPool,
     fence: Option<&crate::jobs::Fence>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<std::time::Duration> {
     use crate::metrics::declarations;
     for _ in 0..4 {
         let (count, bytes) = compact(pool, fence).await?;
@@ -687,10 +687,10 @@ pub(in crate::gatekeeper) async fn compact_pass(
             .handle([])
             .increment(u64::try_from(bytes).unwrap_or(0));
         if count < 256 {
-            break;
+            return Ok(std::time::Duration::from_secs(5));
         }
     }
-    Ok(())
+    Ok(std::time::Duration::from_millis(50))
 }
 
 pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -1955,6 +1955,10 @@ mod tests {
             "{plan:?}"
         );
         tx.rollback().await.unwrap();
+        assert_eq!(
+            compact_pass(&pool, None).await.unwrap(),
+            std::time::Duration::from_secs(5)
+        );
         assert_eq!(compact(&pool, None).await.unwrap(), (0, 0));
         let retained: String = sqlx::query_scalar(
             "SELECT ctid::text FROM social.livekit_webhook_budget WHERE singleton",
@@ -1974,7 +1978,10 @@ mod tests {
         sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,superseded,completed,retain_until,storage_bytes) SELECT 'expired-'||n,'{}',false,true,0,100 FROM generate_series(1,1100) n").execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,superseded,completed,retain_until,storage_bytes) VALUES('pending','{}',false,false,0,100),('unexpired','{}',false,true,9223372036854775807,100)").execute(&pool).await.unwrap();
         let started = std::time::Instant::now();
-        compact_pass(&pool, None).await.unwrap();
+        assert_eq!(
+            compact_pass(&pool, None).await.unwrap(),
+            std::time::Duration::from_millis(50)
+        );
         eprintln!(
             "webhook compaction fixture: 1024 of 1100 eligible receipts, {:?}",
             started.elapsed()

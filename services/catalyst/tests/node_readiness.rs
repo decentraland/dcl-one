@@ -153,12 +153,13 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         .timeout(Duration::from_secs(3))
         .build()
         .unwrap();
-    let start = |primary: bool| {
-        let path = root.join(if primary { "primary" } else { "standby" });
+    let start = |role: &str| {
+        let primary = role == "primary";
+        let path = root.join(role);
         std::fs::create_dir_all(&path).unwrap();
         let (mut cmd, url) = serve_command(&db, &path);
         cmd.env("FLEET_JOBS_ENABLED", primary.to_string())
-            .env("COMMS_CLEANUP_STANDBY", (!primary).to_string())
+            .env("COMMS_CLEANUP_STANDBY", (role == "standby").to_string())
             .env("JOBS_FIRST_PASS_NOW", (!primary).to_string())
             .env("NATS_URL", &nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "cleanup-fixture")
@@ -184,7 +185,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
              GROUP BY pid HAVING count(*)=cardinality($2::text[])",
         ).bind(db.name()).bind(&jobs[..]).fetch_optional(&db.pool).await.unwrap()
     };
-    let (mut primary, primary_url) = start(true);
+    let (mut primary, primary_url) = start("primary");
     wait_for(
         &mut primary,
         &client,
@@ -216,7 +217,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         available,
         "the bundled primary can still run its room sweep"
     );
-    let (mut standby, standby_url) = start(false);
+    let (mut standby, standby_url) = start("standby");
     wait_for(
         &mut standby,
         &client,
@@ -299,6 +300,20 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     );
     bundled.rollback().await.unwrap();
     standby.kill().await.unwrap();
+    let (mut api, api_url) = start("api");
+    wait_for(&mut api, &client, &format!("{api_url}/health"), None).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let locks: Vec<bool> = sqlx::query_scalar("SELECT objid=hashtext('comms-webhook-compaction')::oid FROM pg_locks WHERE locktype='advisory' AND granted AND classid=hashtext($1)::oid AND objsubid=2 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
+                .bind(db.name()).fetch_all(&db.pool).await.unwrap();
+            if !locks.is_empty() {
+                assert_eq!(locks, [true], "plain API replica owns only webhook compaction");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("plain API replica acquires webhook compaction");
+    api.kill().await.unwrap();
     db.drop().await;
     std::fs::remove_dir_all(root).unwrap();
 }

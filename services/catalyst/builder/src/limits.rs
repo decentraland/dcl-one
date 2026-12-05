@@ -822,10 +822,13 @@ mod tally_tests {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
-        let state = tally_state(pool).await;
+        let mut state = tally_state(pool).await;
+        let at = state.limits.instant(state.now());
+        Arc::get_mut(&mut state).unwrap().items.clock.now =
+            || chrono::Utc::now() + chrono::Duration::minutes(2);
         let tallies = &state.limits.tallies;
         let old = Arc::new(super::Tally {
-            at: state.limits.instant(state.now()) - super::UNPUBLISHED_KEPT,
+            at,
             generation: 1,
             node: Held::default(),
             wallets: Default::default(),

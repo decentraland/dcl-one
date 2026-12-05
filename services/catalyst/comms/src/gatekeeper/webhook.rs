@@ -566,10 +566,17 @@ pub(super) fn spawn_recovery(state: &SharedState, jobs: &crate::jobs::Jobs) {
         async move { durable::compact_pass(&pool, ctx.fence()).await }
     };
     if jobs.leases().is_some() {
-        jobs.spawn_periodic_leased(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), compact);
+        jobs.spawn_periodic_leased_with_delay(
+            super::WEBHOOK_COMPACTION_JOB,
+            cadence.clone(),
+            compact,
+        );
     } else {
         // Unleased reader-only deployments still need to reclaim their admission budget.
-        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), compact);
+        jobs.spawn_periodic(super::WEBHOOK_COMPACTION_JOB, cadence.clone(), move |ctx| {
+            let pass = compact(ctx);
+            async move { pass.await.map(drop) }
+        });
     }
     let pool = state.pool.clone();
     jobs.spawn_periodic(
