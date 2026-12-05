@@ -36,7 +36,7 @@ use common::{
     structs::{
         AppConfig, AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand,
         EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar,
-        MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser,
+        MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, Rolloff,
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
         EMOTE_TRANSITION_SECONDS,
     },
@@ -2629,11 +2629,7 @@ fn play_scene_driven_sounds(
                 .spawn((
                     Transform::default(),
                     Visibility::default(),
-                    AudioEmitter {
-                        handle,
-                        ty: AudioType::Avatar,
-                        ..Default::default()
-                    },
+                    movement_sound_emitter(handle),
                     OneShotAudio,
                 ))
                 .id();
@@ -2645,6 +2641,54 @@ fn play_scene_driven_sounds(
     }
     // Drop tracked state for avatars that no longer have the component.
     last_sounds.retain(|e, _| seen.contains(e));
+}
+
+/// The volume of a scene-driven movement sound, meant for steps, jumps and landings.
+/// `MovementAnimation.sounds` carries no volume, so every movement sound takes it, the glider's
+/// opening and closing too.
+const MOVEMENT_SOUND_VOLUME: f32 = 0.4;
+
+/// A scene-driven movement sound on the avatar bus, at the movement volume and fading with
+/// distance on the avatar's movement curve ([`Rolloff::InverseDistance`]).
+fn movement_sound_emitter(handle: Handle<bevy_kira_audio::AudioSource>) -> AudioEmitter {
+    AudioEmitter {
+        handle,
+        ty: AudioType::Avatar,
+        volume: MOVEMENT_SOUND_VOLUME,
+        rolloff: Rolloff::InverseDistance,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod movement_sound_tests {
+    use super::*;
+    use common::structs::AudioSettings;
+
+    /// A step plays at 0.4 times the Avatar slider: 0.4 at the default settings, 0.2 with the
+    /// slider at 50.
+    #[test]
+    fn a_movement_sound_plays_at_0_4_times_the_avatar_slider() {
+        let emitter = movement_sound_emitter(Handle::default());
+        for (avatar, expected) in [(100, 0.4), (50, 0.2)] {
+            let settings = AudioSettings {
+                avatar,
+                ..Default::default()
+            };
+            let volume = emitter.source_volume(&settings, false);
+            assert!(
+                (volume - expected).abs() < 1e-6,
+                "avatar slider {avatar}: volume {volume}, expected {expected}"
+            );
+        }
+    }
+
+    /// A movement sound fades on the avatar's movement curve, not the scene sounds' quadratic.
+    #[test]
+    fn a_movement_sound_fades_on_the_inverse_distance_curve() {
+        let emitter = movement_sound_emitter(Handle::default());
+        assert_eq!(emitter.rolloff, Rolloff::InverseDistance);
+    }
 }
 
 #[cfg(test)]

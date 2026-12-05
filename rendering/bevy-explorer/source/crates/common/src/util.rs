@@ -284,7 +284,10 @@ macro_rules! dcl_assert {
 
 pub use dcl_assert;
 
-use crate::sets::SceneSets;
+use crate::{
+    sets::SceneSets,
+    structs::{AudioEmitter, Rolloff},
+};
 
 // quaternion normalization
 pub trait QuatNormalizeExt {
@@ -434,10 +437,35 @@ pub struct VolumePanning<'w, 's> {
 }
 
 impl VolumePanning<'_, '_> {
+    /// An emitter's distance gain and panning: centred at gain 1 when it is `global` or has no
+    /// position, otherwise its own rolloff to each listener.
+    pub fn emitter_volume_and_panning(
+        &self,
+        emitter: &AudioEmitter,
+        transform: Option<&GlobalTransform>,
+        layers: Option<&RenderLayers>,
+    ) -> (f32, f32) {
+        match (emitter.global, transform) {
+            (false, Some(gt)) => {
+                self.volume_and_panning_with(gt.translation(), layers, emitter.rolloff)
+            }
+            _ => (1.0, 0.5),
+        }
+    }
+
     pub fn volume_and_panning(
         &self,
         translation: Vec3,
         layers: Option<&RenderLayers>,
+    ) -> (f32, f32) {
+        self.volume_and_panning_with(translation, layers, Rolloff::Quadratic)
+    }
+
+    fn volume_and_panning_with(
+        &self,
+        translation: Vec3,
+        layers: Option<&RenderLayers>,
+        rolloff: Rolloff,
     ) -> (f32, f32) {
         let (mut left, mut right): (f32, f32) = (0.0, 0.0);
 
@@ -447,7 +475,7 @@ impl VolumePanning<'_, '_> {
             .filter(|(_, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
         {
             let sound_path = translation - transform.translation();
-            let volume = (1. - sound_path.length() / 75.0).clamp(0., 1.).powi(2);
+            let volume = rolloff.gain(sound_path.length());
             let panning = if sound_path.length() > f32::EPSILON {
                 let right_ear_angle = transform.right().angle_between(sound_path);
                 (right_ear_angle.cos() + 1.) / 2.
@@ -942,6 +970,47 @@ impl Curve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mixers fade an emitter on its own rolloff: 5.27 m (the default third-person camera's
+    /// distance to the avatar's feet) gives `1 / d` for a movement sound and `(1 - d / 75)²` for
+    /// a scene sound; a global sound plays at gain 1 wherever it is.
+    #[test]
+    fn an_emitter_fades_on_its_own_rolloff() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        world.spawn((GlobalTransform::IDENTITY, AudioReceiver::default()));
+        let mut state = SystemState::<VolumePanning>::new(&mut world);
+        let pan = state.get(&world);
+        let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -5.27));
+
+        for (emitter, expected) in [
+            (
+                AudioEmitter {
+                    rolloff: Rolloff::InverseDistance,
+                    ..Default::default()
+                },
+                1.0 / 5.27,
+            ),
+            (AudioEmitter::default(), 0.864_404),
+            (
+                AudioEmitter {
+                    rolloff: Rolloff::InverseDistance,
+                    global: true,
+                    ..Default::default()
+                },
+                1.0,
+            ),
+        ] {
+            let (volume, panning) = pan.emitter_volume_and_panning(&emitter, Some(&at), None);
+            assert!(
+                (volume - expected).abs() < 1e-5 && (panning - 0.5).abs() < 1e-5,
+                "{:?}, global {}: volume {volume}, panning {panning}, expected {expected}",
+                emitter.rolloff,
+                emitter.global
+            );
+        }
+    }
 
     /// The egress policy hinges on this split: `allow_private` opens loopback and
     /// the local network, but link-local — including cloud metadata `169.254.169.254` — is
