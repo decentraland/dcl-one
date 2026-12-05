@@ -6466,6 +6466,50 @@ async fn a_bounded_window_start_is_never_published() {
 }
 
 #[tokio::test]
+async fn neighbours_publish_all_ranks_across_insert_batches() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let contract = "0x00000000000000000000000000000000000000c1";
+    for item in 0..101 {
+        seed_item(
+            &db.pool,
+            "matic",
+            contract,
+            item,
+            &format!("urn:test:{item}"),
+            "Hat",
+            "wearable_v2",
+            "hat",
+        )
+        .await;
+    }
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id,
+             minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+         SELECT 'matic', $1, item * 10 + wallet, '0x' || lpad(wallet::text, 40, '0'), item,
+                wallet, 1, 1, 1, 0, 1
+         FROM generate_series(0, 100) item CROSS JOIN generate_series(1, 3) wallet",
+    )
+    .bind(contract)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    super::neighbours::rebuild_from(&db.pool, &["matic".into()], Some(1), None)
+        .await
+        .unwrap();
+    // 101 items with 50 neighbours each span a full insert batch and a partial one.
+    let rank_sets: Vec<Vec<i16>> = sqlx::query_scalar(
+        "SELECT array_agg(rank ORDER BY rank) FROM shop.item_neighbors GROUP BY item_id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rank_sets, vec![(1..=50).collect::<Vec<_>>(); 101]);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
     let Some(db) = ScratchDb::create().await else {
         return;
