@@ -1,4 +1,9 @@
 use anyhow::{Result, bail};
+use std::collections::HashMap;
+
+/// Switch object key deduplication from linear scan to a hash index above this
+/// size so large objects parse in linear time without penalizing tiny objects.
+const OBJECT_INDEX_THRESHOLD: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsValue {
@@ -101,6 +106,7 @@ impl Parser<'_> {
     fn object(&mut self) -> Result<JsValue> {
         self.i += 1;
         let mut entries: Vec<(String, JsValue)> = Vec::new();
+        let mut index: Option<HashMap<String, usize>> = None;
         self.ws();
         if self.peek() == Some(b'}') {
             self.i += 1;
@@ -119,7 +125,28 @@ impl Parser<'_> {
             self.i += 1;
             self.ws();
             let val = self.value()?;
-            set(&mut entries, key, val);
+            if let Some(idx_map) = &mut index {
+                if let Some(&pos) = idx_map.get(&key) {
+                    entries[pos].1 = val;
+                } else {
+                    let pos = entries.len();
+                    idx_map.insert(key.clone(), pos);
+                    entries.push((key, val));
+                }
+            } else if let Some(entry) = entries.iter_mut().find(|(k, _)| *k == key) {
+                entry.1 = val;
+            } else {
+                entries.push((key, val));
+                if entries.len() == OBJECT_INDEX_THRESHOLD {
+                    index = Some(
+                        entries
+                            .iter()
+                            .enumerate()
+                            .map(|(pos, (k, _))| (k.clone(), pos))
+                            .collect(),
+                    );
+                }
+            }
             self.ws();
             match self.peek() {
                 Some(b',') => self.i += 1,
@@ -433,6 +460,28 @@ mod tests {
     #[test]
     fn duplicate_keys_last_value_first_position() {
         assert_eq!(roundtrip(r#"{"a":1,"b":2,"a":3}"#), r#"{"a":3,"b":2}"#);
+    }
+
+    #[test]
+    fn large_object_preserves_duplicate_key_order_across_index_threshold() {
+        let mut parts = Vec::new();
+        for i in 0..200 {
+            parts.push(format!("\"k{i}\":{i}"));
+        }
+        // Overwrite a key seen before the hash-index threshold and one seen after.
+        parts.push("\"k2\":999".to_string());
+        parts.push("\"k150\":888".to_string());
+        parts.push("\"k2\":777".to_string());
+        let raw = format!("{{{}}}", parts.join(","));
+        let parsed = parse(&raw).unwrap();
+        let JsValue::Object(entries) = &parsed else {
+            panic!("expected object");
+        };
+        assert_eq!(entries.len(), 200);
+        assert_eq!(entries[2], ("k2".to_string(), JsValue::Number(777.0)));
+        assert_eq!(entries[150], ("k150".to_string(), JsValue::Number(888.0)));
+        assert_eq!(entries[0], ("k0".to_string(), JsValue::Number(0.0)));
+        assert_eq!(entries[199], ("k199".to_string(), JsValue::Number(199.0)));
     }
 
     #[test]
