@@ -1268,10 +1268,14 @@ CREATE TABLE explore.satellite_region (
 );
 
 -- The genesis WorldManifest.json served at /world-manifest.json
--- (src/explore/api/world_manifest.rs), mirrored verbatim from
--- WORLD_MANIFEST_UPSTREAM_URL by the `world-manifest` pass. One row; a body
--- that is not an object of occupied/roads/empty arrays with at least one
--- occupied parcel never replaces it (the old timer's jq gate).
+-- (explore/src/api/world_manifest.rs). One row and one writer: with
+-- WORLD_MANIFEST_UPSTREAM_URL the `world-manifest` pass copies it verbatim
+-- (etag and last_modified are that upstream's validators), without it the
+-- `explorer-world-manifest` job computes it from content.active_pointers and
+-- explore.road_positions (no validators). A body that is not an object of
+-- occupied/roads/empty arrays with at least one occupied parcel never
+-- replaces it (the old timer's jq gate), and a node with no occupied parcel
+-- holds no row.
 CREATE TABLE explore.world_manifest (
     id              smallint PRIMARY KEY,
     blob_cid        text NOT NULL,

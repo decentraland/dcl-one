@@ -233,7 +233,8 @@ pub struct ExploreConfig {
 
     /// The genesis manifest served at `/world-manifest.json`, mirrored with
     /// the explorer mirrors (the old worldManifestMirror; the mirror
-    /// posture's); empty runs no manifest mirror.
+    /// posture's); empty runs no manifest mirror, and the node serves the
+    /// manifest it computes from its own active scenes instead.
     #[arg(long, env = "WORLD_MANIFEST_UPSTREAM_URL", default_value = "")]
     pub world_manifest_upstream_url: String,
 

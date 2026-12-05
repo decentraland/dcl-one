@@ -1,4 +1,4 @@
-# Places and worlds: like rates, visits, moderation and ingestion notices, browser origins
+# Places and worlds: like rates, visits, moderation and ingestion notices, browser origins, the world manifest
 
 The places routes answer the old places service (`decentraland/places@e660fbc2`) for the Explorer and its website; `tests/fixtures/explore_parity/README.md` describes the fixtures that pin them. This page covers what a node operator configures or runs for them.
 
@@ -104,3 +104,56 @@ Place and world records carry their dates as node's `Date#toJSON` writes them (`
 ## Stored read columns
 
 Both catalogue legs (`explore.place`, `explore.place_world_local`) store the guarded reads of the raw document that the lists order, filter and project: `like_score_num`, `like_rate_num`, `ranking_num`, `skybox_time_num`, `user_count_num`, `user_visits_num`, `settings_version_num`, `created_at_ts`, `updated_at_ts`, `disabled_at_ts` and the `textsearch` vector. They are generated columns, so the mirror and the local writers do not write them; a row pays the parse once at write time and a page comes from an index (`place_like_score_*_idx`, `place_textsearch_gin`, `place_owner_idx` and their local-leg twins) instead of parsing every row. the hash-named `utc_timestamp` function holds the date guard; `query.rs` pins every expression against the schema. A canonical world scene, which is not a table row, computes the same columns in its SELECT (`typed_columns_sql`). A list sorts, counts and cuts its keys in a `page` CTE and reads the columns of the page alone; the `like_score` order sorts each leg on the score the row answers, the recount's over the mirrored one, reading the sort keys from the leg's partial index.
+
+## Genesis City world manifest
+
+`GET /world-manifest.json` is the document the old places service uploads as `WorldManifest.json`: three lists of `"x,y"` parcels. `roads` is the road list, `occupied` every parcel an active Genesis scene covers, and `empty` the rest of the city's 92,598 parcels. Explorers read `occupied` as the whole city: it drives the terrain and which parcels wait for a scene.
+
+Which document a node serves follows `WORLD_MANIFEST_UPSTREAM_URL` ([decision](../../../docs/adr/2026-12-04-world-manifest-computed-natively.md), which also records who reads the manifest from somewhere other than a node):
+
+- **Unset** (the island and journey postures, or a mirror whose operator cleared it): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that recomputes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later.
+- **Set** (the mirror posture): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it.
+
+The computed document follows the old places service (`decentraland/places@2269acb`, `calculateGenesisCityManifestPositions`) with one difference:
+
+- A road scene's parcels are in both `roads` and `occupied`.
+- An occupied parcel outside the city's coordinate list is still listed.
+- No denylist is read: a denied scene's parcels stay occupied.
+- Only Genesis scenes count. A world's scenes are not in the city.
+- The difference: each list is sorted by `x`, then `y`. The old service writes them in no stated order. Sorting makes two computations of the same sets the same bytes, so the ETag changes only when a parcel does.
+
+### What a computing node will not publish
+
+A list that is too short hides scenes from every explorer that reads it, so the job holds back in three cases:
+
+- **Content is not all here.** A node with `SYNC_ENABLED` computes nothing until its sync reports scenes ready. A node with no sync worker is not waited for, since nothing more is coming: it publishes what it holds. A node with `READ_THROUGH_ENABLED` and no sync holds only the scenes someone read, so it computes nothing and the route stays unavailable; name `WORLD_MANIFEST_UPSTREAM_URL` there, with the explorer mirrors on, to serve the copy.
+- **The city shrank drastically.** A manifest with under half the held one's occupied parcels is kept back for one hour of unbroken computation, then accepted. The job logs an error when it starts holding (`the computed world manifest has under half the held one's occupied parcels`) and a warning when it accepts. The hour is counted by the process that holds the job's lease, so a restart starts it again.
+- **No Genesis scene is active.** There is no manifest without an occupied parcel. Nothing is written, a held one is removed after the same hour, and the route answers 503 (`source: world-manifest`).
+
+A change is also published at most once a minute.
+
+### Comparing before retiring the copy
+
+On a node that keeps the copy, `GET /mirrors` reports the comparison as `worldManifestNative`, read from the `world-manifest-native` pass marker so every process answers the same:
+
+```json
+{
+  "mode": "compare",
+  "state": "compared",
+  "native": { "blob": "bafk-example-computed", "occupied": 3, "roads": 9434, "empty": 83161 },
+  "copy": {
+    "blob": "bafk-example-copy",
+    "onlyNative": { "occupied": 1, "roads": 0, "empty": 0 },
+    "onlyCopy": { "occupied": 0, "roads": 0, "empty": 1 },
+    "unparsed": 0
+  }
+}
+```
+
+`onlyNative` counts the parcels only the computed document lists and `onlyCopy` those only the copy lists, per list; the two agree when all six are 0. The job logs the counts when they change (`computed world manifest compared with the copy`). `state` is `waiting`, with the reason in `detail`, while the node's scenes are not all here: no comparison is made then. The copy is fetched daily and the computation follows deployments, so a difference of a few parcels right after a deployment is expected.
+
+On a computing node `mode` is `serve` and `state` says what the last pass did: `published`, `current`, `heldBack` (the one-minute floor), `shrinkHeld`, `withdrawn`, `empty`, `waiting`, or `overtaken` (another process wrote the row first).
+
+### Caching
+
+A copy is served `Cache-Control: max-age=86400`, as it changes once a day. A computed manifest is served `Cache-Control: no-cache` with the blob id as its `ETag`: a client asks before each use and an unchanged manifest costs a 304 with no body. A `max-age` would hide a newly occupied parcel from a client for as long as it lasted.
