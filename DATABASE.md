@@ -11389,3 +11389,13 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Thirty-day Shop creator standings
+
+The Shop home asks for 30 creators across both mainnet networks. Each creator needs five sales in the window and ten approved items across the two catalogues. Revenue counts sales attributable to an item even when that item is unapproved. The approved-item roster counts collections by network and contract.
+
+The sale fold and collections projection publish their network's contribution in the same transaction as their source marker. Each attests its own height and generation. The network keeps today’s and tomorrow’s UTC windows in `shop.creator_rail_part`. An additive trigger combines their full-width revenue, sales, item and collection counts in `shop.creator_rail_standing`. Its partial index orders eligible creators by displayed revenue and creator ID. Reading 30 winners seeks that index with a limit of 30.
+
+Both writers use the native signal query. It caps each network before discarding sales without an attributable creator. Tomorrow’s window is a prefix of that same capped sequence. Attribution follows the latest eligible Issue at or before the sale’s position. Each valid u128 price contributes to an exact numeric sum. Only ordering and display clamp the sum to u128. A changed network replaces its contributions and removes withdrawn rows. Sales-only updates can reuse the previous approved roster. An advance over empty blocks can advance the proof without rebuilding either window.
+
+A relevant change to sale executions or assets, catalogue items, collection URNs, or historical Issues changes a transactional witness. The witness table uses at most 128 slots per network. Sales, catalogue and NFT writers use separate slot ranges. The request first admits the catalogue, trades and both sale publications. On the same snapshot it checks all four markers, the exact UTC start, and the witnesses. Missing or obsolete coverage uses the existing tally. A repair also changes the fallback memo key. Mirror and subgraph readers keep their existing admission and tally. Profile lookup happens after ranking and the sales freshness deadline is checked before the response.

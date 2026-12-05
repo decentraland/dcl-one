@@ -1311,9 +1311,21 @@ pub async fn top_creators(
         CreatorSales::Published(published) => Some(published),
         CreatorSales::Fetched(_) => None,
     };
-    let read = held.as_ref().expect("a request holds its read");
-    let key = top_creators_key(days, from, read, published);
+    let read = held.as_mut().expect("a request holds its read");
+    let mut key = top_creators_key(days, from, read, published);
     let days = top_creators_clamp_days(days);
+    if days == 30
+        && let Some(fallback_key) = key.as_mut()
+    {
+        let (covered, witness) = super::creator_rail::coverage(&mut read.tx, from).await?;
+        if covered {
+            return super::creator_rail::page(&mut read.tx, from, top_creators_clamp_first(first))
+                .await
+                .map(Some);
+        }
+        // An Issue repair can change attribution without a new sale block.
+        fallback_key.push_str(&witness);
+    }
     let ranked = match key {
         Some(key) => {
             let value = memoized_holding(
@@ -1974,7 +1986,9 @@ pub async fn get_top_creators(
         } else {
             None
         };
-        let key = top_creators_key(days, from, &read, published.as_ref());
+        // A 30-day answer first checks the database standings and repair witness on this read.
+        let key = top_creators_key(days, from, &read, published.as_ref())
+            .filter(|_| top_creators_clamp_days(days) != 30);
         let (stamp, sources) = (read.stamp(), read.sources());
         if let Some(value) = key.and_then(|key| state.readers.fresh(Ttl::M15, &key)) {
             // A warm ranking answers from this read's copy, so its stamp is

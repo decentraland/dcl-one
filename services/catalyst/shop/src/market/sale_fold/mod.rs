@@ -1015,6 +1015,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
             );
         }
     }
+    super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Sales).await?;
     tx.commit().await?;
     let reason = prefix.err().or_else(|| {
         (from == initial && previous.as_ref().is_some_and(|m| m.block_number > initial))
