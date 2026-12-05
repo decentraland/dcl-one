@@ -8710,7 +8710,11 @@ builds it from its own indexes.
     folds those blocks again, and an estate repair reopened meanwhile can
     make that refold write an Estate name at an older position, with no
     counter raised. The repair's end replaces the Estate names and raises
-    `rebuilds`, so the map lags at most until that repair completes. The next expiry and the digests are taken at the
+    `rebuilds` in one transaction, so the next pass whose snapshot sees that
+    commit reads Shop's orders and names whole; until then the map can keep
+    the earlier name. After the commit the served grid follows as for any
+    change: the next poll runs that pass, and its revision is stored no
+    sooner than the publication floor (1 minute, below) allows. The next expiry and the digests are taken at the
     clock, so an expiry moves them too. The expiry is one seek per registry
     of `nft_order_open_idx` (`expires_at >= now_s * 1000 + 500` is the
     build's rounded rule), and each position the greater of one backward
@@ -8722,15 +8726,18 @@ builds it from its own indexes.
     (14,190 orders, 12,467 names; `METRICS.md`). The two indexes hold one
     entry per Ethereum order and per name (about 3 MiB and 1 MiB at those
     volumes), written by the nft fold with the row. They index
-    `updated_block` and `updated_log`, which every fold write changes, so
-    no update of either table is a HOT update any more: `shop.land_data`
-    had only its primary key, and on `shop.nft_order` PostgreSQL checks a
-    partial index's columns on every row, Polygon included (an order update
-    that kept `status`, `expires_at` and `seller` could be HOT before). Each
-    such update writes a new heap tuple and an entry in every index of its
-    table. On the dev deployment's statistics on 2026-12-05, the two tables
+    `updated_block` and `updated_log`, which a fold write changes whenever
+    it applies a newer event, so such an update of either table is no longer
+    a HOT update: `shop.land_data` had only its primary key, and on
+    `shop.nft_order` PostgreSQL checks a partial index's columns on every
+    row, Polygon included (an order update that kept `status`, `expires_at`
+    and `seller` could be HOT before). A replay that writes the same
+    position can still be HOT when its page has room. A non-HOT update
+    writes a new heap tuple and an entry in each index of its table whose
+    predicate the row meets (a Polygon order gets none in the Ethereum-only
+    index). On the dev deployment's statistics on 2026-12-05, the two tables
     had taken 551 and 13 updates (0 and 6 of them HOT) against 352,551 and
-    14,912 inserts, which write every index anyway. Digesting every order and name instead would cost about
+    14,912 inserts, which write their indexes anyway. Digesting every order and name instead would cost about
     170 ms a read on the synthetic database below.
   - With nothing moving and every source ready, the job records the
     revision the last pass left current checked again: an `UPDATE` of
@@ -8937,8 +8944,8 @@ builds it from its own indexes.
   only) or a trades source never builds a grid, and its map routes answer
   the envelope. The two position indexes need no step: the migrate object
   pass builds them with a plain `CREATE INDEX`, which holds nft fold writes
-  to `shop.nft_order` and `shop.land_data` until the migration commits
-  (well under a second at the volumes above). On a live database, build
+  to `shop.nft_order` and `shop.land_data` until the migration commits.
+  On a live database, build
   them first, outside a transaction:
 
   ```sql

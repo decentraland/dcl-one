@@ -810,10 +810,10 @@ CREATE INDEX nft_order_open_seller_idx ON shop.nft_order (seller, expires_at) IN
 -- the explorer map polls it for the LAND and Estate registries every 5 s
 -- (`land_map::marks_sql`), and a continued map pass reads the orders written
 -- past a position by range (`land_map::land_market_since`). Ethereum only,
--- the network the map reads. The fold changes `updated_block` and
--- `updated_log` on every write, and PostgreSQL checks a partial index's
--- columns on every row, so no update of this table, Polygon included, is a
--- HOT update (`DATABASE.md` "Map grid build workload").
+-- the network the map reads. A fold write that applies a newer event
+-- changes `updated_block` and `updated_log`, and PostgreSQL checks a partial
+-- index's columns on every row, so such an update of this table, Polygon
+-- included, is no longer HOT (`DATABASE.md` "Map grid build workload").
 CREATE INDEX nft_order_position_idx ON shop.nft_order (contract_address, updated_block, updated_log) WHERE network = 'ethereum';
 
 -- How far each network's legacy order book (`shop.legacy_order`) is folded,
@@ -1129,8 +1129,8 @@ CREATE TABLE shop.land_data (
 -- The newest document of a registry, one backward seek: the explorer map
 -- polls it for the LAND and Estate registries every 5 s (`land_map::marks_sql`),
 -- and a continued map pass reads the names written past a position by range
--- (`land_map::land_market_since`). Every fold write changes the indexed
--- position, so a name update is no longer a HOT update.
+-- (`land_map::land_market_since`). A fold write that applies a newer
+-- document changes the indexed position, so that update is no longer HOT.
 CREATE INDEX land_data_position_idx ON shop.land_data (token_address, updated_block, updated_log);
 
 -- The static LAND map the old squid read (catalyrst/contracts/squid/src/eth/

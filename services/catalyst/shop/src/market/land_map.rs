@@ -295,8 +295,10 @@ fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
 /// fold's own, so after a crash between the two the next pass folds those
 /// blocks again, and an estate repair reopened meanwhile can make that
 /// refold write an Estate name at an older position, with no count raised.
-/// The repair's end replaces the Estate names and raises `rebuilds`, so the
-/// map lags at most until that repair completes. The clock alone changes
+/// The repair's end replaces the Estate names and raises `rebuilds` in one
+/// transaction, so these marks move and the next build whose snapshot sees
+/// that commit reads the names whole; the served grid then follows as for
+/// any change, within the map's publication floor. The clock alone changes
 /// which orders are live: [`next_expiry`] is the second it next does, so the
 /// marks move at the very instant the build drops an expired order. Each of
 /// these reads a few index pages, not the registries' rows.
@@ -448,7 +450,8 @@ fn generation_sql() -> String {
 /// with the counts moved, every row is read (`complete`). The marks' one
 /// edge holds here too: an Estate name a refold writes at an older position
 /// after a crash between the fold and its record is not read until the
-/// estate repair's end raises `rebuilds`.
+/// estate repair's end raises `rebuilds`; the first read whose snapshot sees
+/// that commit is whole.
 ///
 /// Readiness is checked as in [`land_market`], and every read runs on
 /// `conn`, the caller's snapshot, so the generation is the rows'.
