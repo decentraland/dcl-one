@@ -1,7 +1,4 @@
-use bevy::{
-    platform::collections::{HashMap, HashSet},
-    prelude::*,
-};
+use bevy::{platform::collections::HashMap, prelude::*};
 
 use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
@@ -81,6 +78,38 @@ impl Plugin for AvatarModifierAreaPlugin {
 #[derive(Component)]
 pub struct HiddenNametag;
 
+struct PrecomputedArea<'a> {
+    entity: Entity,
+    inv_rotation: Quat,
+    translation: Vec3,
+    half_extents: Vec3,
+    exclude_ids: &'a [String],
+}
+
+impl PrecomputedArea<'_> {
+    fn contains(
+        &self,
+        player_position: Vec3,
+        maybe_address: Option<&PlayerAddress>,
+        player_id: &mut Option<String>,
+    ) -> bool {
+        if !self.exclude_ids.is_empty() {
+            let id = player_id.get_or_insert_with(|| {
+                format!(
+                    "{:#x}",
+                    maybe_address.map(|address| address.0).unwrap_or_default()
+                )
+            });
+            if self.exclude_ids.contains(id) {
+                return false;
+            }
+        }
+        let player_relative_position = self.inv_rotation * (player_position - self.translation);
+        player_relative_position.clamp(-self.half_extents, self.half_extents)
+            == player_relative_position
+    }
+}
+
 pub(crate) fn update_avatar_modifier_area(
     mut commands: Commands,
     mut players: Query<
@@ -117,6 +146,36 @@ pub(crate) fn update_avatar_modifier_area(
     // no scene or world refusal is retained, the usual case: no parcel is looked up below
     let any_refusal = bans.any_retained();
 
+    // Precompute active scene areas once per frame rather than decomposing transforms per player.
+    let collider_margin = Vec3::new(
+        PLAYER_COLLIDER_RADIUS,
+        PLAYER_COLLIDER_HEIGHT,
+        PLAYER_COLLIDER_RADIUS,
+    );
+    let precomputed_areas: Vec<PrecomputedArea<'_>> = areas
+        .iter()
+        .filter_map(|(ent, scene_ent, maybe_area, _, transform)| {
+            let area = maybe_area?;
+            if !scenes.contains(&scene_ent.root) {
+                return None;
+            }
+            let (_, rotation, translation) = transform.to_scale_rotation_translation();
+            let half_extents = area.0.area.unwrap_or_default().abs_vec_to_vec3() * 0.5
+                + if area.0.use_collider_range.unwrap_or(true) {
+                    collider_margin
+                } else {
+                    Vec3::ZERO
+                };
+            Some(PrecomputedArea {
+                entity: ent,
+                inv_rotation: rotation.inverse(),
+                translation,
+                half_extents,
+                exclude_ids: &area.0.exclude_ids,
+            })
+        })
+        .collect();
+
     // for every player
     for (player, gt, maybe_foreign, maybe_address, maybe_modifiers, has_hidden_nametag) in
         players.iter_mut()
@@ -128,80 +187,50 @@ pub(crate) fn update_avatar_modifier_area(
             continue;
         };
 
-        // reset overrides
-        *modifiers = PlayerModifiers {
-            areas: std::mem::take(&mut modifiers.areas),
-            ..PlayerModifiers::default()
-        };
-
         let player_position = gt.translation();
 
         // A scene that refuses the local player as banned is unloaded for them, and the remote
         // players standing on its parcels are hidden with the place: they reach this client
         // through the island, not through the scene room that refused it, so nothing else would
         // hide them. Only the avatar and what shows over it go; their Nearby chat still arrives.
-        modifiers.hide = maybe_foreign.is_some()
-            && any_refusal
-            && pointers.admitted_hash(vec3_to_parcel(player_position), &bans)
-                == Err(NoParcelScene::Refused);
-
-        let player_id = format!(
-            "{:#x}",
-            maybe_address.map(|address| address.0).unwrap_or_default()
-        );
-
-        let mut needs_hidden_nametag = false;
-
-        // utility to check if player is within a camera area
-        let player_in_area = |area: &AvatarModifierArea, transform: &GlobalTransform| -> bool {
-            // check exclusions
-            if area.0.exclude_ids.contains(&player_id) {
-                return false;
-            }
-
-            // check bounds
-            let (_, rotation, translation) = transform.to_scale_rotation_translation();
-            let player_relative_position = rotation.inverse() * (player_position - translation);
-            let area = area.0.area.unwrap_or_default().abs_vec_to_vec3() * 0.5
-                + Vec3::new(
-                    PLAYER_COLLIDER_RADIUS,
-                    PLAYER_COLLIDER_HEIGHT,
-                    PLAYER_COLLIDER_RADIUS,
-                ) * if area.0.use_collider_range.unwrap_or(true) {
-                    1.0
-                } else {
-                    0.0
-                };
-            player_relative_position.clamp(-area, area) == player_relative_position
+        let mut next = PlayerModifiers {
+            hide: maybe_foreign.is_some()
+                && any_refusal
+                && pointers.admitted_hash(vec3_to_parcel(player_position), &bans)
+                    == Err(NoParcelScene::Refused),
+            ..PlayerModifiers::default()
         };
 
-        // gather areas
-        for (ent, scene_ent, maybe_area, _, transform) in areas.iter() {
-            let Some(area) = maybe_area else {
+        let mut player_id: Option<String> = None;
+        let mut needs_hidden_nametag = false;
+
+        // Retain still-valid existing areas in their original order, dropping destroyed or exited ones.
+        let mut next_areas: Vec<ActiveAvatarArea> = Vec::new();
+        for active in &modifiers.areas {
+            let Ok((_, _, maybe_area, _, _)) = areas.get(active.entity) else {
                 continue;
             };
-            let current_index = modifiers
-                .areas
-                .iter()
-                .enumerate()
-                .find(|(_, ActiveAvatarArea { entity, .. })| ent == *entity)
-                .map(|(ix, _)| ix);
-            let in_area = scenes.contains(&scene_ent.root) && player_in_area(area, transform);
+            if maybe_area.is_some() {
+                let Some(pre) = precomputed_areas.iter().find(|p| p.entity == active.entity) else {
+                    continue;
+                };
+                if !pre.contains(player_position, maybe_address, &mut player_id) {
+                    continue;
+                }
+            }
+            next_areas.push(active.clone());
+        }
 
-            if in_area == current_index.is_some() {
+        // Append newly entered areas in `areas` iteration order.
+        for pre in &precomputed_areas {
+            if next_areas.iter().any(|a| a.entity == pre.entity) {
                 continue;
             }
-
-            match current_index {
-                // remove if no longer in area
-                Some(index) => {
-                    modifiers.areas.remove(index);
-                }
-                // add at end if newly entered
-                None => modifiers.areas.push(ActiveAvatarArea {
-                    entity: ent,
+            if pre.contains(player_position, maybe_address, &mut player_id) {
+                next_areas.push(ActiveAvatarArea {
+                    entity: pre.entity,
                     allow_locomotion: PermissionState::NotRequested,
-                }),
+                });
             }
         }
 
@@ -220,32 +249,26 @@ pub(crate) fn update_avatar_modifier_area(
                 .next();
 
             let modifier_present = input_modifier.as_ref().is_some_and(|ent| {
-                modifiers
-                    .areas
+                next_areas
                     .iter()
                     .any(|ActiveAvatarArea { entity, .. }| ent == entity)
             });
 
             if !modifier_present {
-                modifiers
-                    .areas
-                    .extend(input_modifier.map(|e| ActiveAvatarArea {
-                        entity: e,
-                        allow_locomotion: PermissionState::NotRequested,
-                    }));
+                next_areas.extend(input_modifier.map(|e| ActiveAvatarArea {
+                    entity: e,
+                    allow_locomotion: PermissionState::NotRequested,
+                }));
             }
         }
 
-        // remove destroyed areas
-        modifiers
-            .areas
-            .retain(|ActiveAvatarArea { entity, .. }| areas.get(*entity).is_ok());
-
         // for each modifier area the player is within (starting from oldest)
-        let mut areas_clone = modifiers.areas.clone();
-        for active_area in areas_clone.iter_mut() {
-            let (_, scene_ent, maybe_area, maybe_modifier, _) =
-                areas.get(active_area.entity).unwrap();
+        next_areas.retain(|a| areas.get(a.entity).is_ok());
+        for active_area in next_areas.iter_mut() {
+            let Ok((_, scene_ent, maybe_area, maybe_modifier, _)) = areas.get(active_area.entity)
+            else {
+                continue;
+            };
 
             if maybe_area.is_some_and(|area| !area.0.modifiers.is_empty()) {
                 let area = maybe_area.unwrap();
@@ -279,15 +302,15 @@ pub(crate) fn update_avatar_modifier_area(
                     .any(|modifier| area.0.modifiers.contains(&(*modifier as i32)));
                     if acts
                         && maybe_foreign.is_none()
-                        && !modifiers.hide_scenes.contains(&scene_ent.root)
+                        && !next.hide_scenes.contains(&scene_ent.root)
                     {
-                        modifiers.hide_scenes.push(scene_ent.root);
+                        next.hide_scenes.push(scene_ent.root);
                     }
-                    modifiers.hide |= area
+                    next.hide |= area
                         .0
                         .modifiers
                         .contains(&(AvatarModifierType::AmtHideAvatars as i32));
-                    modifiers.hide_profile |= area
+                    next.hide_profile |= area
                         .0
                         .modifiers
                         .contains(&(AvatarModifierType::AmtDisablePassports as i32));
@@ -329,27 +352,27 @@ pub(crate) fn update_avatar_modifier_area(
                         || !movement.allow_weighted_movement.unwrap_or(true);
                     if changes
                         && maybe_foreign.is_none()
-                        && !modifiers.locomotion_scenes.contains(&scene_ent.root)
+                        && !next.locomotion_scenes.contains(&scene_ent.root)
                     {
-                        modifiers.locomotion_scenes.push(scene_ent.root);
+                        next.locomotion_scenes.push(scene_ent.root);
                     }
                     if movement.control_mode.is_some() {
-                        modifiers.control_type = Some(match movement.control_mode() {
+                        next.control_type = Some(match movement.control_mode() {
                             AvatarControlType::CctNone => AvatarControl::None,
                             AvatarControlType::CctRelative => AvatarControl::Relative,
                             AvatarControlType::CctTank => AvatarControl::Tank,
                         })
                     }
 
-                    modifiers.run_speed = movement.run_speed.or(modifiers.run_speed);
-                    modifiers.friction = movement.friction.or(modifiers.friction);
-                    modifiers.gravity = movement.gravity.or(modifiers.gravity);
-                    modifiers.jump_height = movement.jump_height.or(modifiers.jump_height);
-                    modifiers.fall_speed = movement.max_fall_speed.or(modifiers.fall_speed);
-                    modifiers.turn_speed = movement.turn_speed.or(modifiers.turn_speed);
-                    modifiers.walk_speed = movement.walk_speed.or(modifiers.walk_speed);
-                    modifiers.block_run |= !(movement.allow_weighted_movement.unwrap_or(true));
-                    modifiers.block_walk |= !(movement.allow_weighted_movement.unwrap_or(true));
+                    next.run_speed = movement.run_speed.or(next.run_speed);
+                    next.friction = movement.friction.or(next.friction);
+                    next.gravity = movement.gravity.or(next.gravity);
+                    next.jump_height = movement.jump_height.or(next.jump_height);
+                    next.fall_speed = movement.max_fall_speed.or(next.fall_speed);
+                    next.turn_speed = movement.turn_speed.or(next.turn_speed);
+                    next.walk_speed = movement.walk_speed.or(next.walk_speed);
+                    next.block_run |= !(movement.allow_weighted_movement.unwrap_or(true));
+                    next.block_walk |= !(movement.allow_weighted_movement.unwrap_or(true));
                 }
             }
 
@@ -384,43 +407,39 @@ pub(crate) fn update_avatar_modifier_area(
                         || modifier.disable_emote();
                     if blocks
                         && maybe_foreign.is_none()
-                        && !modifiers.locomotion_scenes.contains(&scene_ent.root)
+                        && !next.locomotion_scenes.contains(&scene_ent.root)
                     {
-                        modifiers.locomotion_scenes.push(scene_ent.root);
+                        next.locomotion_scenes.push(scene_ent.root);
                     }
-                    modifiers.block_all |= modifier.disable_all();
-                    modifiers.block_run |= modifier.disable_all() || modifier.disable_run();
-                    modifiers.block_walk |= modifier.disable_all() || modifier.disable_walk();
-                    modifiers.block_jump |= modifier.disable_all() || modifier.disable_jump();
-                    modifiers.block_emote |= modifier.disable_all() || modifier.disable_emote();
+                    next.block_all |= modifier.disable_all();
+                    next.block_run |= modifier.disable_all() || modifier.disable_run();
+                    next.block_walk |= modifier.disable_all() || modifier.disable_walk();
+                    next.block_jump |= modifier.disable_all() || modifier.disable_jump();
+                    next.block_emote |= modifier.disable_all() || modifier.disable_emote();
                 }
             }
         }
         if maybe_foreign.is_none() {
-            let allowed_areas = perms
-                .drain_success(common::structs::PermissionType::SetLocomotion)
-                .collect::<HashSet<_>>();
-            if !allowed_areas.is_empty() {
-                for area in areas_clone.iter_mut() {
-                    if allowed_areas.contains(&area.entity) {
+            for allowed in perms.drain_success(common::structs::PermissionType::SetLocomotion) {
+                for area in next_areas.iter_mut() {
+                    if area.entity == allowed {
                         area.allow_locomotion = PermissionState::Resolved(true);
                     }
                 }
             }
 
-            let denied_areas = perms
-                .drain_fail(common::structs::PermissionType::SetLocomotion)
-                .collect::<HashSet<_>>();
-            if !denied_areas.is_empty() {
-                for area in areas_clone.iter_mut() {
-                    if denied_areas.contains(&area.entity) {
+            for denied in perms.drain_fail(common::structs::PermissionType::SetLocomotion) {
+                for area in next_areas.iter_mut() {
+                    if area.entity == denied {
                         area.allow_locomotion = PermissionState::Resolved(false);
                     }
                 }
             }
         }
 
-        modifiers.areas = areas_clone;
+        next.areas = next_areas;
+
+        modifiers.set_if_neq(next);
 
         if has_hidden_nametag != needs_hidden_nametag {
             let mut cmds = commands.entity(player);
@@ -431,20 +450,14 @@ pub(crate) fn update_avatar_modifier_area(
             }
         }
 
-        debug!("modifiers: {modifiers:?}");
+        debug!("modifiers: {:?}", *modifiers);
     }
 
-    for allowed in perms
-        .drain_success(common::structs::PermissionType::HideAvatarsNametags)
-        .collect::<HashSet<_>>()
-    {
+    for allowed in perms.drain_success(common::structs::PermissionType::HideAvatarsNametags) {
         active_hide_areas.insert(allowed, PermissionState::Resolved(true));
     }
-    for allowed in perms
-        .drain_fail(common::structs::PermissionType::HideAvatarsNametags)
-        .collect::<HashSet<_>>()
-    {
-        active_hide_areas.insert(allowed, PermissionState::Resolved(false));
+    for denied in perms.drain_fail(common::structs::PermissionType::HideAvatarsNametags) {
+        active_hide_areas.insert(denied, PermissionState::Resolved(false));
     }
     active_hide_areas.retain(|ent, _| scenes.contains(ent));
 }
@@ -891,7 +904,7 @@ mod tests {
                 0,
                 "title".to_owned(),
                 parcel,
-                HashSet::from_iter([parcel]),
+                bevy::platform::collections::HashSet::from_iter([parcel]),
                 vec![],
                 Default::default(),
                 vec![],
