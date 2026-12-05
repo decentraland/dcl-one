@@ -89,10 +89,13 @@ are external. Explorer images: pipeline.
   record that points to the gateway and a certificate that covers it. Post-deploy check:
   `curl -s -o /dev/null -w '%{http_code}\n' https://cast-presenter-service.<base domain>/presentations/x/slides/x.png`
   prints `404`, the API's answer for an unknown slide; a DNS or TLS error or a `502` means that
-  the host does not reach the API. Open gap: the slide picture route reads the session memory of
-  one `serve` process, and the gateway spreads API requests over the replicas. Client
-  composition needs one API replica, or `/cast-presenter-service` routed to one. With more
-  replicas, most slide requests answer `404` and the Unity Explorer draws a black slide.
+  the host does not reach the API. The Cast presenter's sessions live in the memory of one
+  `serve` process, so only the primary (`FLEET_JOBS_ENABLED=true`) mounts
+  `/cast-presenter-service`; an API replica answers `404` there. With more than one API
+  process, set `GATEWAY_PRIMARY_UPSTREAMS` on the gateway to the primary's address: it then
+  sends `/cast-presenter-service` and `/ws` to it. Without it, most slide requests answer
+  `404` and a client that composes the slides draws a black one. Presentations stop while
+  the primary is down, as `/ws` does.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.

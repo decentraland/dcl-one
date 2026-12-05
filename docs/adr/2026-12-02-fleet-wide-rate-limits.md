@@ -90,9 +90,11 @@ node's budget.
   client address; the byte share never goes below one maximum-size upload, so
   the default byte budget, which is one such upload, is whole in every process.
   A process that is down takes its share with it until it returns.
-- The Cast presenter keeps its sessions in one process's memory. Its route runs
-  on the primary, as the archipelago socket does, so its presentation cap and its
-  one presentation per room hold for the node.
+- The Cast presenter keeps its sessions in one process's memory. Only the primary
+  mounts its route, as it does the archipelago socket, and the gateway sends
+  `/cast-presenter-service` and `/ws` to the primary (`GATEWAY_PRIMARY_UPSTREAMS`),
+  so its presentation cap and its one presentation per room hold for the node.
+  Presentations stop while the primary is down.
 - The Social socket cap per address and its subscription bucket stay per process
   until processes announce socket claims to each other. A divided socket cap would
   refuse a person's own devices, and a divided subscription burst would refuse a
@@ -161,7 +163,7 @@ window holds more distinct pointers than a cap (`max_size`). That needs a spend
 of several keys in one statement and a count over keys, which the shared bucket
 does not have yet.
 
-The process count setting divides the limits listed above. The Cast route and
-the socket claims follow as separate changes, and so does a budget for subgraph
+The process count setting divides the limits listed above. The
+socket claims follow as a separate change, and so does a budget for subgraph
 reads: no limit on them exists to divide, and a new one needs a measured request
 rate.

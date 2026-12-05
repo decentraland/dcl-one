@@ -276,17 +276,24 @@ pub(super) fn build_routes(
             component(camera_reel::router(camera_reel), "camera-reel"),
         )
         // The Cast presenter under upstream's host label (cast-presenter-service);
-        // its sessions live in this process and their bots in `cast-bot` processes.
+        // its sessions live in one process's memory and their bots in `cast-bot`
+        // processes. Only the primary mounts it, as it does the connector sockets,
+        // so the presentation cap, the one presentation per room and a slide's
+        // picture hold for the node; an API replica answers 404 there.
         .nest(
             "/cast-presenter-service",
             component(
-                comms::cast_presenter::router(comms::cast_presenter::presenter(
-                    gatekeeper.clone(),
-                    config.social.cast_bot_bin.clone(),
-                    comms::cast_presenter::LiveKitTarget::from_livekit(&gatekeeper.livekit),
-                    config.social.max_concurrent_presentations,
-                    Config::non_empty(&config.social.cast_presenter_public_url),
-                )),
+                if primary {
+                    comms::cast_presenter::router(comms::cast_presenter::presenter(
+                        gatekeeper.clone(),
+                        config.social.cast_bot_bin.clone(),
+                        comms::cast_presenter::LiveKitTarget::from_livekit(&gatekeeper.livekit),
+                        config.social.max_concurrent_presentations,
+                        Config::non_empty(&config.social.cast_presenter_public_url),
+                    ))
+                } else {
+                    axum::Router::new()
+                },
                 "comms",
             ),
         )
