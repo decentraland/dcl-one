@@ -28,7 +28,7 @@ use {
 #[cfg(not(target_arch = "wasm32"))]
 use crate::livekit::{
     kira_bridge::kira_thread,
-    livekit_bridge::{livekit_video_thread, AudioTrackKiraBridge, I420BufferExt},
+    livekit_bridge::{livekit_video_thread, AudioPumpCancel, AudioTrackKiraBridge, I420BufferExt},
     track::{AudioStreamingHandle, LivekitTrackTask, OpenAudioSender, VideoFrameReceiver},
     LivekitAudioManager,
 };
@@ -564,7 +564,7 @@ fn audio_track_is_now_subscribed(
         debug_panic!("A subscribed audio track did not have a audio RemoteTrack.");
     };
 
-    let decoder = AudioTrackKiraBridge::new(audio, 48_000);
+    let (decoder, cancel) = AudioTrackKiraBridge::new(audio, 48_000);
 
     // a call's voices follow the voice chat volume, casts and streams the streaming volume
     let in_voice_room = published_by
@@ -587,43 +587,63 @@ fn audio_track_is_now_subscribed(
 
     commands
         .entity(entity)
-        .try_insert(AudioStreamingHandle { handle });
+        .try_insert((AudioStreamingHandle { handle }, cancel));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn audio_track_unsubscribed(
     trigger: Trigger<OnRemove, Subscribed>,
     mut commands: Commands,
-    mut tracks: Query<&mut AudioStreamingHandle>,
+    mut tracks: Query<(
+        Option<&mut AudioStreamingHandle>,
+        Option<&mut AudioPumpCancel>,
+    )>,
 ) {
-    if let Ok(mut handle) = tracks.get_mut(trigger.target()) {
+    let entity = trigger.target();
+    let Ok((maybe_handle, maybe_cancel)) = tracks.get_mut(entity) else {
+        return;
+    };
+    if let Some(mut handle) = maybe_handle {
         handle.stop(Default::default());
-        commands
-            .entity(trigger.target())
-            .try_remove::<AudioStreamingHandle>();
+        commands.entity(entity).try_remove::<AudioStreamingHandle>();
+    }
+    if let Some(mut cancel) = maybe_cancel {
+        cancel.cancel();
+        commands.entity(entity).try_remove::<AudioPumpCancel>();
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn audio_track_unpublished(
     trigger: Trigger<OnDespawn, Audio>,
-    mut tracks: Query<(&LivekitTrack, Option<&mut AudioStreamingHandle>), With<Audio>>,
+    mut tracks: Query<
+        (
+            &LivekitTrack,
+            Option<&mut AudioStreamingHandle>,
+            Option<&mut AudioPumpCancel>,
+        ),
+        With<Audio>,
+    >,
 ) {
     let entity = trigger.target();
-    let Ok((livekit_track, maybe_audio_streaming_handle)) = tracks.get_mut(entity) else {
+    let Ok((livekit_track, maybe_audio_streaming_handle, maybe_cancel)) = tracks.get_mut(entity)
+    else {
         debug_panic!("Audio track did not have LivekitTrack.");
     };
 
-    let Some(mut audio_streaming_sound) = maybe_audio_streaming_handle else {
+    if let Some(mut audio_streaming_sound) = maybe_audio_streaming_handle {
+        debug!("Stopping audio track {}.", livekit_track.sid());
+        audio_streaming_sound.stop(Default::default());
+    } else {
         trace!(
             "Audio track {} did not have AudioStreamingHandle.",
             livekit_track.sid()
         );
-        return;
-    };
+    }
 
-    debug!("Stopping audio track {}.", livekit_track.sid());
-    audio_streaming_sound.stop(Default::default());
+    if let Some(mut cancel) = maybe_cancel {
+        cancel.cancel();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1051,7 +1071,40 @@ mod browser_volume_tests {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod selected_video_tests {
+    use std::{
+        pin::Pin,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        task::{Context, Poll},
+        time::{Duration, Instant},
+    };
+
+    use common::structs::AudioDecoderError;
+    use futures_lite::Stream;
+    use kira::sound::streaming::Decoder;
+    use livekit::webrtc::prelude::AudioFrame;
+
     use super::*;
+
+    struct PendingLiveAudioStream {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Stream for PendingLiveAudioStream {
+        type Item = AudioFrame<'static>;
+
+        fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PendingLiveAudioStream {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn repeated_subscription_keeps_frames_until_actual_unsubscribe() {
@@ -1073,5 +1126,100 @@ mod selected_video_tests {
         assert!(app.world().get::<VideoFrameReceiver>(track).is_some());
         app.world_mut().entity_mut(track).remove::<Subscribed>();
         assert!(app.world().get::<VideoFrameReceiver>(track).is_none());
+    }
+
+    #[test]
+    fn unsubscribing_audio_track_cancels_pump_and_wakes_decoder_on_live_silent_source() {
+        let mut app = App::new();
+        app.add_observer(audio_track_unsubscribed);
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (mut bridge, cancel) = AudioTrackKiraBridge::from_stream(
+            PendingLiveAudioStream {
+                dropped: dropped.clone(),
+            },
+            48_000,
+            4,
+            Duration::from_millis(100),
+            || false,
+            "track-unsub-live-silent".into(),
+        );
+
+        let track = app.world_mut().spawn((Audio, Subscribed, cancel)).id();
+
+        // Simulate Kira's decoder thread owning `bridge` while blocked inside `blocking_recv()`.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let decode_handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = bridge.decode();
+            let _ = done_tx.send(result);
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+
+        // Follow the exact `track_unsubscribed` transition: inserting `Unsubscribed` removes
+        // `Subscribed` via its component hook and invokes `audio_track_unsubscribed`.
+        app.world_mut().entity_mut(track).insert(Unsubscribed);
+        app.world_mut().flush();
+
+        assert!(app.world().get::<Subscribed>(track).is_none());
+        assert!(app.world().get::<Unsubscribed>(track).is_some());
+        assert!(app.world().get::<AudioPumpCancel>(track).is_none());
+
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("decoder stayed blocked in blocking_recv after track unsubscribe");
+        assert!(matches!(result, Err(AudioDecoderError::StreamClosed)));
+        decode_handle.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !dropped.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn despawning_audio_track_cancels_pump_and_wakes_decoder_on_live_silent_source() {
+        let mut world = World::new();
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (mut bridge, cancel) = AudioTrackKiraBridge::from_stream(
+            PendingLiveAudioStream {
+                dropped: dropped.clone(),
+            },
+            48_000,
+            4,
+            Duration::from_millis(100),
+            || false,
+            "track-despawn-live-silent".into(),
+        );
+
+        let track = world.spawn((Audio, Subscribed, cancel)).id();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let decode_handle = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = bridge.decode();
+            let _ = done_tx.send(result);
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+
+        world.entity_mut(track).despawn();
+
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("decoder stayed blocked in blocking_recv after track despawn");
+        assert!(matches!(result, Err(AudioDecoderError::StreamClosed)));
+        decode_handle.join().unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !dropped.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }
