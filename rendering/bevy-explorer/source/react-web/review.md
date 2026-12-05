@@ -725,10 +725,39 @@ Expectations:
   which opens in the file manager on a click (once per toast); web has no such link. Share on X on native asks the
   bridge scene to open the post in the user's browser (`openExternalUrl`, `https:` only); on web
   it opens a tab.
+- **Selecting** (your own Gallery, the full page and the lobby's compact one; never the passport):
+  SELECT in the header turns each thumbnail into a checkbox (the whole tile is its target, a photo
+  whose thumbnail failed to load can still be picked, and a picked tile keeps the grid's accent
+  outline, on a dark plate so it reads on a bright photo); the header then shows the count,
+  SELECT ALL, DOWNLOAD, DELETE (both disabled at 0) and CANCEL, and the `Gallery` heading and
+  storage meter stay. SELECT ALL reads DESELECT ALL once every photo is picked and none is left to
+  load, and then clears the picks. The picks are photo ids, so they survive scrolling and new pages. Escape still closes the page; leaving the Gallery clears the selection.
+  SELECT ALL first reads every remaining page (`useReelList.loadAll`); if a page fails nothing is
+  selected and the grid's RETRY row shows. Leaving the Gallery (or the lobby's unmounting) during it
+  ends the read quietly, with no failure message; it is disabled while a batch runs, and a page
+  that holds only photos a batch is deleting waits for the batch rather than being asked again. DELETE asks once (`N photos`), then the photos leave the
+  grid and the storage meter at once (`removeMany`) while up to 4 deletes run through the bridge
+  (`reelBatch.ts`), with a "Deleting n of N" toast. The batch runs on after the Gallery closes. The
+  photos whose delete failed come back where they were, selected, with a toast offering Try again
+  (which reruns only those, with no second question; the toast goes when the Gallery closes, and a batch
+  that ends after that reports its failures with no Try again); the storage meter shows the lowest
+  count the service answered, and, while a batch is out, the reel's total less the photos being
+  deleted, also after the Gallery is reopened. DOWNLOAD of one photo is the single download; of 2 or more it reads the full
+  images 4 at a time into one store-only zip, `decentraland-photos-YYYY-MM-DD.zip` (`zipStore.ts`,
+  no library), each entry ending in an extension (the image's type, else `.jpg`) even when its
+  link has none, leaving out photos it cannot read ("n photos downloaded, m skipped") and asking
+  first over 300 photos. The zip goes through the same download path as one photo, so on native the CEF
+  handler saves it to `Downloads` and the toast names the folder; `download_photo` is sent once
+  for each photo in a saved zip. Download and Delete wait while a batch runs. A photo already
+  deleted on another device shows as a failed delete until the Gallery is reopened. `?mock=1`
+  accepts `mockreel=flaky` (every fifth photo's delete is refused) and `mockphotos=<n>` (the reel's
+  size, up to 1000).
 - Tests: in `library/ui/apps/hud/test/`, `hosted/gallery.test.tsx` (the session calls),
-  `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions),
-  `profile.passport.test.tsx` (passport photos) and `reelGrid.test.tsx` (rows, virtualization, menu
-  placement); here, `src/test/bridgeGallery.test.ts` (the bridge's requests and replies).
+  `hosted/gallery.page.test.tsx` (paging, failures, the menu and its actions, selecting),
+  `profile.passport.test.tsx` (passport photos), `reelGrid.test.tsx` (rows, virtualization, menu
+  placement, selection mode), `reelList.test.tsx` (batch removal and Select all), `reelBatch.test.ts`
+  (the batch delete and zip download) and `zipStore.test.ts` (the zip writer);
+  here, `src/test/bridgeGallery.test.ts` (the bridge's requests and replies).
 
 ## Chat menus
 
