@@ -273,7 +273,7 @@ impl TopKHeaps {
                 sim: self.sims[base + i],
                 support: self.supports[base + i],
             }));
-            rows[start..].sort_by(|a, b| {
+            rows[start..].sort_unstable_by(|a, b| {
                 b.sim
                     .partial_cmp(&a.sim)
                     .unwrap_or(std::cmp::Ordering::Equal)
@@ -1001,6 +1001,30 @@ mod tests {
             assert_eq!((a.item, a.neighbor), (b.item, b.neighbor));
             assert!((a.sim - b.sim).abs() < 1e-12, "{a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn drain_orders_retained_neighbours_by_anchor_score_and_neighbour_id() {
+        let mut heaps = TopKHeaps::new(6, 3);
+        heaps.offer(4, 2, 0.25, 3);
+        heaps.offer(0, 5, 0.75, 4);
+        heaps.offer(0, 4, 0.25, 3);
+        heaps.offer(0, 3, 0.75, 5);
+        heaps.offer(0, 1, 1.0, 6);
+        let actual: Vec<_> = heaps
+            .drain()
+            .into_iter()
+            .map(|r| (r.item, r.neighbor, r.sim, r.support))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (0, 1, 1.0, 6),
+                (0, 3, 0.75, 5),
+                (0, 5, 0.75, 4),
+                (4, 2, 0.25, 3)
+            ]
+        );
     }
 
     #[test]
