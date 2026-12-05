@@ -221,7 +221,7 @@ impl ShadowWorker {
             EXTRA_ROUNDS,
         )
         .await;
-        compare::compare(read, &fetched, self.coverage())
+        compare::compare_with_filters(read, &fetched, self.coverage(), &filters)
     }
 
     fn record(&self, read: &AcceptedRead, out: &Outcome, before: SendCounts, after: SendCounts) {
