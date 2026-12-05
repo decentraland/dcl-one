@@ -394,7 +394,7 @@ impl MatrixBuilder {
         Ok(())
     }
 
-    // Leave the encoded key in scratch so push can insert it on a miss.
+    /// Leave the encoded key in scratch so push can insert it on a miss.
     fn lookup_item(&mut self, network: &str, contract: &str, item: &str) -> Option<i32> {
         self.scratch.clear();
         for (i, part) in [network, contract, item].into_iter().enumerate() {
@@ -451,6 +451,7 @@ pub fn build_matrix(
 /// The longest the holdings scan may stream before the rebuild gives up (the
 /// old loader's scan deadline; the statement's own timeout bounds the SQL).
 pub const HOLDINGS_SCAN_DEADLINE: Duration = Duration::from_secs(900);
+const CANDIDATE_SCAN_DEADLINE: Duration = Duration::from_secs(900);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RebuildOutcome {
@@ -578,7 +579,7 @@ async fn rebuild_locked(
         builder
     };
     let mut is_candidate = vec![false; builder.keys.len()];
-    {
+    tokio::time::timeout(CANDIDATE_SCAN_DEADLINE, async {
         let mut candidates = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
             .fetch(&mut *conn);
         while let Some(row) = candidates.try_next().await? {
@@ -590,7 +591,10 @@ async fn rebuild_locked(
                 is_candidate[ix(id)] = true;
             }
         }
-    }
+        Ok::<_, sqlx::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the item-neighbours candidate scan timed out"))??;
     let (neighbours, keys, wallets) = tokio::task::spawn_blocking(move || {
         let (matrix, keys) = builder.finish();
         (
