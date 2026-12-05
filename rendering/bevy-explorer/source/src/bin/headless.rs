@@ -106,11 +106,13 @@ struct Args {
     )]
     scene_threads: Option<usize>,
 
-    /// Per-scene JS heap cap in MiB; absent = 512
+    /// Per-scene JS heap cap in MiB, 16 or more; absent = 512
     #[arg(
         long,
         value_name = "mb",
-        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(16..), help_heading = HEADLESS
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new()
+            .range(dcl_deno::MIN_SCENE_HEAP_MB as u64..),
+        help_heading = HEADLESS
     )]
     scene_heap_mb: Option<usize>,
 
