@@ -776,7 +776,7 @@ fn collect_proximity_candidates(
             continue;
         }
 
-        let Ok(mut collider_data) = scenes.get_mut(scene_entity.root) else {
+        let Ok(collider_data) = scenes.get(scene_entity.root) else {
             continue;
         };
         let entity_id = scene_entity.id;
@@ -784,10 +784,11 @@ fn collect_proximity_candidates(
         // GltfContainer with one pointer-aware mesh and several physics-only
         // hitboxes) should only fire proximity events relative to its
         // pointer-aware geometry.
-        let Some((nearest_point, hit_collider_id)) = collider_data.closest_point_to_entity(
+        let Some((nearest_point, hit_collider_id)) = collider_data.closest_point_to_entity_within(
             player_center,
             entity_id,
             ColliderLayer::ClPointer as u32,
+            max_threshold,
         ) else {
             continue;
         };
@@ -842,6 +843,9 @@ fn collect_proximity_candidates(
         // it" one (e.g. a recessed door whose nearest point hides behind the
         // wall is still interactable via its AABB centre, which the player
         // can see through the doorway).
+        let Ok(mut collider_data) = scenes.get_mut(scene_entity.root) else {
+            continue;
+        };
         if !ray_reaches_target(&mut collider_data, player_center, nearest_point, entity_id)
             && !ray_reaches_target(
                 &mut collider_data,
