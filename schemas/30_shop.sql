@@ -277,11 +277,15 @@ CREATE INDEX items_creator_idx ON shop.items (creator);
 CREATE INDEX items_creator_lower_idx ON shop.items (lower(creator));
 -- /v3/catalog/items, the default sort: WHERE search_is_collection_approved
 -- ORDER BY created_at DESC LIMIT 24 (an index scan that stops at the LIMIT
--- since the page dropped its COUNT(*) OVER(); METRICS.md Q9) and its total
--- (an index-only count). The /v1,/v2 catalog sorts are on first_listed_at,
--- sold_at and the price CASEs and read the heap until a measured page says
--- otherwise.
+-- since the page dropped its COUNT(*) OVER(); METRICS.md Q9). The /v1,/v2
+-- catalog sorts are on first_listed_at, sold_at and the price CASEs and read
+-- the heap until a measured page says otherwise.
 CREATE INDEX items_approved_created_idx ON shop.items (created_at DESC) WHERE search_is_collection_approved;
+-- The items routes' totals (items::ServedItems): COUNT(*) over the rows this
+-- node serves, each on its network's chain and on a testnet proven there,
+-- and for /v3/catalog/items approved. An index-only count, as the approved
+-- count was before the chain check.
+CREATE INDEX items_served_idx ON shop.items (search_is_collection_approved, network, chain_id, testnet_verified);
 
 -- One row per (mirror, network): the in-flight keyset (persisted per page so
 -- a kill -9 resumes at that page) and the last complete pass, which a route

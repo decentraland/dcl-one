@@ -404,6 +404,49 @@ walk is measured separately in [Ethereum collections-v1 first walk](#ethereum-co
 
 On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
 
+## Items routes' served rows (2026-12-05)
+
+**What changed:** the items routes' statements now check each row's chain and
+testnet proof (`items::ServedItems`), and the new `items_served_idx` keeps the
+unfiltered totals index-only.
+
+**Method:**
+- The data is a copy of the development deployment's catalogue, trade, coupon
+  and cursor tables, read in one snapshot on 2026-12-04. It holds 12,555 items:
+  - 438 on Ethereum (chain 1);
+  - 12,117 on Polygon (chain 137);
+  - 11,854 of them approved.
+- The copy was loaded into a database built from `schemas/` (PostgreSQL 17.6,
+  128 MiB shared buffers).
+- Each prepared statement was replayed at a fixed clock with the live trades
+  CTE, as the deployment runs it.
+- **Before:** the statement without the chain check and with the newest-offer
+  lateral, without the index.
+- **After:** this statement, with the index.
+- A warm run read once beforehand. A cold run restarted PostgreSQL and evicted
+  the database's files from the OS cache.
+
+| Statement | Warm buffers before → after | Cold reads before → after | Cold ms before → after |
+| --- | ---: | ---: | ---: |
+| `/v3/catalog/items?first=24`, page | 810 → 813 | 164 → 164 | 12.9 → 13.1 |
+| `/v3/catalog/items?first=24`, total | 36 → 13 | 36 → 13 | 2.1 → 1.1 |
+| Creations of a creator with 777 items, page | 6,351 → 6,354 | 1,487 → 1,487 | 99.7 → 101.5 |
+| Creations of a creator with 777 items, total | 217 → 217 | 217 → 217 | 12.8 → 12.8 |
+| Worn items, 12 Polygon URNs, page | 107 → 110 | 37 → 37 | 3.2 → 3.1 |
+| Worn items, 12 Polygon URNs, total | 26 → 26 | 19 → 19 | 1.4 → 1.3 |
+| `/v1/items?first=24`, page | 1,641 → 1,619 | 1,249 → 1,227 | 11.1 → 10.9 |
+| `/v1/items?first=24`, total | 34 → 13 | 34 → 13 | 2.1 → 1.2 |
+
+**Results:**
+- **Without the index**, the chain check turned both unfiltered totals into a
+  sequential scan of the table's 1,160 pages.
+- **The index:** 104 kB. It built in 15 ms.
+- **Rows:** every page returned the same rows before and after, apart from the
+  new `chain_id` column. Every row of the copy is on its network's mainnet
+  chain.
+- **Offers:** for every approved item of the copy, the cheapest open item
+  order and the newest by id were the same order.
+
 ## Marketplace catalogue mirror proof
 
 `catalyst_catalogue_mirror_proof_outcomes_total` counts mainnet proof
