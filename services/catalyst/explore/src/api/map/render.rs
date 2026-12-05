@@ -141,7 +141,7 @@ pub fn render_png(grid: &Grid, view: &MapView) -> Result<Vec<u8>, String> {
                 let offset_x = (center.x - x) as f64 * size_f;
                 let offset_y = (y - center.y) as f64 * size_f;
                 let rt: Option<RenderTile> = match layer_idx {
-                    0 => Some(match grid.tiles.get(&coords_to_id(x, y)) {
+                    0 => Some(match grid.tiles.get_at(x, y) {
                         Some(tile) => {
                             let on_sale = show_on_sale
                                 && tile.price.is_some()
