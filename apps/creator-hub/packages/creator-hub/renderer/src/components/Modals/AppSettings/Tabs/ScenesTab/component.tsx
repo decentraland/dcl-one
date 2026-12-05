@@ -1,10 +1,14 @@
 import { useCallback } from 'react';
 import { FolderIcon } from '/@/atoms/icons-material';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
-import Radio, { RadioGroup } from '/@/atoms/Radio';
+import {
+  CreatorDesktopButton as Button,
+  CreatorIconButton as IconButton,
+  Radio,
+  RadioGroup,
+  CreatorTextField as TextField,
+} from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
-import TextField from '/@/atoms/TextField';
 
 import { DEPENDENCY_UPDATE_STRATEGY } from '/shared/types/settings';
 import { t } from '/@/modules/store/translation/utils';

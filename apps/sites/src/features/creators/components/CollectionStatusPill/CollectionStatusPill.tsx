@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Tag } from '@dcl/one-ui'
 import { LinkIcon } from '../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { InfoTooltip } from '../Tooltip'
@@ -17,10 +18,15 @@ export function CollectionStatusPill({ collection, status: statusOverride, hint 
   const { t } = useTranslation()
   const status = statusOverride ?? getCollectionDisplayStatus(collection)
   return (
-    <span className={styles.pill} data-testid="collection-status" data-status={status}>
-      {status === CollectionDisplayStatus.LINKED && <LinkIcon aria-hidden />}
+    <Tag
+      variant="outlined"
+      className={styles.pill}
+      data-testid="collection-status"
+      data-status={status}
+      leadingIcon={status === CollectionDisplayStatus.LINKED ? <LinkIcon fontSize="small" /> : undefined}
+      trailing={hint && <InfoTooltip placement="right" content={hint} testId="collection-status-hint" />}
+    >
       {t(`collection_status.${status}`)}
-      {hint && <InfoTooltip placement="right" content={hint} testId="collection-status-hint" />}
-    </span>
+    </Tag>
   )
 }

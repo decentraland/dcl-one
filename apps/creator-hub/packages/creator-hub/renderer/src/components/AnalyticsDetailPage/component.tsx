@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import Button from '/@/atoms/Button';
-import { SelectOption } from '/@/atoms/Select';
-import { Tab, Tabs } from '/@/atoms/Tabs';
+import {
+  CreatorDesktopButton as Button,
+  SelectOption,
+  Tabs as Tab,
+  TabsBar,
+  Tooltip,
+} from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
-import { Tooltip } from '@dcl/one-ui';
 
 import { FileDownloadOutlinedIcon as DownloadIcon } from '/@/atoms/icons-material';
 
@@ -187,20 +191,25 @@ export function AnalyticsDetailPage() {
             />
             <div className="Metrics">
               <div className="TabsBar">
-                <Tabs
+                <TabsBar
                   className="Tabs"
-                  value={tab}
-                  onChange={handleTabChange}
+                  appearance="creator"
+                  activation="manual"
+                  label={title}
                 >
                   {TABS.map(option => (
                     <Tab
                       className="Tab"
                       key={option.value}
-                      value={option.value}
+                      appearance="creator"
+                      selected={tab === option.value}
+                      onClick={() => {
+                        if (tab !== option.value) handleTabChange(option.value);
+                      }}
                       label={option.label}
                     />
                   ))}
-                </Tabs>
+                </TabsBar>
                 <div className="DateRange">
                   <Text
                     variant="body1"

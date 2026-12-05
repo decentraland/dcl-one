@@ -1,4 +1,5 @@
-import React, { useCallback, useId, useMemo } from 'react';
+import React, { useId } from 'react';
+import { CheckboxInput } from '@dcl/one-ui';
 import { cx } from '../../../lib/utils/cx';
 import { Message, MessageType } from '../Message';
 import { Label } from '../Label';
@@ -15,7 +16,6 @@ const CheckboxField = React.forwardRef<HTMLInputElement, Props>((props, forwarde
     error,
     disabled,
     onChange,
-    type = 'checkbox',
     color = 'primary',
     value,
     id: idProp,
@@ -24,21 +24,7 @@ const CheckboxField = React.forwardRef<HTMLInputElement, Props>((props, forwarde
   const generatedId = useId();
   const id = idProp ?? generatedId;
 
-  const isIndeterminate = useMemo(() => isMixedValue(value), [value]);
-
-  const setRef = useCallback(
-    (node: HTMLInputElement | null) => {
-      if (node) {
-        node.indeterminate = isIndeterminate;
-      }
-      if (typeof forwardedRef === 'function') {
-        forwardedRef(node);
-      } else if (forwardedRef) {
-        forwardedRef.current = node;
-      }
-    },
-    [forwardedRef, isIndeterminate],
-  );
+  const isIndeterminate = isMixedValue(value);
 
   return (
     <div className={cx('Checkbox Field', className, { disabled }, color !== 'primary' && color)}>
@@ -49,10 +35,10 @@ const CheckboxField = React.forwardRef<HTMLInputElement, Props>((props, forwarde
           indeterminate: isIndeterminate,
         })}
       >
-        <input
+        <CheckboxInput
           id={id}
-          type={type}
-          ref={setRef}
+          ref={forwardedRef}
+          indeterminate={isIndeterminate}
           checked={isIndeterminate ? false : !!checked}
           onChange={onChange}
           disabled={disabled}

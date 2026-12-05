@@ -13,9 +13,12 @@ export type SliderProps = {
   /**
    * `thin` is a 6px track with a round knob. `thick` is a 22px track with a pin handle. `pin` is a
    * 30px track with a tall pin and chevron steppers. `rail` is a 12px track with a 12 by 26 pin.
+   * `compact` is a 4px track with a 16px round knob.
    */
-  variant?: 'thin' | 'thick' | 'pin' | 'rail'
+  variant?: 'thin' | 'thick' | 'pin' | 'rail' | 'compact'
+  className?: string
   'aria-label'?: string
+  'aria-labelledby'?: string
   /** Ids of elements that describe the control. */
   'aria-describedby'?: string
   /** The accessible name of the decrease button. "decrease" by default. */
@@ -34,7 +37,9 @@ export function Slider({
   disabled = false,
   arrows = false,
   variant = 'thin',
+  className,
   'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
   decreaseLabel = 'decrease',
   increaseLabel = 'increase'
@@ -44,7 +49,7 @@ export function Slider({
   const input = (
     <input
       type="range"
-      className={[styles.root, variant !== 'thin' && styles[variant]].filter(Boolean).join(' ')}
+      className={[styles.root, variant !== 'thin' && styles[variant], className].filter(Boolean).join(' ')}
       data-variant={variant}
       value={value}
       min={min}
@@ -52,6 +57,7 @@ export function Slider({
       step={step}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledBy}
       aria-describedby={ariaDescribedBy}
       style={{ '--pct': `${pct}%`, '--frac': pct / 100 } as CSSProperties}
       onChange={(event) => onChange(Number(event.target.value))}

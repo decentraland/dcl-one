@@ -1,5 +1,5 @@
 /*
- * Tokens that the shared ui3 components read and theme.css does not define.
+ * Additional tokens for the Creator Hub renderer and its shared controls.
  * A name that theme.css defines is not repeated here, so the renderer value of that name applies.
  */
 :root {
@@ -41,14 +41,14 @@
   --z-overlay: 1500;
 }
 
-/* The ui3 spinner turns with this animation; ui3 defines it in its own base stylesheet. */
+/* The renderer uses this animation for its inline loading indicators. */
 @keyframes u-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
-/* Values that give the ui3 controls the look that the renderer has today (the dark scheme of its theme). */
+/* Control values for the renderer’s dark theme. */
 :root {
   /* Button: the label size of each size, upper-case labels on a 24px line, the white tone. */
   --ctl-fs-sm: 13px;
@@ -119,4 +119,44 @@
 /* U08 editor and settings: the filled box of a checked checkbox with the mark cut out, as a mask. */
 :root {
   --checkbox-checked-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='3 3 18 18'%3E%3Cpath d='M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.11 0 2-.9 2-2V5c0-1.1-.89-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z'/%3E%3C/svg%3E");
+}
+
+/* Shared controls use these theme values when mounted in Creator Hub. */
+:root {
+  --creator-brand: var(--brand);
+  --creator-brand-cta: var(--brand-cta);
+  --creator-brand-hover: var(--brand-hover);
+  --creator-ctl-pad-lg: var(--ctl-pad-lg);
+  --creator-ctl-pad-md: var(--ctl-pad-md);
+  --creator-ctl-pad-sm: var(--ctl-pad-sm);
+  --creator-ctl-radius: var(--ctl-radius);
+  --creator-ctl-tracking: var(--ctl-tracking);
+  --creator-ctl-weight: var(--ctl-weight);
+  --creator-error: var(--error);
+  --creator-fill-3: var(--fill-3);
+  --creator-fill-4: var(--fill-4);
+  --creator-fill-5: var(--fill-5);
+  --creator-focus-ring-color: var(--focus-ring-color);
+  --creator-focus-ring-offset: var(--focus-ring-offset);
+  --creator-focus-ring-width: var(--focus-ring-width);
+  --creator-font-family: var(--font-family);
+  --creator-fs-12: var(--fs-12);
+  --creator-fs-13: var(--fs-13);
+  --creator-fs-15: var(--fs-15);
+  --creator-info: var(--info);
+  --creator-ink-45: var(--ink-45);
+  --creator-ink-6: var(--ink-6);
+  --creator-ink-7: var(--ink-7);
+  --creator-ink-85: var(--ink-85);
+  --creator-line: var(--line);
+  --creator-on-brand: var(--on-brand);
+  --creator-panel: var(--panel);
+  --creator-r-control: var(--r-control);
+  --creator-r-pill: var(--r-pill);
+  --creator-shadow-panel: var(--shadow-panel);
+  --creator-success: var(--success);
+  --creator-text: var(--text);
+  --creator-warning: var(--warning);
+  --creator-z-modal: var(--z-modal);
+  --creator-z-overlay: var(--z-overlay);
 }

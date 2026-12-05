@@ -1,6 +1,7 @@
 import React from 'react';
 import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
 
 import { misc } from '#preload';

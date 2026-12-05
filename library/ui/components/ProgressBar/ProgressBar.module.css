@@ -11,6 +11,7 @@
   }
 
   .track {
+    position: relative;
     flex: 1 1 0;
     display: block;
     overflow: hidden;
@@ -28,6 +29,48 @@
     height: 100%;
     border-radius: var(--dcl-radius-full);
     background: var(--dcl-gradient-flare);
+  }
+
+  .root[data-appearance='compact'] {
+    position: relative;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .root[data-appearance='compact'] .track {
+    height: var(--progress-height, 4px);
+    border-radius: var(--progress-radius, 0);
+    background: var(--progress-track, color-mix(in srgb, var(--dcl-action-primary) 50%, black));
+  }
+
+  .root[data-appearance='compact'] .fill {
+    border-radius: inherit;
+    background: var(--progress-fill, var(--dcl-action-primary));
+  }
+
+  .root[data-tone='danger'] .fill {
+    background: var(--dcl-feedback-error);
+  }
+
+  .root[data-indeterminate] .fill {
+    position: absolute;
+    inset-block: 0;
+    width: var(--progress-indeterminate-width, 40%);
+    animation: var(--progress-indeterminate-animation, progress-indeterminate 1.6s ease-in-out infinite);
+  }
+
+  @keyframes progress-indeterminate {
+    from { left: -40%; }
+    to { left: 100%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .root[data-indeterminate] .fill {
+      left: 0;
+      width: 100%;
+      opacity: 0.5;
+      animation: none;
+    }
   }
 
   .value {
@@ -61,7 +104,7 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .fill {
-      transition: width 200ms ease-out;
+      transition: var(--progress-transition, width 200ms ease-out);
     }
   }
 

@@ -1,7 +1,7 @@
 import type { AriaRole, FocusEvent, KeyboardEvent, ReactNode } from 'react';
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import Alert, { type AlertProps, type AlertSeverity } from './Alert';
+import { Alert, type AlertProps, type AlertSeverity } from '@dcl/one-ui';
 import styles from './Toast.module.css';
 
 export type ToastCloseReason = 'timeout' | 'dismiss' | 'escape';

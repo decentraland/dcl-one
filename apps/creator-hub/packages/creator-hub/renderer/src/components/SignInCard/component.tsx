@@ -1,5 +1,6 @@
 import React from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
 import { t } from '/@/modules/store/translation/utils';
 import './styles.css';

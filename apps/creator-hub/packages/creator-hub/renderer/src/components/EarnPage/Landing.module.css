@@ -209,19 +209,19 @@
   outline-offset: 2px;
 }
 
-.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(.btn--primary) {
+.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(:where([data-button-appearance="creator-desktop"])[data-variant="primary"]) {
   background-color: var(--primary);
 }
 
-.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(.btn--secondary) {
+.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(:where([data-button-appearance="creator-desktop"])[data-variant="secondary"]) {
   background-color: var(--palette-whiteTransparent-subtle);
 }
 
-.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(.btn--primary):hover {
+.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(:where([data-button-appearance="creator-desktop"])[data-variant="primary"]):hover {
   background-color: var(--primary-hover);
 }
 
-.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(.btn--secondary):hover {
+.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta.heroCta:global(:where([data-button-appearance="creator-desktop"])[data-variant="secondary"]):hover {
   background-color: var(--palette-whiteTransparent-soft);
 }
 

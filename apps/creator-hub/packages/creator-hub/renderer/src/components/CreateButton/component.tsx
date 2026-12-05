@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
-import Button from '/@/atoms/Button';
-import { Menu, MenuItem } from '/@/atoms/Menu';
-import { Tooltip } from '@dcl/one-ui';
+import { CreatorDesktopButton as Button, Menu, MenuItem, Tooltip } from '@dcl/one-ui';
+
 import { AddIcon, FileDownloadOutlinedIcon } from '/@/atoms/icons-material';
 
 import arrowDown from '/assets/images/arrow-down.svg';

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorIconButton as IconButton, Tooltip } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
-import { Tooltip } from '@dcl/one-ui';
 
 import { InfoOutlinedIcon } from '/@/atoms/icons-material';
 

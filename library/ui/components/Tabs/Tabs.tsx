@@ -19,7 +19,9 @@ type TabsBaseProps = {
    * `hud` is a tab of the Explorer HUD's strip: the TabsBar it sits in (also `appearance="hud"`) gives it
    * its look, so `variant` and `device` do not apply.
    */
-  appearance?: 'default' | 'hud'
+  appearance?: 'default' | 'hud' | 'creator'
+  /** A decorative glyph before a Creator Hub tab's label. */
+  icon?: ReactNode
 }
 
 type TabsLinkTabProps = TabsBaseProps & {
@@ -39,6 +41,7 @@ type PanelTabsProps = TabsLinkTabProps | TabsButtonProps
 function PanelTabs(props: PanelTabsProps) {
   const {
     label,
+    icon,
     selected = false,
     variant = 'underline',
     device,
@@ -49,7 +52,9 @@ function PanelTabs(props: PanelTabsProps) {
     ...rest
   } = props
   const classes = (
-    appearance === 'hud' ? [styles.hud, className] : [styles.root, styles[variant], device && styles[device], className]
+    appearance === 'hud' ? [styles.hud, className]
+      : appearance === 'creator' ? [styles.creator, className]
+      : [styles.root, styles[variant], device && styles[device], className]
   )
     .filter(Boolean)
     .join(' ')
@@ -59,13 +64,20 @@ function PanelTabs(props: PanelTabsProps) {
     tabIndex: tabIndex ?? (selected ? 0 : -1),
     className: classes
   } as const
+  const content =
+    appearance === 'creator' && icon ? (
+      <>
+        <span className={styles.creatorIcon} aria-hidden="true">{icon}</span>
+        {label}
+      </>
+    ) : label
   if (rest.href !== undefined) {
     const anchor = { ...(rest as TabsLinkProps), ...shared }
-    return LinkComponent ? <LinkComponent {...anchor}>{label}</LinkComponent> : <a {...anchor}>{label}</a>
+    return LinkComponent ? <LinkComponent {...anchor}>{content}</LinkComponent> : <a {...anchor}>{content}</a>
   }
   return (
     <button type="button" {...(rest as ButtonHTMLAttributes<HTMLButtonElement>)} {...shared}>
-      {label}
+      {content}
     </button>
   )
 }

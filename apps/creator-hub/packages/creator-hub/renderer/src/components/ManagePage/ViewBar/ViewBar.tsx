@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { cx } from '/@/lib/cx';
-import { SelectOption } from '/@/atoms/Select';
+import { SelectOption } from '@dcl/one-ui';
 import { CheckIcon, SearchIcon } from '/@/atoms/icons-material';
 
 import { t } from '/@/modules/store/translation/utils';

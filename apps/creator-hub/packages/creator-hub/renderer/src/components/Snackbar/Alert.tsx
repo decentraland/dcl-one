@@ -1,6 +1,10 @@
 import { cx } from '/@/lib/cx';
-import Alert, { type AlertProps, type AlertSeverity } from '/@/atoms/Alert';
-import IconButton from '/@/atoms/IconButton';
+import {
+  Alert,
+  type AlertProps,
+  type AlertSeverity,
+  CreatorIconButton as IconButton,
+} from '@dcl/one-ui';
 
 import { CloseIcon } from '/@/atoms/icons-material';
 

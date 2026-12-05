@@ -2,7 +2,7 @@
 import '@/data/lib/creators/test/setup'
 import { describe, it, expect, vi } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { track } from '@/data/lib/creators/analytics'
@@ -45,14 +45,18 @@ describe('Modal', () => {
 
     await userEvent.click(screen.getByTestId('modal-close'))
     await userEvent.keyboard('{Escape}')
-    await userEvent.click(screen.getByTestId('modal-scrim'))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.pointerDown(dialog, { clientX: -1, clientY: -1 })
+    fireEvent.click(dialog, { clientX: -1, clientY: -1 })
     expect(onClose).toHaveBeenCalledTimes(3)
   })
 
   it('ignores every close affordance while closeDisabled', async () => {
     const { onClose } = renderModal({ closeDisabled: true })
     await userEvent.keyboard('{Escape}')
-    await userEvent.click(screen.getByTestId('modal-scrim'))
+    const dialog = screen.getByRole('dialog')
+    fireEvent.pointerDown(dialog, { clientX: -1, clientY: -1 })
+    fireEvent.click(dialog, { clientX: -1, clientY: -1 })
     expect(screen.getByTestId('modal-close')).toBeDisabled()
     expect(onClose).not.toHaveBeenCalled()
   })

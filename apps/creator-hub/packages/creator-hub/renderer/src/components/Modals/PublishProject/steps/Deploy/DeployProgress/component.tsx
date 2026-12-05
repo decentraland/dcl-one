@@ -1,13 +1,11 @@
 import { useState } from 'react';
-import ProgressBar from '/@/atoms/ProgressBar';
+import { ProgressBar, CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import type { DeployUpload } from '/@/lib/deploy';
 import type { CancelRejection } from '/@/modules/store/deployment/deploy-api';
 import type { TranslationPath } from '/@/modules/store/translation/types';
 import { t } from '/@/modules/store/translation/utils';
 import { formatSize } from '/@/modules/file';
-
-import Button from '/@/atoms/Button';
 
 import './styles.css';
 
@@ -82,9 +80,10 @@ export function DeployProgress({ upload, cancel }: Props) {
       {upload && (
         <div className="upload">
           <ProgressBar
+            appearance="compact"
             aria-label={t('modal.publish_project.deploy.deploying.step.uploading')}
             indeterminate={!determinate}
-            value={determinate ? getPercent(upload) : undefined}
+            value={determinate ? getPercent(upload) : 0}
           />
           <div className="details">
             <span className="message">{getMessage(upload)}</span>

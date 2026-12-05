@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Tab, Tabs } from '/@/atoms/Tabs';
+import { Tabs as Tab, TabsBar } from '@dcl/one-ui';
 
 import { analytics } from '#preload';
 import { useSelector } from '#store';
@@ -107,30 +107,35 @@ export function JoinedPage({
       </svg>
       <EarnHeader />
       <PayoutSetupBanner onAction={takeSetupStep} />
-      <Tabs
+      <TabsBar
         className={styles.sectionTabs}
-        value={tab}
-        onChange={value => viewTab(value as JoinedTab)}
-        aria-label={t('earn.joined.sections')}
+        appearance="creator"
+        activation="manual"
+        label={t('earn.joined.sections')}
       >
         {TABS.map(({ id: tabId, label }) => {
           const dotted = tabId === 'payouts' && payoutSetupPending && tab !== 'payouts';
           return (
             <Tab
               key={tabId}
-              value={tabId}
+              appearance="creator"
+              selected={tab === tabId}
+              onClick={() => {
+                if (tab !== tabId) viewTab(tabId);
+              }}
               id={`${id}-${tabId}`}
               aria-controls={`${id}-panel`}
               aria-label={dotted ? t('earn.joined.tabs.payouts_pending') : undefined}
-            >
-              <span className={styles.tabLabel}>
-                {t(tabId === 'leaderboard' && !hasLeaderboard ? 'earn.joined.tabs.home' : label)}
-                {dotted && <NotificationDot />}
-              </span>
-            </Tab>
+              label={
+                <span className={styles.tabLabel}>
+                  {t(tabId === 'leaderboard' && !hasLeaderboard ? 'earn.joined.tabs.home' : label)}
+                  {dotted && <NotificationDot />}
+                </span>
+              }
+            />
           );
         })}
-      </Tabs>
+      </TabsBar>
       <div
         className={styles.tabPanel}
         role="tabpanel"

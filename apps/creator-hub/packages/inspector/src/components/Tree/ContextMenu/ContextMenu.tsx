@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import React from 'react';
 import { Item } from 'react-contexify';
 import { AiFillFileAdd as AddChildIcon } from 'react-icons/ai';

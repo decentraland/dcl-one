@@ -122,10 +122,9 @@ describe('AssetContainer', () => {
       const author = screen.getByText('Created by').parentElement;
       const logomark = author?.querySelector('svg');
       expect(author?.textContent).toContain('Decentraland Foundation');
-      expect(logomark?.getAttribute('viewBox')).toBe('0 0 54 54');
       expect(logomark?.getAttribute('width')).toBe('16');
       expect(logomark?.getAttribute('height')).toBe('16');
-      expect(logomark?.getAttribute('fill')).toBe('currentColor');
+      expect(logomark?.getAttribute('aria-hidden')).toBe('true');
     });
 
     it('should show the item details in a tooltip', () => {

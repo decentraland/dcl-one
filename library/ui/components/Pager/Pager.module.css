@@ -91,6 +91,38 @@
     font-weight: 600;
   }
 
+  .root[data-variant='creators'],
+  .root[data-variant='creators'] .pages {
+    gap: var(--dcl-space-12);
+  }
+
+  .root[data-variant='creators'] .arrow,
+  .root[data-variant='creators'] .page {
+    width: var(--dcl-space-32);
+    height: var(--dcl-space-32);
+    background: transparent;
+    font-size: var(--dcl-font-size-button-sm);
+    letter-spacing: 0.46px;
+  }
+
+  .root[data-variant='creators'] .arrow {
+    border: 0.5px solid color-mix(in srgb, var(--dcl-neutrals-white) 50%, transparent);
+  }
+
+  .root[data-variant='creators'] :is(.arrow, .page):hover:not(:disabled, .current) {
+    background: var(--dcl-transparencies-white-10);
+  }
+
+  .root[data-variant='creators'] .current {
+    background: var(--dcl-neutrals-snow);
+    color: var(--dcl-neutrals-shadow);
+  }
+
+  .root[data-variant='creators'] .arrow:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
   .root[data-variant='catalogue'] {
     display: flex;
     align-items: center;

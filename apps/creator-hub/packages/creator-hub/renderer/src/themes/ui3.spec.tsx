@@ -5,13 +5,13 @@ import Spinner from '/@/atoms/Spinner';
 import { TestProviders } from '../../tests/utils/TestProviders';
 import { mountThemeStyles } from '../../tests/utils/themeStyles';
 
-function ringOf(spinner: HTMLElement): CSSStyleDeclaration {
+function ringOf(spinner: HTMLElement): SVGCircleElement {
   const ring = spinner.querySelector('circle');
   if (!ring) throw new Error('The spinner has no ring');
-  return getComputedStyle(ring);
+  return ring;
 }
 
-describe('ui3 atoms in the renderer', () => {
+describe('Shared spinner in the renderer', () => {
   describe('when a spec renders the shared spinner', () => {
     it('should draw it with the React of this workspace', () => {
       render(
@@ -22,7 +22,7 @@ describe('ui3 atoms in the renderer', () => {
 
       const spinner = screen.getByRole('status', { name: 'Loading' });
 
-      expect(spinner.style.getPropertyValue('--sz')).toBe('20px');
+      expect(spinner.style.width).toBe('20px');
       expect(spinner.querySelector('svg')?.getAttribute('width')).toBe('20');
     });
   });
@@ -47,20 +47,18 @@ describe('ui3 atoms in the renderer', () => {
       unmountThemeStyles();
     });
 
-    it('should give a spinner with the wide ring the ring it had before the atom', () => {
+    it('should give a spinner with the wide ring a square end and its wider stroke', () => {
       const ring = ringOf(screen.getByRole('status', { name: 'Wide ring' }));
 
-      expect(ring.getPropertyValue('stroke-linecap')).toBe('butt');
-      expect(ring.getPropertyValue('stroke-width')).toBe('4.091px');
-      expect(ring.getPropertyValue('animation')).toContain('1.4s');
+      expect(ring.getAttribute('stroke-linecap')).toBe('butt');
+      expect(ring.getAttribute('stroke-width')).toBe('4.091');
     });
 
-    it('should leave a spinner without it as the atom draws it', () => {
+    it('should give the default arc a round end', () => {
       const ring = ringOf(screen.getByRole('status', { name: 'Atom ring' }));
 
-      expect(ring.getPropertyValue('stroke-linecap')).toBe('');
-      expect(ring.getPropertyValue('stroke-width')).toBe('');
-      expect(ring.getPropertyValue('animation')).toBe('');
+      expect(ring.getAttribute('stroke-linecap')).toBe('round');
+      expect(ring.getAttribute('stroke-width')).toBe('4');
     });
   });
 });

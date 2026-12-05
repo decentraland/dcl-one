@@ -1,9 +1,12 @@
 import { useEffect, useId, useState } from 'react';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
+import {
+  CreatorDesktopButton as Button,
+  CreatorIconButton as IconButton,
+  Tooltip,
+} from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import { Tooltip } from '@dcl/one-ui';
 import { ChevronRightIcon, DeleteOutlineIcon } from '/@/atoms/icons-material';
 
 import { hasSharingConsent } from '/shared/types/ai-sharing';

@@ -17,7 +17,9 @@ type PanelTabsBarProps = {
    * pills, the selected one orange), `underline` (bare upper-case labels on a hairline, the selected one
    * underlined), `section` and `shop` (large icon pills) and `subtab` (tall labels with a thick underline).
    */
-  appearance?: 'default' | 'hud'
+  appearance?: 'default' | 'hud' | 'creator'
+  /** Manual activation leaves selection on the current tab until the focused tab is pressed. */
+  activation?: 'auto' | 'manual'
   /**
    * By default: `underline`, `compact` (the transparent underline bar) or `pill` (rounded filter tabs).
    * `section`, `shop` and `subtab` exist for `appearance="hud"` only: the default appearance draws them as
@@ -39,11 +41,13 @@ type PanelTabsBarProps = {
    * `vertical` stacks the tabs in a column from 1024px wide, as decentraland.org's help center does; narrower, they
    * wrap onto rows. While the column is on screen it has `aria-orientation="vertical"` and Up and Down move between
    * the tabs as well as Left and Right; the rows keep Left and Right only, so Up and Down scroll the page. For
-   * `variant="pill"` of the default appearance only; other variants and `appearance="hud"` ignore it.
+   * For the default appearance this applies to `variant="pill"`. A vertical Creator Hub strip stays a column at
+   * every width. The Explorer HUD ignores this prop.
    */
   orientation?: 'horizontal' | 'vertical'
 } & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'role' | 'aria-label'>
 
+const CREATOR_VERTICAL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
 const KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End'])
 const VERTICAL_KEYS = new Set([...KEYS, 'ArrowUp', 'ArrowDown'])
 const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown'])
@@ -84,6 +88,7 @@ function PanelTabsBar({
   label,
   children,
   appearance = 'default',
+  activation = 'auto',
   variant,
   fill = false,
   inset,
@@ -93,13 +98,17 @@ function PanelTabsBar({
   onKeyDown,
   ...rest
 }: PanelTabsBarProps) {
-  const vertical = orientation === 'vertical' && appearance !== 'hud' && variant === 'pill'
+  const creator = appearance === 'creator'
+  const creatorVertical = creator && orientation === 'vertical'
+  const vertical = orientation === 'vertical' && appearance === 'default' && variant === 'pill'
   const column = useColumnLayout(vertical)
-  const keys = column ? VERTICAL_KEYS : KEYS
+  const keys = creatorVertical ? CREATOR_VERTICAL_KEYS : column ? VERTICAL_KEYS : KEYS
   const look =
     appearance === 'hud'
       ? [styles[HUD_VARIANT[!variant || variant === 'compact' ? 'pill' : variant]], fill && styles.hudFill]
-      : [styles[variant === 'compact' || variant === 'pill' ? variant : 'underline']]
+      : creator
+        ? [styles.creator]
+        : [styles[variant === 'compact' || variant === 'pill' ? variant : 'underline']]
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event)
     if (event.defaultPrevented || !keys.has(event.key)) return
@@ -117,20 +126,23 @@ function PanelTabsBar({
           : (current + (NEXT_KEYS.has(event.key) ? 1 : -1) + tabs.length) % tabs.length
     const tab = tabs[next]!
     tab.focus()
-    if (tab instanceof HTMLButtonElement) tab.click()
+    if (activation === 'auto' && tab instanceof HTMLButtonElement) tab.click()
   }
   return (
     <div
       {...rest}
       role="tablist"
       aria-label={label || undefined}
-      aria-orientation={vertical ? (column ? 'vertical' : undefined) : rest['aria-orientation']}
+      aria-orientation={creator ? orientation : vertical ? (column ? 'vertical' : undefined) : rest['aria-orientation']}
+      data-orientation={creator ? orientation : undefined}
+      data-scrollable={creator && scrollable ? true : undefined}
+      data-appearance={creator ? appearance : undefined}
       className={[
         styles.root,
         ...look,
         vertical && styles.vertical,
         inset === 'content' && styles.insetContent,
-        scrollable && styles.scrollable,
+        !creator && scrollable && styles.scrollable,
         className
       ]
         .filter(Boolean)

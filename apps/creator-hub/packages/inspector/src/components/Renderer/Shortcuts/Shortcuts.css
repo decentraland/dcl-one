@@ -16,7 +16,7 @@
   gap: 8px;
 }
 
-.Shortcuts .Buttons .btn {
+.Shortcuts .Buttons [data-button-appearance="creator-desktop"] {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -27,19 +27,19 @@
   background-color: var(--gray-0);
 }
 
-.Shortcuts .Buttons .btn:hover {
+.Shortcuts .Buttons [data-button-appearance="creator-desktop"]:hover {
   background-color: var(--base-17);
 }
 
-.Shortcuts .Buttons .btn.Active {
+.Shortcuts .Buttons [data-button-appearance="creator-desktop"].Active {
   background-color: var(--selected-item);
 }
 
-.Shortcuts .Buttons .btn.Active svg {
+.Shortcuts .Buttons [data-button-appearance="creator-desktop"].Active svg {
   color: var(--base-02);
 }
 
-.Shortcuts .Buttons .btn svg {
+.Shortcuts .Buttons [data-button-appearance="creator-desktop"] svg {
   color: var(--base-02);
 }
 
@@ -47,13 +47,13 @@
   display: flex;
 }
 
-.Shortcuts .Buttons .ZoomButtons .btn:first-of-type {
+.Shortcuts .Buttons .ZoomButtons [data-button-appearance="creator-desktop"]:first-of-type {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
   border-right: 1.5px solid var(--base-19);
 }
 
-.Shortcuts .Buttons .ZoomButtons .btn:last-of-type {
+.Shortcuts .Buttons .ZoomButtons [data-button-appearance="creator-desktop"]:last-of-type {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: 1.5px solid var(--base-19);

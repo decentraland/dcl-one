@@ -3,7 +3,7 @@ import { useCallback } from 'react';
 import { misc } from '#preload';
 
 import { t } from '/@/modules/store/translation/utils';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { type Props } from './types';
 

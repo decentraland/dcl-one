@@ -6,7 +6,6 @@ import { openExternal } from '@/data/lib/creators/navigation'
 import type { PaymentMethod } from '@/data/lib/creators/publishCollection'
 import creditsMark from '../../../assets/payment/credits-logo.webp'
 import manaMark from '../../../assets/payment/mana-logo.webp'
-import { CheckboxBox } from '../../Checkbox'
 import styles from './PaymentMethodCard.module.css'
 
 const MARKS: Record<PaymentMethod, string> = { credits: creditsMark, mana: manaMark }
@@ -67,9 +66,9 @@ export function PaymentMethodCard({
         onChange={onSelect}
       />
       {showCheckbox && (
-        <CheckboxBox aria-hidden data-checked={isSelected || undefined}>
+        <span className={styles.selectionMark} aria-hidden>
           <CheckIcon />
-        </CheckboxBox>
+        </span>
       )}
       <img className={styles.mark} src={MARKS[method]} alt="" />
       <span className={styles.info}>

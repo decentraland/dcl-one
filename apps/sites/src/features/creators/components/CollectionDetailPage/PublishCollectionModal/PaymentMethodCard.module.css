@@ -59,6 +59,32 @@
   }
 }
 
+.selectionMark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--dcl-neutrals-gray);
+  border-radius: 4px;
+  color: var(--dcl-neutrals-white);
+}
+
+.selectionMark svg {
+  font-size: 16px;
+  visibility: hidden;
+}
+
+.card[data-selected] .selectionMark {
+  border-color: var(--dcl-brand-ruby);
+  background: var(--dcl-brand-ruby);
+}
+
+.card[data-selected] .selectionMark svg {
+  visibility: visible;
+}
+
 .mark {
   flex: none;
   width: 36px;

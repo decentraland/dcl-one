@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react';
-import IconButton from '/@/atoms/IconButton';
-import { Tooltip } from '@dcl/one-ui';
+import { CreatorIconButton as IconButton, Tooltip } from '@dcl/one-ui';
+
 import { SignalWifiOffIcon } from '/@/atoms/icons-material';
 
 import { useConnectionStatus } from '/@/hooks/useConnectionStatus';

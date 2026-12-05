@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import Button from '/@/atoms/Button';
+import {
+  CreatorDesktopButton as Button,
+  CreatorIconButton as IconButton,
+  CreatorTextField as TextField,
+  Tooltip,
+} from '@dcl/one-ui';
+
 import Checkbox from '/@/atoms/Checkbox';
-import IconButton from '/@/atoms/IconButton';
+
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import TextField from '/@/atoms/TextField';
-import { Tooltip } from '@dcl/one-ui';
 
 import { ai, misc } from '#preload';
 

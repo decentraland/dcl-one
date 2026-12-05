@@ -1,7 +1,8 @@
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router';
 import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
 import { ChevronLeftOutlinedIcon as ChevronLeftOutlined } from '/@/atoms/icons-material';
 import { t } from '/@/modules/store/translation/utils';

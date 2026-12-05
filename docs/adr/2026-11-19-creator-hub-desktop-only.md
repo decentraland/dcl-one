@@ -23,9 +23,7 @@ The Creator Hub is the desktop app. Sites keeps, under `/create`:
 Every other web Creator Hub page is removed, with the code, data readers, telemetry events,
 public assets and APIs only it used (`/api/creator-hub/*`, `/api/screens/v1/create`).
 
-- **Old links.** A `/create/*` path with no page, a removed one included, redirects to the `/create`
-  landing; `/creator-hub/*` maps to the same `/create` path. `/create?projectUrl=`, the link
-  `dcl-scene-cli start` prints, goes to `/download/creator-hub`.
+- **Old links.** A `/create/*` path with no page, a removed one included, redirects to the `/create` landing. `/creator-hub/*` maps to the same `/create` path. The older `/create?projectUrl=` entry goes to `/download/creator-hub`. The current `dcl-scene-cli start` serves its companion page locally.
 - **Builder links.** `/builder/scenes`, `/builder/worlds`, `/builder/pool`, `/builder/create-scene`
   and the scene editor go to `/create`; `/builder/land` and `/builder/names` go to the account's
   assets (`/profile/me/assets`), and `/builder/land/:id` to that LAND's Shop manage page.
@@ -36,15 +34,6 @@ public assets and APIs only it used (`/api/creator-hub/*`, `/api/screens/v1/crea
 
 ## Consequences
 
-- No web page creates, edits or publishes a scene.
-- The Explorer's editor host (`library/explorer-core/features/editorHost`), the editor scene
-  (`apps/ui3/editor-scene`, served at `/editor-scene/`) and the `dcl-scene-cli start` link to
-  `/create?projectUrl=` stay until they are removed or repointed with the Explorer and CLI owners.
-
-## Follow-ups
-
-1. Remove or repoint the Explorer editor host, the editor scene and the `dcl-scene-cli start`
-   Creator Hub link.
-2. Delete what only the framed web hub and the Tauri shell used in Sites: the Explorer hub host
-   (`features/components/chrome/explorer-host.ts`, `@ui/creatorhub/explorer-host`) and the native
-   sign-in relay.
+- Sites has no web Creator Hub page for scene authoring or publishing. The Explorer still offers its experimental editor through [its editor host](../../library/explorer-core/features/editorHost/config.ts). That host loads the editor package and serves the companion scene through the Explorer. Changes to that contract involve the Explorer owners.
+- Sites serves `/auth/native` for desktop Shell sign-in and the [scene CLI's deploy authorization](../../apps/dcl-scene-cli/src/start/deploy_rights.rs). The CLI polls `/internal/native-auth-relay` and verifies the browser's signed response.
+- The `/create` pages use the Sites account. The in-world Shop retains its own host contract.

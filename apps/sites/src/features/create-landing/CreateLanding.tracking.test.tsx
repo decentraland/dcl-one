@@ -240,7 +240,7 @@ describe("/create Section Viewed", () => {
 
   it("watches each of the seven sections at a tenth of its area and sends nothing before one scrolls in", () => {
     renderLanding();
-    expect(observed.map((o) => o.threshold)).toEqual(Array(7).fill(0.1));
+    expect(observed.filter(({ target }) => target.matches("section")).map(({ threshold }) => threshold)).toEqual(Array(7).fill(0.1));
     expect(track).not.toHaveBeenCalled();
   });
 
@@ -267,7 +267,7 @@ describe("/create Section Viewed", () => {
 
   it("watches no Live Scenes or Blog section when there is nothing to show", () => {
     renderLanding({ scenes: [], posts: [] });
-    expect(observed).toHaveLength(5);
+    expect(observed.filter(({ target }) => target.matches("section"))).toHaveLength(5);
   });
 
   it("sends nothing where the browser has no IntersectionObserver", () => {

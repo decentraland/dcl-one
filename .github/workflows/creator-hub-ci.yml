@@ -31,12 +31,20 @@ on:
     branches: [main]
     paths:
       - 'apps/creator-hub/**'
-      # The library files in the renderer bundle: the include list of
-      # apps/creator-hub/packages/creator-hub/renderer/tsconfig.library.json.
-      - 'library/ui/apps/creatorHub.ts'
-      - 'library/ui/components/ParcelAtlas/**'
-      - 'library/ui/components/Tooltip/**'
+      # The shared UI sources and declarations used by the Creator Hub type checks and bundles.
+      - 'library/ui/assets/**'
+      - 'library/ui/components/**'
+      - 'library/ui/foundations/**'
+      - 'library/ui/hooks/**'
+      - 'library/ui/apps/shop/**'
+      - 'library/ui/apps/sites/**'
+      - 'library/ui/index.ts'
+      - 'library/ui/css-modules.d.ts'
+      - 'library/ui/text-styles.ts'
+      - 'library/ui/content.helpers.ts'
+      - 'library/ui/link.helpers.ts'
       - 'library/ui/package.json'
+      - 'library/ui/vite-assets.ts'
       - 'library/shop/**'
       - 'library/web-core/**'
       - '.github/workflows/creator-hub-*'
@@ -79,7 +87,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "creator-hub=true" >> "$GITHUB_OUTPUT"
           elif git diff --name-only "$BASE...$HEAD" \
-              | grep -qE '^(apps/creator-hub/|library/ui/(apps/creatorHub\.ts$|components/(ParcelAtlas|Tooltip)/|package\.json$)|library/shop/|library/web-core/|\.github/workflows/creator-hub-|\.github/actions/creator-hub-)'; then
+              | grep -qE '^(apps/creator-hub/|library/ui/((assets|components|foundations|hooks|apps/(shop|sites))/|(index|css-modules\.d|text-styles|content\.helpers|link\.helpers|vite-assets)\.ts$|package\.json$)|library/shop/|library/web-core/|\.github/workflows/creator-hub-|\.github/actions/creator-hub-)'; then
             echo "creator-hub=true" >> "$GITHUB_OUTPUT"
             if [ "$DESKTOP" != true ]; then
               echo "::notice::The desktop builds run on main. Add the ci:desktop label to build the desktop app for macOS, Windows and Linux on this pull request, or ci:linux for Linux alone."

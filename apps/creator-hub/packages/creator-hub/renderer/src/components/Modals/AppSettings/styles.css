@@ -27,7 +27,7 @@
 }
 
 /* The box has the shape it had before: a 2px line, 2px corners, the mark cut out of the fill. */
-.AppSettingsModal .SettingsCheckbox .checkbox__box {
+.AppSettingsModal .SettingsCheckbox [data-checkbox-box] {
   position: relative;
   z-index: 0;
   margin: 3px;
@@ -35,12 +35,12 @@
   border-radius: 2px;
 }
 
-.AppSettingsModal .SettingsCheckbox .checkbox__box.is-checked {
+.AppSettingsModal .SettingsCheckbox :has(input:checked) [data-checkbox-box] {
   border-color: transparent;
   background: transparent;
 }
 
-.AppSettingsModal .SettingsCheckbox .checkbox__box.is-checked::before {
+.AppSettingsModal .SettingsCheckbox :has(input:checked) [data-checkbox-box]::before {
   content: '';
   position: absolute;
   inset: -2px;
@@ -48,12 +48,12 @@
   mask: var(--checkbox-checked-mask) center / 18px 18px no-repeat;
 }
 
-.AppSettingsModal .SettingsCheckbox .checkbox__box.is-checked svg {
+.AppSettingsModal .SettingsCheckbox :has(input:checked) [data-checkbox-box] svg {
   display: none;
 }
 
 /* The 42px disc that shows behind the box while the pointer is on it. */
-.AppSettingsModal .SettingsCheckbox .checkbox__box::after {
+.AppSettingsModal .SettingsCheckbox [data-checkbox-box]::after {
   content: '';
   position: absolute;
   z-index: -1;
@@ -62,12 +62,12 @@
 }
 
 @media (hover: hover) {
-  .AppSettingsModal .SettingsCheckbox:not(.is-disabled) .checkbox__box:hover::after {
+  .AppSettingsModal .SettingsCheckbox:not([aria-disabled="true"]) [data-checkbox-box]:hover::after {
     background: color-mix(in srgb, var(--brand) 8%, transparent);
   }
 }
 
-.AppSettingsModal .SettingsCheckbox .checkbox__label {
+.AppSettingsModal .SettingsCheckbox [data-checkbox-label] {
   line-height: 1.5;
 }
 
@@ -91,18 +91,18 @@
 }
 
 /* The switch has the shape it had before: a 34x14 track, a 20px thumb that goes 3px past each end. */
-.AppSettingsModal .SettingsToggleRow .toggle {
+.AppSettingsModal .SettingsToggleRow.toggle {
   --w: 34px;
   --h: 14px;
   margin-left: 1px;
-  background: rgba(0, 0, 0, 0.38);
+  --switch-track: rgba(0, 0, 0, 0.38);
 }
 
-.AppSettingsModal .SettingsToggleRow .toggle.is-on {
-  background: color-mix(in srgb, var(--brand) 50%, transparent);
+.AppSettingsModal .SettingsToggleRow.toggle:has(input:checked) {
+  --switch-on: color-mix(in srgb, var(--brand) 50%, transparent);
 }
 
-.AppSettingsModal .SettingsToggleRow .toggle__knob {
+.AppSettingsModal .SettingsToggleRow [data-switch-thumb] {
   top: -3px;
   left: -3px;
   width: 20px;
@@ -113,14 +113,14 @@
     0px 1px 3px 0px rgba(0, 0, 0, 0.12);
 }
 
-.AppSettingsModal .SettingsToggleRow .toggle.is-on .toggle__knob {
+.AppSettingsModal .SettingsToggleRow.toggle:has(input:checked) [data-switch-thumb] {
   background: var(--brand);
   transform: translateX(20px);
 }
 
 /* The 38px disc that shows behind the thumb while the pointer is on the switch. */
 @media (hover: hover) {
-  .AppSettingsModal .SettingsToggleRow .toggle:hover .toggle__knob {
+  .AppSettingsModal .SettingsToggleRow.toggle:hover [data-switch-thumb] {
     box-shadow:
       0px 2px 1px -1px rgba(0, 0, 0, 0.2),
       0px 1px 1px 0px rgba(0, 0, 0, 0.14),
@@ -128,7 +128,7 @@
       0 0 0 9px rgba(255, 255, 255, 0.08);
   }
 
-  .AppSettingsModal .SettingsToggleRow .toggle.is-on:hover .toggle__knob {
+  .AppSettingsModal .SettingsToggleRow.toggle:has(input:checked):hover [data-switch-thumb] {
     box-shadow:
       0px 2px 1px -1px rgba(0, 0, 0, 0.2),
       0px 1px 1px 0px rgba(0, 0, 0, 0.14),
@@ -142,7 +142,7 @@
   margin-left: auto;
 }
 
-.AppSettingsModal .AiCopyButton.btn {
+.AppSettingsModal .AiCopyButton[data-button-appearance="creator-desktop"] {
   --btn-icon-margin: 0 0 0 -2px;
 
   background: var(--dark-gray);
@@ -150,11 +150,11 @@
 }
 
 /* The icon of a small button is 18px and starts 2px before the content box (--btn-icon-margin). */
-.AppSettingsModal .AiCopyButton.btn svg {
+.AppSettingsModal .AiCopyButton[data-button-appearance="creator-desktop"] svg {
   font-size: 18px;
 }
 
-.AppSettingsModal .AiCopyButton.btn:hover:not(:disabled) {
+.AppSettingsModal .AiCopyButton[data-button-appearance="creator-desktop"]:hover:not(:disabled) {
   background: var(--light-gray);
 }
 

@@ -1,9 +1,7 @@
 import { useState } from 'react';
 import { cx } from '/@/lib/cx';
 
-import Button from '/@/atoms/Button';
-import { Select, SelectOption } from '/@/atoms/Select';
-import { Tooltip } from '@dcl/one-ui';
+import { CreatorDesktopButton as Button, Select, SelectOption, Tooltip } from '@dcl/one-ui';
 
 import type { PlaceReason } from '/shared/types/creator-fund';
 

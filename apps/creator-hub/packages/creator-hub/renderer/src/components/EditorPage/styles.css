@@ -93,11 +93,11 @@
 
 /* every title-bar control shares an 8px radius; a group rounds only its outer corners (the
    hub-button sheet squares the inner edges where the main button meets its dropdown) */
-.Editor .Header .actions .hub-button.btn:not(.SplitButton .hub-button) {
+.Editor .Header .actions .hub-button[data-button-appearance="creator-desktop"]:not(.SplitButton .hub-button) {
   border-radius: 8px;
 }
 
-.Editor .Header .actions .SplitButton .hub-button.btn:not(.SplitButton-menu) {
+.Editor .Header .actions .SplitButton .hub-button[data-button-appearance="creator-desktop"]:not(.SplitButton-menu) {
   border-top-left-radius: 8px;
   border-bottom-left-radius: 8px;
   border-right: 1px solid rgba(255, 255, 255, 0.2);
@@ -145,12 +145,12 @@
    than replacing it — over the black header a bare rgba(255,255,255,0.1) would read darker
    than the idle state. A pseudo-element (not background-image) so it fades, and so the
    grouped Preview buttons' own background rules can't cancel it. */
-.Editor .Header .actions .hub-button.btn.hub-button--secondary {
+.Editor .Header .actions .hub-button[data-button-appearance="creator-desktop"].hub-button--secondary {
   position: relative;
   background-color: var(--title-bar-button) !important;
 }
 
-.Editor .Header .actions .hub-button.btn.hub-button--secondary::after {
+.Editor .Header .actions .hub-button[data-button-appearance="creator-desktop"].hub-button--secondary::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -161,11 +161,11 @@
   transition: opacity 0.15s ease-in-out;
 }
 
-.Editor .Header .actions .hub-button.btn.hub-button--secondary:hover::after {
+.Editor .Header .actions .hub-button[data-button-appearance="creator-desktop"].hub-button--secondary:hover::after {
   opacity: 1;
 }
 
-.Editor .Header .actions .hub-button.btn.hub-button--primary:hover {
+.Editor .Header .actions .hub-button[data-button-appearance="creator-desktop"].hub-button--primary:hover {
   background-color: var(--primary-hover) !important;
 }
 
@@ -331,19 +331,19 @@
 
 /* The box is drawn in a 24px area and has the shape it had before: a 2px line, 2px corners, the mark
    cut out of the fill. */
-.PreviewOptions .options .control.checkbox .checkbox__box {
+.PreviewOptions .options .control.checkbox [data-checkbox-box] {
   position: relative;
   margin: 3px;
   border: 2px solid var(--text-tone-secondary);
   border-radius: 2px;
 }
 
-.PreviewOptions .options .control.checkbox .checkbox__box.is-checked {
+.PreviewOptions .options .control.checkbox :has(input:checked) [data-checkbox-box] {
   border-color: transparent;
   background: transparent;
 }
 
-.PreviewOptions .options .control.checkbox .checkbox__box.is-checked::before {
+.PreviewOptions .options .control.checkbox :has(input:checked) [data-checkbox-box]::before {
   content: '';
   position: absolute;
   inset: -2px;
@@ -351,11 +351,11 @@
   mask: var(--checkbox-checked-mask) center / 18px 18px no-repeat;
 }
 
-.PreviewOptions .options .control.checkbox .checkbox__box.is-checked svg {
+.PreviewOptions .options .control.checkbox :has(input:checked) [data-checkbox-box] svg {
   display: none;
 }
 
-.PreviewOptions .options .control.checkbox .checkbox__label {
+.PreviewOptions .options .control.checkbox [data-checkbox-label] {
   line-height: 1.5;
 }
 

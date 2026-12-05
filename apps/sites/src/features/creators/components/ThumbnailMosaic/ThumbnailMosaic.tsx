@@ -2,8 +2,7 @@ import { SparklesIcon } from '../Icons'
 import { ItemFileThumbnail } from '../ItemThumbnail'
 import type { Item } from '@/data/lib/creators/items'
 import { useTranslation } from '@/data/lib/creators/intl'
-import { cx } from '@/data/lib/creators/cx'
-import styles from './ThumbnailMosaic.module.css'
+import { ThumbnailMosaicView } from '@dcl/one-ui'
 
 export type MosaicThumbnail = {
   item: Pick<Item, 'isPublished'>
@@ -33,29 +32,18 @@ export function ThumbnailMosaic({
   testId = 'thumbnail-mosaic'
 }: Props) {
   const { t } = useTranslation()
-  const urls = thumbnails.slice(0, 4)
-  const isEmpty = empty && !loading
   return (
-    <div
-      className={cx(styles.mosaic, className)}
-      data-testid={testId}
-      data-count={urls.length}
-      data-empty={isEmpty || undefined}
-    >
-      {isEmpty ? (
-        <div className={styles.empty} data-testid={`${testId}-empty`}>
-          <SparklesIcon />
-          {showEmptyLabel && t('thumbnail_mosaic.no_items')}
-        </div>
-      ) : loading ? (
-        <div className={cx(styles.loading, 'skeleton')} data-testid={`${testId}-loading`} aria-hidden />
-      ) : (
-        urls.map(({ item, hash, rarity }, index) => (
-          <div className={styles.cell} key={`${index}-${hash}`} data-testid={`${testId}-cell`}>
-            <ItemFileThumbnail item={item} hash={hash} rarity={rarity} testId={`${testId}-thumbnail`} />
-          </div>
-        ))
-      )}
-    </div>
+    <ThumbnailMosaicView
+      thumbnails={thumbnails.map(({ item, hash, rarity }, index) => ({
+        key: `${index}-${hash}`,
+        image: <ItemFileThumbnail item={item} hash={hash} rarity={rarity} testId={`${testId}-thumbnail`} />
+      }))}
+      emptyIcon={<SparklesIcon />}
+      emptyLabel={showEmptyLabel ? t('thumbnail_mosaic.no_items') : undefined}
+      loading={loading}
+      empty={empty}
+      className={className}
+      testId={testId}
+    />
   )
 }

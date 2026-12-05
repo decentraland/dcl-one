@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { RENDERER } from '/shared/types/settings';
 

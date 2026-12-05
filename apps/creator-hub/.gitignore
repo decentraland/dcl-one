@@ -25,6 +25,7 @@ yarn-debug.log*
 yarn-error.log*
 
 **/public/bundle*
+/packages/inspector/public/shared-media/
 **/public/bin
 **/public/bevy-engine
 **/public/bevy-agent

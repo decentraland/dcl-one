@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import Checkbox from '/@/atoms/Checkbox';
 import Text from '/@/atoms/Text';
 

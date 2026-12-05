@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
 import * as icons from './icons-material';
-import { CloseIcon, InfoOutlinedIcon } from './icons-material';
+import { AddIcon, CloseIcon, InfoOutlinedIcon } from './icons-material';
 
 describe('material icons', () => {
   test('the file exports the 64 icons the Creator Hub uses', () => {
@@ -43,6 +43,21 @@ describe('material icons', () => {
     expect(svg?.getAttribute('data-tone')).toBe('secondary');
     expect(svg?.classList.contains('mine')).toBe(true);
     expect(svg?.getAttribute('data-testid')).toBe('x');
+  });
+
+  test('the shared add icon retains the Creator Hub size, tone and accessible name', () => {
+    render(
+      <AddIcon
+        fontSize="inherit"
+        tone="secondary"
+        title="Add recipient"
+      />,
+    );
+
+    const icon = screen.getByRole('img', { name: 'Add recipient' });
+    expect(icon.getAttribute('width')).toBe('1em');
+    expect(icon.getAttribute('data-size')).toBe('inherit');
+    expect(icon.getAttribute('data-tone')).toBe('secondary');
   });
 
   test('every icon draws inside the 24 unit box', () => {

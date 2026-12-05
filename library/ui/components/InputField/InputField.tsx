@@ -33,7 +33,7 @@ export type InputFieldProps = Omit<
   description?: string
   error?: string
   counter?: string
-  suffix?: string
+  suffix?: ReactNode
   leadingIcon?: ReactNode
   trailingIcon?: ReactNode
   allowPasswordReveal?: boolean
@@ -106,7 +106,8 @@ export function InputField({
   delete sanitized.dangerouslySetInnerHTML
   const messageIds = fieldMessageIds(inputId, { description, error, counter, hint })
   const { descriptionId, errorId, counterId, hintId } = messageIds
-  const suffixId = suffix?.trim() ? `${inputId}-suffix` : undefined
+  const hasSuffix = typeof suffix === 'string' ? Boolean(suffix.trim()) : hasRenderableContent(suffix)
+  const suffixId = hasSuffix ? `${inputId}-suffix` : undefined
   const ids =
     [describedBy, descriptionId, errorId, suffixId, counterId, hintId].filter(Boolean).join(' ') ||
     undefined

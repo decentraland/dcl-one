@@ -1,7 +1,6 @@
 import React, { useCallback, useState, type MouseEvent } from 'react';
 import { cx } from '/@/lib/cx';
-import IconButton from '/@/atoms/IconButton';
-import { Menu, MenuItem, MenuSeparator } from '/@/atoms/Menu';
+import { CreatorIconButton as IconButton, Menu, MenuItem, MenuSeparator } from '@dcl/one-ui';
 
 import { KebabIcon } from '../Icons';
 import type { Option, Props } from './types';

@@ -1,5 +1,6 @@
 import { cx } from '/@/lib/cx';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
 import { ArrowBackIosNewRoundedIcon } from '/@/atoms/icons-material';
 

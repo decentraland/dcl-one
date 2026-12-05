@@ -1,4 +1,4 @@
-import type { LineChartHover } from '/@/atoms/LineChart';
+import type { LineChartHover } from './LineChart';
 
 import { t } from '/@/modules/store/translation/utils';
 

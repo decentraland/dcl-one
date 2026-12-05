@@ -32,6 +32,7 @@ export type TagVariant =
   | 'adult'
   | 'restricted'
   | 'category'
+  | 'outlined'
 
 /**
  * A `category` pill's colour. `updates`, `communities` and `about` are Figma's `category-tag` colours; `ruby`,
@@ -58,6 +59,8 @@ export type TagProps = TagCommon &
   (
     | {
         variant: 'category'
+        leadingIcon?: never
+        trailing?: never
         /** The pill's colour. `about` by default. */
         tone?: TagTone
         /**
@@ -66,7 +69,22 @@ export type TagProps = TagCommon &
          */
         size?: 'md' | 'lg'
       }
-    | { variant: Exclude<TagVariant, 'category'>; tone?: never; size?: never }
+    | {
+        variant: 'outlined'
+        /** A decorative glyph placed before the label. */
+        leadingIcon?: ReactNode
+        /** Extra content after the label, such as a help trigger. */
+        trailing?: ReactNode
+        size?: 'md' | 'lg'
+        tone?: never
+      }
+    | {
+        variant: Exclude<TagVariant, 'category' | 'outlined'>
+        tone?: never
+        size?: never
+        leadingIcon?: never
+        trailing?: never
+      }
   )
 
 const DEFAULT_TEXT: Partial<Record<TagVariant, string>> = {
@@ -167,6 +185,8 @@ export function Tag({
   countLabel,
   tone,
   size,
+  leadingIcon,
+  trailing,
   className,
   ...rest
 }: TagProps) {
@@ -184,10 +204,17 @@ export function Tag({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
       data-appearance={appearance}
-      {...(variant === 'category' ? { 'data-tone': tone ?? 'about', 'data-size': size ?? 'md' } : null)}
+      {...(variant === 'category' ? { 'data-tone': tone ?? 'about' } : null)}
+      {...(variant === 'category' || variant === 'outlined' ? { 'data-size': size ?? 'md' } : null)}
     >
       {mark(variant)}
+      {leadingIcon && (
+        <span className={styles.leading} aria-hidden="true">
+          {leadingIcon}
+        </span>
+      )}
       {variant === 'role' ? text : text != null && <span className={styles.text}>{text}</span>}
+      {trailing}
       {WITH_COUNT.has(variant) && count != null ? (
         <span className={styles.count}>
           {variant === 'voiceStream' ? (
