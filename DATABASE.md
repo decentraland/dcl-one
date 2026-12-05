@@ -6699,6 +6699,36 @@ the digest from the row on the same condition. A trade that gains a digest
 is refolded (`folded_block = -1`). A trade that cannot get one is marked
 `digest_failed_at`.
 
+The verdict fold touches:
+- the trades with no folded verdict;
+- the trades a traded or cancelled signature past the cursor names, by hash
+  or digest;
+- every trade of a signer or contract whose signature index moved past the
+  cursor;
+- on a rebuild, every trade of the network.
+
+The trades with no folded verdict are read from two places, not found by
+testing every trade:
+- **`shop.trade_fold_queue`.** It holds one row per trade inserted since
+  the fold last ran on its network, keyed by the trade's network in lower
+  case. A statement trigger on `shop.trades` fills it for every writer. The
+  fold deletes its network's rows on its statement's snapshot and folds the
+  trades among them that still have no folded verdict. A trade on no walked
+  network stays queued.
+- **`trade_chain_state_unfolded_idx`.** It indexes the verdicts at
+  `folded_block = -1`: a new digest, or a rewind.
+
+A rebuild deletes the network's verdicts and refolds every trade, so it
+needs neither. The signature arm looks up each event's trade by its unique
+`hashed_signature`. A join let the planner hash every trade whenever it
+expected many events past the cursor.
+
+When the object pass creates the queue on an upgraded database, it queues
+every trade with no verdict row. It runs after the trigger, whose lock on
+`shop.trades` holds back concurrent inserts until the migration commits. A
+fold from an earlier binary leaves the queue in place. The next fold drops
+those rows without refolding the trades it already folded.
+
 Invariants:
 
 - A digest in `trade_chain_state` recovers the trade's signer. A verified
