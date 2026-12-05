@@ -11,6 +11,7 @@ import { cardProps } from "@/features/jump/view";
 import { EVENTS_SECTION, destinationMeta, jumpCanonicalPath, jumpPosition, parcelCard, sectionCard, worldCard } from "../lib/destination-meta";
 import { absoluteUrl, publicBase } from "../lib/social-meta";
 import type { Route } from "./+types/jump.places._index";
+import { parseReferrer } from "@/core/lib/referrer";
 
 /**
  * The card of the World or parcel the link names, from the catalogue row the loader read; a link naming
@@ -57,6 +58,8 @@ export async function loader({ request }: Route.LoaderArgs) {
     place: place.record,
     card: cardProps(card, creator),
     launch: mobileLaunch(detectPlatform(request.headers.get("user-agent")), card),
+    // a share link's sharer, for the web explorer's Jump In
+    referrer: parseReferrer(new URL(request.url).searchParams.get("referrer")),
   };
 }
 
@@ -66,11 +69,11 @@ export function headers() {
 }
 
 export default function JumpPlaces({ loaderData }: Route.ComponentProps) {
-  const { card, launch } = loaderData;
+  const { card, launch, referrer } = loaderData;
   return (
     <SitesLayout active="play" overlayNav>
       <JumpPage>
-        <JumpCard {...card} {...jumpInFor(card.jumpInHref, launch)} />
+        <JumpCard {...card} {...jumpInFor(card.jumpInHref, launch, referrer)} />
       </JumpPage>
     </SitesLayout>
   );

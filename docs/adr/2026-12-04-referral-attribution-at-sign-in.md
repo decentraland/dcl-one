@@ -1,8 +1,8 @@
-# ADR: Referral attribution in the Explorer
+# ADR: Referral attribution from the invite to the Explorer
 
 - Status: Proposed
 - Date: 2026-12-04
-- Decision: The Explorer registers an invite only for an account it creates itself, when a referrer reached it, the catalyst answered that the account has no profile and Decentraland's peer, in the environment the referral requests go to, confirms it has none, and the client login report waits until the registration is answered.
+- Decision: The invite, download and jump pages carry the referrer to the installer and to `/play`. The Explorer registers an invite only for an account it creates itself, when a referrer reached it, the catalyst answered that the account has no profile and Decentraland's peer, in the environment the referral requests go to, confirms it has none, and the client login report waits until the registration is answered.
 
 ## Context
 
@@ -16,10 +16,20 @@ counts no day. The PATCH needs the row the POST made.
 
 ## Decision
 
-- The referrer comes from the launch: `--referrer`, or on web the entry URL's.
-  Only `0x` and 40 hex digits count. A `decentraland://` link carries none: the
-  Unity Explorer (`decentraland/unity-explorer@d160ae375e`) leaves `referrer`
-  out of its deep-link allowlist
+- The invite, download, download-success and jump pages carry the referrer
+  on: the download page's links and the server-rendered download links take
+  the URL's `referrer`, and the download-success page adds it to the installer
+  URL for the launcher. Under the `dapps-invite-direct-download` flag, the
+  tab keeps the referrer, and a desktop invite goes straight to the download
+  (a phone still signs in first). The tab keeps it in session storage (`dcl_referrer`,
+  `apps/sites/src/core/lib/referrer.ts`), which only the download pages read
+  when the URL lost it: a later visit elsewhere in the tab is not credited to
+  an earlier invite.
+- The Explorer's referrer comes from the launch: `--referrer`, or on web the
+  entry URL's, which the download page's and the jump pages' links carry. Only
+  `0x` or `0X` and 40 hex digits count. A `decentraland://` link carries none:
+  the Unity Explorer (`decentraland/unity-explorer@d160ae375e`) leaves
+  `referrer` out of its deep-link allowlist
   (`Explorer/Assets/DCL/Infrastructure/Global/AppArgs/DeepLinkAllowlist.cs`)
   and takes it only as a launcher argument.
 - The Explorer registers only an account the catalyst answered it has no
@@ -61,6 +71,11 @@ counts no day. The PATCH needs the row the POST made.
 
 - An invited account registered in the Explorer has its login days counted
   from the first day.
+- A phone that opens the app from a jump page carries no referrer: only the
+  desktop web Explorer link has it.
+- Only the invite, download, download-success and jump pages carry a URL's
+  referrer on, the pages an invite or a shared place link opens; another
+  page's download button reached with `?referrer=` does not.
 - A failed request is not retried; the account is no longer new on the next
   launch.
 - An account the DAO peer cannot answer for in time, or has a profile for,

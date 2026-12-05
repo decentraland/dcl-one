@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { track } from "@/core/lib/telemetry/track";
@@ -55,6 +56,36 @@ it("starts sign-in from the signed-out page's Sign In button, which submits noth
   await userEvent.click(signIn);
 
   expect(onSignIn).toHaveBeenCalledOnce();
+});
+
+it("carries an invite's referrer on to the installer pages and to the web explorer", async () => {
+  const referrer = `0x${"ab".repeat(20)}`;
+  window.history.replaceState(null, "", `/download?referrer=${referrer}`);
+  try {
+    render(<DownloadPage primary={WINDOWS} secondary={MACOS} android={false} downloads={null} sid="s1" />);
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Download for Windows" }).getAttribute("href")).toBe(
+        `/download_success?os=Windows&arch=amd64&referrer=${referrer}`,
+      ),
+    );
+    expect(screen.getByRole("link", { name: "macOS" }).getAttribute("href")).toBe(
+      `/download_success?os=macOS&arch=arm64&referrer=${referrer}`,
+    );
+    for (const link of screen.getAllByRole("link", { name: "Jump In" })) {
+      expect(link.getAttribute("href")).toBe(`/play/?referrer=${referrer}`);
+    }
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+});
+
+it("carries the URL's referrer in the server's links, before the page hydrates", () => {
+  const referrer = `0x${"ab".repeat(20)}`;
+  const html = renderToString(
+    <DownloadPage primary={WINDOWS} secondary={MACOS} android={false} downloads={null} sid="s1" queryReferrer={referrer} />,
+  );
+  expect(html).toContain(`href="/download_success?os=Windows&amp;arch=amd64&amp;referrer=${referrer}"`);
+  expect(html).toContain(`href="/play/?referrer=${referrer}"`);
 });
 
 it("names the page with level 1 headings only, one for each layout", () => {

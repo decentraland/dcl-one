@@ -1,3 +1,4 @@
+import { withReferrer } from "@/core/lib/referrer";
 import { STORES } from "../download/actions";
 import type { DetectedPlatform } from "../download/options";
 import { parsePosition } from "@/data/lib/catalyst/jump/jump";
@@ -79,13 +80,17 @@ export function openOnIos(launch: MobileLaunch, timeoutMs = LAUNCH_TIMEOUT_MS): 
   });
 }
 
-/** Jump In's link and click for this visitor: the web explorer on desktop, the app on a phone. */
+/**
+ * Jump In's link and click for this visitor: the web explorer on desktop, the app on a phone. A share link's `referrer`
+ * (the Explorer adds the sharer's wallet) rides on to the web explorer, which registers a new account as invited.
+ */
 export function jumpInFor(
   playHref: string | undefined,
   launch: MobileLaunch | null,
+  referrer: string | null = null,
 ): { jumpInHref?: string; onJumpIn?: (event: { preventDefault(): void }) => void } {
   if (!playHref) return {};
-  if (!launch) return { jumpInHref: playHref };
+  if (!launch) return { jumpInHref: withReferrer(playHref, referrer) };
   if (launch.android) return { jumpInHref: launch.href };
   return {
     jumpInHref: launch.href,

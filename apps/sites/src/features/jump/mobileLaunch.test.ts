@@ -111,6 +111,13 @@ describe("jumpInFor", () => {
     it("should keep the web explorer link", () => {
       expect(jumpInFor("/play/?position=1%2C1", null)).toEqual({ jumpInHref: "/play/?position=1%2C1" });
     });
+
+    it("should carry a share link's referrer to the web explorer", () => {
+      const referrer = `0x${"ab".repeat(20)}`;
+      expect(jumpInFor("/play/?position=1%2C1", null, referrer)).toEqual({
+        jumpInHref: `/play/?position=1%2C1&referrer=${referrer}`,
+      });
+    });
   });
 
   describe("when the visitor is on Android", () => {
