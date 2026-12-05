@@ -22,7 +22,7 @@ use boimp::{
 };
 
 use super::{
-    bake::{bake_radius, baked_prototypes, check_written, views, ImpostorBake, Stage},
+    bake::{bake_radius, baked_prototypes, check_written, ImpostorBake, Stage, TILE_SIZE},
     layout::{TreeLayout, TreeLayouts},
     lod::{
         impostor_step_scale, impostor_transform, lod_for, screen_height, switch_distance,
@@ -725,8 +725,8 @@ fn tree_bake_shader_compiles() {
     );
     // the leaf (cut out) and the trunk (opaque) bake
     assert!(baking >= 2, "only {baking} bake pipelines compiled");
-    // the two stored formats (bush01 idx8, tree03 v3idx12)
-    assert!(drawing >= 2, "only {drawing} impostor pipelines compiled");
+    // the stored format (every impostor is in boimp's larger palette)
+    assert!(drawing >= 1, "only {drawing} impostor pipelines compiled");
 }
 
 /// Bakes the impostors the client embeds, into `LANDSCAPE_IMPOSTORS_OUT` (the system's temporary
@@ -818,7 +818,7 @@ fn bake_landscape_impostors() {
         // A tree's trunk and crown reach its bounds' bottom and top, so its silhouette spans
         // them; a bush's leaf cards are cut out at their edges, so its silhouette lies inside
         // them. Either way nothing is cropped, and the frame's scale is the radius it was given.
-        let texel = bake_radius(prototype) * 2.0 / views(prototype).1 as f32;
+        let texel = bake_radius(prototype) * 2.0 / TILE_SIZE as f32;
         let fits = if TREES.contains(&prototype) {
             (height / model - 1.0).abs() < 0.05
         } else {

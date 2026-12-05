@@ -1,5 +1,5 @@
 //! Baking the landscape's impostors: each prototype that has one is dressed in its surfaces,
-//! held still, and photographed from around the upper hemisphere into a `.boimp` file.
+//! held still, and photographed from all around into a `.boimp` file.
 //!
 //! `/bake_landscape_impostors <out_dir>` runs it in the client; the `bake_landscape_impostors`
 //! test runs it in a renderer with no window, which is how the embedded files are made.
@@ -25,34 +25,16 @@ use super::{
     LandscapeTreeAssets, TreeMaterials, TreeWind,
 };
 
-pub(crate) const GRID_MODE: GridMode = GridMode::Hemispherical;
-/// Whether a prototype's impostor needs boimp's larger palette (4096 entries and a depth of its
-/// own per texel) rather than its 256 entries: in 256, Tree03's trunk takes its leaves' green.
-fn large_palette(prototype: usize) -> bool {
-    matches!(PROTOTYPES[prototype].asset, "tree03" | "bush02")
-}
-
-/// A prototype's views: how many along each side of the grid, and their size in texels. A view
-/// frames the model's bounding sphere. With 256 palette entries a model takes 11 by 11 views of
-/// 192 texels; with the larger palette 9 by 9 views of 128, which keeps it near the others' size.
-pub(crate) fn views(prototype: usize) -> (u32, u32) {
-    if large_palette(prototype) {
-        (9, 128)
-    } else {
-        (11, 192)
-    }
-}
-
-/// The RGB error (0 to 255) above which boimp stores the larger palette: none for a prototype
-/// that takes it, and never for the others, whose palettes come out near boimp's default budget
-/// of 10 (Tree02's right at it) and would otherwise change format from one bake to the next.
-fn palette_rmse(prototype: usize) -> f32 {
-    if large_palette(prototype) {
-        0.0
-    } else {
-        f32::MAX
-    }
-}
+/// Views from all around: a player standing under a tree looks up at it, which the upper
+/// hemisphere's views leave out.
+pub(crate) const GRID_MODE: GridMode = GridMode::Spherical;
+/// 13 by 13 views of 256 by 256 texels. A view frames the model's bounding sphere.
+pub(crate) const GRID_SIZE: u32 = 13;
+pub(crate) const TILE_SIZE: u32 = 256;
+/// The RGB error (0 to 255) above which boimp stores its larger palette (4096 entries, the depth
+/// per texel): none, so every impostor takes it. In 256 entries Tree03's trunk takes its leaves'
+/// green.
+const PALETTE_RMSE: f32 = 0.0;
 /// Samples per texel along each axis.
 pub(crate) const MULTISAMPLE: u32 = 8;
 
@@ -238,23 +220,23 @@ fn bake_command(
 
 /// The silhouette's height in metres in the views from the side: the rows with any coverage in
 /// the tiles whose view is level.
-fn side_height(image: &Image, radius: f32, (grid_size, tile_size): (u32, u32)) -> f32 {
+fn side_height(image: &Image, radius: f32) -> f32 {
     let Some(data) = image.data.as_ref() else {
         return 0.0;
     };
-    let width = (grid_size * tile_size) as usize;
+    let width = (GRID_SIZE * TILE_SIZE) as usize;
     let mut tallest = 0;
-    for y in 0..grid_size {
-        for x in 0..grid_size {
+    for y in 0..GRID_SIZE {
+        for x in 0..GRID_SIZE {
             let (normal, _) =
-                boimp::oct_coords::normal_from_grid(UVec2::new(x, y), GRID_MODE, grid_size);
+                boimp::oct_coords::normal_from_grid(UVec2::new(x, y), GRID_MODE, GRID_SIZE);
             if normal.y.abs() > 1e-3 {
                 continue;
             }
-            let rows = (0..tile_size as usize).filter(|row| {
-                (0..tile_size as usize).any(|column| {
-                    let texel = (y as usize * tile_size as usize + row) * width
-                        + x as usize * tile_size as usize
+            let rows = (0..TILE_SIZE as usize).filter(|row| {
+                (0..TILE_SIZE as usize).any(|column| {
+                    let texel = (y as usize * TILE_SIZE as usize + row) * width
+                        + x as usize * TILE_SIZE as usize
                         + column;
                     let bytes = &data[texel * 8..texel * 8 + 4];
                     let packed = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -270,7 +252,7 @@ fn side_height(image: &Image, radius: f32, (grid_size, tile_size): (u32, u32)) -
             }
         }
     }
-    tallest as f32 * radius * 2.0 / tile_size as f32
+    tallest as f32 * radius * 2.0 / TILE_SIZE as f32
 }
 
 /// Whether a model's mesh wears its surface's material, and whether it still wears its own.
@@ -381,23 +363,21 @@ fn drive_bake(
             };
             let slot = Vec3::X * SPACING * next as f32;
             let radius = bake_radius(prototype);
-            let (grid_size, tile_size) = views(prototype);
             let mut camera = ImposterBakeCamera {
                 radius,
-                grid_size,
-                tile_size,
+                grid_size: GRID_SIZE,
+                tile_size: TILE_SIZE,
                 multisample: MULTISAMPLE,
                 grid_mode: GRID_MODE,
                 ..default()
             };
-            let save =
-                camera.save_asset_callback_v2(bake.path(prototype), true, palette_rmse(prototype));
+            let save = camera.save_asset_callback_v2(bake.path(prototype), true, PALETTE_RMSE);
             let heights = bake.heights.clone();
             camera.set_callback(move |image| {
-                heights.lock().unwrap().push((
-                    prototype,
-                    side_height(&image, radius, (grid_size, tile_size)),
-                ));
+                heights
+                    .lock()
+                    .unwrap()
+                    .push((prototype, side_height(&image, radius)));
                 save(image);
             });
             let entity = commands

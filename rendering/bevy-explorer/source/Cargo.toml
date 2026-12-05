@@ -351,7 +351,7 @@ deno_webidl = "0.260"
 # localStorage: deno_webstorage 0.163's sqlite store, kept as our own ops
 rusqlite = { version = "0.32", features = ["unlock_notify", "bundled"] }
 # Not on crates.io. The rev is the commit that ../patches/boimp/source.toml names.
-boimp = { git = "https://github.com/decentraland/dcl-one", rev = "da41aeb92909aa0a9207b81e09ab4ff8039eaa78" }
+boimp = { git = "https://github.com/decentraland/dcl-one", rev = "02d22ad7e2aead3b7e87a7cd030a53a3cade5e3d" }
 crc = "3"
 num-traits = "0.2"
 async-compat = "0.2"
