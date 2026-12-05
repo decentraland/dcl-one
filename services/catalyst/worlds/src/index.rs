@@ -573,6 +573,7 @@ mod tests {
 
     #[tokio::test]
     async fn index_scene_with_thousands_of_files_keeps_only_the_thumbnail() {
+        const BUDGET: u64 = 5000;
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
@@ -615,21 +616,30 @@ mod tests {
             })
         );
         // A per-entry TOAST lookup visits thousands of shared buffers even with a warm cache.
-        let explain = format!(
-            "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {}",
-            crate::queries::INDEX_SCENES_SQL
+        let shared_blocks = async |statement: &str| {
+            let explain =
+                format!("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {statement}");
+            let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+                .bind(MAX_INDEX_LIMIT)
+                .bind(0_i64)
+                .bind(Vec::<String>::new())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let root = &plan[0]["Plan"];
+            root["Shared Hit Blocks"].as_u64().unwrap()
+                + root["Shared Read Blocks"].as_u64().unwrap()
+        };
+        let optimized = shared_blocks(crate::queries::INDEX_SCENES_SQL).await;
+        let reference = shared_blocks(REFERENCE_INDEX_SCENES_SQL).await;
+        assert!(
+            optimized < BUDGET,
+            "optimized query read {optimized} shared blocks"
         );
-        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
-            .bind(MAX_INDEX_LIMIT)
-            .bind(0_i64)
-            .bind(Vec::<String>::new())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let root = &plan[0]["Plan"];
-        let blocks = root["Shared Hit Blocks"].as_u64().unwrap()
-            + root["Shared Read Blocks"].as_u64().unwrap();
-        assert!(blocks < 5000, "large scene read {blocks} shared blocks");
+        assert!(
+            reference >= BUDGET,
+            "reference query read only {reference} shared blocks"
+        );
         pool.close().await;
     }
 
