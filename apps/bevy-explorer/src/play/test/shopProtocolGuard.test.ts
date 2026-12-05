@@ -82,7 +82,7 @@ describe('the shop.buyName request', () => {
 
   it('admits the NAME as typed, the mode the shell said, and how CLAIM NAME was pressed', () => {
     expect(parseBuyNameRequest(ok)).toEqual(ok)
-    expect(parseBuyNameRequest({ ...ok, mode: 'live' }).mode).toBe('live')
+    expect(parseBuyNameRequest({ ...ok, mode: 'live', method: 'mana' }).mode).toBe('live')
     expect(parseBuyNameRequest({ ...ok, input: 'pointer' }).input).toBe('pointer')
     expect(parseBuyNameRequest({ ...ok, name: 'ab' }).name).toBe('ab')
     expect(parseBuyNameRequest({ ...ok, name: 'Abcdefghij12345' }).name).toBe('Abcdefghij12345')
@@ -105,7 +105,8 @@ describe('the shop.buyName request', () => {
     ['a dot', { ...ok, name: 'mojito.dcl.eth' }],
     ['a NAME that isn’t text', { ...ok, name: 7 }],
     ['another version', { ...ok, v: 2 }],
-    ['MANA', { ...ok, method: 'mana' }],
+    ['simulated MANA', { ...ok, method: 'mana' }],
+    ['live Credits', { ...ok, mode: 'live' }],
     ['another input', { ...ok, input: 'touch' }],
     ['nothing', null]
   ])('refuses %s', (_, params) => {

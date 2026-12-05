@@ -4190,19 +4190,30 @@ async fn admin_pages_and_the_index_agree_on_the_scene_count() {
     )
     .await
     .unwrap();
+    let empty_world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ($1)")
+        .bind(empty_world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
     let (page, total) = store::admin_list_worlds_page(&f.pool, 10_000, 0)
         .await
         .unwrap();
     let row = page.iter().find(|w| w.name == world.key()).unwrap();
     assert_eq!(row.scene_count, 1);
+    let empty_row = page.iter().find(|w| w.name == empty_world.key()).unwrap();
+    assert_eq!(empty_row.scene_count, 0);
+    assert!(page.windows(2).all(|pair| pair[0].name < pair[1].name));
     assert_eq!(total, page.len() as i64);
     let (empty, total_past_end) = store::admin_list_worlds_page(&f.pool, 10, 1_000_000)
         .await
         .unwrap();
     assert!(empty.is_empty());
-    // The past-the-end page counts separately, and tests running beside this
-    // one on the shared scratch database only add worlds in between.
+    // Concurrent tests may add worlds between calls.
     assert!(total_past_end >= total, "{total_past_end} < {total}");
+    let (empty, zero_limit_total) = store::admin_list_worlds_page(&f.pool, 0, 0).await.unwrap();
+    assert!(empty.is_empty());
+    assert!(zero_limit_total >= total);
 }
 
 #[tokio::test]

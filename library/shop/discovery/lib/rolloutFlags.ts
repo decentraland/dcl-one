@@ -37,6 +37,11 @@ export const REMOTE_FLAG = {
    */
   manaInWorld: "shop-mana-in-world",
   /**
+   * Registering a NAME with Ethereum MANA from the Explorer shell (play/shell/shop/nameManaPurchase.ts), apart from
+   * item MANA payments: read before each review and again before each wallet request.
+   */
+  nameEthereumMana: "shop-name-ethereum-mana-in-world",
+  /**
    * Credits and MANA paying one item together (the MANA option's split, payment/present.ts): offered only with this on
    * AND an offer the node marks `splittable`, read per page render (never a module switch), with no host declaration.
    * The lock is the node's credits service reading the same key: off, it refuses a Credits part on both authorize

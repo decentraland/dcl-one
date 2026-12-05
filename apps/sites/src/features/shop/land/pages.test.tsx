@@ -196,7 +196,7 @@ describe("/shop/lands", () => {
     });
     await waitFor(() => expect(screen.getAllByTestId("land-card").length).toBe(24));
     expect(screen.queryByRole("navigation", { name: "Pages" })).toBeNull();
-    expect(document.querySelectorAll(".shop-lb-skeleton").length).toBe(4);
+    expect(screen.getAllByTestId("land-skeleton").length).toBe(4);
     await waitFor(() => expect(observed).toBeTypeOf("function"));
     act(() => observed!([{ isIntersecting: true }]));
     await waitFor(() => expect(screen.getAllByTestId("land-card").length).toBe(48));

@@ -138,14 +138,14 @@ async fn job_pass(
     Ok(())
 }
 
-/// The warmer, while `MARKETPLACE_CATALOG_CACHE_TTL_SECS` is not 0: that setting turns off the v1
-/// memo and the warmer together. It is a fleet-wide job (`shop-feed-warmer`): it runs in the one
+/// The warmer, controlled by `MARKETPLACE_FEED_WARMER_ENABLED`. By default it follows
+/// the v1 cache switch. It is a fleet-wide job (`shop-feed-warmer`): it runs in the one
 /// serve process that holds its lease, and an API replica (no fleet jobs) stands it down. N
 /// replicas don't read the same pages N times. Its first pass runs within [`WARM_EVERY`] of
 /// taking the lease, at a random point. After a failed pass the runner logs it and waits twice
 /// as long each time, up to [`WARM_BACKOFF_MAX`].
 pub(crate) fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
-    if !state.catalog_cache.enabled() {
+    if !state.settings.market.feed_warmer_enabled {
         return;
     }
     spawn_with(state, jobs, warm_cfg());

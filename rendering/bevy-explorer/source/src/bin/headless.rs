@@ -81,6 +81,11 @@ struct Args {
     #[arg(long, help_heading = HEADLESS)]
     orchestrated: bool,
 
+    /// Open the Pulse listener only with a scene-listener grant from `add-scene`, and announce
+    /// only the scene it covers; --orchestrated only
+    #[arg(long, help_heading = HEADLESS)]
+    require_pulse_grant: bool,
+
     /// Exit cleanly after this many seconds
     #[arg(long, value_name = "secs", help_heading = HEADLESS)]
     timeout: Option<f32>,
@@ -186,6 +191,9 @@ fn parse_args() -> Args {
     if args.storage_delegation.is_none() {
         args.storage_delegation = std::env::var("PROCESS_STORAGE_DELEGATION").ok();
     }
+    if args.require_pulse_grant && !args.orchestrated {
+        usage_error("--require-pulse-grant is an --orchestrated flag");
+    }
     if args.pulse_realm.is_some() && args.orchestrated {
         usage_error(
             "--pulse-realm is a --server-mode flag; orchestrated scenes carry their own realm",
@@ -260,6 +268,9 @@ enum ControlCommand {
         /// its parcels from 0,0, so this is what tells two cohosted worlds' `0,0` apart — and
         /// getting it wrong is silent, not loud, which is why it is not optional.
         realm: String,
+        /// Pulse scene-listener grant; required for the engine's listener in orchestrated mode.
+        #[serde(rename = "pulseGrant")]
+        pulse_grant: Option<dcl_component::proto_components::pulse::SceneListenerGrant>,
     },
     RemoveScene {
         #[serde(rename = "sceneId")]
@@ -274,6 +285,13 @@ enum ControlCommand {
         #[serde(rename = "sceneId")]
         scene_id: Option<String>,
         delegation: Option<String>,
+    },
+    /// Answers `pulse-grant-request` with a new grant for that scene.
+    #[serde(rename = "pulse-grant-response")]
+    PulseGrantResponse {
+        #[serde(rename = "sceneId")]
+        scene_id: Option<String>,
+        grant: Option<dcl_component::proto_components::pulse::SceneListenerGrant>,
     },
     /// Credits-delegation renewal: the answer to `credits-delegation-request`. The orchestrator
     /// renews only scenes whose room it still holds.
@@ -489,6 +507,7 @@ fn main() -> AppExit {
         wallet.is_guest(),
         "orchestrated engine must run with a guest wallet"
     );
+    let starting = webgpu_build::headless::starting_event(&args.realm, &wallet);
 
     webgpu_build::headless::assemble(
         &mut app,
@@ -571,6 +590,7 @@ fn main() -> AppExit {
                     reap_terminal_scene_rooms,
                     report_disconnected_scene_rooms,
                     project_server_scene_rooms,
+                    emit_pulse_grant_events,
                 ),
             )
             .add_systems(
@@ -581,7 +601,11 @@ fn main() -> AppExit {
                     emit_failed_scene_status,
                 ),
             );
-        ctl_emit(&serde_json::json!({"type": "starting", "realm": args.realm}));
+        if args.require_pulse_grant {
+            // the Pulse listener opens a session only with a grant from the orchestrator
+            app.insert_resource(comms::pulse::grant::PulseListenerGrants::required());
+        }
+        ctl_emit(&starting);
     } else if args.server_mode {
         // before the scene loads: the lifecycle spawns the SceneHash, loading starts next frame
         app.add_systems(
@@ -997,6 +1021,7 @@ fn drain_control_commands(
     mut delegations: ResMut<StorageDelegations>,
     mut credits: ResMut<CreditsDelegations>,
     config: Res<AppConfig>,
+    mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>,
 ) {
     let report_credits =
         |scene_id: &str, result: Result<(), CreditsRefusal>, stored: bool| match result {
@@ -1049,9 +1074,15 @@ fn drain_control_commands(
                 credits_assignment,
                 credits_delegation,
                 realm,
+                pulse_grant,
             } => {
                 if let Some(encoded) = &storage_delegation {
                     store_delegation(&scene_id, encoded, &mut delegations);
+                }
+                if let Some(event) =
+                    webgpu_build::headless::add_scene_grant(&mut grants, &scene_id, pulse_grant)
+                {
+                    ctl_emit(&event);
                 }
                 // every add-scene ends the previous Credits assignment, even one refused below
                 let credits_dropped = credits.remove(&scene_id);
@@ -1106,6 +1137,7 @@ fn drain_control_commands(
                 orch.wanted.remove(&scene_id);
                 orch.removed.insert(scene_id.clone());
                 delegations.by_scene.remove(&scene_id);
+                grants.remove(&scene_id);
                 credits.remove(&scene_id);
                 scene_realms.0.remove(&scene_id);
                 // the crdt context is NOT despawned here: the scene tears down over the
@@ -1129,6 +1161,15 @@ fn drain_control_commands(
                     store_delegation(scene_id, encoded, &mut delegations);
                 }
             }
+            ControlCommand::PulseGrantResponse { scene_id, grant } => {
+                if let Some(event) =
+                    webgpu_build::headless::grant_response(&mut grants, scene_id, grant, |scene| {
+                        orch.wanted.contains_key(scene)
+                    })
+                {
+                    ctl_emit(&event);
+                }
+            }
             ControlCommand::CreditsDelegationResponse {
                 scene_id,
                 assignment,
@@ -1141,6 +1182,18 @@ fn drain_control_commands(
                 }
             }
         }
+    }
+}
+
+/// Tell the orchestrator what the Pulse listener needs from it: a new grant, a refused one, or
+/// a scene whose fresh grant was refused too.
+fn emit_pulse_grant_events(mut grants: ResMut<comms::pulse::grant::PulseListenerGrants>) {
+    if !grants.has_events() {
+        return;
+    }
+    // draining events changes no grant, so it must not wake the listener's AoI rebuild
+    for event in grants.bypass_change_detection().drain_events() {
+        ctl_emit(&webgpu_build::headless::grant_control_event(&event));
     }
 }
 

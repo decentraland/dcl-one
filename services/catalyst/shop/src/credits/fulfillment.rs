@@ -29,7 +29,8 @@ use super::pricing::{
     Pricing, TradeLookup, charge_is_positive, payment_is_positive, split_validated_decimal,
 };
 use super::store::{Credits, now};
-use crate::jobs::Jobs;
+use crate::jobs::{Jobs, PeriodicCfg};
+use crate::worker_progress::Sweep;
 
 struct OutboxRow {
     id: i64,
@@ -76,45 +77,85 @@ pub const CAPTCHA_PURGE_AFTER: chrono::Duration = chrono::Duration::days(1);
 /// Rows one tick purges at most, so the sweep never holds a long lock.
 pub const CAPTCHA_PURGE_BATCH: i64 = 5_000;
 
-/// One tick's bookkeeping: expire stale authorizations (bounded by the
-/// CreditUsed index's folded chain time when one is configured, `$5` its
-/// chain: `usage::expiry_bound_sql`) and queue the alerts the expiry shows
-/// (`alerts::expiry_ctes`), purge one batch of old captcha challenges
-/// (`expires_at < $3`, the `captcha_challenges_expires_idx` statement), list
-/// the checkouts awaiting compensation and the outbox lines awaiting a broker
-/// attempt (a frozen checkout's lines only while their buy is unsettled), all
-/// in one statement; the clock is a bind.
+/// Expire stale authorizations, enqueue their alerts, and purge expired captchas.
 pub(crate) static OUTBOX_TICK_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "WITH {}, {OUTBOX_TICK_REST}",
-        super::alerts::expiry_ctes("$2", "$5")
-    )
+    format!("WITH {}, purged AS (
+        DELETE FROM credits.captcha_challenges WHERE ctid = ANY (ARRAY(
+            SELECT ctid FROM credits.captcha_challenges WHERE expires_at < $2 ORDER BY expires_at LIMIT $3)) RETURNING 1)
+        SELECT count(*) FILTER (WHERE status='expired') AS expired,
+               count(*) FILTER (WHERE status='released') AS released,
+               (SELECT count(*) FROM submitted_unconsumed) + (SELECT count(*) FROM repeated_expiry) AS alerted,
+               (SELECT count(*) FROM purged) AS captcha_purged FROM expired",
+        super::alerts::expiry_ctes("$1", "$4"))
 });
 
-/// [`OUTBOX_TICK_SQL`] after its expiry CTEs.
-const OUTBOX_TICK_REST: &str = "purged AS ( \
-         DELETE FROM credits.captcha_challenges WHERE ctid = ANY (ARRAY( \
-             SELECT ctid FROM credits.captcha_challenges WHERE expires_at < $3 ORDER BY expires_at LIMIT $4)) \
-         RETURNING 1 \
-     ), reversing AS ( \
-         SELECT id, address FROM credits.checkouts WHERE status = 'reversing' ORDER BY id LIMIT 50 \
-     ), pending AS ( \
-         SELECT o.id \
-         FROM credits.fulfillment_outbox o \
-         JOIN credits.checkouts c ON c.id = o.checkout_id \
-         WHERE o.status = 'pending' AND o.attempts < $1 \
-           AND (c.status = 'fulfilling' OR (c.status = 'reversing' AND EXISTS ( \
-               SELECT 1 FROM shop.broker_purchases b \
-               WHERE b.idempotency_key = 'checkout:' || o.checkout_id || ':' || o.id \
-                 AND b.status IN ('sent', 'bought', 'forwarding', 'confirmed')))) \
-         ORDER BY o.id LIMIT 50 \
-     ) \
-     SELECT 'expired' AS kind, count(*) FILTER (WHERE status = 'expired')::bigint AS id, NULL::text AS address FROM expired \
-     UNION ALL SELECT 'released', count(*) FILTER (WHERE status = 'released')::bigint, NULL FROM expired \
-     UNION ALL SELECT 'alerted', (SELECT count(*) FROM submitted_unconsumed) + (SELECT count(*) FROM repeated_expiry), NULL \
-     UNION ALL SELECT 'captcha_purged', count(*)::bigint, NULL FROM purged \
-     UNION ALL SELECT 'reversing', id, address FROM reversing \
-     UNION ALL SELECT 'pending', id, NULL FROM pending";
+#[derive(Clone, Copy)]
+enum Queue {
+    Purchases,
+    LocalReversals,
+    BrokerReversals,
+}
+
+/// Freeze an ID ceiling so continuously arriving checkouts cannot postpone
+/// retries. Advance before external work so a restart can reach later IDs.
+async fn next_batch(
+    pool: &sqlx::PgPool,
+    queue: Queue,
+    attempts: i32,
+) -> sqlx::Result<Vec<(i64, String)>> {
+    const PURCHASES: &str = "FROM credits.fulfillment_outbox o JOIN credits.checkouts c ON c.id=o.checkout_id
+        WHERE o.status='pending' AND o.attempts<$1 AND (c.status='fulfilling' OR (c.status='reversing' AND EXISTS (
+            SELECT 1 FROM shop.broker_purchases b WHERE b.idempotency_key='checkout:'||o.checkout_id||':'||o.id
+            AND b.status IN ('sent','bought','forwarding','confirmed'))))";
+    const REVERSALS: &str = "FROM credits.checkouts c WHERE c.status='reversing' AND $1=EXISTS (
+        SELECT 1 FROM credits.fulfillment_outbox o JOIN shop.broker_purchases b ON b.idempotency_key='checkout:'||o.checkout_id||':'||o.id
+        WHERE o.checkout_id=c.id AND o.status<>'confirmed' AND b.status IN ('pending','error') AND cardinality(b.released_tx_hashes)>0)";
+    let (name, id, eligible) = match queue {
+        Queue::Purchases => ("fulfillment_purchases", "o.id", PURCHASES),
+        Queue::LocalReversals => ("fulfillment_local_reversals", "c.id", REVERSALS),
+        Queue::BrokerReversals => ("fulfillment_broker_reversals", "c.id", REVERSALS),
+    };
+    // The idle probe uses exactly the same eligibility rules as the page.
+    // Unsent lines can remain pending after their checkout has been reversed.
+    let ceiling = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(max({id}),0) {eligible}"
+    )));
+    let current_max: i64 = match queue {
+        Queue::Purchases => ceiling.bind(attempts),
+        _ => ceiling.bind(matches!(queue, Queue::BrokerReversals)),
+    }
+    .fetch_one(pool)
+    .await?;
+    if current_max == 0 {
+        return Ok(Vec::new());
+    }
+    let mut sweep = Sweep::begin(pool, name, 0).await?;
+    let mut batch = Vec::new();
+    for _ in 0..2 {
+        if sweep.position >= sweep.ceiling {
+            sweep.position = 0;
+            sweep.ceiling = current_max;
+        }
+        let page = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {id},c.address {eligible} AND {id}>$2 AND {id}<=$3 ORDER BY {id} LIMIT 50"
+        )));
+        batch = match queue {
+            Queue::Purchases => page.bind(attempts),
+            _ => page.bind(matches!(queue, Queue::BrokerReversals)),
+        }
+        .bind(sweep.position)
+        .bind(sweep.ceiling)
+        .fetch_all(&mut *sweep.tx)
+        .await?;
+        if let Some((id, _)) = batch.last() {
+            sweep.position = *id;
+            break;
+        }
+        sweep.position = sweep.ceiling;
+    }
+    sweep.commit().await?;
+    Ok(batch)
+}
 
 impl OutboxWorker {
     /// One fleet-wide job under the shared lifecycle (the outbox is shared
@@ -127,6 +168,21 @@ impl OutboxWorker {
         let kick = self.credits.kick.clone();
         let period = interval.max(Duration::from_secs(1));
         let worker = Arc::new(self);
+        let maintenance = worker.clone();
+        jobs.spawn_periodic_leased(
+            "credits-fulfillment-maintenance",
+            PeriodicCfg::every(period),
+            move |_| {
+                let worker = maintenance.clone();
+                async move {
+                    worker.maintenance().await?;
+                    Ok(())
+                }
+            },
+        );
+        if !worker.can_fulfill() {
+            return;
+        }
         jobs.spawn_leased(FULFILLMENT_JOB_NAME, move |ctx| {
             let worker = worker.clone();
             let kick = kick.clone();
@@ -142,7 +198,7 @@ impl OutboxWorker {
                 }
                 pass += 1;
                 use futures::FutureExt;
-                match std::panic::AssertUnwindSafe(worker.run_once())
+                match std::panic::AssertUnwindSafe(worker.fulfill())
                     .catch_unwind()
                     .await
                 {
@@ -162,32 +218,32 @@ impl OutboxWorker {
         });
     }
 
+    fn can_fulfill(&self) -> bool {
+        self.mock_fulfillment || self.broker.configured()
+    }
+
     pub async fn run_once(&self) -> Result<usize, ApiError> {
+        self.maintenance().await?;
+        if self.can_fulfill() {
+            self.fulfill().await
+        } else {
+            Ok(0)
+        }
+    }
+
+    async fn maintenance(&self) -> Result<(), ApiError> {
         let now = now();
-        let rows = sqlx::query(OUTBOX_TICK_SQL.as_str())
-            .bind(self.max_attempts)
+        let row = sqlx::query(OUTBOX_TICK_SQL.as_str())
             .bind(now)
             .bind(now - CAPTCHA_PURGE_AFTER)
             .bind(CAPTCHA_PURGE_BATCH)
             .bind(self.credits.usage_chain)
-            .fetch_all(&self.credits.pool)
+            .fetch_one(&self.credits.pool)
             .await?;
-        let mut expired = 0i64;
-        let mut alerted = 0i64;
-        let mut released = 0i64;
-        let mut captcha_purged = 0i64;
-        let mut reversing: Vec<(i64, String)> = Vec::new();
-        let mut candidates: Vec<i64> = Vec::new();
-        for r in rows {
-            match r.get::<String, _>("kind").as_str() {
-                "expired" => expired = r.get("id"),
-                "alerted" => alerted = r.get("id"),
-                "released" => released = r.get("id"),
-                "captcha_purged" => captcha_purged = r.get("id"),
-                "reversing" => reversing.push((r.get("id"), r.get("address"))),
-                _ => candidates.push(r.get("id")),
-            }
-        }
+        let expired: i64 = row.get("expired");
+        let released: i64 = row.get("released");
+        let alerted: i64 = row.get("alerted");
+        let captcha_purged: i64 = row.get("captcha_purged");
         metrics::pledges(Pledge::Expired, u64::try_from(expired).unwrap_or(0));
         metrics::pledges(Pledge::Released, u64::try_from(released).unwrap_or(0));
         if expired > 0 || released > 0 {
@@ -203,27 +259,23 @@ impl OutboxWorker {
         if captcha_purged > 0 {
             tracing::info!(captcha_purged, "purged expired captcha challenges");
         }
-        reversing.sort_by_key(|(id, _)| *id);
-        candidates.sort_unstable();
+        self.compensate_batch(Queue::LocalReversals).await
+    }
 
-        for (checkout_id, buyer) in reversing {
+    async fn compensate_batch(&self, queue: Queue) -> Result<(), ApiError> {
+        for (checkout_id, buyer) in next_batch(&self.credits.pool, queue, self.max_attempts).await?
+        {
             self.try_compensate(checkout_id, &buyer).await;
         }
+        Ok(())
+    }
 
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-
-        if !self.mock_fulfillment && !self.broker.configured() {
-            tracing::warn!(
-                pending = candidates.len(),
-                "fulfilment outbox has pending rows but the economy broker is not configured; idling"
-            );
-            return Ok(0);
-        }
-
+    async fn fulfill(&self) -> Result<usize, ApiError> {
+        self.compensate_batch(Queue::BrokerReversals).await?;
+        let candidates =
+            next_batch(&self.credits.pool, Queue::Purchases, self.max_attempts).await?;
         let mut processed = 0usize;
-        for id in candidates {
+        for (id, _) in candidates {
             if self.process_one(id).await? {
                 processed += 1;
             }
@@ -1001,5 +1053,80 @@ mod tests {
             Some((huge.clone(), "".to_string())),
             "no magnitude bound here, unlike CreditAmount"
         );
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fulfillment_idle_lines_do_not_write_sweep_progress() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO credits.checkouts(idempotency_key,address,status)
+            SELECT s,'0x'||repeat('a',40),s FROM unnest(ARRAY['failed','reversed','reversing','fulfilling']) s").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO credits.fulfillment_outbox(checkout_id,item_id,collection,urn,unit_price_credits,mode,attempts)
+            SELECT id,'1','0x'||repeat('b',40),'test',1,'primary',CASE WHEN status='fulfilling' THEN 3 ELSE 0 END FROM credits.checkouts").execute(&pool).await.unwrap();
+        for _ in 0..2 {
+            assert!(
+                next_batch(&pool, Queue::Purchases, 3)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                next_batch(&pool, Queue::BrokerReversals, 3)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM shop.worker_progress WHERE worker IN ('fulfillment_purchases','fulfillment_broker_reversals')")
+            .fetch_one(&pool).await.unwrap(),0);
+    }
+
+    #[tokio::test]
+    async fn fulfillment_pages_reach_later_obligations_and_repeat_the_first_batch() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO credits.checkouts(idempotency_key,address,status)
+            SELECT 'fair-'||n,'0x'||repeat('a',40),'reversing' FROM generate_series(1,51) n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO credits.fulfillment_outbox(checkout_id,item_id,collection,urn,unit_price_credits,mode)
+            SELECT id,'1','0x'||repeat('b',40),'test',1,'primary' FROM credits.checkouts").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO shop.broker_purchases(idempotency_key,collection,escrow_address,price_wei,chain_id,mode,status)
+            SELECT 'checkout:'||checkout_id||':'||id,collection,collection,1,1,'primary','sent' FROM credits.fulfillment_outbox").execute(&pool).await.unwrap();
+        for queue in [Queue::LocalReversals, Queue::Purchases] {
+            let first = next_batch(&pool, queue, 3).await.unwrap();
+            assert_eq!(first.len(), 50);
+            let tail = next_batch(&pool, queue, 3).await.unwrap();
+            assert_eq!(tail.len(), 1);
+            assert!(tail[0].0 > first.last().unwrap().0);
+            assert_eq!(next_batch(&pool, queue, 3).await.unwrap(), first);
+        }
+        sqlx::query(
+            "UPDATE shop.broker_purchases SET status='error',released_tx_hashes=ARRAY['0xabc']",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            next_batch(&pool, Queue::LocalReversals, 3)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let first = next_batch(&pool, Queue::BrokerReversals, 3).await.unwrap();
+        let tail = next_batch(&pool, Queue::BrokerReversals, 3).await.unwrap();
+        assert_eq!(first.len(), 50);
+        assert_eq!(tail.len(), 1);
+        assert!(tail[0].0 > first.last().unwrap().0);
     }
 }

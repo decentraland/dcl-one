@@ -22,9 +22,9 @@ function Chip() {
   const shown = formatCreditsBalance(data?.credits ?? 0);
   const props = { label: shown, "aria-label": `${shown} shop credits`, "data-testid": "navbar-credits" };
   return isIapMode() ? (
-    <NavCreditsBalance {...props} variant="shop" as="span" />
+    <NavCreditsBalance {...props} as="span" />
   ) : (
-    <NavCreditsBalance {...props} variant="shop" as={Link} to={`${SHOP_BASE}/credits`} />
+    <NavCreditsBalance {...props} as={Link} to={`${SHOP_BASE}/credits`} />
   );
 }
 

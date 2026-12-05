@@ -5,18 +5,26 @@
 //! never reaches the database. A spend it admits is then charged to the
 //! key's row of `ops.rate_limit_buckets`, which holds the same bucket for
 //! every process: `full_at`, the time the bucket is back to full. One
-//! conditional upsert charges it, and a refused spend writes nothing.
+//! conditional upsert charges it. A refused spend leaves the row as it was;
+//! its statement still locks the row, which the database records. The table
+//! is unlogged, so a spend waits for no write-ahead log flush.
 //!
 //! The shared tier never makes a request fail that the process's own tier
 //! admits for any reason but the budget: a store that errors or does not
 //! answer within [`STORE_DEADLINE`] leaves the local answer standing and
 //! counts [`STORE_UNAVAILABLE`]. A key the shared tier refuses keeps its
 //! local charge, so repeated attempts are refused in memory.
+//!
+//! A caller that already holds a connection spends and refunds on it
+//! ([`FleetLimiter::reserve_on`], [`FleetReceipt::refund_on`]) instead of
+//! waiting for a second one of the same pool; a caller that holds none and
+//! should not wait for the store refunds in a task of its own
+//! ([`FleetReceipt::refund_in_background`]).
 
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::limits::{RateLimitDenial, RateLimitReceipt, RateLimiter};
 
@@ -85,30 +93,55 @@ impl FleetReceipt<'_> {
     /// Gives the spend back to both tiers: the part of it that has not
     /// refilled yet. A shared refund that fails leaves the charge.
     pub async fn refund(self, pool: &PgPool) {
-        self.local.refund();
-        let Some(charge) = self.shared else {
-            return;
-        };
-        let scope = self.limiter.scope;
-        let refund = sqlx::query(
-            "UPDATE ops.rate_limit_buckets b \
-             SET full_at = greatest( \
-                 b.full_at - least($3 * interval '1 microsecond', \
-                                   greatest($4 - clock.at, interval '0')), \
-                 clock.at) \
-             FROM (SELECT timezone('UTC', clock_timestamp()) AS at) clock \
-             WHERE b.scope = $1 AND b.key = $2 AND b.full_at > clock.at",
-        )
-        .bind(scope)
-        .bind(&charge.key)
-        .bind(charge.cost_micros)
-        .bind(charge.paid_by)
-        .execute(pool);
-        match tokio::time::timeout(STORE_DEADLINE, refund).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(scope, %error, "shared rate limit refund failed"),
-            Err(_) => tracing::warn!(scope, "shared rate limit refund missed its deadline"),
+        if let Some((scope, charge)) = self.refund_local() {
+            refund_shared(pool, scope, charge).await;
         }
+    }
+
+    /// [`Self::refund`] on a connection the caller holds, outside a
+    /// transaction: a refund inside one is undone with it.
+    pub async fn refund_on(self, conn: &mut PgConnection) {
+        if let Some((scope, charge)) = self.refund_local() {
+            refund_shared(conn, scope, charge).await;
+        }
+    }
+
+    /// [`Self::refund`] without waiting for the store: the process's own
+    /// tier is refunded now and the shared one in a task, so the caller
+    /// neither holds its response for the store nor loses the refund when
+    /// its own future is dropped.
+    pub fn refund_in_background(self, pool: &PgPool) {
+        if let Some((scope, charge)) = self.refund_local() {
+            let pool = pool.clone();
+            crate::task::spawn(async move { refund_shared(&pool, scope, charge).await });
+        }
+    }
+
+    fn refund_local(self) -> Option<(&'static str, SharedCharge)> {
+        self.local.refund();
+        self.shared.map(|charge| (self.limiter.scope, charge))
+    }
+}
+
+async fn refund_shared<'e>(store: impl PgExecutor<'e>, scope: &'static str, charge: SharedCharge) {
+    let refund = sqlx::query(
+        "UPDATE ops.rate_limit_buckets b \
+         SET full_at = greatest( \
+             b.full_at - least($3 * interval '1 microsecond', \
+                               greatest($4 - clock.at, interval '0')), \
+             clock.at) \
+         FROM (SELECT timezone('UTC', clock_timestamp()) AS at) clock \
+         WHERE b.scope = $1 AND b.key = $2 AND b.full_at > clock.at",
+    )
+    .bind(scope)
+    .bind(&charge.key)
+    .bind(charge.cost_micros)
+    .bind(charge.paid_by)
+    .execute(store);
+    match tokio::time::timeout(STORE_DEADLINE, refund).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(scope, %error, "shared rate limit refund failed"),
+        Err(_) => tracing::warn!(scope, "shared rate limit refund missed its deadline"),
     }
 }
 
@@ -145,14 +178,36 @@ impl FleetLimiter {
         self.reserve_at(pool, key, cost, None).await
     }
 
+    /// [`Self::reserve`] on a connection the caller holds, so the spend
+    /// waits for no second connection. The caller spends outside a
+    /// transaction: a charge inside one is undone if it rolls back. A spend
+    /// that misses [`STORE_DEADLINE`] leaves the connection usable; its next
+    /// statement first waits for the abandoned one to finish.
+    pub async fn reserve_on(
+        &self,
+        conn: &mut PgConnection,
+        key: &str,
+        cost: u32,
+    ) -> Result<FleetReceipt<'_>, RateLimitDenial> {
+        self.reserve_at(conn, key, cost, None).await
+    }
+
+    /// Whether this process's own bucket would refuse the next one-token
+    /// attempt of `key`, without spending and without reading the store: a
+    /// refusal a caller can give before it takes a connection. `false` says
+    /// nothing about the shared bucket; the spend decides.
+    pub fn is_rate_limited(&self, key: &str) -> bool {
+        self.local.is_rate_limited(key)
+    }
+
     /// Whether one token of `key` was spent.
     pub async fn allow(&self, pool: &PgPool, key: &str) -> bool {
         self.reserve(pool, key, 1).await.is_ok()
     }
 
-    async fn reserve_at(
+    async fn reserve_at<'e>(
         &self,
-        pool: &PgPool,
+        store: impl PgExecutor<'e>,
         key: &str,
         cost: u32,
         now: Option<NaiveDateTime>,
@@ -170,7 +225,7 @@ impl FleetLimiter {
         }
         let cost_micros = self.cost_micros(cost);
         let charge =
-            tokio::time::timeout(STORE_DEADLINE, self.charge(pool, &key, cost_micros, now)).await;
+            tokio::time::timeout(STORE_DEADLINE, self.charge(store, &key, cost_micros, now)).await;
         let shared = match charge {
             Ok(Ok(Charge::Spent { at })) => Some(SharedCharge {
                 key,
@@ -220,9 +275,9 @@ impl FleetLimiter {
     /// version the statement locked, so concurrent processes share one
     /// budget. `held` is the bucket as the statement's snapshot saw it, for
     /// the wait a refusal names.
-    async fn charge(
+    async fn charge<'e>(
         &self,
-        pool: &PgPool,
+        store: impl PgExecutor<'e>,
         key: &str,
         cost_micros: i64,
         now: Option<NaiveDateTime>,
@@ -252,7 +307,7 @@ impl FleetLimiter {
             .bind(cost_micros)
             .bind(self.window_micros)
             .bind(now)
-            .fetch_one(pool)
+            .fetch_one(store)
             .await?;
         if spent.is_some() {
             return Ok(Charge::Spent { at });
@@ -367,7 +422,7 @@ mod tests {
         assert_eq!(
             full_at(&pool, "test-shared", &key).await,
             at(now, 60),
-            "a refused spend writes nothing"
+            "a refused spend leaves the row as it was"
         );
         drop(second.reserve_at(&pool, &key, 1, at(now, 6)).await.unwrap());
         assert_eq!(full_at(&pool, "test-shared", &key).await, at(now, 66));
@@ -484,6 +539,56 @@ mod tests {
             limiter.allow(&closed, "0xabc").await,
             "the local refund applies"
         );
+    }
+
+    /// A spend and its refund on one held connection reach the shared row
+    /// with no second connection: the pool here has only that one. A spend
+    /// abandoned at its deadline leaves the connection usable.
+    #[tokio::test]
+    async fn a_held_connection_carries_the_spend_and_the_refund() {
+        let Some(pool) = catalyst_db::scratch::pool(1).await else {
+            return;
+        };
+        let limiter = FleetLimiter::new("test-held", 2, Duration::from_secs(3600));
+        let peer = FleetLimiter::new("test-held", 2, Duration::from_secs(3600));
+        let key = key();
+        let mut conn = pool.acquire().await.unwrap();
+        let spend = limiter.reserve_on(&mut conn, &key, 2).await.unwrap();
+        assert!(peer.reserve_on(&mut conn, &key, 1).await.is_err());
+        spend.refund_on(&mut conn).await;
+        let peer = FleetLimiter::new("test-held", 2, Duration::from_secs(3600));
+        drop(peer.reserve_on(&mut conn, &key, 2).await.unwrap());
+
+        let slow = tokio::time::timeout(
+            Duration::from_millis(10),
+            sqlx::query("SELECT pg_sleep(0.05)").execute(&mut *conn),
+        );
+        assert!(slow.await.is_err(), "the statement was abandoned");
+        assert!(
+            limiter.reserve_on(&mut conn, &key, 1).await.is_err(),
+            "the connection answers the next spend"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_background_refund_reaches_the_shared_row() {
+        let Some(pool) = pool().await else { return };
+        let limiter = FleetLimiter::new("test-background", 2, Duration::from_secs(3600));
+        let key = key();
+        let spend = limiter.reserve(&pool, &key, 2).await.unwrap();
+        let charged = full_at(&pool, "test-background", &key).await.unwrap();
+        spend.refund_in_background(&pool);
+        assert!(
+            !limiter.is_rate_limited(&key),
+            "the local refund is immediate"
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while full_at(&pool, "test-background", &key).await.unwrap() >= charged {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the shared refund landed");
     }
 
     #[tokio::test]
