@@ -202,11 +202,12 @@ fn live_debt(filter: &str) -> String {
 
 const READY: &str = "EXISTS (SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)";
 // A receipt writer records positions without taking a lock on the event.
+const EVENTS: &str = "events AS NOT MATERIALIZED (SELECT * FROM shop.collection_event)";
 const DIRTY_COLLECTIONS: &str = "dirty AS MATERIALIZED (
     SELECT contract_address FROM shop.curation_repair_dirty
     UNION
     SELECT e.contract_address FROM shop.curation_repair_dirty_receipt r
-    CROSS JOIN LATERAL (SELECT contract_address FROM shop.collection_event e
+    CROSS JOIN LATERAL (SELECT contract_address FROM events e
         WHERE e.network = 'matic' AND (e.block_number, e.log_index) = (r.block_number, r.log_index)
         LIMIT 1) e)";
 static ALL_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| live_debt(""));
@@ -219,15 +220,18 @@ static DIRTY_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 });
 
 // Each reader sees the publication, source changes and the corresponding dirty
-// marks in one statement, even on an autocommit connection.
+// marks in one statement, even on an autocommit connection. Declare the event
+// source and full replay before coverage so planned and prepared reads lock
+// both source relations before the marker, in source-truncation order.
 static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "coverage AS MATERIALIZED (SELECT {READY} AS ready), {DIRTY_COLLECTIONS}, debt AS (
+        "{EVENTS}, history AS NOT MATERIALIZED ({all}),
+        coverage AS MATERIALIZED (SELECT {READY} AS ready), {DIRTY_COLLECTIONS}, debt AS (
         SELECT p.* FROM shop.curation_repair_debt p
         WHERE (SELECT ready FROM coverage) AND p.block_number <= $2
           AND NOT EXISTS (SELECT FROM dirty d WHERE d.contract_address = p.contract_address)
         UNION ALL SELECT * FROM ({dirty}) changed WHERE (SELECT ready FROM coverage)
-        UNION ALL SELECT * FROM ({all}) cold WHERE NOT (SELECT ready FROM coverage))",
+        UNION ALL SELECT * FROM history WHERE NOT (SELECT ready FROM coverage))",
         dirty = DIRTY_DEBT.as_str(),
         all = ALL_DEBT.as_str()
     )
@@ -244,6 +248,12 @@ pub async fn refresh_repair_debt(
     use crate::shared::postgres::bound_statement as bound;
     let start = rescue_start(chain_id);
     bound(tx, deadline).await?;
+    // Source truncation takes its source lock before truncating the marker.
+    // Take both source locks first, even when the publication is already clean.
+    sqlx::query("LOCK TABLE shop.collection_event, shop.collection_event_tx IN ACCESS SHARE MODE")
+        .execute(&mut **tx)
+        .await?;
+    bound(tx, deadline).await?;
     let (ready, dirty): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {READY}, EXISTS (SELECT FROM shop.curation_repair_dirty)
           OR EXISTS (SELECT FROM shop.curation_repair_dirty_receipt)"
@@ -257,10 +267,10 @@ pub async fn refresh_repair_debt(
     let (clear, source) = if ready {
         (
             format!(
-                "WITH {DIRTY_COLLECTIONS} DELETE FROM shop.curation_repair_debt p USING dirty d
+                "WITH {EVENTS}, {DIRTY_COLLECTIONS} DELETE FROM shop.curation_repair_debt p USING dirty d
                   WHERE p.contract_address = d.contract_address"
             ),
-            format!("WITH {DIRTY_COLLECTIONS} {}", DIRTY_DEBT.as_str()),
+            format!("WITH {EVENTS}, {DIRTY_COLLECTIONS} {}", DIRTY_DEBT.as_str()),
         )
     } else {
         (

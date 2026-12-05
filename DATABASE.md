@@ -7409,8 +7409,10 @@ correctly indexed view of the same Polygon deployment.
     with live replay for marked collections on its snapshot. The first fill, a
     different rescue-start block, or truncation of either source requires full
     replay until publication. Truncating a source also truncates the publication
-    marker so older snapshots observe the same visibility for both. The schema
-    object pass installs the tables,
+    marker so older snapshots observe the same visibility for both. Repair
+    reads and status publication take shared relation locks on the sources
+    before opening the marker. Ordinary event and receipt writes can proceed.
+    The schema object pass installs the tables,
     functions and triggers on existing databases. The first status refresh fills
     all heights from existing history.
   - **Callers.** The collections gate reads rowless positions up to finality.

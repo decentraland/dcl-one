@@ -3572,7 +3572,7 @@ mod tests {
         .unwrap();
     }
 
-    async fn old_snapshot(pool: &PgPool) -> sqlx::Transaction<'_, sqlx::Postgres> {
+    async fn old_snapshot(pool: &PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -3583,6 +3583,139 @@ mod tests {
             .await
             .unwrap();
         tx
+    }
+
+    async fn wait_for_blocker(conn: &mut PgConnection, waiter: i32, holder: i32) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                    .bind(holder)
+                    .bind(waiter)
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn pid(conn: &mut PgConnection) -> i32 {
+        sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(conn)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_refresh_finishes_before_waiting_truncation() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let block = curations::rescue_start(137) - 1;
+        seed_curation_receipt(&pool, block, true).await;
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+        sqlx::query("UPDATE shop.collection_event SET flag=true")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Pause the publisher at its first debt write, after its readiness
+        // check. Queue the source truncation there before letting it resume.
+        let mut pause = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.curation_repair_debt IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *pause)
+            .await
+            .unwrap();
+        let holder = pid(&mut pause).await;
+        let mut publishing = old_snapshot(&pool).await;
+        let publisher = pid(&mut publishing).await;
+        let published = tokio::spawn(async move {
+            curations::refresh_repair_debt(&mut publishing, 137, Instant::now() + SUMMARY_WITHIN)
+                .await
+                .unwrap();
+            publishing.commit().await.unwrap();
+        });
+        wait_for_blocker(&mut pause, publisher, holder).await;
+        let mut truncating = pool.begin().await.unwrap();
+        let truncator = pid(&mut truncating).await;
+        let truncated = tokio::spawn(async move {
+            sqlx::query("TRUNCATE shop.collection_event_tx")
+                .execute(&mut *truncating)
+                .await
+                .unwrap();
+            truncating.commit().await.unwrap();
+        });
+        wait_for_blocker(&mut pause, truncator, publisher).await;
+        let waiting_on_source: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+            SELECT FROM pg_locks WHERE pid=$1 AND NOT granted AND mode='AccessExclusiveLock'
+            AND relation='shop.collection_event_tx'::regclass)",
+        )
+        .bind(truncator)
+        .fetch_one(&mut *pause)
+        .await
+        .unwrap();
+        pause.commit().await.unwrap();
+        published.await.unwrap();
+        truncated.await.unwrap();
+        assert!(waiting_on_source);
+        assert_projection(&pool, 137, block, [1, 0, 0, 1], &[(-1, 1)]).await;
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_readers_lock_sources_before_coverage() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let block = curations::rescue_start(137) - 1;
+        seed_curation_receipt(&pool, block, true).await;
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+        let mut reader = pool.acquire().await.unwrap();
+        sqlx::query("SET plan_cache_mode=force_generic_plan")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        let reader_pid = pid(&mut reader).await;
+        // Repeat on the same connection to cover prepared plans as well as
+        // the first parse. Pin coverage and inspect the locks already held.
+        for counts in [true, false, true, false] {
+            let mut gate = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE shop.curation_repair_projection IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *gate)
+                .await
+                .unwrap();
+            let holder = pid(&mut gate).await;
+            let read = tokio::spawn(async move {
+                if counts {
+                    curations::repair_counts(&mut reader, 137, block)
+                        .await
+                        .unwrap();
+                } else {
+                    curations::rowless_candidates(&mut reader, 137, block, 10)
+                        .await
+                        .unwrap();
+                }
+                reader
+            });
+            wait_for_blocker(&mut gate, reader_pid, holder).await;
+            let sources: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE pid=$1
+                AND granted AND mode='AccessShareLock' AND relation IN
+                ('shop.collection_event'::regclass,'shop.collection_event_tx'::regclass)",
+            )
+            .bind(reader_pid)
+            .fetch_one(&mut *gate)
+            .await
+            .unwrap();
+            gate.commit().await.unwrap();
+            reader = read.await.unwrap();
+            assert_eq!(sources, 2, "counts={counts}");
+        }
     }
 
     #[tokio::test]
@@ -3680,22 +3813,7 @@ mod tests {
             .unwrap();
             rewind.commit().await.unwrap();
         });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let blocked: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
-                    .bind(holder)
-                    .bind(waiter)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-                if blocked {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_blocker(&mut pool.acquire().await.unwrap(), waiter, holder).await;
         let update = sqlx::query("UPDATE shop.collection_event_tx SET resolved=true,strict=true
             WHERE network='matic' AND block_number=$1 AND log_index=1 AND tx_hash=$2 AND xmin::text=$3")
             .bind(block).bind(hash).bind(version).execute(&mut *resolver).await.unwrap();
