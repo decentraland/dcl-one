@@ -951,8 +951,9 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
         )
         .await?;
         // The last pass's inputs, when they are of these registries: this
-        // pass reads only what changed since them. A process's first pass,
-        // and any after a rewrite of either index, reads everything.
+        // pass reads only what changed since them. A process's first pass
+        // reads everything, and a rewrite of either index reads that
+        // index's side whole.
         let held = state
             .map
             .pass_inputs

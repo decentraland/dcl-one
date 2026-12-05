@@ -233,10 +233,13 @@ pub struct LandMarketMarks {
     pub marks: String,
 }
 
-/// The newest write of the rows of `table` (as `t`) that `filter` selects for
-/// one registry `a.addr`, over the registries `contracts_p`: columns `b`
-/// (block) and `l` (log), and no row when they have none. One backward seek
-/// per registry of an index that leads with the registry and ends with the
+/// The newest write of the rows of `table` (as `t`) that `filter` selects
+/// for a registry `a.addr`: one maximum over all the registries
+/// `contracts_p`, not one per registry, in columns `b` (block) and `l` (log),
+/// and no row when they have none. One maximum is enough: the fold stamps
+/// every row it writes with an event newer than every row of either
+/// registry, so a write to any of them moves it. Each registry is one
+/// backward seek of an index that leads with the registry and ends with the
 /// position (`nft_order_position_idx`, `land_data_position_idx`), so it
 /// reads a few pages however many rows the registries hold.
 fn newest_row(table: &str, filter: &str, contracts_p: &str) -> String {
@@ -248,7 +251,8 @@ fn newest_row(table: &str, filter: &str, contracts_p: &str) -> String {
     )
 }
 
-/// [`newest_row`] as `block.log`, or `-`.
+/// [`newest_row`], the maximum over all the registries, as `block.log`, or
+/// `-`.
 fn newest_position(table: &str, filter: &str, contracts_p: &str) -> String {
     format!(
         "coalesce((SELECT n.b || '.' || n.l FROM ({}) n), '-')",
@@ -279,13 +283,20 @@ fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
 /// chain, `$7` its Rentals contract.
 ///
 /// The nft index's orders and names are marked by the cursor's rewrite
-/// counts and their newest positions. `reorg_rewinds` and `rebuilds` are
+/// counts and their newest positions, each one maximum over both
+/// registries. `reorg_rewinds` and `rebuilds` are
 /// raised in the transaction of every rewrite in place: a rewind, the
 /// rebuild that clears the projection, and the estate repair's refold, the
 /// only writes that delete these rows or set an older position. Between two
 /// raises the walk only appends events and the fold stamps each row it
 /// writes with the event it applies, which is newer than every row's, so
-/// any change moves a registry's newest position. The clock alone changes
+/// any change moves the newest position. One edge is left: the walk records
+/// a fold's block (`chain_walk::record_fold`) in a transaction after the
+/// fold's own, so after a crash between the two the next pass folds those
+/// blocks again, and an estate repair reopened meanwhile can make that
+/// refold write an Estate name at an older position, with no count raised.
+/// The repair's end replaces the Estate names and raises `rebuilds`, so the
+/// map lags at most until that repair completes. The clock alone changes
 /// which orders are live: [`next_expiry`] is the second it next does, so the
 /// marks move at the very instant the build drops an expired order. Each of
 /// these reads a few index pages, not the registries' rows.
@@ -387,7 +398,8 @@ pub async fn land_market(
 
 /// What a read covered of the nft index's LAND and Estate orders and names:
 /// the Ethereum cursor's rewrite counts (`reorg_rewinds`, `rebuilds`) and
-/// the newest position of each, `None` when there is no row.
+/// the newest position of each, one maximum over both registries, `None`
+/// when there is no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LandMarketGeneration {
     pub rewrites: (i32, i32),
@@ -433,7 +445,10 @@ fn generation_sql() -> String {
 /// held ones by token, give what [`land_market`] reads now. They are read
 /// by range of the position indexes, a few pages plus the rows. Trades and
 /// rentals are read whole: they carry no such position. With no `held`, or
-/// with the counts moved, every row is read (`complete`).
+/// with the counts moved, every row is read (`complete`). The marks' one
+/// edge holds here too: an Estate name a refold writes at an older position
+/// after a crash between the fold and its record is not read until the
+/// estate repair's end raises `rebuilds`.
 ///
 /// Readiness is checked as in [`land_market`], and every read runs on
 /// `conn`, the caller's snapshot, so the generation is the rows'.

@@ -1529,6 +1529,8 @@ The map's build job reads Shop's marks every 5 s (`land_map::marks_sql`). On the
 
 With the indexes, a PostgreSQL 17.6 copy at the same volumes (316,901 Polygon orders, 35,650 Ethereum orders of which 14,190 on the two registries, 12,467 names) read 20 buffers for the next expiry and the two positions together: one index-only seek per registry each, backward for the positions. `nft_order_position_idx`, partial on Ethereum, took 3,032 KiB, and `land_data_position_idx` 1,072 KiB. The poll is therefore the trade digest plus about 30 buffers.
 
+Both indexes cover `updated_block` and `updated_log`, which every fold write changes, so with them no update of either table is a HOT update. The dev deployment's table statistics on 2026-12-05, before the indexes, showed 551 updates of `shop.nft_order`, none of them HOT, and 13 of `shop.land_data`, 6 of them HOT, against 352,551 and 14,912 inserted rows.
+
 ### Continued passes
 
 A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the PostgreSQL 17.6 copy described above, the orders and names past a position took 7 and 25 buffers for 6 rows each: one range of each position index per registry, plus a log probe per name. Trades and rentals are read whole.
