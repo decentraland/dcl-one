@@ -263,7 +263,9 @@ reads its first command.
 - `MULTIPLAYER_ENGINE_SERVICE_URLS`, `service=value` joined by commas, becomes one
   `--<service> <value>` each. `base-domain=<domain>` is passed as `--base-domain` and composes
   every service not listed as `<sub>.<domain>`. Without it, a service not listed is a
-  `decentraland.org` host, and the controller warns at startup.
+  `decentraland.org` host, and the controller warns at startup. `storage=` must be an https
+  origin (no path, credentials, query or fragment), since storage delegations authorize an
+  origin; the controller refuses any other value at startup.
 
 With `--require-pulse-grant`, `pulseGrant` is required: without it the engine opens no listener
 session and emits `{"type":"error","scene":…,"error":"pulse grant missing"}`, and the listener

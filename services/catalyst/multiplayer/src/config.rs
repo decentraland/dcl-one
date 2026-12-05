@@ -61,8 +61,9 @@ pub struct Cli {
     /// The engine's per-service overrides, `service=value` joined by commas; each becomes
     /// `--<service> <value>`. `base-domain=<domain>` composes every service not listed as
     /// `<sub>.<domain>`; `pulse-server` is `host[:port]`, `ethereum-rpc` and `social-rpc` are
-    /// ws(s) URLs, the rest http(s) URLs. Without `base-domain`, a service not listed is a
-    /// `decentraland.org` host, which the controller warns about at startup.
+    /// ws(s) URLs, `storage` an https origin, the rest http(s) URLs. Without `base-domain`, a
+    /// service not listed is a `decentraland.org` host, which the controller warns about at
+    /// startup.
     #[arg(long, env = "MULTIPLAYER_ENGINE_SERVICE_URLS", default_value = "", value_parser = service_urls)]
     pub engine_service_urls: ServiceUrls,
 
@@ -394,6 +395,16 @@ fn authority(raw: &str, port: bool) -> bool {
     host_ok && rest.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p > 0))
 }
 
+/// `https://host[:port]`: no path, credentials, query or fragment.
+fn https_origin(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.path() == "/"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
     let mut out = Vec::new();
     for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -422,6 +433,14 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
                 };
                 if !schemes.contains(&url.scheme()) {
                     return Err(format!("`{value}` is not a {} url", schemes.join(" or ")));
+                }
+                // storage delegations authorize an origin; not echoed, as it may carry
+                // credentials
+                if service == "storage" && !https_origin(&url) {
+                    return Err(
+                        "storage must be an https origin: no path, credentials, query or fragment"
+                            .to_owned(),
+                    );
                 }
             }
         }
@@ -561,6 +580,25 @@ pub(crate) mod tests {
         ] {
             assert!(!ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn storage_takes_only_an_https_origin() {
+        let ok = |v: &str| parse(&["--engine-service-urls", v]).is_ok();
+        assert!(ok("storage=https://storage.example"));
+        assert!(ok("storage=https://storage.example/"));
+        assert!(ok("storage=https://storage.example:8443"));
+        for bad in [
+            "storage=https://storage.example/world-storage",
+            "storage=http://storage.example",
+            "storage=https://user@storage.example",
+            "storage=https://storage.example?x=1",
+            "storage=https://storage.example#x",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        // other http services keep their paths
+        assert!(ok("catalyst=https://node.example.org/content"));
     }
 
     #[test]
