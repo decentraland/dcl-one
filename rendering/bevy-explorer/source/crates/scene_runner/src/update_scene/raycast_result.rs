@@ -651,11 +651,8 @@ fn run_raycasts(
         time.elapsed_secs_f64() > *until
     });
 
-    // the scenes the player stands in, plus every portable
-    let player_scenes = player
-        .single()
-        .map(|player| containing_scene.get_area(player, PLAYER_COLLIDER_RADIUS))
-        .unwrap_or_default();
+    // the scenes the player stands in, plus every portable: looked up for the first request due
+    let mut player_scenes = None;
 
     // collect the requests that are due this frame: uncapped for the system scene, portables and
     // the player's scenes, capped (in the order they should run) for every other scene
@@ -681,7 +678,16 @@ fn run_raycasts(
             continue;
         }
 
-        if super_user || player_scenes.contains(&scene_ent.root) {
+        if super_user
+            || player_scenes
+                .get_or_insert_with(|| {
+                    player
+                        .single()
+                        .map(|player| containing_scene.get_area(player, PLAYER_COLLIDER_RADIUS))
+                        .unwrap_or_default()
+                })
+                .contains(&scene_ent.root)
+        {
             uncapped.push(e);
         } else {
             capped.push((

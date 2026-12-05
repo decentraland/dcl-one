@@ -411,18 +411,17 @@ fn update_tween(
                 commands.entity(ent).try_insert(updated_state);
             }
 
-            tween.apply(
-                TweenApplyUpdate {
-                    progress: updated_time,
-                    delta: delta_secs,
-                },
-                &mut transform,
-                if tween.is_texture_move() {
-                    maybe_material.map(Mut::into_inner)
-                } else {
-                    None
-                },
-            );
+            let update = TweenApplyUpdate {
+                progress: updated_time,
+                delta: delta_secs,
+            };
+            if tween.is_texture_move() {
+                // writes the material only, so the transform is not marked changed
+                let mut unmoved = *transform;
+                tween.apply(update, &mut unmoved, maybe_material.map(Mut::into_inner));
+            } else {
+                tween.apply(update, &mut transform, None);
+            }
 
             let parent_id = parents
                 .get(parent.parent())
@@ -654,6 +653,92 @@ pub fn update_system_tween(
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dcl_component::proto_components::sdk::components::TextureMove;
+    use dcl_types::SceneId;
+
+    use super::*;
+
+    #[test]
+    fn a_texture_move_reports_its_progress_and_leaves_the_transform_unchanged() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<Events<TweenUpdatedTexture>>();
+        let root = world.spawn_empty().id();
+        world.entity_mut(root).insert(RendererSceneContext::new(
+            SceneId(root),
+            String::new(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            Default::default(),
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        ));
+        let id = SceneEntityId {
+            id: 512,
+            generation: 0,
+        };
+        let entity = world.spawn_empty().id();
+        world.entity_mut(entity).insert((
+            ContainerEntity {
+                container: entity,
+                root,
+                container_id: id,
+            },
+            ChildOf(root),
+            Tween::from(PbTween {
+                duration: 1000.0,
+                mode: Some(Mode::TextureMove(TextureMove::default())),
+                ..Default::default()
+            }),
+            Transform::default(),
+        ));
+        let update = world.register_system(update_tween);
+        let transform_written = |world: &World| {
+            world
+                .entity(entity)
+                .get_ref::<Transform>()
+                .unwrap()
+                .last_changed()
+        };
+        let reported = |world: &mut World| {
+            world
+                .get_mut::<RendererSceneContext>(root)
+                .unwrap()
+                .crdt_store
+                .take_updates()
+        };
+
+        world.run_system(update).unwrap();
+        let written = transform_written(&world);
+        reported(&mut world);
+
+        world
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        world.run_system(update).unwrap();
+
+        assert_eq!(transform_written(&world), written);
+        let reported = reported(&mut world);
+        for component in [SceneComponentId::TWEEN_STATE, SceneComponentId::TRANSFORM] {
+            assert!(reported.lww[&component].last_write.contains_key(&id));
         }
     }
 }
