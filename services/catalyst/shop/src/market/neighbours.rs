@@ -601,7 +601,7 @@ async fn rebuild_locked(
         .await?;
     let mut rank: HashMap<usize, i16> = HashMap::new();
     for chunk in neighbours.chunks(5000) {
-        let mut networks = Vec::with_capacity(chunk.len());
+        let mut item_networks = Vec::with_capacity(chunk.len());
         let mut contracts = Vec::with_capacity(chunk.len());
         let mut items = Vec::with_capacity(chunk.len());
         let mut neighbour_networks = Vec::with_capacity(chunk.len());
@@ -614,7 +614,7 @@ async fn rebuild_locked(
             let r = rank.entry(row.item).or_insert(0);
             *r += 1;
             let (a, b) = (&keys[row.item], &keys[row.neighbor]);
-            networks.push(a.0.as_str());
+            item_networks.push(a.0.as_str());
             contracts.push(a.1.as_str());
             items.push(a.2.as_str());
             neighbour_networks.push(b.0.as_str());
@@ -632,7 +632,7 @@ async fn rebuild_locked(
             "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, neighbor_contract_address, neighbor_item_id, sim, support, rank) \
              SELECT a, b, c::numeric, d, e, f::numeric, g, h, i FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::real[], $8::int[], $9::smallint[]) AS u(a, b, c, d, e, f, g, h, i)",
         )
-        .bind(&networks[..])
+        .bind(&item_networks[..])
         .bind(&contracts[..])
         .bind(&items[..])
         .bind(&neighbour_networks[..])
