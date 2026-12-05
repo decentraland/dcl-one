@@ -269,6 +269,10 @@ struct LegEngState {
 struct FootIkRuntime {
     /// Animation-driven IK strength, ramped toward 1.0 while in an idle pose.
     anim_w: f32,
+    /// Whether the avatar took the zero-weight early return since its last active frame.
+    /// Distinguishes resuming idle after walking (snap `engaged` to `target_eng`) from initial
+    /// spawn directly into idle (ramp `engaged` smoothly from `0.0`).
+    skipped_inactive_frame: bool,
     /// Per-leg engagement + rate-limited final-Y state.
     legs: [LegEngState; 2],
 }
@@ -366,10 +370,55 @@ fn apply_foot_ik(
             *runtime = FootIkRuntime::default();
             continue;
         }
+
+        // Animation-driven IK strength: ramp toward 1.0 while the active emote
+        // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
+        // declared transition_seconds. No active emote → ramp out.
+        let target = active_emote
+            .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
+            .unwrap_or(0.0);
+        let cur_w = runtime.anim_w;
+        let next_w = if target == 0.0 && cur_w == 0.0 {
+            0.0
+        } else {
+            let transition = active_emote
+                .map(|e| e.transition_seconds())
+                .unwrap_or(config.min_transition_seconds)
+                .max(config.min_transition_seconds);
+            if target > cur_w {
+                (cur_w + dt / transition).min(target)
+            } else {
+                (cur_w - dt / transition).max(target)
+            }
+        };
+        // When IK strength has fully ramped out and is not ramping back in, skip
+        // the 10 TransformHelper walks and ground raycasts. Clear `legs[i].engaged`
+        // so stale engagement never leaks onto unreachable ground when idle resumes;
+        // on the first solved frame after an inactive frame, snap `engaged` to
+        // `target_eng` so `w_anim` controls ramp-in cleanly without changing
+        // initial spawn ramp-in.
+        if next_w <= 1e-4 && target == 0.0 {
+            if cur_w != next_w
+                || !runtime.skipped_inactive_frame
+                || runtime.legs.iter().any(|leg| leg.engaged != 0.0)
+            {
+                runtime.anim_w = next_w;
+                runtime.skipped_inactive_frame = true;
+                for leg in &mut runtime.legs {
+                    leg.engaged = 0.0;
+                }
+            }
+            continue;
+        }
+        if cur_w != next_w {
+            runtime.anim_w = next_w;
+        }
+        let w_anim = next_w;
         // Phase 1: fresh globals (see `read_avatar_globals`).
         let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
             continue;
         };
+        let resumed_after_skip = std::mem::replace(&mut runtime.skipped_inactive_frame, false);
         let avatar_global = g.avatar;
         // Scale world-unit thresholds by the avatar's Y scale so a non-unit
         // avatar (e.g. shrunk/grown via wearable or emote) still plants its
@@ -378,23 +427,6 @@ fn apply_foot_ik(
         // pelvis-drop math don't need any scale fixup — only these tuned
         // thresholds do. Y-scale only: shear isn't expected on avatars.
         let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
-
-        // Animation-driven IK strength: ramp toward 1.0 while the active emote
-        // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
-        // declared transition_seconds. No active emote → ramp out.
-        let target = active_emote
-            .map(|e| if e.is_idle() { 1.0 } else { 0.0 })
-            .unwrap_or(0.0);
-        let transition = active_emote
-            .map(|e| e.transition_seconds())
-            .unwrap_or(config.min_transition_seconds)
-            .max(config.min_transition_seconds);
-        runtime.anim_w = if target > runtime.anim_w {
-            (runtime.anim_w + dt / transition).min(target)
-        } else {
-            (runtime.anim_w - dt / transition).max(target)
-        };
-        let w_anim = runtime.anim_w;
 
         // Bound the raycasts to scenes containing *this* avatar's position, plus the ground
         // outside any scene.
@@ -451,7 +483,9 @@ fn apply_foot_ik(
                 Some(p) if p.reach_ok => 1.0,
                 _ => 0.0,
             };
-            state.engaged = if target_eng > state.engaged {
+            state.engaged = if resumed_after_skip {
+                target_eng
+            } else if target_eng > state.engaged {
                 (state.engaged + eng_step).min(target_eng)
             } else {
                 (state.engaged - eng_step).max(target_eng)
@@ -755,3 +789,171 @@ fn compute_leg_ik(
         foot_local_rot,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        update_world::mesh_collider::ColliderId,
+    };
+
+    use super::*;
+
+    pub(super) fn idle_emote() -> ActiveEmote {
+        let mut emote = ActiveEmote::default();
+        emote.urn = collectibles::EmoteUrn::new("idle").unwrap();
+        emote
+    }
+
+    fn foot_ik_test_app() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.init_resource::<FootIkConfig>()
+            .init_resource::<Time>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .add_systems(Update, (cache_foot_ik_rig, apply_foot_ik).chain());
+
+        // Floor box covering x, z in [-5, 5] with top surface at y = 0.15 so IK bends the legs.
+        let mut col_data = SceneColliderData::default();
+        let group = Group::from_bits_truncate(GROUND_COLLISION_MASK);
+        let floor = ColliderBuilder::cuboid(5.0, 0.5, 5.0)
+            .translation(Vec3::new(0.0, -0.35, 0.0).as_dvec3().into())
+            .collision_groups(InteractionGroups::new(
+                group,
+                group,
+                InteractionTestMode::And,
+            ))
+            .build();
+        col_data.set_collider(
+            &ColliderId::new(dcl_component::SceneEntityId::new(10, 0), None, 0),
+            floor,
+            None,
+        );
+        app.world_mut().spawn((GlobalGroundCollider, col_data));
+
+        let root = app
+            .world_mut()
+            .spawn((
+                AvatarShape(Default::default()),
+                idle_emote(),
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let hips = app
+            .world_mut()
+            .spawn((
+                Name::new("Avatar_Hips"),
+                Transform::from_xyz(0.0, 0.9, 0.0),
+                GlobalTransform::default(),
+                ChildOf(root),
+            ))
+            .id();
+        let mut spawn_leg = |side: &str, x: f32| {
+            let upper = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Avatar_{side}UpLeg")),
+                    Transform::from_xyz(x, 0.0, 0.0),
+                    GlobalTransform::default(),
+                    ChildOf(hips),
+                ))
+                .id();
+            let lower = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Avatar_{side}Leg")),
+                    Transform::from_xyz(0.0, -0.45, -0.05),
+                    GlobalTransform::default(),
+                    ChildOf(upper),
+                ))
+                .id();
+            app.world_mut().spawn((
+                Name::new(format!("Avatar_{side}Foot")),
+                Transform::from_xyz(0.0, -0.35, 0.05),
+                GlobalTransform::default(),
+                ChildOf(lower),
+            ));
+            lower
+        };
+        let left_knee = spawn_leg("Left", -0.1);
+        let _right_knee = spawn_leg("Right", 0.1);
+
+        (app, root, left_knee)
+    }
+
+    fn step(app: &mut App, dt_secs: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(dt_secs));
+        app.update();
+    }
+
+    #[test]
+    fn apply_foot_ik_ramps_on_spawn_skips_while_walking_and_resumes_cleanly() {
+        let (mut app, avatar, left_knee) = foot_ik_test_app();
+
+        // Initial spawn directly into idle over reachable ground: engaged ramps smoothly by
+        // dt / engage_transition_seconds (0.1 / 0.5 = 0.2), rather than snapping to 1.0.
+        step(&mut app, 0.1);
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert!((rt.legs[0].engaged - 0.2).abs() < 1e-4);
+        assert_ne!(
+            app.world().get::<Transform>(left_knee).unwrap().rotation,
+            Quat::IDENTITY,
+            "active idle IK should bend the knee toward the raised floor"
+        );
+
+        // Walk (non-idle) until anim_w reaches 0: early return clears engaged and stops writing.
+        app.world_mut().entity_mut(avatar).remove::<ActiveEmote>();
+        step(&mut app, 0.1);
+        step(&mut app, 0.1);
+        app.world_mut()
+            .get_mut::<Transform>(left_knee)
+            .unwrap()
+            .rotation = Quat::IDENTITY;
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<Transform>(left_knee).unwrap().rotation,
+            Quat::IDENTITY,
+            "zero-weight walking frame must not write leg bone rotations"
+        );
+
+        // Move over empty void (unreachable ground) and resume idle: engaged must stay 0.0.
+        app.world_mut()
+            .get_mut::<Transform>(avatar)
+            .unwrap()
+            .translation = Vec3::new(100.0, 0.0, 0.0);
+        app.world_mut().entity_mut(avatar).insert(idle_emote());
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<Transform>(left_knee).unwrap().rotation,
+            Quat::IDENTITY,
+        );
+
+        // Walk back to zero weight, return over reachable ground, and resume idle: engaged snaps
+        // to 1.0 on the first active frame so w_anim governs ramp-in cleanly.
+        app.world_mut().entity_mut(avatar).remove::<ActiveEmote>();
+        step(&mut app, 0.1);
+        step(&mut app, 0.1);
+        app.world_mut()
+            .get_mut::<Transform>(avatar)
+            .unwrap()
+            .translation = Vec3::ZERO;
+        app.world_mut().entity_mut(avatar).insert(idle_emote());
+        step(&mut app, 0.1);
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert_eq!(rt.legs[0].engaged, 1.0);
+        assert_ne!(
+            app.world().get::<Transform>(left_knee).unwrap().rotation,
+            Quat::IDENTITY,
+        );
+    }
+}
+
+#[cfg(test)]
+mod bench;
