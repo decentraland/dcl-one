@@ -444,12 +444,21 @@ impl RendererSceneContext {
     ) {
         let mut buf = Vec::new();
         DclWriter::new(&mut buf).write(data);
-        self.crdt_store.update_if_different(
-            component_id,
-            crdt_type,
-            id,
-            Some(&mut DclReader::new(&buf)),
-        );
+        self.update_crdt_bytes_if_different(component_id, crdt_type, id, &buf);
+    }
+
+    /// As `update_crdt_if_different`, for a value that is already encoded. Returns true when it
+    /// wrote the value.
+    pub fn update_crdt_bytes_if_different(
+        &mut self,
+        component_id: SceneComponentId,
+        crdt_type: CrdtType,
+        id: SceneEntityId,
+        data: &[u8],
+    ) -> bool {
+        self.crdt_store
+            .update_if_different(component_id, crdt_type, id, Some(&mut DclReader::new(data)))
+            .is_some()
     }
 
     pub fn clear_crdt(
