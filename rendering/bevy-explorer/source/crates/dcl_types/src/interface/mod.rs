@@ -173,6 +173,8 @@ impl CrdtStore {
     }
 
     /// Moves all grow-only entries into the returned batch. The next batch starts with an empty set.
+    /// A last-write-wins batch holds the entries written since the last one, and its `updates`
+    /// is empty: a receiver reads `last_write`.
     pub fn take_updates(&mut self) -> CrdtStore {
         let mut lww = HashMap::new();
         for (component_id, state) in self.lww.iter_mut() {
@@ -181,17 +183,20 @@ impl CrdtStore {
             }
             // last_write must retain authoritative state for future LWW conflict
             // checks, so dirty entries are cloned rather than moved out.
-            let updates = std::mem::take(&mut state.updates);
+            let CrdtLWWState {
+                last_write,
+                updates,
+            } = state;
             let last_write = HashMap::from_iter(
                 updates
-                    .iter()
-                    .map(|update| (*update, state.last_write.get(update).unwrap().clone())),
+                    .drain()
+                    .map(|update| (update, last_write.get(&update).unwrap().clone())),
             );
             lww.insert(
                 *component_id,
                 CrdtLWWState {
                     last_write,
-                    updates,
+                    updates: HashSet::new(),
                 },
             );
         }
@@ -691,5 +696,71 @@ mod test {
             None,
         );
         assert_eq!(store.retained_data_bytes(), 44);
+    }
+
+    fn put(store: &mut CrdtStore, entity_id: u16, timestamp: u32, data: &[u8]) -> bool {
+        store.try_update(
+            SceneComponentId(1),
+            CrdtType::LWW_ANY,
+            entity(entity_id),
+            SceneCrdtTimestamp(timestamp),
+            Some(&mut DclReader::new(data)),
+        )
+    }
+
+    fn value(store: &CrdtStore, entity_id: u16) -> Option<&[u8]> {
+        store.get(SceneComponentId(1), CrdtType::LWW_ANY, entity(entity_id))
+    }
+
+    // A batch crosses the scene bridge as `[last_write, updates]` for each component. Its
+    // entries are the updates, so the second array goes out empty.
+    #[test]
+    fn a_taken_batch_encodes_its_entries_and_an_empty_updates_array() {
+        let mut store = CrdtStore::default();
+        assert!(put(&mut store, 2, 3, b"a"));
+
+        let bytes = common::rpc::rmp_encode(&store.take_updates()).unwrap();
+
+        assert_eq!(
+            bytes,
+            [
+                0x92, // the store: [lww, go]
+                0x81, 0x01, // lww: one component, id 1
+                0x92, // its state: [last_write, updates]
+                0x81, // last_write: one entry
+                0x92, 0x02, 0x00, // entity [id 2, generation 0]
+                0x93, 0x03, 0xc3, // entry [timestamp 3, is_some, data]
+                0x91, 0x61, // data: "a"
+                0x90, // updates: empty
+                0x80, // go: empty
+            ]
+        );
+    }
+
+    #[test]
+    fn a_taken_batch_applies_and_the_next_holds_only_later_writes() {
+        let census = crate::SceneCensus {
+            born: HashSet::new(),
+            died: HashSet::new(),
+        };
+        let mut store = CrdtStore::default();
+        assert!(put(&mut store, 1, 1, b"a"));
+        assert!(put(&mut store, 2, 1, b"b"));
+
+        let mut mirror = CrdtStore::default();
+        mirror.update_from(store.take_updates(), &census);
+        assert_eq!(value(&mirror, 1), Some(b"a".as_slice()));
+        assert_eq!(value(&mirror, 2), Some(b"b".as_slice()));
+
+        // nothing was written since, and the store still holds what it sent
+        assert!(store.take_updates().lww.is_empty());
+        assert!(!put(&mut store, 1, 0, b"older"));
+
+        assert!(put(&mut store, 1, 2, b"c"));
+        let batch = store.take_updates();
+        assert_eq!(batch.lww[&SceneComponentId(1)].last_write.len(), 1);
+        mirror.update_from(batch, &census);
+        assert_eq!(value(&mirror, 1), Some(b"c".as_slice()));
+        assert_eq!(value(&mirror, 2), Some(b"b".as_slice()));
     }
 }
