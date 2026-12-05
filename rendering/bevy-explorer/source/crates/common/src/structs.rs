@@ -908,6 +908,10 @@ pub enum ConfigValue {
     SysinfoVisible(bool),
     SceneLogToConsole(bool),
     SpringBones(bool),
+    /// From Auto Graphics.
+    Shadows(ShadowSetting),
+    /// From Auto Graphics.
+    Bloom(BloomSetting),
 }
 
 impl ConfigValue {
@@ -934,6 +938,8 @@ impl ConfigValue {
             Self::SysinfoVisible(on) => config.sysinfo_visible = *on,
             Self::SceneLogToConsole(on) => config.scene_log_to_console = *on,
             Self::SpringBones(on) => config.graphics.spring_bones = *on,
+            Self::Shadows(shadows) => config.graphics.shadow_settings = *shadows,
+            Self::Bloom(bloom) => config.graphics.bloom = *bloom,
         }
     }
 
@@ -961,6 +967,8 @@ impl ConfigValue {
             Self::SysinfoVisible(_) => Self::SysinfoVisible(config.sysinfo_visible),
             Self::SceneLogToConsole(_) => Self::SceneLogToConsole(config.scene_log_to_console),
             Self::SpringBones(_) => Self::SpringBones(config.graphics.spring_bones),
+            Self::Shadows(_) => Self::Shadows(config.graphics.shadow_settings),
+            Self::Bloom(_) => Self::Bloom(config.graphics.bloom),
         }
     }
 
@@ -980,6 +988,8 @@ impl ConfigValue {
             Self::SysinfoVisible(_) => ConfigField::SysinfoVisible,
             Self::SceneLogToConsole(_) => ConfigField::SceneLogToConsole,
             Self::SpringBones(_) => ConfigField::SpringBones,
+            Self::Shadows(_) => ConfigField::Shadows,
+            Self::Bloom(_) => ConfigField::Bloom,
         }
     }
 }
@@ -1003,6 +1013,8 @@ pub enum ConfigField {
     SysinfoVisible,
     SceneLogToConsole,
     SpringBones,
+    Shadows,
+    Bloom,
 }
 
 impl ConfigField {
@@ -1023,11 +1035,22 @@ fn serialize_avatar_cap<S: serde::Serializer>(count: &usize, s: S) -> Result<S::
 #[derive(Clone, Default)]
 pub struct RunOverrides(Vec<ConfigOverride>);
 
-/// A value for this run, and the player's value it stands in for.
+/// Who set a run override: Auto Graphics ends only the overrides it owns.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum OverrideOwner {
+    /// Launch flags, the console and hosts.
+    #[default]
+    Run,
+    /// The Auto Graphics controller.
+    AutoGraphics,
+}
+
+/// A value for this run, who set it, and the player's value it stands in for.
 #[derive(Clone, PartialEq)]
 struct ConfigOverride {
     value: ConfigValue,
     player: ConfigValue,
+    owner: OverrideOwner,
 }
 
 impl ConfigOverride {
@@ -1288,8 +1311,14 @@ impl AppConfig {
 
     /// Use `value` for this run only: its setting is disabled while it holds, and
     /// [`Self::save`] writes the player's value instead. A field has one override: a second
-    /// value replaces the first, and ending it gives the player's value back, not the first's.
+    /// value replaces the first, owner included, and ending it gives the player's value back, not
+    /// the first's. The owner is [`OverrideOwner::Run`].
     pub fn override_for_run(&mut self, value: ConfigValue) {
+        self.override_for_run_as(OverrideOwner::Run, value);
+    }
+
+    /// [`Self::override_for_run`], recorded as set by `owner`.
+    pub fn override_for_run_as(&mut self, owner: OverrideOwner, value: ConfigValue) {
         self.forget_ended_overrides();
         let earlier = self
             .overrides
@@ -1303,7 +1332,11 @@ impl AppConfig {
             None => value.read(self),
         };
         value.write(self);
-        self.overrides.0.push(ConfigOverride { value, player });
+        self.overrides.0.push(ConfigOverride {
+            value,
+            player,
+            owner,
+        });
     }
 
     /// End the override of `field`: it takes the player's value again.
@@ -1325,6 +1358,14 @@ impl AppConfig {
             .0
             .iter()
             .any(|o| o.value.field() == field && o.holds(self))
+    }
+
+    /// `owner` set the override of `field` that still holds.
+    pub fn is_overridden_by(&self, field: ConfigField, owner: OverrideOwner) -> bool {
+        self.overrides
+            .0
+            .iter()
+            .any(|o| o.value.field() == field && o.owner == owner && o.holds(self))
     }
 
     /// Drop the overrides something else has since written over, so none can hold again later.
@@ -1775,6 +1816,9 @@ pub struct GraphicsSettings {
     /// share of the window's device pixels the world renders at, upscaled to the window with FSR
     /// (`visuals::upscale`); the UI stays at full resolution
     pub render_scale: f32,
+    /// let the explorer lower shadows, the render scale and bloom for the session while that
+    /// shortens a frame over its target (`visuals::auto_graphics`); never saved into the others
+    pub auto_graphics: bool,
     /// draw the lens flare of the sun by day and of the moon at night (`visuals::lens_flare`)
     pub lens_flare: bool,
 }
@@ -1836,6 +1880,7 @@ impl Default for GraphicsSettings {
             spring_bones: false,
             gpu_bytes_per_frame: 10_000_000,
             render_scale: 1.0,
+            auto_graphics: false,
             lens_flare: true,
         }
     }
@@ -4008,6 +4053,25 @@ mod tests {
     }
 
     #[test]
+    fn a_second_override_replaces_the_owner_and_is_overridden_by_names_it() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+        config.override_for_run_as(OverrideOwner::AutoGraphics, ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::AutoGraphics));
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+
+        // the same value from a host is the host's override, over the same player value
+        config.override_for_run(ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::AutoGraphics));
+        assert_eq!(config.saved().graphics.fps_target, 60);
+        config.change_players(|players| players.graphics.vsync = !players.graphics.vsync);
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+    }
+
+    #[test]
     fn one_override_per_field_ending_a_second_value_gives_the_players_back_not_the_first() {
         let mut config = AppConfig::default();
         config.graphics.fps_target = 60;
@@ -4049,6 +4113,30 @@ mod tests {
 
         assert!(!config.is_overridden(ConfigField::SpringBones));
         assert!(!config.saved().graphics.spring_bones);
+    }
+
+    #[test]
+    fn a_shadows_or_bloom_override_is_used_for_the_run_and_the_players_value_is_saved() {
+        let mut config = AppConfig::default();
+        config.graphics.shadow_settings = ShadowSetting::High;
+        config.graphics.bloom = BloomSetting::On;
+        config.override_for_run(ConfigValue::Shadows(ShadowSetting::Off));
+        config.override_for_run(ConfigValue::Bloom(BloomSetting::Off));
+
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::Off);
+        assert_eq!(config.graphics.bloom, BloomSetting::Off);
+        assert!(config.is_overridden(ConfigField::Shadows));
+        assert!(config.is_overridden(ConfigField::Bloom));
+        let saved = config.saved();
+        assert_eq!(saved.graphics.shadow_settings, ShadowSetting::High);
+        assert_eq!(saved.graphics.bloom, BloomSetting::On);
+
+        config.end_override(ConfigField::Shadows);
+        config.end_override(ConfigField::Bloom);
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::High);
+        assert_eq!(config.graphics.bloom, BloomSetting::On);
+        assert!(!config.is_overridden(ConfigField::Shadows));
+        assert!(!config.is_overridden(ConfigField::Bloom));
     }
 
     #[test]

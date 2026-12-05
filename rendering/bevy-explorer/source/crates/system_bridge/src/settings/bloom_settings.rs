@@ -1,6 +1,8 @@
 use super::SettingCategory;
 use bevy::{core_pipeline::bloom::Bloom, ecs::system::SystemParamItem, prelude::*};
-use common::structs::{scatter_bloom, AppConfig, BloomSetting, StageCamera, BLOOM_SCATTER};
+use common::structs::{
+    scatter_bloom, AppConfig, BloomSetting, ConfigField, StageCamera, BLOOM_SCATTER,
+};
 
 use super::{AppSetting, EnumAppSetting};
 
@@ -43,6 +45,11 @@ impl AppSetting for BloomSetting {
 
     fn load(config: &AppConfig) -> Self {
         config.graphics.bloom
+    }
+
+    /// Rests while Auto Graphics lowers bloom for this run.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::Bloom)
     }
 
     fn apply_to_camera(

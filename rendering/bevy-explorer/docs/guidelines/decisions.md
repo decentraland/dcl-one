@@ -224,6 +224,66 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   but reaches 120%. The compositor only upscales, so the range is 50–100%. A saved value
   between steps or outside that range moves to the nearest step in it once, when the saved
   settings are migrated, so the slider shows what is rendered.
+- **Auto Graphics lowers graphics slowly, never raises them before a boundary, and lowers
+  shadows first.** The setting is saved and off by default; what it lowers holds for the
+  session only. While it is on and no host set a
+  render scale for the run, a controller (`visuals::auto_graphics`) moves down a ladder built from
+  the player's settings: the shadows off (the sun's, and the scene lights' shadow casters:
+  `ShadowSetting::Off` sets both), then the render scale in 10% steps down to 50%, then bloom
+  off, each rung only when the player has that setting on. The order is what measured the most
+  frame time on the web in Genesis Plaza: shadows off took 7 to 9 ms, 50% render scale about
+  9 ms, bloom off about 5 ms once shadows were off, and fog, imposters, sky reflection, depth of
+  field, lens flare, avatar outline and anti-aliasing less than the run-to-run spread. Lowered
+  values are run overrides of shadows, render scale and bloom: never saved, with their settings
+  shown disabled while lowered. Each override records who set it: the controller ends only the
+  overrides it owns; a host's, the console's or a launch flag's override of the render scale,
+  shadows or bloom stops it (even at the value it applied) and stays; and an outside end of one
+  of its overrides (`/run_overrides clear`) stops it until the next boundary.
+  - It reads the frame's wall time, the CPU timers and the GPU time of the frame-time
+    breakdown. Where the GPU time is present, a descent needs its median over the reading to be
+    at least the CPU side's; where it is absent or unreliable (a browser on macOS, an adapter
+    with no GPU time) the wall time and the CPU timers decide alone, and that path is the one
+    measured to help. The breakdown's bottleneck verdict is not used: it names the frame-rate
+    cap or the present wait before it looks at the GPU time, and a GPU-bound frame shows up
+    natively as present wait.
+  - Descents are slow. A new controller (start, after a boundary, after a settings change)
+    reads nothing for 30 seconds. A descent starts when the median frame times of the last two 30 second readings are over
+    the target by 20% of it between them (one reading 20% over starts it alone, one marginal
+    reading does not), the CPU side is under 85% of the frame, the GPU time (where
+    present) is at least the CPU side and no hold is running. Each rung is then read over 10 seconds after a 1 second settle, and
+    the descent ends on the first rung whose frame is shorter than where the descent started
+    (by the larger of 1.5 ms and 6%). A frame near its target is not enough by itself: after a
+    descent that started just over the threshold it shows the frame eased, not that the rung
+    did it. The gain is measured across rungs because frames snap to the display's refresh, so
+    one rung alone may change nothing. The
+    next descent after a kept rung waits 2 minutes. A descent in which no rung helped stays
+    on the lowest rung and none is tried until the next boundary: a trial cannot tell a rung's
+    effect from a change of load under it, and an unclear result costs quality until the next
+    teleport rather than frame time. It returns to where it started only when it shows the
+    frame pinned at the display's refresh (below).
+  - It never raises graphics before a boundary: a frame held at its cap shows no headroom, so
+    a climb could only be tried as a visible trial. The player's graphics come back at a
+    boundary: a loading screen or teleport, leaving the world (signed out, held before it or
+    without a realm), a change of a setting the ladder is built from, the setting turned off,
+    or a host's session render scale; the given-up state is reset at the same boundaries. Walking
+    into another scene without a loading screen is not a boundary: the lowered rung and the
+    given-up state stay. The lowest rung announced stays for the session, and is cleared when
+    the setting is turned off or the ladder inputs change. An inactive viewport or an unfocused
+    window only pauses the controller: it drops the reading in progress and ends a descent on
+    the rung it started from.
+  - On the web a frame whose main schedules take longer than one refresh cannot get shorter by
+    lowering graphics, which the CPU check covers only when the CPU side is most of the frame.
+    That check has a known blind band: the CPU side counts as most of the frame from 85% of it,
+    and on the web the scene loop expands to fill about one target frame when scenes are busy,
+    so frames between roughly 1.10 and 1.18 times the target can read as CPU-bound and are not
+    acted on.
+  - Where the display's refresh is unknown (the web), a frame pinned at a common refresh
+    period and over the target, which a full descent in which no rung helped did not shorten,
+    is taken as the display's rate and becomes the effective target; a frame clearly shorter
+    than that period clears it, and it survives a boundary.
+  - The HUD shows a message once the controller has stayed 10 seconds on a rung lower than the
+    lowest it has told the player about for this ladder, so a descent is named where it ended
+    and the same depth is not announced again after each teleport.
 - **Sun shadows keep bevy's default bias.** Unity's `DepthBias` (1.75 or 1.56 texels, times
   URP's soft kernel radius 2.5) is a depth bias, not a normal bias, and carried over as bevy's
   normal bias it offset each lookup about half a metre on Low at 60 m, dropping thin and contact

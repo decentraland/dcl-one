@@ -708,6 +708,22 @@ module.exports.getPlatformBanStream = async function() {
   return streamGenerator();
 }
 
+// what Auto Graphics lowered, once each time it settles on lower graphics
+// type AutoGraphicsNotice = { shadowsOff: bool, renderScalePercent: number | null, bloomOff: bool }
+module.exports.getAutoGraphicsStream = async function() {
+  const rid = await Deno.core.ops.op_get_auto_graphics_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_auto_graphics_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
 // checks the platform ban now; resolves with what is known once that check ends
 module.exports.checkPlatformBan = async function() {
   return await Deno.core.ops.op_check_platform_ban();
