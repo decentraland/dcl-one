@@ -1265,22 +1265,31 @@ latest_owner AS (
     WHERE e.token_id IS NOT NULL AND e.kind = 'transfer'
     ORDER BY e.token_address, e.token_id, e.block_number DESC, e.log_index DESC
 ),
+first_transfer AS (
+    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id,
+           e.block_number AS minted_block, e.log_index AS minted_log
+    FROM land_authz.authz_event e JOIN touched t ON (t.token_address, t.token_id) = (e.token_address, e.token_id)
+    WHERE e.token_id IS NOT NULL AND e.kind = 'transfer'
+    ORDER BY e.token_address, e.token_id, e.block_number, e.log_index
+),
 merged AS (
     SELECT token_address, token_id,
            NULLIF(w.owner, $3) AS owner,
            o.operator, u.update_operator,
-           lt.block_number AS updated_block, lt.log_index AS updated_log
+           lt.block_number AS updated_block, lt.log_index AS updated_log,
+           f.minted_block, f.minted_log
     FROM latest_touch lt
     LEFT JOIN latest_operator o USING (token_address, token_id)
     LEFT JOIN latest_update_operator u USING (token_address, token_id)
     LEFT JOIN latest_owner w USING (token_address, token_id)
+    LEFT JOIN first_transfer f USING (token_address, token_id)
 )
 INSERT INTO land_authz.token_right
-    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log)
+    (token_address, token_id, x, y, owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log)
 SELECT token_address, token_id,
        CASE WHEN token_address = $1 THEN land_authz.token_x(token_id) END,
        CASE WHEN token_address = $1 THEN land_authz.token_y(token_id) END,
-       owner, operator, update_operator, updated_block, updated_log
+       owner, operator, update_operator, updated_block, updated_log, minted_block, minted_log
 FROM merged
 ON CONFLICT (token_address, token_id) DO UPDATE SET
     owner           = EXCLUDED.owner,
@@ -1289,7 +1298,9 @@ ON CONFLICT (token_address, token_id) DO UPDATE SET
     x               = EXCLUDED.x,
     y               = EXCLUDED.y,
     updated_block   = EXCLUDED.updated_block,
-    updated_log     = EXCLUDED.updated_log";
+    updated_log     = EXCLUDED.updated_log,
+    minted_block    = EXCLUDED.minted_block,
+    minted_log      = EXCLUDED.minted_log";
 
 const FOLD_ACCOUNT_SQL: &str = "
 WITH touched AS (
@@ -1398,6 +1409,17 @@ pub(crate) async fn fold_in_tx(
         .bind(&settings.network)
         .execute(&mut **tx)
         .await?;
+    // The history this fold processes, read once under the lock: a walk, a
+    // replay rewind or the block-time repair may move the cursor while the
+    // fold runs (they never wait on it; a reorg rewind locks the row `FOR
+    // UPDATE` and does), and the rank must carry the identity the fold
+    // started from.
+    let history: (i64, i64, bool) = sqlx::query_as(
+        "SELECT rewrites, last_block, history_timestamps_ready FROM land_authz.index_cursor WHERE network = $1",
+    )
+    .bind(&settings.network)
+    .fetch_one(&mut **tx)
+    .await?;
     // A job, not a request: the pool's 60 s statement_timeout is for the
     // routes. The rebuild fold (since = -1) over the whole registry history
     // is one statement per leg and may outlive it (the first live fold of
@@ -1434,11 +1456,149 @@ pub(crate) async fn fold_in_tx(
         .execute(&mut **tx)
         .await?
         .rows_affected();
+    // A membership removal deletes rows the statement does not count.
+    let membership_events: bool = since >= 0
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM land_authz.authz_event \
+             WHERE block_number > $1 AND kind IN ('add_land', 'remove_land'))",
+        )
+        .bind(since)
+        .fetch_one(&mut **tx)
+        .await?;
+    rank_in_tx(
+        tx,
+        settings,
+        since,
+        history,
+        tokens > 0 || estate_lands > 0 || membership_events,
+    )
+    .await?;
     Ok(FoldCounts {
         tokens,
         accounts,
         estate_lands,
     })
+}
+
+/// Every right's first `Transfer` by position, written where it differs:
+/// the re-initialisation of [`rank_in_tx`]. A right with no transfer gets
+/// NULL.
+const MINTED_ALL_SQL: &str = "
+UPDATE land_authz.token_right r SET minted_block = f.block_number, minted_log = f.log_index
+FROM land_authz.token_right t
+LEFT JOIN (
+    SELECT DISTINCT ON (e.token_address, e.token_id) e.token_address, e.token_id, e.block_number, e.log_index
+    FROM land_authz.authz_event e
+    WHERE e.token_id IS NOT NULL AND e.kind = 'transfer' AND e.token_address IN ($1, $2)
+    ORDER BY e.token_address, e.token_id, e.block_number, e.log_index
+) f ON f.token_address = t.token_address AND f.token_id = t.token_id
+WHERE r.token_address = t.token_address AND r.token_id = t.token_id AND t.token_address IN ($1, $2)
+  AND (r.minted_block IS DISTINCT FROM f.block_number OR r.minted_log IS DISTINCT FROM f.log_index)";
+
+/// Every estate of the registry `$1` gets its member count, 0 with none,
+/// written where it differs: both sides of a membership that moved, an
+/// estate emptied by a removal or a rewind, and a right that appeared after
+/// its members.
+pub(crate) const ESTATE_SIZES_SQL: &str = "
+UPDATE land_authz.token_right r SET estate_size = s.n
+FROM (
+    SELECT t.token_id, count(el.land_token_id)::integer AS n
+    FROM land_authz.token_right t
+    LEFT JOIN land_authz.estate_land el ON el.estate_token_id = t.token_id
+    WHERE t.token_address = $1
+    GROUP BY t.token_id
+) s
+WHERE r.token_address = $1 AND r.token_id = s.token_id AND r.estate_size IS DISTINCT FROM s.n";
+
+/// The fold's rank row: the cursor's registries and `rewrites`, the block
+/// this fold covers (`$5`, published as `folded_block` by [`mark_folded`]),
+/// and the owned parcels and owned estates with members, counted.
+pub(crate) const RANK_UPSERT_SQL: &str = "
+INSERT INTO land_authz.token_rank
+    (network, land_registry, estate_registry, rewrites, ranked_through, owned_parcels, owned_nonempty_estates)
+VALUES ($1, $2, $3, $4, $5,
+    (SELECT count(*) FROM land_authz.token_right WHERE token_address = $2 AND owner IS NOT NULL),
+    (SELECT count(*) FROM land_authz.token_right WHERE token_address = $3 AND owner IS NOT NULL AND estate_size > 0))
+ON CONFLICT (network) DO UPDATE SET
+    land_registry          = EXCLUDED.land_registry,
+    estate_registry        = EXCLUDED.estate_registry,
+    rewrites               = EXCLUDED.rewrites,
+    ranked_through         = EXCLUDED.ranked_through,
+    owned_parcels          = EXCLUDED.owned_parcels,
+    owned_nonempty_estates = EXCLUDED.owned_nonempty_estates";
+
+/// The rank data of a fold ([`land_authz.token_rank`]), in its transaction,
+/// under its locks. The token leg already wrote the first transfer of every
+/// token it touched; this keeps the rest current:
+/// - The row must describe the history this fold extends: the cursor's
+///   registries and `rewrites`, at a height from `since` to the history's
+///   `last_block`. A fold left unpublished stamped a height past `since`,
+///   and this fold re-folds every token touched past `since`, so it extends
+///   that row rather than starting over. Otherwise an older writer published
+///   past the row's height, or a rewind changed the history under it: every
+///   right's first transfer is recomputed, even on a pass with nothing to
+///   fold. A rebuild (`since` -1) touched every right. The row then names
+///   the history the fold read under its lock (`rewrites`, `last_block`),
+///   which [`mark_folded`] publishes; a pass never stamps a height or a
+///   history it did not fold.
+/// - Estate sizes and the counts are recomputed when the fold changed rights
+///   or memberships, or re-initialised; otherwise only the height moves.
+/// - Before the history's block times are repaired nothing is ranked (the
+///   readers need them), and the repair raises `rewrites` on its own: the
+///   first fold after it re-initialises once, rather than every pass of the
+///   repair.
+async fn rank_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    settings: &Settings,
+    since: i64,
+    (rewrites, last_block, timestamps_ready): (i64, i64, bool),
+    changed: bool,
+) -> Result<(), sqlx::Error> {
+    if !timestamps_ready {
+        return Ok(());
+    }
+    let extends: bool = since >= 0
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM land_authz.token_rank WHERE network = $1 \
+             AND land_registry = $2 AND estate_registry = $3 AND rewrites = $4 \
+             AND ranked_through BETWEEN $5 AND $6)",
+        )
+        .bind(&settings.network)
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
+        .bind(rewrites)
+        .bind(since)
+        .bind(last_block)
+        .fetch_one(&mut **tx)
+        .await?;
+    if since >= 0 && !extends {
+        sqlx::query(MINTED_ALL_SQL)
+            .bind(&settings.land_registry)
+            .bind(&settings.estate_registry)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if extends && !changed {
+        sqlx::query("UPDATE land_authz.token_rank SET ranked_through = $2 WHERE network = $1")
+            .bind(&settings.network)
+            .bind(last_block)
+            .execute(&mut **tx)
+            .await?;
+        return Ok(());
+    }
+    sqlx::query(ESTATE_SIZES_SQL)
+        .bind(&settings.estate_registry)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(RANK_UPSERT_SQL)
+        .bind(&settings.network)
+        .bind(&settings.land_registry)
+        .bind(&settings.estate_registry)
+        .bind(rewrites)
+        .bind(last_block)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// What one pass did; the job trace and the tests read it.

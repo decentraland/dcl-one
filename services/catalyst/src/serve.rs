@@ -203,6 +203,8 @@ mod metrics_tests {
             "comms_cluster_work_queued 0",
             "comms_cluster_work_rejected_total{reason=\"wallet_full\"} 0",
             "worlds_allowance_read_failures_total 0",
+            "worlds_access_log_rows_dropped_total{reason=\"queue_closed\"} 0",
+            "worlds_access_log_rows_dropped_total{reason=\"insert_error\"} 0",
             "dcl_content_server_sync_state 0",
         ] {
             assert!(rendered.contains(sample), "missing {sample}: {rendered}");
@@ -307,10 +309,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "general fleet jobs stand down on this API replica"
         );
     }
-    let mut jobs = crate::settings::jobs_from_config(&config, &pool)?;
-    if config.node.comms_cleanup_standby {
-        jobs = jobs.with_standby_jobs(comms::gatekeeper::CLEANUP_JOBS);
-    }
+    let jobs = crate::settings::jobs_from_config(&config, &pool)?.with_standby_jobs(
+        comms::gatekeeper::standby_cleanup_jobs(config.node.comms_cleanup_standby),
+    );
     let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
@@ -760,12 +761,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .context("loading content.denylist")?;
     content.spawn_jobs(&jobs);
     // The remote moderation lists (DENYLIST_URLS; Decentraland's on a
-    // mirror), fetched once before the routes serve and every 120 s after,
-    // into the same projection; a failed fetch is logged, never fatal.
+    // mirror): the lists the node stored are loaded before the routes
+    // serve, into the same projection. A URL with no stored list yet (the
+    // node's first start with it) is fetched once here, for this process
+    // only; the leased job stores it. A failure is logged, never fatal.
     let denylist_urls = config.content.denylist_urls()?;
     if !denylist_urls.is_empty() {
+        let unstored = match content.load_remote_denylist(&denylist_urls).await {
+            Ok((_, unstored)) => unstored,
+            Err(error) => {
+                tracing::warn!(%error, "stored remote denylists not loaded at boot; fetching them");
+                denylist_urls.clone()
+            }
+        };
         let (remote, errors) = content
-            .reload_remote_denylist(&http_client, &denylist_urls)
+            .reload_remote_denylist(&http_client, &unstored)
             .await;
         for error in &errors {
             tracing::warn!(%error, "remote denylist fetch failed at boot");
@@ -1325,6 +1335,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         shop::subscriptions::Settings {
             shop_base_url: config.shop.shop_base_url.clone(),
             delivery_interval: Duration::from_secs(config.shop.shop_notify_delivery_interval_secs),
+            skip_delivery: config.shop.shop_notify_skip_delivery,
             watch_interval: Duration::from_secs(config.shop.shop_notify_watch_interval_secs),
             writes_enabled: config.writes.data_writes_enabled,
         },
@@ -1698,14 +1709,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
 /// Shared rate limit buckets that are full again, deleted by one process.
 fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
     use crate::shared::fleet_limit;
-    jobs.spawn_periodic_leased(
+    jobs.spawn_periodic_leased_with_delay(
         fleet_limit::SWEEP_JOB,
         jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
         move |_ctx| {
             let pool = pool.clone();
             async move {
-                fleet_limit::sweep(&pool).await?;
-                Ok(())
+                let deleted = fleet_limit::sweep(&pool).await?;
+                Ok(if deleted == 0 {
+                    Duration::from_secs(30)
+                } else {
+                    fleet_limit::SWEEP_INTERVAL
+                })
             }
         },
     );
@@ -1907,6 +1922,7 @@ mod shop_cors_mount_tests {
             shop::subscriptions::Settings {
                 shop_base_url: String::new(),
                 delivery_interval: std::time::Duration::from_secs(60),
+                skip_delivery: false,
                 watch_interval: std::time::Duration::from_secs(60),
                 writes_enabled: false,
             },

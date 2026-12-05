@@ -108,6 +108,16 @@ CREATE TABLE land_authz.token_right (
     update_operator varchar(42),
     updated_block bigint NOT NULL,
     updated_log integer NOT NULL,
+    -- The token's first Transfer (its mint), by position in the log: the
+    -- LAND "newest" order. A position, not a time: the block-time repair
+    -- rewrites a time after the fold, never a position. Readers still take
+    -- the time from the first Transfer itself, sought by token and position.
+    minted_block bigint,
+    minted_log integer,
+    -- An estate's member count (estate_land), 0 for an estate with none and
+    -- NULL on parcels; recomputed for every estate of the active registry by
+    -- each fold that changes rights or memberships.
+    estate_size integer,
     PRIMARY KEY (token_address, token_id)
 );
 
@@ -118,6 +128,10 @@ CREATE INDEX token_right_update_operator_idx ON land_authz.token_right (update_o
 CREATE INDEX token_right_operator_idx ON land_authz.token_right (operator) WHERE operator IS NOT NULL;
 -- The parcels/estates an address owns (the worlds policy LAND leg).
 CREATE INDEX token_right_owner_idx ON land_authz.token_right (token_address, owner) WHERE owner IS NOT NULL;
+-- A registry's owned tokens newest first (the LAND "all" page's parcel stream),
+-- and its owned estates with members (the estate stream): see token_rank.
+CREATE INDEX token_right_owned_rank_idx ON land_authz.token_right (token_address, minted_block DESC NULLS LAST, token_id) WHERE owner IS NOT NULL;
+CREATE INDEX token_right_estate_rank_idx ON land_authz.token_right (token_address, minted_block DESC NULLS LAST, token_id) WHERE owner IS NOT NULL AND estate_size > 0;
 
 -- Estate membership, derived: the latest AddLand puts a LAND in an estate, a
 -- later RemoveLand deletes the row.
@@ -202,6 +216,32 @@ CREATE TABLE land_authz.index_cursor (
     CONSTRAINT index_cursor_network_known CHECK (network IN ('ethereum-mainnet', 'ethereum-sepolia')),
     CONSTRAINT index_cursor_folded_within_indexed CHECK (folded_block IS NULL OR folded_block <= last_block)
 );
+
+-- The rank data the folds keep on token_right (minted_*, estate_size) and its
+-- totals, with the history that produced them: a reader ranks by them only
+-- while the row names its cursor's registries and its `rewrites`, folded
+-- (`ranked_through`) at or past the published `folded_block` with no event
+-- past that block, and otherwise reads as before.
+-- A fold writes the row in its own transaction, never index_cursor, whose
+-- walk, publication and block-time repair do not wait on a fold.
+CREATE TABLE land_authz.token_rank (
+    network text PRIMARY KEY,
+    land_registry varchar(42) NOT NULL,
+    estate_registry varchar(42) NOT NULL,
+    rewrites bigint NOT NULL,
+    ranked_through bigint,
+    owned_parcels bigint NOT NULL,
+    owned_nonempty_estates bigint NOT NULL
+);
+-- An existing installation's rank, from the columns its migration step
+-- backfilled: the cursor's identity and the counts.
+INSERT INTO land_authz.token_rank
+    (network, land_registry, estate_registry, rewrites, ranked_through, owned_parcels, owned_nonempty_estates)
+SELECT c.network, c.land_registry, c.estate_registry, c.rewrites, c.folded_block,
+       (SELECT count(*) FROM land_authz.token_right r WHERE r.token_address = c.land_registry AND r.owner IS NOT NULL),
+       (SELECT count(*) FROM land_authz.token_right r
+         WHERE r.token_address = c.estate_registry AND r.owner IS NOT NULL AND r.estate_size > 0)
+FROM land_authz.index_cursor c;
 
 -- Retain the published header identity while later windows advance the walk.
 CREATE OR REPLACE FUNCTION land_authz.remember_folded_block_hash() RETURNS trigger

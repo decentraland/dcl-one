@@ -29,6 +29,8 @@
 mod queries;
 use queries::ReferenceItem;
 pub(crate) use queries::coupon_pairings;
+#[cfg(test)]
+pub(crate) use queries::trades_read_by;
 pub use queries::{
     FeedClock, build_importable_listings_sql, build_items_by_keys_sql, build_legacy_listings_sql,
     build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
@@ -1543,7 +1545,14 @@ pub async fn get_unified_catalog(
         Err(r) => return r,
     };
     let sources = read.sources();
-    let result = unified_page(&state, &mut read, &filters, group_by, rate).await;
+    let result = match group_by {
+        UnifiedGroupBy::Item => unified_items(&state, &mut read, &filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
+        UnifiedGroupBy::Listing => unified_listings(&state, &mut read, &filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
+    };
     drop(read);
     let directory = match with_profiles && result.is_ok() {
         true => directory_snapshot(&state, &sources).await,
@@ -1552,51 +1561,6 @@ pub async fn get_unified_catalog(
     match result {
         Ok(body) => with_creator_profiles(&state, body, directory.as_deref()),
         Err(e) => readers::index_api_error(e),
-    }
-}
-
-/// The page [`get_unified_catalog`] reads for `filters` and `group_by`, read outside any request
-/// by [`super::feed_warmer`]: the body before creator profiles. Its page statement runs under
-/// `bound` rather than a request's [`super::nft_reads::READ_STATEMENT_TIMEOUT`], so a cold page
-/// is read in full.
-pub(super) async fn read_feed(
-    state: &MarketplaceState,
-    filters: &UnifiedCatalogFilters,
-    group_by: UnifiedGroupBy,
-    bound: std::time::Duration,
-) -> Result<Value, String> {
-    let rate = mana_usd_rate(state)
-        .await
-        .map_err(|r| format!("the MANA/USD rate answered {}", r.status()))?;
-    let mut read = priced_read(state, None)
-        .await
-        .map_err(|r| format!("the catalogue read answered {}", r.status()))?;
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(format!("{}ms", bound.as_millis()))
-        .execute(&mut *read.tx)
-        .await
-        .map_err(|e| format!("setting the statement bound: {e}"))?;
-    unified_page(state, &mut read, filters, group_by, rate)
-        .await
-        .map_err(|e| format!("{e:?}"))
-}
-
-/// The page of `/v3/catalog/unified` for `filters` and `group_by` on `read`, before creator
-/// profiles: the one statement [`get_unified_catalog`] and [`read_feed`] both read.
-async fn unified_page(
-    state: &MarketplaceState,
-    read: &mut CatalogueRead,
-    filters: &UnifiedCatalogFilters,
-    group_by: UnifiedGroupBy,
-    rate: ManaUsdRate,
-) -> Result<Value, ApiError> {
-    match group_by {
-        UnifiedGroupBy::Item => unified_items(state, read, filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
-        UnifiedGroupBy::Listing => unified_listings(state, read, filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
     }
 }
 
@@ -2656,18 +2620,28 @@ mod tests {
             "{}",
             legacy.sql
         );
+        // The parts of the open-trade CTE a read of `f` builds.
+        let trades_parts = |f: &UnifiedCatalogFilters| {
+            crate::market::catalog::unified_trades_cte_for_listing(
+                "$1",
+                "$2",
+                None,
+                f.base.listing_type,
+                Some(&|kind| trades_read_by(f, kind)),
+            )
+            .matches("UNION ALL")
+            .count()
+        };
+        let grouped = parse_unified_filters(&pairs(&[("groupBy", "item")]));
         let unified = build_unified_items_sql(
-            &parse_unified_filters(&pairs(&[("groupBy", "item")])),
+            &grouped,
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
         // Two branches of the feed's own, besides the open-trade CTE's parts.
-        let trades_parts = crate::market::catalog::unified_trades_cte("$1", "$2")
-            .matches("UNION ALL")
-            .count();
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts,
+            2 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2680,15 +2654,16 @@ mod tests {
             "{}",
             unified.sql
         );
+        let native_filters = parse_unified_filters(&pairs(&[("source", "native")]));
         let native = build_unified_listings_sql(
-            &parse_unified_filters(&pairs(&[("source", "native")])),
+            &native_filters,
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
         assert!(
             native.sql.matches("UNION ALL").count()
                 == if native.sql.contains("unified_trades AS (") {
-                    trades_parts
+                    trades_parts(&native_filters)
                 } else {
                     0
                 }

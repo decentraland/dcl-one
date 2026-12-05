@@ -339,6 +339,46 @@ The owner is the seller with the most open legacy orders (1,409).
 
 The index is 34 MB on the copy, against 13 MB for `nft_order_open_idx`. It covers every open order, expired ones included (214,371 of the copy's 299,692).
 
+### LAND "all" page (2026-12-04)
+
+The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
+
+**Before, on the dev database.** The statements are the route builder's, read-only, with the pages mostly cached.
+
+| Statement | Buffers | Time |
+| --- | ---: | ---: |
+| page | 2,411,664 | 3.4 s |
+| total | 522,722 | 0.8 s |
+
+From outside, the request answered 503 at the 10 s bound when cold, and 4–6 s warm. The page probed seven relations for each of the 95,790 owned LAND tokens:
+
+| Probe | Buffers |
+| --- | ---: |
+| first transfer | 479k |
+| touched event | 383k |
+| `estate_land` | 353k |
+| `land_data` ×2 | 557k |
+| open order | 299k |
+| last sale | 297k |
+
+**After: the LAND rank.** These figures are from `the_ranked_land_page_reads_its_own_keys`, on 20,000 parcels and 400 estates (half with a member), the pages cached. The ranked read's cost follows the page, not the number of tokens.
+
+| Read | Buffers |
+| --- | ---: |
+| the first page of 24 | 448 |
+| a page at 1,000 | 469 |
+| the total | 3 |
+
+**Fold side.** These are the statements a rank-maintaining fold runs, measured as SELECTs on the dev database (92,598 parcels, 6,535 estates, 65,117 memberships).
+
+| Statement | Buffers | Time | When it runs |
+| --- | ---: | ---: | --- |
+| owned-parcels count | 2,554 | 118 ms | changed folds and re-initialisations |
+| estate sizes | 960 | 60 ms | changed folds and re-initialisations |
+| every right's first transfer | 16,934 | 1.6 s | the migration step and a re-initialisation |
+
+As the fold runs them, `the_rank_maintenance_of_a_changed_fold_is_bounded` measures the estate sizes at 36 buffers and the rank upsert with both counts at 453. That's on 20,000 parcels, one owner each, and 400 estates. A fold with nothing to fold writes only the rank row's height. On the dev database, 240 LAND events fell in 48 blocks over about seven days, so changed folds cost on the order of 48 × 3.5k ≈ 170k buffers a week.
+
 ## Ethereum collections-v1 first walk
 
 On 2026-11-26 the Ethereum `collections` walk (`shop::market::collections_v1`) ran its first history over `rpc.decentraland.org/mainnet`, which takes at most 10,000 blocks per `eth_getLogs`, with the default settings (10,000-block windows, a budget of 100 `eth_getLogs` per pass) and an empty scratch database. It walked from block 8,828,687 to the head, 17,671,095 blocks, in 18 passes run back to back, with 7,108 HTTP requests in all: `eth_getLogs` plus the headers of each window's bracket and of the blocks holding logs. That run recorded only the total. A two-pass rerun over the same start counted the requests by kind. Each pass spent its 100-request budget on `eth_getLogs`, about one per 10,000-block window: 989,704 and 1,000,000 blocks. Each pass also sent about 300 other requests, for the chain, the head, each window's bracket and the blocks holding logs: 299 and 302. So the full walk's `eth_getLogs` came to about 1,770, one per window, and the rest were headers. It took 2,198 s, plus the pause between passes a job adds (`MARKETPLACE_INDEX_INTERVAL_SECS`, 5 s, or 30 s under the mirror posture). It kept 438 `add_item`, 73,506 `issue` and 52 `ownership_transferred` rows. The 438 items and the 73,506 mints equal the collections subgraph's v1 items and their total supply at block 26,499,473. After the catch-up, each pass reads the same 42-address filter over the new blocks only. The command is in the `measure_the_first_walk` test, which prints each pass's `eth_getLogs` and other requests (`COLLECTIONS_V1_MEASURE_PASSES` stops it early).
@@ -403,6 +443,49 @@ walk is measured separately in [Ethereum collections-v1 first walk](#ethereum-co
 ## Marketplace v1 items before listing enrichment
 
 On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
+
+## Items routes' served rows (2026-12-05)
+
+**What changed:** the items routes' statements now check each row's chain and
+testnet proof (`items::ServedItems`), and the new `items_served_idx` keeps the
+unfiltered totals index-only.
+
+**Method:**
+- The data is a copy of the development deployment's catalogue, trade, coupon
+  and cursor tables, read in one snapshot on 2026-12-04. It holds 12,555 items:
+  - 438 on Ethereum (chain 1);
+  - 12,117 on Polygon (chain 137);
+  - 11,854 of them approved.
+- The copy was loaded into a database built from `schemas/` (PostgreSQL 17.6,
+  128 MiB shared buffers).
+- Each prepared statement was replayed at a fixed clock with the live trades
+  CTE, as the deployment runs it.
+- **Before:** the statement without the chain check and with the newest-offer
+  lateral, without the index.
+- **After:** this statement, with the index.
+- A warm run read once beforehand. A cold run restarted PostgreSQL and evicted
+  the database's files from the OS cache.
+
+| Statement | Warm buffers before → after | Cold reads before → after | Cold ms before → after |
+| --- | ---: | ---: | ---: |
+| `/v3/catalog/items?first=24`, page | 810 → 813 | 164 → 164 | 12.9 → 13.1 |
+| `/v3/catalog/items?first=24`, total | 36 → 13 | 36 → 13 | 2.1 → 1.1 |
+| Creations of a creator with 777 items, page | 6,351 → 6,354 | 1,487 → 1,487 | 99.7 → 101.5 |
+| Creations of a creator with 777 items, total | 217 → 217 | 217 → 217 | 12.8 → 12.8 |
+| Worn items, 12 Polygon URNs, page | 107 → 110 | 37 → 37 | 3.2 → 3.1 |
+| Worn items, 12 Polygon URNs, total | 26 → 26 | 19 → 19 | 1.4 → 1.3 |
+| `/v1/items?first=24`, page | 1,641 → 1,619 | 1,249 → 1,227 | 11.1 → 10.9 |
+| `/v1/items?first=24`, total | 34 → 13 | 34 → 13 | 2.1 → 1.2 |
+
+**Results:**
+- **Without the index**, the chain check turned both unfiltered totals into a
+  sequential scan of the table's 1,160 pages.
+- **The index:** 104 kB. It built in 15 ms.
+- **Rows:** every page returned the same rows before and after, apart from the
+  new `chain_id` column. Every row of the copy is on its network's mainnet
+  chain.
+- **Offers:** for every approved item of the copy, the cheapest open item
+  order and the newest by id were the same order.
 
 ## Marketplace catalogue mirror proof
 
@@ -710,6 +793,30 @@ EXPLAIN took 7.42 s with both trade kinds and 0.95 s with primaries alone.
 
 Each median uses six alternating executions per variant. The full rows
 and totals matched at offsets 0, 12, 480, and 20,000 in both plan modes.
+
+### Open-trade index and per-kind reads (2026-12-04)
+
+**The fault.** On the dev database, each default feed statement read every received trade asset (63,102 rows), then probed `trades_pkey` once per asset to test the trade's kind and expiry. That probe node cost 263,665 of the statement's 285,841 buffers, 11,257 of them in the verdict check it ran on each unexpired trade, and 668 trades survived it. The listable check also read the trade-events cursor once per unexpired trade.
+
+**The fix.** `idx_trades_type_expires` lets a read of item orders start from the 1,428 unexpired ones. A read of both kinds reads each kind apart, and the NFT-order arm starts from `idx_trade_assets_received_usd`. The cursors are read once per statement. See [DATABASE.md](DATABASE.md#shop-open-trade-feeds-that-name-no-contract).
+
+**Method.** I copied the trade, catalogue, coupon and cursor tables of the dev database, read in one snapshot on December 4, into a database built from `schemas/` (PostgreSQL 17.6, 128 MiB shared buffers). They held 81,255 trades: 1,428 unexpired item orders, 668 of them listable, and 19,532 unexpired NFT orders, none paid in USD-pegged MANA. I replayed the six default feeds and the deals rail at a fixed clock with their captured binds: before, the statements the dev deployment ran, without the indexes; after, this tree's statements with both indexes. A warm run read once beforehand. A cold run restarted PostgreSQL and evicted the database's files from the OS cache first. These are laptop times without HTTP.
+
+| Statement | Warm buffers before | Warm buffers after | Cold reads before | Cold reads after | Cold before | Cold after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| All, both kinds | 282,273 | 35,321 | 14,325 | 4,735 | 609 ms | 283 ms |
+| Wearables, both kinds | 281,838 | 34,886 | 14,325 | 4,735 | 786 ms | 245 ms |
+| Emotes, both kinds | 280,630 | 33,678 | 14,325 | 4,735 | 690 ms | 226 ms |
+| All, primary | 282,273 | 29,172 | 14,325 | 4,308 | 632 ms | 240 ms |
+| Wearables, primary | 281,838 | 28,737 | 14,325 | 4,308 | 628 ms | 223 ms |
+| Emotes, primary | 280,630 | 27,529 | 14,325 | 4,308 | 603 ms | 211 ms |
+| Deals rail (12, primary) | 280,553 | 27,452 | 13,500 | 3,483 | 583 ms | 212 ms |
+
+Each statement made 63,102 `trades_pkey` probes before. After, a primary read makes none, and a read of both kinds makes 746 from the USD-pegged payments index. The cursor reads fell from about 3,400 buffers to 8. The rest is spent per unexpired trade (its verdict) and per listable trade (its assets, item and collection), and in the store-mint branch, which reads `shop.items`. Under a forced generic plan the reads chose the same indexes.
+
+**Results didn't change.** Each statement returned the same rows before and after. With the previous SQL, the LAND map, a contract-scoped catalogue read, trending's enrichment and three `/v3/catalog/items` reads kept their plans and buffers whether or not the two indexes existed. With this change, trending's item lookup by key (`build_items_by_keys_sql`) passes reads like the feeds, so it reads each kind apart too, and its plan and buffers can change; its rows don't.
+
+**Size.** `idx_trades_type_expires` is 952 kB and built in 61 ms with the heap cached; `idx_trade_assets_received_usd` is 40 kB and built in 8 ms.
 
 ## Latest sale per token
 

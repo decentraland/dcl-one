@@ -5719,6 +5719,468 @@ async fn the_publication_check_reads_only_the_newest_event() {
     db.drop().await;
 }
 
+/// An installation published before the rank: the migration backfills each
+/// right's first transfer and each active estate's size (0 with no member),
+/// builds the rank indexes, and seeds the rank row with the cursor's
+/// identity and the counts, so the first read after it ranks without a new
+/// event.
+#[tokio::test]
+async fn the_migration_ranks_an_installation_without_a_new_event() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("land_rank_upgrade", Schema::Full, 4).await else {
+        return;
+    };
+    let pool = &db.pool;
+    // A stamped database before the rank: neither the table, the indexes,
+    // the columns nor the step.
+    sqlx::raw_sql(
+        "DROP TABLE land_authz.token_rank; \
+         DROP INDEX land_authz.token_right_owned_rank_idx; \
+         DROP INDEX land_authz.token_right_estate_rank_idx; \
+         ALTER TABLE land_authz.token_right DROP COLUMN minted_block, DROP COLUMN minted_log, DROP COLUMN estate_size;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let step = "0117_land_authz_token_rank";
+    let removed = sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(step)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(removed.rows_affected(), 1);
+    // Published at 30 after a rewind (`rewrites` 2): parcels 1 and 2, an
+    // estate 7 holding parcel 1 and an empty estate 8.
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started, history_timestamps_ready, rewrites) VALUES ($1, $2, $3, 30, 30, timezone('UTC', now()), true, true, 2)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES \
+           (10, 1, 10, '{LAND}', 'transfer', 1, '{ALICE}'), (10, 0, 10, '{LAND}', 'transfer', 2, '{ALICE}'), \
+           (20, 0, 20, '{LAND}', 'transfer', 1, '{BOB}'), \
+           (11, 0, 11, '{ESTATE}', 'transfer', 7, '{ALICE}'), (12, 0, 12, '{ESTATE}', 'transfer', 8, '{ALICE}'); \
+         INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) VALUES \
+           (13, 0, 13, '{ESTATE}', 'add_land', 1, 7); \
+         INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log) VALUES \
+           ('{LAND}', 1, '{BOB}', 20, 0), ('{LAND}', 2, '{ALICE}', 10, 0), \
+           ('{ESTATE}', 7, '{ALICE}', 11, 0), ('{ESTATE}', 8, '{ALICE}', 12, 0); \
+         INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) VALUES (1, 7, 13, 0);"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let upgrade =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert_eq!(upgrade.steps, [step]);
+    type Right = (String, String, Option<i64>, Option<i32>, Option<i32>);
+    let rights: Vec<Right> = sqlx::query_as(
+        "SELECT token_address::text, token_id::text, minted_block, minted_log, estate_size \
+         FROM land_authz.token_right ORDER BY token_address, token_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let want: Vec<Right> = vec![
+        (ESTATE.into(), "7".into(), Some(11), Some(0), Some(1)),
+        (ESTATE.into(), "8".into(), Some(12), Some(0), Some(0)),
+        (LAND.into(), "1".into(), Some(10), Some(1), None),
+        (LAND.into(), "2".into(), Some(10), Some(0), None),
+    ];
+    assert_eq!(rights, want);
+    let rank: (String, String, String, i64, Option<i64>, i64, i64) = sqlx::query_as(
+        "SELECT network, land_registry, estate_registry, rewrites, ranked_through, owned_parcels, owned_nonempty_estates \
+         FROM land_authz.token_rank",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rank,
+        (
+            NETWORK_MAINNET.into(),
+            LAND.into(),
+            ESTATE.into(),
+            2,
+            Some(30),
+            2,
+            1
+        )
+    );
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = 'land_authz' AND indexname LIKE 'token_right_%rank_idx' ORDER BY indexname",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        indexes,
+        ["token_right_estate_rank_idx", "token_right_owned_rank_idx"]
+    );
+    // A second migrate keeps the rank row the folds wrote since.
+    sqlx::query("UPDATE land_authz.token_rank SET owned_parcels = 99")
+        .execute(pool)
+        .await
+        .unwrap();
+    let again =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert!(again.steps.is_empty());
+    let parcels: i64 = sqlx::query_scalar("SELECT owned_parcels FROM land_authz.token_rank")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(parcels, 99, "the seed runs once");
+    db.drop().await;
+}
+
+/// The seed names every cursor, a registry pair with no rights at zero, and
+/// a fresh bootstrap, with no cursor, has no rank row.
+#[tokio::test]
+async fn the_rank_seed_counts_zero_and_skips_a_fresh_database() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    let Some(db) = OwnedDatabase::new("land_rank_seed", Schema::Full, 4).await else {
+        return;
+    };
+    let pool = &db.pool;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM land_authz.token_rank")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "a fresh bootstrap has no rank");
+    sqlx::raw_sql(
+        "DROP TABLE land_authz.token_rank; \
+         DROP INDEX land_authz.token_right_owned_rank_idx; \
+         DROP INDEX land_authz.token_right_estate_rank_idx; \
+         ALTER TABLE land_authz.token_right DROP COLUMN minted_block, DROP COLUMN minted_log, DROP COLUMN estate_size; \
+         DELETE FROM meta.schema_steps WHERE step = '0117_land_authz_token_rank';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started, history_timestamps_ready) VALUES ($1, $2, $3, 5, 5, timezone('UTC', now()), true, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    let rank: (i64, Option<i64>, i64, i64) = sqlx::query_as(
+        "SELECT rewrites, ranked_through, owned_parcels, owned_nonempty_estates FROM land_authz.token_rank WHERE network = $1",
+    )
+    .bind(NETWORK_MAINNET)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(rank, (0, Some(5), 0, 0));
+    db.drop().await;
+}
+
+/// The rank row lives apart from the cursor: a fold held open after writing
+/// it leaves the walk's cursor write free, as before.
+#[tokio::test]
+async fn a_fold_holding_its_rank_row_leaves_the_cursor_writable() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, full_replay_started, history_timestamps_ready) VALUES ($1, $2, $3, 10, true, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES (10, 0, 10, $1, 'transfer', 1, $2)")
+        .bind(LAND).bind(ALICE)
+        .execute(pool).await.unwrap();
+    let settings = Settings::for_tests();
+    let mut fold = pool.begin().await.unwrap();
+    crate::indexer::fold_in_tx(&mut fold, &settings, None)
+        .await
+        .unwrap();
+    let ranked: i64 = sqlx::query_scalar("SELECT count(*) FROM land_authz.token_rank")
+        .fetch_one(&mut *fold)
+        .await
+        .unwrap();
+    assert_eq!(ranked, 1, "the open fold wrote its rank row");
+    let mut walk = pool.acquire().await.unwrap();
+    sqlx::query("SET lock_timeout = '2s'")
+        .execute(&mut *walk)
+        .await
+        .unwrap();
+    crate::indexer::set_cursor(&mut walk, &settings, Some(10), 11, None)
+        .await
+        .expect("the walk writes the cursor while a fold holds its rank row");
+    drop(walk);
+    fold.rollback().await.unwrap();
+    db.drop().await;
+}
+
+/// A fold the pass left unpublished (the head moved on, a stop block, a
+/// failed head request) is extended by the next fold from the same published
+/// height, which re-folds every token touched past it: the other rights'
+/// first transfers are not recomputed. A rank row below the fold's `since`
+/// (an older writer published past it) or above the history's last block
+/// is not extended. A first transfer poisoned on a token no fold touches
+/// shows which.
+#[tokio::test]
+async fn a_fold_left_unpublished_is_extended_by_the_next() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let settings = Settings::for_tests();
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, full_replay_started, history_timestamps_ready) VALUES ($1, $2, $3, 10, true, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    let transfer = |block: i64, token: i64| async move {
+        sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES ($1, 0, $1, $2, 'transfer', $3, $4)")
+            .bind(block).bind(LAND).bind(token).bind(ALICE)
+            .execute(pool).await.unwrap();
+    };
+    let walk_to = |block: i64| async move {
+        sqlx::query("UPDATE land_authz.index_cursor SET last_block = $1")
+            .bind(block)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let minted = |token: i64| async move {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT minted_block FROM land_authz.token_right WHERE token_address = $1 AND token_id = $2",
+        )
+        .bind(LAND)
+        .bind(token)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let poison = || async move {
+        sqlx::query("UPDATE land_authz.token_right SET minted_block = 1 WHERE token_address = $1 AND token_id = 1")
+            .bind(LAND)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let rank = || async move {
+        sqlx::query_as::<_, (Option<i64>, i64)>(
+            "SELECT ranked_through, owned_parcels FROM land_authz.token_rank",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let set_ranked_through = |block: i64| async move {
+        sqlx::query("UPDATE land_authz.token_rank SET ranked_through = $1")
+            .bind(block)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    transfer(5, 1).await;
+    transfer(10, 2).await;
+    crate::indexer::fold(pool, &settings, None).await.unwrap();
+    assert!(
+        crate::indexer::mark_folded(pool, &settings, 10)
+            .await
+            .unwrap()
+    );
+    assert_eq!(minted(1).await, Some(5));
+
+    // A fold at 11, not published.
+    transfer(11, 3).await;
+    walk_to(11).await;
+    crate::indexer::fold(pool, &settings, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(rank().await, (Some(11), 3));
+
+    // The next pass folds from 10 again, to 12: it extends the row at 11.
+    poison().await;
+    transfer(12, 4).await;
+    walk_to(12).await;
+    crate::indexer::fold(pool, &settings, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(minted(1).await, Some(1), "no recompute of every right");
+    assert_eq!((minted(3).await, minted(4).await), (Some(11), Some(12)));
+    assert_eq!(rank().await, (Some(12), 4));
+
+    // A row above the history's last block is not this history's.
+    set_ranked_through(13).await;
+    crate::indexer::fold(pool, &settings, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(minted(1).await, Some(5), "re-initialised from above");
+    assert_eq!(rank().await, (Some(12), 4));
+
+    // A row below the fold's height: an older writer published past it.
+    assert!(
+        crate::indexer::mark_folded(pool, &settings, 12)
+            .await
+            .unwrap()
+    );
+    poison().await;
+    set_ranked_through(11).await;
+    crate::indexer::fold(pool, &settings, Some(12))
+        .await
+        .unwrap();
+    assert_eq!(minted(1).await, Some(5), "re-initialised from below");
+    assert_eq!(rank().await, (Some(12), 4));
+    db.drop().await;
+}
+
+/// What the rank maintenance writes on a changed fold, over 20,000 parcels
+/// with an owner each and 400 estates: the size recompute and the recount,
+/// bounded. One owner for every parcel would let the owner index deduplicate
+/// to a few pages and understate the recount.
+#[tokio::test]
+async fn the_rank_maintenance_of_a_changed_fold_is_bounded() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, full_replay_started, history_timestamps_ready) VALUES ($1, $2, $3, 100000, true, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+         SELECT g, 0, g, '{LAND}', 'transfer', g, '0x' || lpad(to_hex(g), 40, '0') FROM generate_series(1, 20000) g; \
+         INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+         SELECT g * 50, 1, g * 50, '{ESTATE}', 'transfer', g, '{ALICE}' FROM generate_series(1, 400) g; \
+         INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) \
+         SELECT g * 50, 2, g * 50, '{ESTATE}', 'add_land', g, g FROM generate_series(1, 400) g WHERE g % 2 = 0;"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let settings = Settings::for_tests();
+    crate::indexer::fold(pool, &settings, None).await.unwrap();
+    sqlx::raw_sql("VACUUM ANALYZE land_authz.token_right, land_authz.estate_land")
+        .execute(pool)
+        .await
+        .unwrap();
+    let buffers = |plan: &Value| -> u64 {
+        let root = &plan[0]["Plan"];
+        let counter = |name: &str| {
+            root[name]
+                .as_u64()
+                .unwrap_or_else(|| panic!("the plan reports {name}: {plan}"))
+        };
+        counter("Shared Hit Blocks") + counter("Shared Read Blocks")
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let sizes: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+        crate::indexer::ESTATE_SIZES_SQL
+    )))
+    .bind(ESTATE)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let recount: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+        crate::indexer::RANK_UPSERT_SQL
+    )))
+    .bind(NETWORK_MAINNET)
+    .bind(LAND)
+    .bind(ESTATE)
+    .bind(0_i64)
+    .bind(100_000_i64)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    let (sizes, recount) = (buffers(&sizes), buffers(&recount));
+    eprintln!("rank maintenance buffers: estate sizes {sizes}, recount {recount}");
+    assert!(sizes <= 1_500, "the size recompute touches {sizes} buffers");
+    assert!(recount <= 1_500, "the recount touches {recount} buffers");
+    db.drop().await;
+}
+
+/// A replay that switches registries ranks the new pair alone: numeric ids
+/// the old registries also used get the new registries' mints and sizes,
+/// and the rank row names the new pair and counts their rights.
+#[tokio::test]
+async fn a_registry_switch_ranks_the_new_registries() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, full_replay_started, history_timestamps_ready) VALUES ($1, $2, $3, 20, true, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES \
+           (10, 0, 10, '{LAND}', 'transfer', 1, '{ALICE}'), (11, 0, 11, '{ESTATE}', 'transfer', 5, '{ALICE}'); \
+         INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) VALUES \
+           (12, 0, 12, '{ESTATE}', 'add_land', 1, 5);"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let settings = Settings::for_tests();
+    crate::indexer::fold(pool, &settings, None).await.unwrap();
+    let other = Settings {
+        land_registry: "0x00000000000000000000000000000000000000aa".into(),
+        estate_registry: "0x00000000000000000000000000000000000000bb".into(),
+        ..Settings::for_tests()
+    };
+    assert_eq!(
+        crate::indexer::begin_replay(pool, &other, other.start_block)
+            .await
+            .unwrap(),
+        crate::indexer::ReplayStart::Begun
+    );
+    sqlx::query("UPDATE land_authz.index_cursor SET history_timestamps_ready = true")
+        .execute(pool)
+        .await
+        .unwrap();
+    // The new registries reuse parcel 1 and estate 5; estate 5 stays empty.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES \
+           (30, 0, 30, '{l}', 'transfer', 1, '{ALICE}'), (31, 0, 31, '{e}', 'transfer', 5, '{ALICE}'), \
+           (32, 0, 32, '{l}', 'transfer', 2, '{ALICE}');",
+        l = other.land_registry,
+        e = other.estate_registry,
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    crate::indexer::fold(pool, &other, None).await.unwrap();
+    let rights: Vec<(String, String, Option<i64>, Option<i32>)> = sqlx::query_as(
+        "SELECT token_address::text, token_id::text, minted_block, estate_size FROM land_authz.token_right \
+         WHERE token_address IN ($1, $2) ORDER BY token_address, token_id",
+    )
+    .bind(&other.land_registry)
+    .bind(&other.estate_registry)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rights,
+        vec![
+            (other.land_registry.clone(), "1".into(), Some(30), None),
+            (other.land_registry.clone(), "2".into(), Some(32), None),
+            (other.estate_registry.clone(), "5".into(), Some(31), Some(0)),
+        ]
+    );
+    let rank: (String, String, i64, i64) = sqlx::query_as(
+        "SELECT land_registry, estate_registry, owned_parcels, owned_nonempty_estates FROM land_authz.token_rank",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rank,
+        (
+            other.land_registry.clone(),
+            other.estate_registry.clone(),
+            2,
+            0
+        )
+    );
+    db.drop().await;
+}
+
 /// The Creator Hub's LAND list over a published index: each list filtered as
 /// the land-manager subgraph filtered it, estates with their parcels and
 /// data, the grantors' land per registry, the current authorizations, and

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './Tooltip.module.css'
@@ -41,6 +49,8 @@ export type TooltipProps = {
   bare?: boolean
   /** Draw a pointer from the tip to the anchor. */
   arrow?: boolean
+  /** Figma's dark, bold tooltip surface with a rounded pointer. */
+  surface?: 'dark-bold'
   /** Milliseconds the pointer stays on the anchor before the tip opens. Focus opens it at once. */
   enterDelay?: number
   /** The tip is the name of the wrapped control, not its description: for a control with no text of its own. */
@@ -65,7 +75,15 @@ export type TooltipProps = {
   gap?: number
 }
 
-type TipPosition = { left: number; top: number; side?: TooltipSide; ready?: boolean }
+type TipPosition = {
+  left: number
+  top: number
+  side?: TooltipSide
+  ready?: boolean
+  arrowOffset?: number
+  /** The anchor's rendered scale, which the tip drawn on <body> takes too. */
+  scale?: number
+}
 
 const GAP = 12
 const EDGE = 8
@@ -86,6 +104,20 @@ const HOOK_TIP = 'tt__tip'
 function toDevicePixel(value: number): number {
   const ratio = window.devicePixelRatio || 1
   return Math.round(value * ratio) / ratio
+}
+
+// A tip drawn on <body> leaves its anchor's transformed ancestors, such as an Explorer HUD popup scaled by
+// --ui-scale, so it applies their scale itself.
+function renderedScale(element: Element | null | undefined): number {
+  if (typeof DOMMatrixReadOnly === 'undefined') return 1
+  let scale = 1
+  for (let node = element; node; node = node.parentElement) {
+    const transform = getComputedStyle(node).transform
+    if (!transform || transform === 'none') continue
+    const matrix = new DOMMatrixReadOnly(transform)
+    scale *= Math.hypot(matrix.a, matrix.b)
+  }
+  return scale > 0 && Number.isFinite(scale) ? scale : 1
 }
 
 function placeInViewport(
@@ -159,6 +191,7 @@ export function Tooltip({
   disabled: disabledProp = false,
   bare = false,
   arrow = false,
+  surface,
   enterDelay,
   labelChild = false,
   align = 'center',
@@ -170,6 +203,7 @@ export function Tooltip({
 }: TooltipProps) {
   const ref = useRef<HTMLSpanElement>(null)
   const tipRef = useRef<HTMLSpanElement>(null)
+  const drawnScale = useRef(1)
   const id = useId()
   // With nothing to say the tip never opens and names nothing; the children still render.
   const rich = content != null && typeof content !== 'boolean' && content !== ''
@@ -179,6 +213,8 @@ export function Tooltip({
   const anchored = anchor !== undefined
   const manual = trigger === 'manual'
   const hud = appearance === 'hud'
+  const darkBold = surface === 'dark-bold' && !bare
+  const showArrow = arrow || darkBold
   const floating =
     !hud &&
     (portal ||
@@ -351,43 +387,62 @@ export function Tooltip({
   useEffect(() => {
     if (!floating || !open) return
     const measure = () => {
-      const rect = (anchored ? anchor : ref.current)?.getBoundingClientRect()
+      const target = anchored ? anchor : ref.current
+      const rect = target?.getBoundingClientRect()
       if (!rect) return
+      const scale = renderedScale(target)
+      const scaledGap = gap * scale
       if (keepInViewport) {
-        const tip = tipRef.current?.getBoundingClientRect()
-        if (!tip) return
-        const place = placeInViewport(side, rect, tip.width, tip.height, align, gap)
-        setPosition(
-          snap
-            ? {
-                ...place,
-                left:
-                  place.side === 'left'
-                    ? toDevicePixel(place.left + tip.width) - tip.width
-                    : toDevicePixel(place.left),
-                top:
-                  place.side === 'top'
-                    ? toDevicePixel(place.top + tip.height) - tip.height
-                    : toDevicePixel(place.top)
-              }
-            : place
-        )
+        const box = tipRef.current?.getBoundingClientRect()
+        if (!box) return
+        // The tip is measured under the scale it was last drawn with.
+        const drawn = drawnScale.current
+        const tip = { width: (box.width / drawn) * scale, height: (box.height / drawn) * scale }
+        const place = placeInViewport(side, rect, tip.width, tip.height, align, scaledGap)
+        const left = !snap
+          ? place.left
+          : place.side === 'left'
+            ? toDevicePixel(place.left + tip.width) - tip.width
+            : toDevicePixel(place.left)
+        const top = !snap
+          ? place.top
+          : place.side === 'top'
+            ? toDevicePixel(place.top + tip.height) - tip.height
+            : toDevicePixel(place.top)
+        const horizontal = place.side === 'top' || place.side === 'bottom'
+        // In the tip's own pixels, before its scale.
+        const arrowOffset =
+          (horizontal ? rect.left + rect.width / 2 - left : rect.top + rect.height / 2 - top) /
+          scale
+        setPosition({ ...place, left, top, arrowOffset, scale })
         return
       }
       const point =
         side === 'right'
-          ? { left: rect.right + gap, top: rect.top + rect.height / 2 }
+          ? { left: rect.right + scaledGap, top: rect.top + rect.height / 2, scale }
           : side === 'left'
-            ? { left: rect.left - gap, top: rect.top + rect.height / 2 }
+            ? { left: rect.left - scaledGap, top: rect.top + rect.height / 2, scale }
             : {
                 left: rect.left + rect.width / 2,
-                top: side === 'top' ? rect.top - gap : rect.bottom + gap
+                top: side === 'top' ? rect.top - scaledGap : rect.bottom + scaledGap,
+                scale
               }
       setPosition({ ...point, ready: true })
     }
     measure()
+    // A host may scale the anchor on resize in the next frame, as the Explorer HUD writes --ui-scale
+    // (explorer-core/lib/hudScale.ts). A transform changes no layout box, so nothing else re-measures the tip:
+    // measure in the next frame, which runs after the one the host asked for, since the host installed its listener first.
+    let frame: number | null = null
+    const resized = () => {
+      if (frame != null) return
+      frame = requestAnimationFrame(() => {
+        frame = null
+        measure()
+      })
+    }
     window.addEventListener('scroll', measure, true)
-    window.addEventListener('resize', measure)
+    window.addEventListener('resize', resized)
     const resize =
       keepInViewport && tipRef.current && typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(measure)
@@ -395,13 +450,18 @@ export function Tooltip({
     if (resize && tipRef.current) resize.observe(tipRef.current)
     return () => {
       window.removeEventListener('scroll', measure, true)
-      window.removeEventListener('resize', measure)
+      window.removeEventListener('resize', resized)
+      if (frame != null) cancelAnimationFrame(frame)
       resize?.disconnect()
       setPosition(UNPLACED)
     }
   }, [floating, open, side, align, anchored, anchor, keepInViewport, snap, gap])
 
   const placed = (keepInViewport && position.side) || side
+  const scale = position.scale ?? 1
+  useLayoutEffect(() => {
+    drawnScale.current = scale
+  }, [scale])
   const transform =
     side === 'right'
       ? 'translateY(-50%)'
@@ -410,6 +470,12 @@ export function Tooltip({
         : side === 'top'
           ? 'translate(-50%, -100%)'
           : 'translateX(-50%)'
+  // A placed tip has no transform transition, so it never zooms when its scale is applied or changes, and it scales
+  // from its top left corner, the point it is placed by.
+  const scaled: CSSProperties = {
+    transition: 'opacity 0.12s ease',
+    ...(scale === 1 ? null : { transformOrigin: '0 0' })
+  }
   const fixed: CSSProperties | undefined = !floating
     ? undefined
     : keepInViewport
@@ -419,7 +485,8 @@ export function Tooltip({
           top: position.top,
           right: 'auto',
           bottom: 'auto',
-          transform: 'none',
+          transform: scale === 1 ? 'none' : `scale(${scale})`,
+          ...scaled,
           opacity: 1,
           visibility: position.ready ? undefined : 'hidden'
         }
@@ -429,18 +496,22 @@ export function Tooltip({
           top: position.top,
           right: 'auto',
           bottom: 'auto',
-          transform,
+          transform: scale === 1 ? transform : `scale(${scale}) ${transform}`,
+          ...scaled,
           opacity: 1,
           visibility: position.ready ? undefined : 'hidden'
         }
   // The tip in the page (not floating) is placed by the stylesheet, which reads the gap from `--tt-gap`.
+  // A tip shifted inside the viewport keeps its dark-bold pointer on the anchor's centre.
+  const arrowOffset = darkBold && keepInViewport && floating ? position.arrowOffset : undefined
   const style =
-    maxWidth === undefined && gap === GAP
+    maxWidth === undefined && gap === GAP && arrowOffset === undefined
       ? fixed
       : ({
           ...fixed,
           ...(maxWidth === undefined ? null : { '--tt-max-width': maxWidth + 'px' }),
-          ...(gap === GAP ? null : { '--tt-gap': gap + 'px' })
+          ...(gap === GAP ? null : { '--tt-gap': gap + 'px' }),
+          ...(arrowOffset === undefined ? null : { '--tt-arrow-offset': arrowOffset + 'px' })
         } as CSSProperties)
   const tipClass = [
     styles.tip,
@@ -452,12 +523,13 @@ export function Tooltip({
     maxWidth !== undefined && styles.wrapText,
     interactive && styles.interactive,
     bare && styles.bare,
-    arrow && styles.arrow,
-    arrow && `${HOOK_TIP}--arrow`,
+    showArrow && styles.arrow,
+    showArrow && `${HOOK_TIP}--arrow`,
     hud && styles.hud,
     hud && variant === 'rail' && styles.hudRail,
     hud && multiline && styles.hudMultiline,
     hud && align === 'end' && variant !== 'rail' && !multiline && styles.hudEnd,
+    darkBold && styles.darkBold,
     tipClassName
   ]
     .filter(Boolean)

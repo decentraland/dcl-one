@@ -1597,7 +1597,16 @@ async fn unclaimed_requests_expire_after_seven_days_and_settled_ones_are_deleted
     set_clock(settled + Duration::days(30) - Duration::milliseconds(1));
     sweep(&node).await;
     assert_eq!(requests(&node.pool, id).await.len(), 1);
+    // A restored database can hold many already settled requests. Each pass
+    // prunes a bounded batch and a later pass completes the backlog.
+    sqlx::query("INSERT INTO builder.validation_requests (id,collection_id,trigger,item_ids,created_at,settled_at,outcome)
+        SELECT gen_random_uuid(),collection_id,trigger,item_ids,created_at,settled_at,outcome
+        FROM builder.validation_requests CROSS JOIN generate_series(1,1000)
+        WHERE collection_id=$1 AND settled_at IS NOT NULL")
+        .bind(id).execute(&node.pool).await.unwrap();
     set_clock(settled + Duration::days(30));
+    sweep(&node).await;
+    assert_eq!(requests(&node.pool, id).await.len(), 1);
     sweep(&node).await;
     assert_eq!(
         requests(&node.pool, id).await,

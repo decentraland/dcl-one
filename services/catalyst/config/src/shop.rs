@@ -207,10 +207,6 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
     pub marketplace_catalog_cache_ttl_secs: u64,
 
-    /// Warm the default Shop feeds. When omitted, follows the catalog cache switch.
-    #[arg(long, env = "MARKETPLACE_FEED_WARMER_ENABLED", action = clap::ArgAction::Set)]
-    pub marketplace_feed_warmer_enabled: Option<bool>,
-
     // The marketplace chain indexes (src/marketplace/{chain_walk,nft_index,
     // trade_events}): eth_getLogs over the TRADE_RPC_URLS entry of each chain
     // (1=, 137=; ETH_RPC_URL for Ethereum when the list has none), the item
@@ -758,6 +754,11 @@ pub struct ShopConfig {
     /// The cadence of the Shop's email outboxes: the availability alerts and the purchase receipts.
     #[arg(long, env = "SHOP_NOTIFY_DELIVERY_INTERVAL_SECS", default_value_t = 30)]
     pub shop_notify_delivery_interval_secs: u64,
+
+    /// Fleet-wide policy for availability alerts. Set on every replica to record due alerts as
+    /// skipped. By default they stay queued until a replica with mail credentials can send them.
+    #[arg(long, env = "SHOP_NOTIFY_SKIP_DELIVERY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub shop_notify_skip_delivery: bool,
 
     /// Where the purchase receipt's images are served from; empty uses `SHOP_BASE_URL/email`, the
     /// Shop app's `public/email`.

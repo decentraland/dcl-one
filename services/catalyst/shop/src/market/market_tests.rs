@@ -421,7 +421,6 @@ fn market_settings(url: &str, eth_url: &str, writes: bool) -> Settings {
         mirrors_enabled: true,
         mirror_pages_per_tick: 1,
         catalog_cache_ttl: Duration::ZERO,
-        feed_warmer_enabled: false,
         admin_token: Some("s3cr3t".to_string()),
         ..MarketSettings::default()
     })
@@ -2240,10 +2239,6 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         assert_eq!(cache, expected, "{uri}");
     }
     selling.readers.end_refresh(&directory, hold, true);
-
-    // The Shop feed warmer reads the default feeds the route answers.
-    super::feed_warmer::served::the_default_feeds_are_read_under_the_warming_bound(&selling, &pool)
-        .await;
 
     sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
         .bind(WALLET_A)
@@ -8326,7 +8321,15 @@ async fn v1_item_key_pages_match_enrichment_before_pagination() {
             search,
             ..Default::default()
         };
-        let (sql, args) = build_items_query(&f, None, None, now, None, false);
+        let (sql, args) = build_items_query(
+            &f,
+            &super::items::ServedItems::mainnets(),
+            None,
+            None,
+            now,
+            None,
+            false,
+        );
         sqlx::query_scalar_with::<_, serde_json::Value, _>(
             sqlx::AssertSqlSafe(format!("SELECT to_jsonb(p) FROM ({sql}) p")),
             args,
@@ -8363,7 +8366,15 @@ async fn v1_item_key_pages_match_enrichment_before_pagination() {
             first: Some(1),
             ..f
         };
-        let (sql, args) = build_items_query(&f, None, None, now, None, false);
+        let (sql, args) = build_items_query(
+            &f,
+            &super::items::ServedItems::mainnets(),
+            None,
+            None,
+            now,
+            None,
+            false,
+        );
         let id: String = sqlx::query_scalar_with(
             sqlx::AssertSqlSafe(format!("SELECT p.item_id FROM ({sql}) p")),
             args,
@@ -8391,7 +8402,15 @@ async fn v1_item_key_pages_match_enrichment_before_pagination() {
     assert!(eth[0]["trade_id"].is_null());
     assert_eq!(matic[0]["network"], "matic");
     assert_eq!(matic[0]["trade_id"], listed);
-    let (sql, args) = build_items_query(&ItemFilters::default(), None, None, now, None, true);
+    let (sql, args) = build_items_query(
+        &ItemFilters::default(),
+        &super::items::ServedItems::mainnets(),
+        None,
+        None,
+        now,
+        None,
+        true,
+    );
     let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_one(&db.pool)
         .await
@@ -14715,6 +14734,319 @@ async fn catalog_serves_the_verified_amoy_rows_with_their_chain_id() {
             assert_eq!(code, StatusCode::OK, "{page}");
             assert_eq!(page["total"], 0, "{page}");
             assert_eq!(page["data"], json!([]), "{page}");
+        }
+    }
+    own.drop().await;
+}
+
+/// `items` of `contract` on Polygon by [`CREATOR`], approved, behind fresh
+/// mirror passes, nft publication and trade cursors, with a MANA spot at 0.02
+/// for the credit routes.
+async fn served_items_market(pool: &PgPool, contract: &str, items: &[&str]) {
+    for item in items {
+        seed_item_row(pool, contract, item, CREATOR).await;
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.items SET search_is_collection_approved = true WHERE contract_address = '{contract}';
+         INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
+         SELECT m,n,'test',timezone('UTC',now())
+         FROM unnest(ARRAY['collections','items']) m CROSS JOIN unnest(ARRAY['ethereum','matic']) n;
+         INSERT INTO economy.price_snapshots (source, mana_usd, taken_at)
+         VALUES ('coingecko', 0.02, timezone('UTC', now()))"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    super::owned_items::test_support::publish(
+        pool,
+        &[super::chain_walk::ChainNet::Matic],
+        false,
+        Duration::ZERO,
+    )
+    .await;
+    super::trade_events::tests::publish_cursors(pool).await;
+}
+
+/// On the Sepolia/Amoy pair `/v3/catalog/items` and `/v1/items` serve only the
+/// catalogue rows of the served chain that are proven there, in the page and
+/// in the total: the rows of a short page, and the count a full page runs. A
+/// row left on Polygon mainnet (its proof flag set, so only its chain refuses
+/// it) and an Amoy row not yet verified are in neither, and each row served
+/// names its own chain.
+#[tokio::test]
+async fn item_routes_serve_only_the_proven_rows_of_the_served_chain() {
+    // Install the process-wide served pair without changing the mainnet tests.
+    const CHILD: &str = "CATALYST_AMOY_ITEMS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::item_routes_serve_only_the_proven_rows_of_the_served_chain"
+                )
+                .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove("ETH_NETWORK")
+            .env_remove("POLYGON_CHAIN_ID")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    served_items_market(pool, &contract, &["1", "2", "3", "4"]).await;
+    let mut settings = state.settings.clone();
+    settings.eth_network = "sepolia".into();
+    settings.market.indexes.chain_id_ethereum = 11_155_111;
+    settings.market.indexes.chain_id_matic = 80_002;
+    super::catalog::install_served_chains(&settings.market.indexes);
+    let testnet = market_router(Arc::new(super::MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        settings,
+    )));
+    for statement in [
+        "UPDATE shop.mirror_state SET chain_id=CASE network WHEN 'matic' THEN 80002 ELSE 11155111 END, marks_item_rows=true",
+        // 1 and 4 proven on Amoy, 2 on Amoy unproven, 3 left on Polygon mainnet.
+        "UPDATE shop.items SET chain_id = CASE WHEN item_id = 3 THEN 137 ELSE 80002 END, testnet_verified = (item_id <> 2)",
+        "UPDATE shop.collections SET chain_id=80002,testnet_verified=true WHERE network='matic'",
+        "UPDATE shop.chain_cursor SET chain_id=CASE network WHEN 'matic' THEN 80002 ELSE 11155111 END,
+          sepolia_trade_v1=(network='ethereum' AND indexer='trade_events')",
+    ] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+    let urns: String = (1..=4)
+        .map(|item| format!("&urn=urn:decentraland:matic:collections-v2:{contract}:{item}"))
+        .collect();
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        for (query, page) in [
+            // A short page: its rows are the total.
+            (format!("creator={CREATOR}&first=10"), vec!["1", "4"]),
+            // A full page and the page past it: the count statement.
+            (format!("creator={CREATOR}&first=1"), vec!["1"]),
+            (format!("creator={CREATOR}&first=1&skip=1"), vec!["4"]),
+            (format!("network=MATIC{urns}&first=1&skip=2"), vec![]),
+        ] {
+            let uri = format!("{route}?{query}");
+            let (code, body) = get(testnet.clone(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 2, "{uri}: {body}");
+            let rows = body["data"].as_array().unwrap();
+            let ids: Vec<&str> = rows
+                .iter()
+                .map(|row| row["itemId"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, page, "{uri}: {body}");
+            assert!(
+                rows.iter().all(|row| row["chainId"] == 80_002),
+                "{uri}: {body}"
+            );
+        }
+    }
+
+    // A search reads an item's collection name only from a served collection: on
+    // the item's chain and proven there. Every item below is a proven Amoy row.
+    // `named`'s collection is served, `retained`'s is left on Polygon mainnet
+    // and `unproven`'s is an Amoy one not yet verified; one item of `retained`
+    // matches by its own name.
+    let t = tag();
+    let (named, retained, unproven) = (contract_of(&t, 2), contract_of(&t, 3), contract_of(&t, 4));
+    for (c, item) in [
+        (&named, "1"),
+        (&retained, "1"),
+        (&retained, "2"),
+        (&unproven, "1"),
+    ] {
+        seed_item_row(pool, c, item, CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET chain_id = 80002, testnet_verified = true, search_is_collection_approved = true,
+           name = CASE WHEN contract_address = $2 AND item_id = 2 THEN 'Gala hat' ELSE 'Item' END
+         WHERE contract_address = ANY($1)",
+    )
+    .bind(vec![named.clone(), retained.clone(), unproven.clone()])
+    .bind(&retained)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE shop.collections c SET name = v.name, chain_id = v.chain, testnet_verified = v.proven
+         FROM (VALUES ($1, 'Alpha Gala', 80002, true), ($2, 'Beta Gala', 137, true),
+                      ($3, 'Gamma Gala', 80002, false)) AS v(contract, name, chain, proven)
+         WHERE c.network = 'matic' AND c.contract_address = v.contract",
+    )
+    .bind(&named)
+    .bind(&retained)
+    .bind(&unproven)
+    .execute(pool)
+    .await
+    .unwrap();
+    let expected = [format!("{named}-1"), format!("{retained}-2")];
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        let mut paged = Vec::new();
+        for query in [
+            "search=gala&first=10",
+            // A full page and the page past it: the count statement.
+            "search=gala&first=1",
+            "search=gala&first=1&skip=1",
+        ] {
+            let uri = format!("{route}?{query}");
+            let (code, body) = get(testnet.clone(), &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 2, "{uri}: {body}");
+            let mut ids: Vec<String> = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect();
+            if query.contains("first=1&") || query.ends_with("first=1") {
+                assert_eq!(ids.len(), 1, "{uri}: {body}");
+                paged.append(&mut ids);
+            } else {
+                ids.sort();
+                let mut all = expected.to_vec();
+                all.sort();
+                assert_eq!(ids, all, "{uri}: {body}");
+            }
+        }
+        paged.sort();
+        let mut all = expected.to_vec();
+        all.sort();
+        assert_eq!(paged, all, "{route}: the two one-row pages");
+    }
+    own.drop().await;
+}
+
+/// `/v3/catalog/items` carries an item's cheapest open item order at the value
+/// its credit price comes from, whatever the orders' ids or payments; `/v1/items`
+/// keeps the newest by id. Of a 5 USD order and a newer 9 USD one the credit
+/// catalogue carries the 5, then a 100 MANA one (2 USD at the 0.02 spot) over
+/// both. Both routes repair a thumbnail stored as a bare Polygon collection URN,
+/// as the catalog does, and keep a canonical one byte for byte, a port included.
+#[tokio::test]
+async fn the_credit_catalogue_carries_the_cheapest_offer_and_items_repair_l2_thumbnails() {
+    let url = serve_empty_graph().await;
+    let Some((state, own)) = state_over_own(&url, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let contract = contract_of(&tag(), 1);
+    let _spot = crate::price::test_support::SNAPSHOTS.lock().await;
+    served_items_market(pool, &contract, &["1", "2", "3"]).await;
+    let usd = "5000000000000000000";
+    let offers = vec![
+        item_listing(pool, "MATIC", 137, &contract, "1", usd).await,
+        item_listing(pool, "MATIC", 137, &contract, "1", usd).await,
+    ];
+    // The newer by id asks 9 USD.
+    let newer: String = sqlx::query_scalar(
+        "WITH newer AS (SELECT max(id::text) AS id FROM shop.trades WHERE id::text = ANY($1))
+         UPDATE shop.trade_assets_erc20 e SET amount = 9000000000000000000
+         FROM shop.trade_assets a, newer
+         WHERE e.asset_id = a.id AND a.direction = 'received' AND a.trade_id::text = newer.id
+         RETURNING newer.id",
+    )
+    .bind(&offers)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let older = offers.iter().find(|id| **id != newer).unwrap().clone();
+    let app = || market_router(state.clone());
+    let item = |route: &str, item: &str| {
+        let uri = format!("{route}?contractAddress={contract}&itemId={item}");
+        let app = app();
+        async move {
+            let (code, body) = get(app, &uri).await;
+            assert_eq!(code, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(body["total"], 1, "{uri}: {body}");
+            body["data"][0].clone()
+        }
+    };
+    let row = item("/v3/catalog/items", "1").await;
+    assert_eq!(
+        (
+            row["tradeId"].as_str(),
+            row["price"].as_str(),
+            &row["priceCredits"]
+        ),
+        (Some(older.as_str()), Some(usd), &json!(50)),
+        "{row}"
+    );
+    let row = item("/v1/items", "1").await;
+    assert_eq!(row["tradeId"].as_str(), Some(newer.as_str()), "{row}");
+    let (mana, _) = insert_trade_on(
+        pool,
+        "MATIC",
+        137,
+        "public_item_order",
+        CREATOR,
+        Asset {
+            asset_type: 4,
+            contract: contract.clone(),
+            value: "1".into(),
+        },
+        Asset {
+            asset_type: 1,
+            contract: listings::mana_token(137).unwrap().into(),
+            value: "100000000000000000000".into(),
+        },
+    )
+    .await;
+    let row = item("/v3/catalog/items", "1").await;
+    assert_eq!(
+        (row["tradeId"].as_str(), &row["priceCredits"]),
+        (Some(mana.as_str()), &json!(20)),
+        "{row}"
+    );
+
+    // Item 2's thumbnail is a bare Polygon URN behind a host with a port; item
+    // 3's is already canonical behind the same host.
+    let bare = contract.trim_start_matches("0x");
+    let contents = "https://peer.example:443/lambdas/collections/contents";
+    let canonical =
+        format!("{contents}/urn:decentraland:matic:collections-v2:{contract}:3/thumbnail");
+    for (item, image) in [
+        (
+            "2",
+            format!("{contents}/urn:decentraland:polygon:collections-v2:{bare}/thumbnail"),
+        ),
+        ("3", canonical.clone()),
+    ] {
+        sqlx::query(
+            "UPDATE shop.items SET image = $3 WHERE contract_address = $1 AND item_id = $2::numeric",
+        )
+        .bind(&contract)
+        .bind(item)
+        .bind(image)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let repaired = format!("{contents}/urn:decentraland:matic:collections-v2:0x{bare}:2/thumbnail");
+    for route in ["/v3/catalog/items", "/v1/items"] {
+        for (item_id, thumbnail) in [("2", &repaired), ("3", &canonical)] {
+            let row = item(route, item_id).await;
+            assert_eq!(
+                row["thumbnail"].as_str(),
+                Some(thumbnail.as_str()),
+                "{route}: {row}"
+            );
+            assert_eq!(row["chainId"], 137, "{route}: {row}");
         }
     }
     own.drop().await;

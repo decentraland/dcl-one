@@ -90,7 +90,6 @@ mod ethereum_bid_refold;
 pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
-pub mod feed_warmer;
 mod historical;
 pub mod items;
 pub mod lambdas_catalog;
@@ -304,7 +303,6 @@ pub struct MarketSettings {
     /// The Transak card on-ramp's credentials (`TRANSAK_*`); `None` answers 503.
     pub transak: Option<transak::TransakSettings>,
     pub catalog_cache_ttl: Duration,
-    pub feed_warmer_enabled: bool,
     /// `MARKETPLACE_BASE_URL`: the site links the trade notification events point at.
     pub marketplace_base_url: String,
     /// The chain indexes (`nft`, `trade_events`), the neighbours job and the
@@ -344,7 +342,6 @@ impl std::fmt::Debug for MarketSettings {
             .field("wert", &self.wert.is_some())
             .field("transak", &self.transak.is_some())
             .field("catalog_cache_ttl", &self.catalog_cache_ttl)
-            .field("feed_warmer_enabled", &self.feed_warmer_enabled)
             .field("marketplace_base_url", &self.marketplace_base_url)
             .field("indexes", &self.indexes)
             .field("tips", &self.tips)
@@ -365,7 +362,6 @@ impl Default for MarketSettings {
             wert: None,
             transak: None,
             catalog_cache_ttl: Duration::from_secs(30),
-            feed_warmer_enabled: true,
             marketplace_base_url: "https://decentraland.org/marketplace".to_string(),
             indexes: chain_walk::IndexSettings::default(),
             tips: tips::TipSettings::default(),
@@ -390,7 +386,6 @@ impl MarketSettings {
         trade_rpc_urls: Option<&str>,
         admin_token: Option<String>,
         catalog_cache_ttl_secs: u64,
-        feed_warmer_enabled: Option<bool>,
         marketplace_base_url: &str,
         self_hosts: &[String],
     ) -> anyhow::Result<Self> {
@@ -416,7 +411,6 @@ impl MarketSettings {
             wert: None,
             transak: None,
             catalog_cache_ttl: Duration::from_secs(catalog_cache_ttl_secs),
-            feed_warmer_enabled: feed_warmer_enabled.unwrap_or(catalog_cache_ttl_secs > 0),
             marketplace_base_url: marketplace_base_url.trim_end_matches('/').to_string(),
             indexes: chain_walk::IndexSettings::default(),
             tips: tips::TipSettings::default(),
@@ -1008,7 +1002,6 @@ impl MarketplaceState {
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
         catalog::spawn_picks_reload(self, jobs);
-        feed_warmer::spawn(self, jobs);
         features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         crate::coupons::sync::spawn_job(self, jobs);

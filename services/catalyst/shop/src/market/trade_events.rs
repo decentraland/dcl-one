@@ -29,7 +29,7 @@
 //! called by `trades::ready`; the stored records of `/v1/trades` carry no
 //! status and wait for the trades mirror only), and
 //! `unified_trades` lists a trade only while its network's cursor is ready
-//! and its open verdict is published ([`listable_on_chain_sql`]), in the same
+//! and its open verdict is published ([`listable_on_cursors_sql`]), in the same
 //! statement, so a cursor that falls behind after the gate drops the trade
 //! instead of listing it again. `/v1/bids` reports `sold` and `cancelled`
 //! from the same verdicts, and `GET /v1/trades/{hashed_signature}/accept`
@@ -101,7 +101,7 @@ type Deployment = (&'static str, u64, bool);
 /// decentraland/marketplace-squid-core@85c6832e96e5459b37f0f315b8e384693684e12d,
 /// src/eth/addresses/sepolia.ts. Its creation transaction is
 /// 0xd813aee88f1e1a21783ca8fa44868e926b9e2ddee3a73cc69919fcebd0edd337.
-const DEPLOYMENTS: [(i64, &[Deployment]); 4] = [
+pub(super) const DEPLOYMENTS: [(i64, &[Deployment]); 4] = [
     (
         listings::MATIC_MAINNET,
         &[
@@ -849,7 +849,7 @@ impl ChainIndex for TradeEventsIndex {
 /// published, or is bound to another chain than this process serves, is
 /// ignored ([`verdicts_ready_sql`]). For the duplicate-listing refusal,
 /// where an unpublished verdict must keep counting the trade as open; the
-/// open-listing feeds read [`listable_on_chain_sql`].
+/// open-listing feeds read [`listable_on_cursors_sql`].
 pub fn closed_on_chain_sql(t: &str, now_p: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM shop.trade_chain_state tcs \
@@ -890,6 +890,10 @@ pub fn unverifiable_sql(t: &str) -> String {
 /// The three checks for events past the fold (the trade executed or cancelled, its signer's
 /// index or its venue's index raised) run only while the network's log holds an event past the
 /// fold ([`caught_up_sql`]): every one of them reads only such events.
+///
+/// The reference form, reading the cursor once per trade: the feeds read
+/// [`listable_on_cursors_sql`], the same check over the statement's cursors, and this crate's
+/// tests read this one.
 pub fn listable_on_chain_sql(t: &str, now_p: &str) -> String {
     listable_on_chain_with(t, now_p, &caught_up_sql("c"))
 }
@@ -906,9 +910,42 @@ pub(crate) fn caught_up_sql(c: &str) -> String {
     )
 }
 
+/// The `trade_events` cursors [`listable_on_cursors_sql`] reads, as a SELECT: each cursor whose
+/// verdicts are published at `now_p` ([`verdicts_ready_sql`]), with its `network`, `chain_id`,
+/// `folded_block` and `caught_up` ([`caught_up_sql`]). Both depend on the cursor alone, so a
+/// statement reads them once instead of once per trade.
+pub(crate) fn trade_cursors_sql(now_p: &str) -> String {
+    format!(
+        "SELECT c.network, c.chain_id, c.folded_block, {caught_up} AS caught_up \
+         FROM shop.chain_cursor c WHERE c.indexer = 'trade_events' AND {ready}",
+        caught_up = caught_up_sql("c"),
+        ready = verdicts_ready_sql("c", now_p),
+    )
+}
+
+/// [`listable_on_chain_sql`] over `cursors`, the name of a relation holding
+/// [`trade_cursors_sql`]'s rows at the same instant: the same answer for every trade.
+pub(crate) fn listable_on_cursors_sql(t: &str, cursors: &str) -> String {
+    listable_from(t, &format!("{cursors} c"), "TRUE", "c.caught_up")
+}
+
 /// [`listable_on_chain_sql`] with `caught_up`, a predicate over the cursor `c`, in place of
 /// [`caught_up_sql`]: the checks for events past the fold run where it is not true.
 fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
+    listable_from(
+        t,
+        "shop.chain_cursor c",
+        &format!(
+            "c.indexer = 'trade_events' AND {ready}",
+            ready = verdicts_ready_sql("c", now_p)
+        ),
+        caught_up,
+    )
+}
+
+/// The listable check of trade `t` on the cursor rows `cursor_from` binds as `c`, kept by
+/// `cursor_where`, with `caught_up` a predicate over `c`.
+fn listable_from(t: &str, cursor_from: &str, cursor_where: &str, caught_up: &str) -> String {
     let watched = DEPLOYMENTS
         .iter()
         .flat_map(|(chain, deployments)| {
@@ -921,12 +958,12 @@ fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "EXISTS (SELECT FROM shop.chain_cursor c
+        "EXISTS (SELECT FROM {cursor_from}
                  JOIN (VALUES {watched}) AS venue(chain_id, address, requires_digest)
                    ON venue.chain_id = c.chain_id AND venue.address = lower({t}.contract)
                  JOIN shop.trade_chain_state s ON s.trade_id = {t}.id AND s.network = c.network
-                 WHERE c.indexer = 'trade_events' AND c.network = lower({t}.network)
-                   AND c.chain_id = {t}.chain_id AND {ready}
+                 WHERE {cursor_where} AND c.network = lower({t}.network)
+                   AND c.chain_id = {t}.chain_id
                    AND s.status = 'open' AND s.digest_failed_at IS NULL
                    AND s.folded_block BETWEEN 0 AND c.folded_block
                    AND (NOT venue.requires_digest OR s.digest IS NOT NULL)
@@ -951,7 +988,6 @@ fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
                          AND e.block_number > c.folded_block AND e.new_index IS NOT NULL
                          AND e.kind = 'contract_index_increased'
                    ))))",
-        ready = verdicts_ready_sql("c", now_p),
     )
 }
 

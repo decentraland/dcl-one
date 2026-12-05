@@ -2399,28 +2399,3 @@ async fn the_third_party_registry_projection_requires_its_switch_and_polygon_end
     assert_eq!((projection.make)().indexer(), INDEXER_THIRD_PARTY_REGISTRY);
     assert_eq!((projection.make)().chain_id(), 137);
 }
-
-#[test]
-fn the_feed_warmer_accepts_both_overrides_and_defaults_to_the_cache_switch() {
-    for (ttl, setting, expected) in [
-        (30, None, true),
-        (0, None, false),
-        (30, Some(false), false),
-        (0, Some(true), true),
-    ] {
-        let settings = super::MarketSettings::parse(
-            false,
-            60,
-            1,
-            None,
-            None,
-            ttl,
-            setting,
-            "https://decentraland.org/marketplace",
-            &[],
-        )
-        .unwrap();
-        assert_eq!(settings.feed_warmer_enabled, expected);
-        assert_eq!(settings.catalog_cache_ttl.as_secs(), ttl);
-    }
-}

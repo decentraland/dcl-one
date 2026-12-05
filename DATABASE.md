@@ -420,12 +420,20 @@ cache flush and operator data edits remain gated.
 The root operator plane owns `ops.process_jobs`: one UUID incarnation key, process
 label, database sample time, truncation marker and one JSONB job snapshot replaced
 as a unit. This document contains diagnostics only, never independently mutable
-control authority. Each serve publishes every five seconds even with fleet jobs
-disabled. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
+control authority. Each serve updates its scalar heartbeat every five seconds even
+with fleet jobs disabled. It replaces the JSON details at startup, on the first tick after 60 seconds,
+or when job membership, incarnation, state, errors, fleet-wide status or lease ownership change.
+A missed publication retries on the next tick. Each job's `detailSampledAt` records
+the database time of that full sample. Older rows use the heartbeat time, since
+their publishers wrote both together. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
 the sample-time index supports deletion of at most 128 rows older than 24 hours
 every five minutes per publisher. Reads consider at most 128 recent processes and return at most
-4,096 jobs, reporting truncation. Freshness expires after 30 seconds. Cost is
-O(processes × jobs) retained data and one small transaction per process per tick.
+4,096 jobs, reporting truncation. The API's `sampledAt` and `stale` now
+describe the process heartbeat, also returned as `heartbeatAt`. Heartbeats are
+stale after 30 seconds. Job details become stale with the heartbeat or after 90 seconds.
+Progress, passes and uptime are as of `detailSampledAt`. A failed detail write leaves
+a successful heartbeat committed and retries the details on the next tick. Cost is
+O(processes × jobs) retained data and one heartbeat update per process per tick plus a transaction when details or pruning are due.
 
 Lease acquisition captures the PostgreSQL backend PID/start timestamp and exact
 two-integer advisory key hashes under the existing bounded lease operation.
@@ -547,7 +555,8 @@ an error or a missed deadline the process's own bucket decides and
 `fleet_rate_limit_shared_denials_total{scope}` counts spends only the shared
 bucket refused.
 
-The leased `fleet-rate-limit-sweep` job, run by `serve` every 5 seconds, deletes
+The leased `fleet-rate-limit-sweep` job waits 30 seconds after an empty pass
+and 5 seconds after deleting rows. Each pass deletes
 at most 1,000 full buckets a pass in `full_at` order through
 `rate_limit_buckets_full_at_idx`, skipping rows a spend holds locked. The database
 clock supplies every time the statements compare, so processes need no
@@ -555,6 +564,30 @@ synchronized clocks. There is no foreign key: a key need not name a stored
 account. The rows are disposable; a database crash, a failover or a restore
 empties the table and re-opens each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
+
+## Remote content deny lists
+
+`content.denylist_remote_source` (`source`, `fetched_at`) and
+`content.denylist_remote` (`source`, `id`; primary key both, the id rows deleted
+with their source) hold the lists of `DENYLIST_URLS` as the node last fetched
+them. Content owns both; no other area reads them. `source` is the SHA-256 of
+the list's URL, never the URL, whose query may carry a credential. A source row
+with no id rows is a list that answered empty; no source row is a list never
+fetched. They are a cache of upstream lists, not local authority, and never the
+operator's `content.denylist`.
+
+Workload. Writes: the leased `content-denylist-remote` job, as it takes the lease
+and every 120 seconds, replaces each URL's list in one transaction that checks
+the lease's fence before it commits (stamp the source, delete the ids the new
+list dropped, insert the ids it added: an unchanged list rewrites only the
+source row), then deletes the sources no configured URL names. A URL whose fetch
+fails keeps its rows. Reads: every `serve` process, at boot and every 30 seconds,
+one statement that returns the configured sources with their ids by the primary
+key. A list is a few hundred ids and at most 100,000 (`MAX_ENTRIES`). Invariant:
+a reader sees a list whole, the one fetch that stored it. A process that starts
+before a URL has a source row fetches that URL once into its own memory and
+stores nothing. The tables arrive through the additive object pass, and the TS
+importer does not read or write them.
 
 ## Social flags document
 
@@ -893,14 +926,15 @@ displaced by the local projection. The lock also orders work during lease change
 The `poi` category of a derived place (`explore.place.categories`, rows with
 `raw.source = 'content'`) has one source, the served points-of-interest list
 (`explore_api.lists` united with the `explore_api.lists_local` overlay), and one
-writer, `places::poi::sync`: after each full derive pass and in the daily leased
+writer in `places::poi`. After each full derive pass and in the daily leased
 `places-poi-category` job, one transaction appends `poi` to the enabled, non-world
 derived rows whose `raw->'positions'` contain a listed parcel (one
 `@> ANY(jsonb[])` probe per value) and removes it from those that contain none.
-The addition reads `place_positions_path_gin` (a bitmap index scan on
-`@> ANY`); the removal asks for rows that match no probe, which no index
-answers, so it scans the table. Both statements match only rows that
-change, so a settled pass writes nothing. While `explore_api.lists` holds no
+Additions use the `place_positions_path_gin` index. Routine removal checks use
+the primary keys of previously tagged places observed during derivation. The
+first pass under a lease, recovery after failure, passes with more than 4,096
+tagged candidates, and the daily repair check the whole table for stale tags.
+A tag added after its page was read can survive until the next pass if the list changes again. Both statements update only changed rows, so a settled pass writes nothing. While `explore_api.lists` holds no
 `pois` rows the removal is skipped, so the overlay alone only adds. The
 derive upsert keeps a `poi` a row holds and never takes it from scene tags.
 
@@ -2655,8 +2689,13 @@ Tables and what they hold:
   warehouse already took and merges into the one it hasn't (its hashes, then
   the new ones it lacks, the newest kept up to the collection's item count
   and at most 40,000), so no acceptance is lost
-  before it is forwarded. A delivery marks the row forwarded only while its
-  body is still the one sent. Only the terms route inserts, updates and
+  before it is forwarded. Each send reserves its row with a UUID for 60
+  seconds. Settlement requires both the same reservation UUID and the sent body.
+  This also protects a changed body written by an older replica during an upgrade.
+  Reacceptance replaces the reservation even when the payload is identical.
+  An interrupted send can be retried after expiry without spending an
+  attempt. A warehouse response lost before settlement can cause repeat
+  delivery. Only the terms route inserts, updates and
   deletes its rows, and only its forward reads and updates them; no other
   statement reads it, no route answers it, and an operator reads it with
   SQL.
@@ -2677,8 +2716,8 @@ Statements:
 | delete | the collection row, then its items `FOR UPDATE ORDER BY id`; the decision; 503 when a standard collection's address differs from the one the RPC was asked about; the items' contents, the items and the row deleted; the upload records no item names any more | `collections_pkey`, `items_collection_created_idx`, `item_contents_pkey`, `item_contents_hash_idx` |
 | third-party publish | the collection row, then the provider's advisory lock, then the collection's named items `FOR UPDATE ORDER BY id`; the decision; the provider's submitted items counted against its allowance; the named items and their contents read; their files checked in one batch; the cheque inserted; one insert of the item curations; one of the collection curation | `collections_pkey`, `items_pkey`, `item_contents_pkey`, `collections_linked_contract_key`, `slot_usage_cheques_third_party_salt_key` |
 | publish | the collection's items in creation order, the copy's row and item ids for its contract; to assign ids, the rows locked as for a delete and one update per item | `items_collection_created_idx`, `shop.collections` and `shop.items` primary keys |
-| terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one update when the forward succeeds | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
-| terms forward pass | claims at most 50 due rows `FOR UPDATE SKIP LOCKED`, one update per delivered row | `terms_acceptances_due_idx` |
+| terms | the collection's item count; one delete of the signer's forwarded row of the event; one read of its waiting row; one insert or update of it; one conditional update when the send completes | `items_collection_created_idx`, `terms_acceptances_collection_signer_event_idx`, `terms_acceptances_pkey` |
+| terms forward pass | claims one due row at a time with `FOR UPDATE SKIP LOCKED`, up to 50 distinct rows per pass, and records each completed send | `terms_acceptances_due_idx` |
 
 Invariants:
 
@@ -2700,6 +2739,7 @@ Invariants:
 
 Upgrade: step `0087_builder_collection_lock` adds `collections.lock`; the
 schema's object pass creates `builder.terms_acceptances` and its indexes.
+Step `0118_builder_terms_forward_claim` adds the per-send reservation UUID.
 
 ## Builder third parties workload
 
@@ -3034,7 +3074,8 @@ signatures: the claim is an index scan of
 `builder.collections` per candidate, under `LockRows`; the daily count an
 index-only scan of `validation_requests_collection_created_idx`; supersede,
 abandon and expire scan `validation_requests_open_key` (199 open rows);
-retention a bitmap scan of `validation_requests_settled_idx`; the
+retention selects up to 1,000 due requests per pass in settlement-time order
+using `validation_requests_settled_idx` and skips rows held by another writer; the
 seen-signature sweep an index scan of
 `validator_seen_signatures_expires_idx`.
 
@@ -3120,6 +3161,18 @@ a row can be claimed again while its first claim is still working.
   `status` still `pending` and the claim's identity), as
   `credits.purchase_receipts` does. A pass counts each claimed row once: by its
   outcome, or as lost to another claim.
+
+Shop availability watching continues on fleet workers independently of mail credentials
+and the HTTP write gate. By default, only replicas with a configured HTML mailer
+register the delivery worker. With no capable replica, due rows retain their pending
+status and attempt count until a sender starts. A fleet that intentionally discards
+availability emails sets `SHOP_NOTIFY_SKIP_DELIVERY=true` on every worker. That mode
+records due rows as skipped and leaves subscriptions pending, even on a replica with
+credentials. Use a consistent policy across replicas sharing an outbox. When switching
+policy, stop workers using the previous policy before starting the replacement senders.
+During the first upgrade, drain or upgrade every older fleet worker without mail
+credentials before letting delivery resume. An older worker can still acquire the
+delivery lease and permanently skip pending alerts. Previously skipped rows remain terminal.
 
 The favorite-discount announcement (`shop::coupons::favorites`) reads a user's
 recent `item_discounted` notices and inserts the new ones in one transaction
@@ -3409,8 +3462,9 @@ failed key does not prevent successful keys from being retained.
 The workload consists of indexed key/`ANY` reads, existing active-pointer/profile
 lookups on misses and bounded page writes. No external await occurs inside an SQL
 transaction. `registry_profile_cache_expiry_idx(expires_at,profile_key)` supports
-the existing one-second leased expiry job, selecting and deleting at most 1,000
-expired rows per pass. Delayed cleanup affects storage growth, not freshness.
+the leased expiry job, which selects and deletes at most 1,000 expired profiles
+per pass. It waits one second after removing any profiles or friendship counters
+and 30 seconds when both tables have no expired rows. Delayed cleanup affects storage growth, not freshness.
 Production new-key rates and sustained reclamation capacity remain unmeasured.
 An authoritative cutover must import cached values with their remaining TTL or
 drain the source cache before switching readers; this runtime procedure is not
@@ -3498,11 +3552,10 @@ A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
 The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
-pass. Each worker locks and claims one due receipt immediately before processing it. A separate every-serve compactor uses the completed
+pass. Each worker locks and claims one due receipt immediately before processing it. One serving replica per job lease namespace compacts receipts, including in reader-only fleets. When job leases are disabled, every serve compacts locally. The compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
 stopping when a batch is partial. A nonempty batch commits its deletion and budget
-release together. An empty batch leaves the admission budget row untouched. Both jobs run every five seconds after their own preceding work,
-independently of fleet leases. Slow effects cannot hold up the cleanup callback;
+release together. An empty batch leaves the admission budget row untouched. After four full batches, the lease holder waits 50 ms before trying again. Each full pass can therefore reclaim 1,024 receipts per (pass duration + 50 ms). Partial passes, unleased local compaction, budget sampling and recovery wait five seconds. Each leased replica needs a session-affine PostgreSQL connection. Slow effects cannot hold up the cleanup callback;
 continuous expiry cannot make one callback drain indefinitely. These are work
 bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
 for at most 40 seconds. `attempts` increments durably on an owned claim, including
@@ -4925,6 +4978,88 @@ contracts can share an address. The reads are `/v3/catalog/unified?groupBy=item`
 Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
 nodes, sort methods and memory.
+
+## Shop open-trade feeds that name no contract
+
+Workload: the Shop's default feeds, newest first and one row per item
+(`/v3/catalog/unified?groupBy=item`, with and without `listingType=primary`,
+for all items, wearables and emotes), and the Sites newest and deals rails.
+They are the Shop's first page in world and on the web. Each read builds the
+`unified_trades` CTE for the trade kinds it lists and the received payments
+its branches take (`shop_queries::trades_read_by`): USD-pegged MANA for the
+native branch, MANA for the legacy one, item orders only unless the read
+includes legacy resales.
+
+The CTE starts from the open trades of each kind it reads, not from every
+trade's received asset:
+
+- `idx_trades_type_expires` on `shop.trades (type, expires_at)` finds the
+  unexpired trades of one kind. A read of item orders starts there.
+- A read of both kinds reads each kind's live trades apart, as two disjoint
+  `UNION ALL` arms with that kind's reads. An NFT-order arm whose reads take
+  only USD-pegged MANA starts from `idx_trade_assets_received_usd` on
+  `shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2`.
+  Every received USD-pegged payment is in it, including the item orders' ones,
+  which the arm then leaves out by kind. The listing legs read both kinds at
+  once, with each kind's reads.
+- The listable check reads each served network's `trade_events` cursor, and
+  whether its log holds an event past the fold, once per statement
+  (`unified_trade_cursors`, a materialized CTE). Both depend on the cursor
+  alone.
+
+Invariants:
+
+- The rows are those of one read over both kinds with one reads predicate:
+  the arms split by `type`, and each kind's reads are that predicate with the
+  kind fixed. The `catalog` test
+  `the_open_trades_are_the_same_rows_for_every_read` compares the CTE with its
+  previous build for every listing type, reads and contract scope, live and
+  with the listing legs, built or not.
+- Every read built on `shop_queries::with_trades` passes reads: the feeds
+  and rails, related items, legacy and importable listings, and the item
+  lookup by key of the trending and suggested rails
+  (`build_items_by_keys_sql`). A read of both kinds there takes the two arms.
+  The other readers of the CTE (the LAND map, `/v1/orders`, the NFT reads and
+  `/v3/catalog/items`) pass no reads and keep one read of both kinds.
+- Reads that name contracts keep starting from
+  `idx_trade_assets_sent_contract`. With the previous SQL, the LAND map, a
+  contract-scoped catalogue read, trending's enrichment and the
+  `/v3/catalog/items` reads kept their plans and buffers whether or not the
+  two indexes existed.
+- An expired trade stays in `idx_trades_type_expires` until it is deleted. A
+  feed reads the unexpired ones only, so the range grows with the trades of
+  its kind that have not expired yet, cancelled and sold ones included.
+- Write cost: each trade inserted adds one entry to
+  `idx_trades_type_expires`, and each received USD-pegged payment one to
+  `idx_trade_assets_received_usd`. Neither column changes after insert.
+
+Measurements are in [METRICS.md](METRICS.md#open-trade-index-and-per-kind-reads-2026-12-04).
+
+The object pass builds both indexes in the migrate transaction, so the trades
+mirror's writes to `shop.trades` and `shop.trade_assets` wait for the builds.
+To build them outside that window, run beforehand, with the same definitions as
+`schemas/30_shop.sql`:
+
+```sql
+CREATE INDEX CONCURRENTLY idx_trades_type_expires
+    ON shop.trades (type, expires_at);
+CREATE INDEX CONCURRENTLY idx_trade_assets_received_usd
+    ON shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2;
+```
+
+The object pass creates only objects the database lacks, so it then skips the
+indexes. It checks only the name. A failed concurrent build leaves an invalid
+index of that name, which the object pass would keep. Writes would maintain
+it, and the feeds would plan without it. So confirm both are valid before
+migrating:
+
+```sql
+SELECT indexrelid::regclass, indisvalid FROM pg_index
+WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_assets_received_usd'::regclass);
+```
+
+Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
+name, then build it again.
 
 ## Camera reel World gallery lookup
 
@@ -7622,6 +7757,52 @@ The shared catalogue admission statement is uncached and probes:
 `items` by their `(network, …)` keys, and the first `collection_event` past
 the publication by `(network, block_number, log_index)`.
 
+**The items routes.** `/v1/items`, `/v3/catalog/items`, `/v1/trendings`, the
+search suggest and credits pricing read `shop.items` through one statement
+builder (`market::items::build_items_query`).
+- **Served rows:** its page and its total keep only the rows this node serves
+  (`items::ServedItems`). A row qualifies when:
+  - its network is one the read admitted item metadata for;
+  - it is on the chain the node serves there;
+  - on a testnet, it carries `testnet_verified`.
+
+  This is the predicate the catalog's reads bind (`catalogue::membership_sql`).
+  A row another chain's source left behind, or one not yet proven, is in
+  neither. A row's `chainId` is its own `chain_id`.
+- **The collection:** an item's collection supplies its name for the search
+  and its minters for the open order's price. It is joined only where it is
+  served too: on the item's chain, and on a testnet proven there. The two
+  chains of a network share its label, so the address alone could name a
+  collection another chain's source left behind.
+- **The open item order:** `/v3/catalog/items` carries an item's cheapest open
+  item order, compared by the value its credit price comes from: the
+  USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
+  newest. The other readers keep the newest open order by id.
+
+Workload of `items_served_idx (search_is_collection_approved, network,
+chain_id, testnet_verified)`:
+- **What it serves:** a full first page, and any later page, reads its total
+  as `COUNT(*)` with the chain check. The index keeps the unfiltered totals of
+  `/v3/catalog/items` and `/v1/items` index-only scans.
+- **Other reads:** filtered totals and the pages read each row's heap page
+  anyway, so the check adds no buffers there.
+- **Writes:** one entry per item. `network` and `chain_id` never change on a
+  row. Approval and `testnet_verified` change at review and verification.
+- **Size:** 104 kB at 12,555 items.
+- **Measurements:** [Items routes' served rows (2026-12-05)](METRICS.md#items-routes-served-rows-2026-12-05).
+
+The object pass creates the index on a database that lacks it. To build it
+ahead of the deploy instead:
+
+```sql
+CREATE INDEX CONCURRENTLY items_served_idx ON shop.items (search_is_collection_approved, network, chain_id, testnet_verified);
+SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid = 'shop.items_served_idx'::regclass;
+```
+
+If `indisvalid` is false, drop it with `DROP INDEX CONCURRENTLY
+shop.items_served_idx` and build it again. The object pass checks only that
+the name exists.
+
 Catalog v1 and v2 read resale listings from the legacy order book on the
 catalogue snapshot. The book must stand at the published NFT fold and have
 no queued refold or unacknowledged writes to orders or ownership. The request
@@ -7681,28 +7862,6 @@ shorten the interval and trigger a fresh read. The partial
 `legacy_order_open_expiry_idx (network, expires_at)` supplies the first
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
-
-The Shop reads its default feeds every 60 s when `MARKETPLACE_FEED_WARMER_ENABLED`
-is true. When omitted, the warmer follows the v1 cache setting (a positive TTL enables it). The database's cache is shared, so one process
-in the fleet does it: the warmer is a fleet-wide job (`shop-feed-warmer`)
-that runs under its lease. An API replica, which runs no fleet jobs, stands
-it down.
-- **The feeds** are the first pages the Shop's clients open on
-  `/v3/catalog/unified`: All, wearable and emote, newest first, on sale, one
-  row per item, 48 to a page. Each is read twice: as is, and with
-  `listingType=primary`, which the clients send for a visitor without the
-  Marketplace.
-- **How it reads.** It is the route's own read, one feed at a time. The first
-  pass runs within 60 s of taking the lease, at a random point. Its page
-  statement runs under a 60 s bound, where a request's is 10 s, so a cold
-  page is read in full.
-- **Pass outcome.** A pass is the job's success only when it read all six
-  feeds. A failed read, or a pass cut short by shutdown, is a failed pass.
-  After failures the wait doubles, up to 15 minutes.
-- **What it does and doesn't do.** It answers no request: every request
-  still reads live under its own bound, with its own gate and proofs. It only
-  keeps the pages those feeds touch in the database's cache, so a request
-  finds them cold less often.
 
 The transaction holds a pooled connection, so a reader never waits on
 anything else while it holds it:
@@ -8401,12 +8560,15 @@ per call it makes.
 
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
-`auth-api-identity-sweep` job runs on every replica every 30 seconds. It
-first ends stale relay claims, then deletes expired requests (a relayed one
-once past its `kept_until`), expired identities, tombstones older than 14
-days and, when Magic deletion is configured, Magic deletion attempts older
-than a day. Each row is deleted once across replicas. The request cleanup
-first locks the expired rows it would delete (`FOR UPDATE SKIP LOCKED`),
+`auth-api-identity-sweep` job runs every 30 seconds on the fleet lease
+holder. Keep at least one serving process with `FLEET_JOBS_ENABLED=true` in each
+active fleet so shared expiry runs. Each API replica pushes validation events
+and outcomes to its own connected sockets. The lease holder first ends stale relay claims, then
+deletes expired requests (a relayed one once past its `kept_until`),
+expired identities, tombstones older than 14 days and Magic deletion
+attempts older than a day. Cleanup covers attempts admitted by any replica
+with Magic credentials. The request cleanup first locks the expired rows
+it would delete (`FOR UPDATE SKIP LOCKED`),
 then reads in a second statement whether each has a relay row (by primary
 key), so a claim being taken has committed before that read; a row another
 transaction holds waits for the next sweep. It runs READ COMMITTED
@@ -8675,9 +8837,22 @@ builds it from its own indexes.
   names 34 ms and the trades 16 ms. Composing the grid takes 0.14 s,
   serializing it 0.19 s (a 36.5 MB body) and gzip 0.04 s (4.4 MB stored).
   A published revision then costs the guarded write (60 to 85 ms, 4.7 to
-  4.8 MB of WAL), a reload in every process (70 to 93 ms to fetch, inflate
-  and parse, 50 to 130 MB of transient memory) and, for every map client
-  that fetches `/v2/tiles` again, 36.5 MB (the node does not compress it).
+  4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
+  and parse, 50 to 130 MB of transient memory). The build and every reload
+  also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
+  once, off the async workers. On the mainnet grid that is about 0.5 s to
+  serialize them (11 MB and 35 MB, freed once compressed) and 0.13 s to
+  compress them to 1.40 MB and 2.73 MB. Those 4.1 MB stay resident with the
+  grid, twice while a swap holds the old grid. Every request for the whole
+  grid is answered from them and none walks or serializes the tiles:
+  - a client that takes gzip gets the stored bytes;
+  - any other client gets them inflated in 64 KiB chunks as it reads (about
+    100 KiB transient per request; a whole v1 or v2 response took 8 ms or
+    18 ms on localhost);
+  - one that excludes both gets 406.
+
+  Requests with a bbox or a projection build their body per key, cached two
+  minutes and uncompressed: the node does not compress them.
   The 1-minute floor allows at most 60 revisions an hour (about 290 MB of
   WAL and 60 reloads per process). The live atlas published no revision in 80 minutes on
   2026-11-24 (its `landVersion` and `overlayVersion` held), so the floor
@@ -9183,8 +9358,9 @@ source that have no row yet, newest first:
   is never queued. An entity id in the operator's `content.denylist` (`id`, exact),
   or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
   by `content_denylist_lower_id_idx`), is left out, so the hourly skip, sweep
-  and queue cycle does not run for it; the remote lists exist only in the
-  node's memory and are checked at the claim.
+  and queue cycle does not run for it; the remote lists are not read by this
+  query (`content.denylist_remote` feeds the process's projection) and are
+  checked at the claim.
 - Worlds: `worlds.world_scenes` rows with `mirror_source IS NULL`: a replaced or
   undeployed scene has no row and a mirrored one has a source. A scene of a
   world with `worlds.worlds.blocked_since` set (an operator's block) is left out
@@ -10281,6 +10457,56 @@ index. A failed concurrent build leaves an invalid index of that name: drop it
 before retrying. Each nft fold maintains the index beside `nft_owner_idx` and
 `nft_item_idx`.
 
+### The LAND rank: the LAND page's "all" reads
+
+The LAND page's default reads have no order status and no owner. Ranking every owned token by its first `Transfer` read the whole LAND history per request: 2,411,664 buffers for a 24-row page on the dev database, 522,722 for its total. Instead, the land-authz folds keep a rank, and the page reads its own keys.
+
+**What the folds keep:**
+- On `land_authz.token_right`:
+  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. They are a position because the block-time repair rewrites times, never positions. The ranked page orders by `minted_block` (ties by address and numeric id, never by `minted_log`) and still reads the time from the first `Transfer` itself, sought by token and position; the reads don't use `minted_log`.
+  - `estate_size`: an estate's member count, 0 with none, NULL on parcels.
+- `land_authz.token_rank`, one row per network:
+  - the registries and `rewrites` of the history it describes, and the folded block (`ranked_through`);
+  - the owned parcels, and the owned estates with members.
+
+**When they change:**
+- Each fold that changes rights or memberships recomputes every active estate's size and both counts in its transaction. A fold with nothing to fold only moves `ranked_through`.
+- A fold extends the row when it names the cursor's registries and `rewrites` at a height from the fold's own `since` to the cursor's `last_block`. A fold left unpublished stamped a height past `since`, and the next fold from `since` re-folds every token touched past it. Any other row (an older writer published past its height, or a rewind) makes the fold recompute every right's first transfer as well.
+- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A walk, a replay rewind or the block-time repair can move the cursor while the fold runs (a reorg rewind locks the row `FOR UPDATE` and waits for the fold); the row then names the history the fold started from.
+- Nothing is ranked until the history's block times are repaired.
+- The fold never writes `index_cursor`, whose walk, publication and block-time repair don't wait on a fold.
+
+**When a read ranks.** Only when, on its snapshot:
+- `token_rank` names the cursor's registries and its `rewrites`, at or past the published `folded_block`;
+- no event lies past `folded_block`. Every fold since the publication then folded nothing, so the rank describes the published rights: a fold committed but not yet published, or one whose pass skipped the publication, keeps the read ranked;
+- `history_timestamps_ready` is set.
+
+The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
+
+**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+
+| Shape | Rows |
+| --- | --- |
+| `isLand` | owned parcels and owned estates with members |
+| `category=parcel` | owned parcels |
+| `category=estate` | owned estates with members |
+
+**The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
+
+| Read | Buffers |
+| --- | ---: |
+| the first page of 24 | 448 |
+| a page at 1,000 | 469 |
+| the total | 3 |
+
+The route also reads each returned estate's parcels (`estate_parcels`), by size. `the_ranked_land_page_pages_like_the_whole_set` compares every ranked shape with the read without the rank, page and total, through rebuilds, a removal, a move, an unpublished fold, an older writer's forward fold and same-height rewind, a quiet advance, and the block-time gate.
+
+**Migration.** Step `0117_land_authz_token_rank` adds the columns and backfills them. The object pass creates `token_rank` and seeds it from the cursor, so a published installation ranks without a new event. The object pass builds the two indexes in the same migrate transaction. They cover columns the step adds, so they cannot be built concurrently beforehand. `token_right` holds about 99,000 rows on the dev database, so the build is short, but it holds the land-authz fold's writes to `token_right` until the migration commits.
+
+Writers are stopped for the release. A land-authz writer older than the rank doesn't maintain it. Once it publishes, readers stop ranking until a rank-aware fold re-initialises the rank. Between its fold and its publication, though, readers would rank rights the rank doesn't describe, so no older writer may run after the migration.
+
 The recently sold walk's indexes come the same way: the object pass builds
 them in the migrate transaction, which blocks writes to `shop.nft` and
 `shop.nft_last_sale` while they build. They took 1.4 s and 1.2 s on the
@@ -11050,6 +11276,14 @@ denylist and Explorer wallet denylist
 each have a row in `meta.projection_revisions`. Statement triggers advance the
 generation when the selected columns change, including directly issued SQL and
 TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
+Explorer followers start on a shared monotonic schedule. Slow followers skip missed ticks and rejoin the schedule. Followers that wake together share one SQL statement for the flags,
+satellite and denylist generations and the manifest CID, counts and publication
+time. Each replica reuses this observation for up to 250 ms. Independently
+scheduled probes outside that window read again. A change hint triggers the
+domain's usual locked reload. After a failed shared observation each follower
+reads its own tables within its own job budget, so a locked manifest table
+still permits denylist and flag updates. The shared observation does not
+acknowledge a revision or replace a held value.
 Each follower reads its generation before loading the projection and remembers
 it only after installation. A concurrent change is eligible on the next probe.
 Flags and local overrides come from one SQL statement. One leased Social writer
