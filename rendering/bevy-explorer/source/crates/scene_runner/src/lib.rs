@@ -108,6 +108,8 @@ pub struct SceneUpdates {
     pub sender: TaggedSceneResponseSender,
     // on wasm this is std's mpsc Receiver, which is !Sync; SyncCell only hands it out through &mut
     receiver: SyncCell<SceneResponseReceiver>,
+    /// Replies the scene loop's wait for one took off the channel (`loop_pacing`, native).
+    pub(crate) stashed: VecDeque<(SceneId, SceneResponse)>,
     pub jobs_in_flight: HashSet<Entity>,
     pub update_deadline: SystemTime,
     pub eligible_jobs: usize,
@@ -132,6 +134,13 @@ pub struct SceneUpdates {
 impl SceneUpdates {
     pub fn receiver(&mut self) -> &mut SceneResponseReceiver {
         self.receiver.get()
+    }
+
+    fn next_reply(&mut self) -> Result<(SceneId, SceneResponse), TryRecvError> {
+        match self.stashed.pop_front() {
+            Some(reply) => Ok(reply),
+            None => self.receiver.get().try_recv(),
+        }
     }
 
     /// The scene the next loop pass would start, if any. Priority scenes bypass the
@@ -299,6 +308,12 @@ impl Default for SceneLoopSchedule {
 /// can only wait for replies.
 const SCENE_REPLY_POLL: Duration = Duration::from_micros(250);
 
+/// Whether a loop pass dispatches every scene a thread is free for, not one: without a renderer,
+/// which the server a web page runs is too. `DCL_HEADLESS_BATCH_DISPATCH=0` turns it off
+/// natively; the web has no environment, so its server always batches.
+#[derive(Resource)]
+struct BatchDispatch(bool);
+
 // left px, top px, right px, bottom px
 #[derive(Default, Resource)]
 pub struct InteractableArea(pub Option<Vec4>);
@@ -410,6 +425,7 @@ impl Plugin for SceneRunnerPlugin {
         app.insert_resource(SceneUpdates {
             sender,
             receiver: SyncCell::new(receiver),
+            stashed: Default::default(),
             jobs_in_flight: Default::default(),
             update_deadline: web_time::SystemTime::now(),
             eligible_jobs: 0,
@@ -456,6 +472,10 @@ impl Plugin for SceneRunnerPlugin {
                 .in_set(SceneSets::RunLoop),
         );
         app.add_plugins(loop_pacing::LoopPacingPlugin);
+        app.insert_resource(BatchDispatch(
+            app.world().contains_resource::<NoRenderApp>()
+                && common::util::headless_switch("BATCH_DISPATCH"),
+        ));
 
         let mut scene_loop = SceneLoopSchedule::default();
         let scene_schedule = &mut scene_loop.schedule;
@@ -1291,6 +1311,7 @@ mod player_scenes_tests {
         world.insert_resource(SceneUpdates {
             sender,
             receiver: SyncCell::new(receiver),
+            stashed: Default::default(),
             jobs_in_flight: Default::default(),
             update_deadline: web_time::SystemTime::now(),
             eligible_jobs: 0,
@@ -1783,35 +1804,42 @@ mod dispatch_dt_tests {
     }
 }
 
+/// What sending one scene its frame reads and writes ([`send_next_scene`]).
+#[derive(SystemParam)]
+struct SceneDispatch<'w, 's> {
+    scenes: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut RendererSceneContext,
+            &'static GlobalTransform,
+            Has<SuperUserScene>,
+            Option<&'static mut scene_traffic::SceneTraffic>,
+        ),
+    >,
+    updates: ResMut<'w, SceneUpdates>,
+    time: Res<'w, Time>,
+    engine_info: EngineInfoSource<'w, 's>,
+    player: Query<'w, 's, &'static Transform, With<PrimaryUser>>,
+    camera: Query<'w, 's, &'static Transform, With<PrimaryCamera>>,
+    config: Res<'w, AppConfig>,
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    scene_rooms: comms::scene_rooms::SceneRooms<'w, 's>,
+    screen_areas: ScreenAreas<'w>,
+    buf: Local<'s, Vec<u8>>,
+}
+
 fn send_scene_updates(
-    mut scenes: Query<(
-        Entity,
-        &mut RendererSceneContext,
-        &GlobalTransform,
-        Has<SuperUserScene>,
-        Option<&mut scene_traffic::SceneTraffic>,
-    )>,
-    mut updates: ResMut<SceneUpdates>,
-    time: Res<Time>,
-    engine_info: EngineInfoSource,
-    player: Query<&Transform, With<PrimaryUser>>,
-    camera: Query<&Transform, With<PrimaryCamera>>,
-    config: Res<AppConfig>,
-    window: Query<&Window, With<PrimaryWindow>>,
+    mut dispatch: SceneDispatch,
     realm: Res<CurrentRealm>,
-    (data_channel, server_rooms, scene_rooms): (
-        Res<SceneRoomConnection>,
-        Res<comms::ServerSceneRooms>,
-        comms::scene_rooms::SceneRooms,
-    ),
+    data_channel: Res<SceneRoomConnection>,
+    server_rooms: Res<comms::ServerSceneRooms>,
     scene_realms: Res<comms::global_crdt::SceneRealms>,
-    screen_areas: ScreenAreas,
     preview_mode: Res<PreviewMode>,
-    mut buf: Local<Vec<u8>>,
     mut realm_info_cache: Local<RealmInfoCache>,
+    batch: Res<BatchDispatch>,
 ) {
-    let updates = &mut *updates;
-    let buf = &mut *buf;
     let realm_info_cache = &mut *realm_info_cache;
 
     // rebuild the cached realm info bytes; this must run before any early return
@@ -1872,6 +1900,37 @@ fn send_scene_updates(
             })
             .collect();
     }
+
+    let scene_threads = dispatch.config.scene_threads;
+    let starts = if batch.0 { scene_threads.max(1) } else { 1 };
+    for _ in 0..starts {
+        if dispatch
+            .updates
+            .next_scene_to_start(scene_threads)
+            .is_none()
+        {
+            break;
+        }
+        send_next_scene(&mut dispatch, realm_info_cache);
+    }
+}
+
+/// Sends the highest-priority scene that can start its frame, and marks it in flight.
+fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCache) {
+    let SceneDispatch {
+        scenes,
+        updates,
+        time,
+        engine_info,
+        player,
+        camera,
+        config,
+        window,
+        scene_rooms,
+        screen_areas,
+        buf,
+    } = dispatch;
+    let buf = &mut **buf;
 
     // peek at the next scene before popping
     let Some(ent) = updates.next_scene_to_start(config.scene_threads) else {
@@ -2084,7 +2143,7 @@ fn receive_scene_updates(
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
 ) {
     loop {
-        let maybe_completed_job = match updates.receiver().try_recv() {
+        let maybe_completed_job = match updates.next_reply() {
             Ok((scene_id, response)) => match response {
                 SceneResponse::CrdtSnapshot(crdt) => {
                     // scene ids are the scene root entity
