@@ -524,9 +524,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         ? nameDraft === ''
           ? { name: NAMETAG_PLACEHOLDER, claimed: true, color: NAMETAG_PLACEHOLDER_COLOR }
           : { name: nameDraft, claimed: true }
-        : // A picked NAME as the Marketplace lists it, where the registrar's rule takes it (2-15 letters or digits, as UNIQUE
-          // NAME types them); else the player's own.
-          resaleShown != null && validateName(resaleShown.name).ok
+        : // A picked NAME as the Marketplace lists it, where the registrar's rule takes it as it stands (2-15 letters or digits,
+          // as UNIQUE NAME types them; no padding, which validateName trims); else the player's own.
+          resaleShown != null && resaleShown.name === resaleShown.name.trim() && validateName(resaleShown.name).ok
           ? { name: resaleShown.name, claimed: true }
           : own.base === ''
             ? null

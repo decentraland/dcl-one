@@ -543,16 +543,22 @@ describe('the in-world Shop’s Names', () => {
     expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
   })
 
-  it('shows the player\'s own nametag for a picked NAME the registrar\'s rule wouldn\'t take', async () => {
-    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: 'not_a_name!', priceWei: '12500000000000000000' }] } })
+  // Each with its card's accessible name, read with its spaces trimmed.
+  it.each([
+    ['other characters', 'not_a_name!', 'not_a_name!.dcl.eth'],
+    ['padding', ' Ada ', 'Ada .dcl.eth']
+  ])('shows the player\'s own nametag for a picked NAME the registrar\'s rule wouldn\'t take as listed (%s)', async (_, listed, card) => {
+    serve({ flags: MARKETPLACE_ON, resales: { names: [{ name: listed, priceWei: '12500000000000000000' }] } })
     const { props } = renderShop()
     await openNames()
     await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'not_a_name!.dcl.eth' }))
-    // Its panel opens as for any other, but the engine is never told that name.
-    expect(screen.getByRole('complementary', { name: 'not_a_name!' })).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: card }))
+    // Its panel opens as for any other, but the engine is never told that name, nor its trimmed form.
+    expect(screen.getByRole('complementary', { name: listed.trim() })).toBeInTheDocument()
     expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
-    expect(vi.mocked(props.nametag).mock.calls.some(([tag]) => (tag as { name?: string } | null)?.name === 'not_a_name!')).toBe(false)
+    const told = vi.mocked(props.nametag).mock.calls.map(([tag]) => (tag as { name?: string } | null)?.name)
+    expect(told).not.toContain(listed)
+    expect(told).not.toContain(listed.trim())
   })
 
   it('pages RESALE NAME through the list, newest listings first', async () => {
