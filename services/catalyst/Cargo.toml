@@ -214,7 +214,7 @@ socketioxide = { version = "0.18.9", default-features = false }
 # commit of this repository that rendering/bevy-explorer/source/Cargo.toml names
 # (rendering/bevy-explorer/patches/client-sdk-rust/source.toml `rev`; a test of the router
 # checks both name it). Its DataReceived event carries the sender's identity.
-livekit = { git = "https://github.com/decentraland/dcl-one", rev = "b2f8bc84000333ea843578959c9d11caccaa9474", features = ["rustls-tls-webpki-roots"] }
+livekit = { git = "https://github.com/decentraland/dcl-one", rev = "1cf735ff9275a167df8193b12a002f7d161e91cf", features = ["rustls-tls-webpki-roots"] }
 
 # Dev-only, shared by the member crates' tests.
 tokio-tungstenite = "0.30.0"
