@@ -6857,6 +6857,10 @@
           "kind": "regular"
         },
         {
+          "name": "favoritesQuery.ts",
+          "kind": "regular"
+        },
+        {
           "name": "flags.ts",
           "kind": "regular"
         },
@@ -12554,7 +12558,7 @@
     },
     {
       "path": "library/explorer-core/features/auth/sso.ts",
-      "sha256": "33e2085e7fc3a56eff1b5f6650319ce06dc803054ba38c582fa5e4dbcae9e60e"
+      "sha256": "fe426c410d38a49f236fa4fd30c89e1cd9ede0b7e949297ddf087ea909480c55"
     },
     {
       "path": "library/explorer-core/features/auth/thirdweb.ts",
@@ -19382,11 +19386,11 @@
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.module.css",
-      "sha256": "300b7f0afd75798c1a933b5f2f2280b8afb1a2c87e7020720797f5704413b4b2"
+      "sha256": "da81061b0e5a5cb543724d84eb9f3362ce04ec1401efaeed4ad31bc5056c7feb"
     },
     {
       "path": "library/ui/components/EmptyState/EmptyState.tsx",
-      "sha256": "4b05104093fa1fc7f32a66de07e7ca6c87e31eeaacb951034086e58fa58cce78"
+      "sha256": "464c3e02a8780ca7180b0bcb46d82fde67adc238c4930ed8a25f0537b4b2123e"
     },
     {
       "path": "library/ui/components/EquippedItemCard/EquippedItemCard.module.css",

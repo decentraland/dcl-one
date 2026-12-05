@@ -650,6 +650,20 @@ export const feedbackEntries: GalleryEntry[] = [
     components: ['EmptyState'],
     examples: [
       {
+        id: 'large',
+        title: "The design system's large empty state: a 96px icon wash and a 48px action",
+        render: () => (
+          <EmptyState
+            size="lg"
+            iconWash
+            icon={<span aria-hidden="true">♡</span>}
+            title="Nothing saved yet"
+            subtitle="Tap the heart on any item to save it here and find it later."
+            actions={[{ label: 'EXPLORE THE SHOP', onClick: () => {} }]}
+          />
+        )
+      },
+      {
         id: 'variants',
         title: 'Inline, an error with an action, and a card with two actions',
         render: () => (

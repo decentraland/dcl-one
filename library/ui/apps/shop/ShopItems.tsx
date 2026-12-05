@@ -147,7 +147,9 @@ export function SelectedItemPanel({
   onClose,
   onOpenOnWeb,
   onBuy,
-  onAddToCart
+  onAddToCart,
+  saved = false,
+  onSave
 }: {
   item: CatalogItem
   /** The buyer is shown MANA (capabilities' `mana`): the MANA equivalent goes under a credits price. */
@@ -158,6 +160,10 @@ export function SelectedItemPanel({
   onBuy: (input: PressedWith) => void
   /** ADD TO CART; absent while the cart can't take it (or nothing is bought here). */
   onAddToCart?: () => void
+  /** Whether the item is in the buyer's favourites. */
+  saved?: boolean
+  /** The heart: saves or removes the item; absent while it can't (its favourites not read yet). */
+  onSave?: () => void
 }): React.JSX.Element {
   const creator = useProfile(item.creator)
   const entity = useItemEntity(tryOnUrn(item))
@@ -183,6 +189,8 @@ export function SelectedItemPanel({
       onOpenOnWeb={webShopUrl(item) != null ? onOpenOnWeb : undefined}
       onBuy={onBuy}
       onAddToCart={onAddToCart}
+      saved={saved}
+      onSave={onSave}
     />
   )
 }
