@@ -570,9 +570,16 @@ pub struct UsedWearables(pub HashSet<CollectibleUrn<Wearable>>);
 
 fn retain_wearables(
     used: Query<&UsedWearables>,
+    changed_used: Query<(), Changed<UsedWearables>>,
+    mut removed_used: RemovedComponents<UsedWearables>,
     mut collectibles: ResMut<Collectibles<Wearable>>,
     frame: Res<FrameCount>,
 ) {
+    let any_removed = removed_used.read().count() > 0;
+    if changed_used.is_empty() && !any_removed && !collectibles.has_due_expiry(frame.0) {
+        return;
+    }
+
     let urns = used.iter().fold(
         HashSet::<&CollectibleUrn<Wearable>>::default(),
         |mut urns, used| {
@@ -735,3 +742,59 @@ mod use_vertex_color_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod retain_wearables_tests {
+    use super::*;
+
+    /// Runs `retain_wearables` at `frame` and returns, for each urn, whether it is still cached.
+    fn cached_after<const N: usize>(
+        app: &mut App,
+        frame: u32,
+        urns: [&CollectibleUrn<Wearable>; N],
+    ) -> [bool; N] {
+        app.insert_resource(FrameCount(frame));
+        app.update();
+        let cache = &app.world().resource::<Collectibles<Wearable>>().cache;
+        urns.map(|urn| cache.contains_key(urn))
+    }
+
+    #[test]
+    fn retention_runs_on_a_usage_change_or_a_due_expiry_and_drops_unused_entries() {
+        let [used, unused] = ["f_eyes_00", "f_eyes_01"].map(|name| {
+            CollectibleUrn::new(&format!("urn:decentraland:off-chain:base-avatars:{name}")).unwrap()
+        });
+        let mut collectibles = Collectibles::<Wearable>::default();
+        for (urn, expiry) in [(&used, 13), (&unused, 15)] {
+            collectibles
+                .cache
+                .insert(urn.clone(), (expiry, Handle::default()));
+            collectibles.record_expiry(expiry);
+        }
+        let mut app = App::new();
+        app.insert_resource(collectibles)
+            .add_systems(Update, retain_wearables);
+        let avatar = app
+            .world_mut()
+            .spawn(UsedWearables([used.clone()].into_iter().collect()))
+            .id();
+        let urns = [&used, &unused];
+
+        // no entry is past its expiry
+        assert_eq!(cached_after(&mut app, 13, urns), [true, true]);
+        // the entry in use is past its expiry and stays
+        assert_eq!(cached_after(&mut app, 14, urns), [true, true]);
+        // no usage change and no expiry is due
+        assert_eq!(cached_after(&mut app, 15, urns), [true, true]);
+
+        // an expiry is due: each expired entry that is not in use is dropped
+        assert_eq!(cached_after(&mut app, 16, urns), [true, false]);
+
+        // the avatar stops using its wearables: the removal runs the retention
+        app.world_mut().entity_mut(avatar).remove::<UsedWearables>();
+        assert_eq!(cached_after(&mut app, 17, urns), [false, false]);
+    }
+}
+
+#[cfg(test)]
+mod bench;

@@ -117,6 +117,9 @@ pub struct Collectibles<T: CollectibleType> {
     /// requested urn -> the `source_collections` urn it resolved to
     aliases: HashMap<CollectibleUrn<T>, CollectibleUrn<T>>,
     cache: HashMap<CollectibleUrn<T>, (u32, Handle<Collectible<T>>)>,
+    /// Earliest frame at which a cached entry's retention expiry elapses (`expiry + 1`), so
+    /// callers can skip rebuilding the active URN set on steady-state frames.
+    next_expiry: Option<u32>,
     data_cache: HashMap<CollectibleUrn<T>, (u32, Handle<CollectibleData<T>>)>,
 }
 
@@ -141,10 +144,36 @@ impl<T: CollectibleType> Collectibles<T> {
         self.pointers.insert(urn, PointerResult::Hash(hash));
     }
 
+    /// Whether at least one cached entry has reached or passed its retention expiry at `frame`.
+    pub(crate) fn has_due_expiry(&self, frame: u32) -> bool {
+        self.next_expiry
+            .is_some_and(|due| frame_reached(frame, due))
+    }
+
+    fn earlier_expiry(current: Option<u32>, expiry: u32) -> Option<u32> {
+        let due = expiry.wrapping_add(1);
+        Some(match current {
+            Some(prev) if frame_reached(due, prev) => prev,
+            _ => due,
+        })
+    }
+
+    fn record_expiry(&mut self, expiry: u32) {
+        self.next_expiry = Self::earlier_expiry(self.next_expiry, expiry);
+    }
+
     pub fn retain(&mut self, frame: u32, f: impl Fn(&CollectibleUrn<T>) -> bool) {
         let count = self.cache.len();
-        self.cache
-            .retain(|urn, (expiry, _)| *expiry >= frame || f(urn));
+        let mut next_expiry: Option<u32> = None;
+        self.cache.retain(|urn, (expiry, _)| {
+            if frame_reached(*expiry, frame) {
+                next_expiry = Self::earlier_expiry(next_expiry, *expiry);
+                true
+            } else {
+                f(urn)
+            }
+        });
+        self.next_expiry = next_expiry;
         if self.cache.len() != count {
             debug!(
                 "{}/{} {} remain",
@@ -163,6 +192,7 @@ impl<T: CollectibleType> Default for Collectibles<T> {
             pointer_request: Default::default(),
             aliases: Default::default(),
             cache: Default::default(),
+            next_expiry: None,
             data_cache: Default::default(),
         }
     }
@@ -191,6 +221,13 @@ pub enum CollectibleError {
 
 const RETAIN_TICKS: u32 = 3;
 
+/// True when frame `a` is frame `b` or a later one. The frame counter wraps, so the two are
+/// compared by their distance.
+#[inline]
+fn frame_reached(a: u32, b: u32) -> bool {
+    a.wrapping_sub(b) as i32 >= 0
+}
+
 impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
     pub fn get_hash(
         &mut self,
@@ -214,37 +251,39 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
         urn: impl AsRef<CollectibleUrn<T>>,
         body_shape: &str,
     ) -> Result<&T, CollectibleError> {
-        match self.collectibles.pointers.get(urn.as_ref()) {
+        let collectibles = &mut *self.collectibles;
+        match collectibles.pointers.get(urn.as_ref()) {
             Some(PointerResult::Missing) => Err(CollectibleError::Missing),
             Some(PointerResult::Hash(hash)) => {
-                let hash = hash.clone();
-                let (expiry, handle) = self
-                    .collectibles
-                    .cache
-                    .entry(urn.as_ref().clone())
-                    .or_insert_with(|| {
+                let new_expiry = self.frame.0.wrapping_add(RETAIN_TICKS);
+                let handle_id =
+                    if let Some((expiry, handle)) = collectibles.cache.get_mut(urn.as_ref()) {
+                        *expiry = new_expiry;
+                        handle.id()
+                    } else {
                         let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
                             hash.clone(),
                             format!("collectible.{}", T::extension()),
                         ));
+                        let handle = self
+                            .ipfas
+                            .asset_server()
+                            .load::<Collectible<T>>(PathBuf::from(&ipfs_path));
+                        let id = handle.id();
+                        collectibles
+                            .cache
+                            .insert(urn.as_ref().clone(), (new_expiry, handle));
+                        id
+                    };
+                collectibles.record_expiry(new_expiry);
 
-                        (
-                            0,
-                            self.ipfas
-                                .asset_server()
-                                .load::<Collectible<T>>(PathBuf::from(&ipfs_path)),
-                        )
-                    });
-
-                *expiry = self.frame.0 + RETAIN_TICKS;
-
-                if let Some(reps) = self.assets.get(handle.id()) {
+                if let Some(reps) = self.assets.get(handle_id) {
                     match reps.representations.get(body_shape.to_lowercase().as_str()) {
                         Some(collectible) => Ok(collectible),
                         None => Err(CollectibleError::NoRepresentation),
                     }
                 } else if let bevy::asset::LoadState::Failed(error) =
-                    self.ipfas.asset_server().load_state(handle.id())
+                    self.ipfas.asset_server().load_state(handle_id)
                 {
                     Err(CollectibleError::Failed {
                         may_pass: ipfs::may_pass_on_retry(&error),
@@ -261,9 +300,7 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
                 }
             }
             None => {
-                self.collectibles
-                    .pointer_request
-                    .insert(urn.as_ref().clone());
+                collectibles.pointer_request.insert(urn.as_ref().clone());
                 Err(CollectibleError::Loading)
             }
         }
@@ -295,7 +332,7 @@ impl<T: CollectibleType> CollectibleManager<'_, '_, T> {
                         )
                     });
 
-                *expiry = self.frame.0 + RETAIN_TICKS;
+                *expiry = self.frame.0.wrapping_add(RETAIN_TICKS);
 
                 if let Some(reps) = self.datas.get(handle.id()) {
                     Ok(reps)
