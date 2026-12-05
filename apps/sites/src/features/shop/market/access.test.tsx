@@ -38,6 +38,9 @@ describe("who sees the Marketplace", () => {
   it("waits while the flag has not answered or the session is being read back, never deciding early", () => {
     expect(marketplaceAccess(null, { session: web3, resolving: false }, true)).toBe("pending");
     expect(marketplaceAccess(true, { session: SIGNED_OUT, resolving: true }, true)).toBe("pending");
+    expect(marketplaceAccess(null, { session: SIGNED_OUT, resolving: false }, true)).toBe("off");
+    expect(marketplaceAccess(null, { session: web2, resolving: false }, true)).toBe("off");
+    expect(marketplaceAccess(null, { session: SIGNED_OUT, resolving: true }, true)).toBe("pending");
     // An answer that is already "off" needs no session at all.
     expect(marketplaceAccess(false, { session: SIGNED_OUT, resolving: true }, true)).toBe("off");
   });

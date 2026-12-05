@@ -453,9 +453,9 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(within(error).getByText("Try again")).toBeTruthy();
   });
 
-  it("an index without a complete pass reads as catching up, not as missing", async () => {
+  it("shows a temporary outage when the item index has no complete pass", async () => {
     itemPage({ scenario: "outage" });
-    expect(await screen.findByTestId("index-notice")).toHaveTextContent("the items mirror has no complete pass yet");
+    expect(await screen.findByTestId("index-notice")).toHaveTextContent("Item is temporarily unavailable.");
   });
 });
 

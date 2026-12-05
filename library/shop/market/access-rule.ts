@@ -4,13 +4,14 @@ import { assetKindOf } from "../discovery/cardPrice";
 import type { CartLine } from "../model/purchase";
 import type { Session } from "../model/settlement";
 
-/** `pending` while the flag has not answered or the wallet session is still being read back: show neither. */
+/** Access stays pending while the wallet or flag could still change the answer. */
 export type MarketplaceAccess = "pending" | "on" | "off";
 
 export function marketplaceAccess(flag: boolean | null, wallet: { session: Session; resolving: boolean }, offered: boolean): MarketplaceAccess {
   if (!offered || flag === false) return "off";
-  if (flag === null || wallet.resolving) return "pending";
-  return wallet.session.kind === "web3" ? "on" : "off";
+  if (wallet.resolving) return "pending";
+  if (wallet.session.kind !== "web3") return "off";
+  return flag === null ? "pending" : "on";
 }
 
 /** A cart line the Marketplace sells: a resale (an existing token, LAND and NAME resale included) or a rental. A

@@ -22,6 +22,7 @@ import { t } from "@shop/discovery/intl";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { dealsRequestedIn, defaultSortFor, emoteFilterBindings, ITEMS_PAGE_SIZE, itemsFilterDefaults, itemsGrid, itemsQuery } from "../lib/itemsGrid";
 import { itemsPageIndex, itemsPageRequest, type ItemsFilterState } from "@shop/discovery/lib/itemsGrid";
+import { peekShopQuery } from "@shop/discovery/queryCache";
 import { listingKey } from "@shop/discovery/lib/listingKey";
 import { RARITIES, rarityLabel } from "@shop/discovery/lib/rarity";
 import { NAMES_ROUTE } from "@shop/discovery/lib/routes";
@@ -73,8 +74,11 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   const collectionName = useCollectionName(collection);
 
   const request = itemsPageRequest(key, page);
-  const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated, keepPrevious: true });
-  const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated });
+  // The public loader already knows the primary results. Keep them visible during hydration,
+  // but on a cold navigation wait for the session before asking which listings to show.
+  const waitingForAccess = marketplaceAccess === "pending" && isUnified && request.key !== null && peekShopQuery(request.key, Infinity) === undefined;
+  const numbered = useShopQuery(request.key, (signal) => fetchPage(request.skip, shopReads(signal)), { enabled: paginated && !waitingForAccess, keepPrevious: true });
+  const infinite = useInfiniteShopQuery<CatalogItem, { freshness: IndexFreshness | null }>(key, (skip, signal) => fetchPage(skip, shopReads(signal)), { enabled: !paginated && !waitingForAccess });
   const grid = paginated
     ? {
         ...numbered,
@@ -87,7 +91,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   const pages = Math.max(1, Math.ceil(grid.total / ITEMS_PAGE_SIZE));
   const currentPage = paginated && numbered.data && !numbered.isPlaceholder ? Math.min(page, pages - 1) : page;
   const correctingPage = currentPage !== page;
-  const showSkeletons = grid.isLoading || grid.isPlaceholder || correctingPage;
+  const showSkeletons = waitingForAccess || grid.isLoading || grid.isPlaceholder || correctingPage;
   useEffect(() => {
     if (!paginated) return;
     const value = currentPage === 0 ? null : String(currentPage + 1);

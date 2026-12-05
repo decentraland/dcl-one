@@ -80,19 +80,18 @@ export function ShopFilterBar({
       ) : null}
       <div className={styles.right}>
         {search ? <div className={styles.search}>{search}</div> : null}
-        <div className={styles.sort}>
-          <Dropdown
-            label={t('filterBar.sortBy')}
-            labelHidden
-            variant="dark"
-            data-testid="sort-select"
-            data-value={sort}
-            options={sortOptions.map((option) => ({ value: option.key, label: t(option.label) }))}
-            placeholder={t('filterBar.sortBy')}
-            value={selectedSort ?? ''}
-            onChange={onSort}
-          />
-        </div>
+        <Dropdown
+          className={styles.sort}
+          label={t('filterBar.sortBy')}
+          labelHidden
+          variant="dark"
+          data-testid="sort-select"
+          data-value={sort}
+          options={sortOptions.map((option) => ({ value: option.key, label: t(option.label) }))}
+          placeholder={t('filterBar.sortBy')}
+          value={selectedSort ?? ''}
+          onChange={onSort}
+        />
         {onOpenFilters && <ShopOpenFilters onOpenFilters={onOpenFilters} inline />}
       </div>
     </div>
