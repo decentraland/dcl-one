@@ -9,9 +9,15 @@ use bevy::{
     },
     platform::collections::HashMap,
 };
-use common::rpc::{IpcMessage, RequestContext, SCENE_IPC_CONTEXT};
-use dcl_deno_ipc::{write_msg, EngineToScene, SceneToEngine};
-use dcl_types::{SceneId, SceneResponseReceiver, SceneResponseSender, TaggedSceneResponseSender};
+use common::{
+    rpc::{IpcMessage, RequestContext, SCENE_IPC_CONTEXT},
+    structs::{GlobalCrdtStateUpdate, SceneJsFile},
+};
+use dcl_deno_ipc::{write_msg, EngineToScene, NewSceneInfo, SceneToEngine};
+use dcl_types::{
+    RendererResponse, SceneId, SceneResponseReceiver, SceneResponseSender,
+    TaggedSceneResponseSender,
+};
 use interprocess::local_socket::{
     tokio::{RecvHalf, SendHalf, Stream},
     traits::tokio::Stream as _,
@@ -50,8 +56,17 @@ fn main() -> Result<()> {
 
     let (recv_half, send_half) = stream.split();
 
-    // init engine
-    dcl_deno::init_runtime();
+    // asked to run scenes in V8, which a sidecar built with it can
+    let asked_for_v8 = env::args().nth(2).as_deref() == Some(dcl_deno_ipc::V8_ARGUMENT);
+    let in_v8 = asked_for_v8 && cfg!(feature = "v8");
+    if asked_for_v8 && !in_v8 {
+        warn!("this scene host was built without V8 (`--features v8`): scenes run in the wasm container");
+    }
+    // from the main thread, before any isolate is made
+    #[cfg(feature = "v8")]
+    if in_v8 {
+        dcl_deno::init_runtime();
+    }
 
     // init context
     let (close_sx, close_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -63,7 +78,7 @@ fn main() -> Result<()> {
         next_id: 1,
     }));
 
-    let f_in = rt.spawn(scene_ipc_in(recv_half, scene_sx, system_api_sx));
+    let f_in = rt.spawn(scene_ipc_in(recv_half, scene_sx, system_api_sx, in_v8));
     let f_out = rt.spawn(scene_ipc_out(send_half, scene_rx, close_rx, system_api_rx));
 
     info!("IPC scene host running");
@@ -115,10 +130,56 @@ async fn scene_ipc_out(
     }
 }
 
+/// Starts a scene's thread: in V8 where the sidecar was started to run scenes there and the
+/// scene is javascript, and in the wasm container otherwise.
+#[cfg_attr(not(feature = "v8"), allow(unused_variables))]
+fn spawn_scene(
+    in_v8: bool,
+    info: NewSceneInfo,
+    renderer_sender: SceneResponseSender,
+    global_update_receiver: tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>,
+    system_api_sx: &tokio::sync::mpsc::UnboundedSender<SystemApi>,
+) -> tokio::sync::mpsc::UnboundedSender<RendererResponse> {
+    let scene_js = SceneJsFile(Arc::new(info.scene_js));
+    let super_user = info.is_super.then(|| system_api_sx.clone());
+
+    #[cfg(feature = "v8")]
+    if in_v8 && scene_js.wasm_module().is_none() {
+        return dcl_deno::spawn_scene(
+            info.initial_crdt_store,
+            info.scene_context,
+            scene_js,
+            info.crdt_component_interfaces,
+            renderer_sender,
+            global_update_receiver,
+            info.storage_root,
+            info.inspect,
+            super_user,
+            info.scene_origin,
+        );
+    }
+
+    if info.inspect {
+        warn!("a scene is inspected only where scenes run in V8: build with `--features v8` and start with `--v8`");
+    }
+    dcl_wasmtime::spawn_scene(
+        info.initial_crdt_store,
+        info.scene_context,
+        scene_js,
+        info.crdt_component_interfaces,
+        renderer_sender,
+        global_update_receiver,
+        info.storage_root,
+        super_user,
+        info.scene_origin,
+    )
+}
+
 async fn scene_ipc_in(
     mut stream: RecvHalf,
     scene_sx: TaggedSceneResponseSender,
     system_api_sx: tokio::sync::mpsc::UnboundedSender<SystemApi>,
+    in_v8: bool,
 ) {
     let mut renderer_senders = HashMap::new();
 
@@ -144,20 +205,15 @@ async fn scene_ipc_in(
                 let global_sx = global_senders
                     .entry(new_scene_info.presence_context)
                     .or_insert_with(|| tokio::sync::broadcast::channel(1000).0);
-                let response_sx = dcl_deno::spawn_scene(
-                    new_scene_info.initial_crdt_store,
-                    new_scene_info.scene_context,
-                    common::structs::SceneJsFile(Arc::new(new_scene_info.scene_js)),
-                    new_scene_info.crdt_component_interfaces,
+                let response_sx = spawn_scene(
+                    in_v8,
+                    *new_scene_info,
                     SceneResponseSender::new(
                         SceneId(bevy::ecs::entity::Entity::from_bits(id)),
                         scene_sx.clone(),
                     ),
                     global_sx.subscribe(),
-                    new_scene_info.storage_root,
-                    new_scene_info.inspect,
-                    new_scene_info.is_super.then(|| system_api_sx.clone()),
-                    new_scene_info.scene_origin,
+                    &system_api_sx,
                 );
 
                 renderer_senders.insert(id, response_sx);
@@ -169,9 +225,11 @@ async fn scene_ipc_in(
                 // a grace period (wedged in js, or stuck awaiting something external)
                 tokio::spawn(async move {
                     tokio::time::sleep(KILL_GRACE_PERIOD).await;
-                    dcl_deno::terminate_scene(dcl_types::SceneId(
-                        bevy::ecs::entity::Entity::from_bits(id),
-                    ));
+                    let id = dcl_types::SceneId(bevy::ecs::entity::Entity::from_bits(id));
+                    // (each is a no-op for a scene that is not its own)
+                    dcl_wasmtime::terminate_scene(id);
+                    #[cfg(feature = "v8")]
+                    dcl_deno::terminate_scene(id);
                 });
             }
             EngineToScene::SceneUpdate(id, renderer_response) => {

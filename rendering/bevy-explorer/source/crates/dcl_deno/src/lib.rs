@@ -49,9 +49,9 @@ pub fn init_runtime() {
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
 /// only on the thread that started V8 and on that thread's children, so on a host with memory
 /// protection keys the second test that builds a runtime stops the process. The tests start V8
-/// with the unprotected platform, which has no such rule.
-#[cfg(test)]
-pub(crate) fn test_platform() {
+/// with the unprotected platform, which has no such rule. Public for the tests of
+/// `dcl_wasmtime`, which run a scene here to compare a guest with.
+pub fn test_platform() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         deno_core::JsRuntime::init_platform(Some(
