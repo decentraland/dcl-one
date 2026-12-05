@@ -64,6 +64,32 @@ describe('when a rail is three viewports wide', () => {
   })
 })
 
+describe('when the last page of a rail is shorter than half a viewport', () => {
+  it('should mark the last page current once the rail is scrolled to its end', () => {
+    let scrollLeft = 0
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000)
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1400)
+    vi.spyOn(HTMLElement.prototype, 'scrollLeft', 'get').mockImplementation(() => scrollLeft)
+    render(
+      <Rail label="live scenes" count={5}>
+        <div>One</div>
+      </Rail>
+    )
+    expect(screen.getByRole('button', { name: 'Page 1 of 2' }).getAttribute('aria-current')).toBe(
+      'true'
+    )
+    // The end of the rail is 400px in, which rounds to the first page.
+    scrollLeft = 400
+    fireEvent.scroll(screen.getByText('One').parentElement!)
+    expect(screen.getByRole('button', { name: 'Page 2 of 2' }).getAttribute('aria-current')).toBe(
+      'true'
+    )
+    expect(
+      screen.getByRole('button', { name: 'Page 1 of 2' }).getAttribute('aria-current')
+    ).toBeNull()
+  })
+})
+
 describe('when a rail fits in one viewport', () => {
   it('should show no paging controls at all', () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)

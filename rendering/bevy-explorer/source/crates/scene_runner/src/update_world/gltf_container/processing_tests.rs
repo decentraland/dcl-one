@@ -1223,7 +1223,6 @@ fn a_new_instance_shares_the_shape_an_earlier_one_rebuilt() {
         mesh: SharedMesh::Processed(ProcessedMesh(h_mesh.clone())),
         is_skinned: false,
         shape: None,
-        maybe_collider: None,
     };
 
     // instance A: its collider takes the shape its node was given

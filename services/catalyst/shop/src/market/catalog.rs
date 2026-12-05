@@ -918,7 +918,25 @@ fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'stati
     }
 }
 
-/// [`unified_trades_cte`]'s rows. With the listing legs on
+/// What a read takes of `unified_trades` from the trades of one kind
+/// (`Primary`: item orders, `Secondary`: NFT orders): a predicate over the
+/// trade `t` and its received asset `recv`.
+pub(super) type TradeReads<'a> = &'a dyn Fn(super::shop::ShopListingType) -> String;
+
+/// The CTE of `unified_trades` holding the `trade_events` cursors its
+/// listable check reads (`trade_events::trade_cursors_sql`), read once per
+/// statement rather than once per trade.
+const TRADE_CURSORS: &str = "unified_trade_cursors";
+
+fn trade_cursors_cte_sql(now_p: &str) -> String {
+    format!(
+        "{TRADE_CURSORS} AS MATERIALIZED ({})",
+        super::trade_events::trade_cursors_sql(now_p)
+    )
+}
+
+/// [`unified_trades_cte`]'s rows, after the cursors they are checked on
+/// ([`TRADE_CURSORS`]). With the listing legs on
 /// (`trade_listing::reads_enabled`), three disjoint parts on one snapshot:
 /// (A) the legs (`shop.trade_listing_legs`) of each network whose legs are
 /// built and current (`trade_listing_gate`), less the trades the journal
@@ -926,19 +944,19 @@ fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'stati
 /// networks whose legs are not current, read live. Every part applies the
 /// same predicate fragments; (A) applies the NFT ones to the leg's copy of
 /// its token's `shop.nft` row and reads each network's NFT tail once. With
-/// `reads`, a read of `listing_type` takes only the rows it accepts: a
-/// predicate over the trade `t` and its received asset `recv`, applied in
-/// every part before anything is verified.
+/// `reads`, a read of `listing_type` takes only the rows it accepts of each
+/// trade kind, applied in every part before anything is verified.
 pub(super) fn unified_trades_cte_for_listing(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
-    reads: Option<&str>,
+    reads: Option<TradeReads>,
 ) -> String {
+    let cursors = trade_cursors_cte_sql(now_p);
     if !super::trade_listing::reads_enabled() {
         return format!(
-            "unified_trades AS ({})",
+            "{cursors}, unified_trades AS ({})",
             unified_trades_live_sql(
                 now_p,
                 since_p,
@@ -953,7 +971,7 @@ pub(super) fn unified_trades_cte_for_listing(
     let gate = super::trade_listing::gate_ctes_sql();
     let tail = listing_nft_tail_ctes_sql();
     format!(
-        "{gate}, {tail}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
         legs = unified_trades_legs_sql(now_p, since_p, contracts_p, listing_type, reads),
         dirty = unified_trades_live_sql(
             now_p,
@@ -979,8 +997,35 @@ pub(super) fn unified_trades_cte_for_listing(
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
 /// binds `t`), that `scope` keeps, verified on this snapshot. The oracle of
-/// the listing legs.
+/// the listing legs. A read of both kinds with `reads` reads each kind
+/// apart, as two disjoint arms: each arm then starts from the open trades
+/// of its kind (`idx_trades_type_expires`) or from the trades its reads
+/// accept (`idx_trade_assets_received_usd`), not from every trade's
+/// received asset.
 pub(super) fn unified_trades_live_sql(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<TradeReads>,
+) -> String {
+    use super::shop::ShopListingType::{Primary, Secondary};
+    let arm = |kind: Option<super::shop::ShopListingType>, reads: Option<&str>| {
+        unified_trades_live_kind_sql(now_p, since_p, contracts_p, kind, trades_from, scope, reads)
+    };
+    match (listing_type, reads) {
+        (None, Some(reads)) => [Primary, Secondary]
+            .map(|kind| arm(Some(kind), Some(&reads(kind))))
+            .join(" UNION ALL "),
+        (kind, reads) => arm(kind, kind.zip(reads).map(|(k, r)| r(k)).as_deref()),
+    }
+}
+
+/// [`unified_trades_live_sql`]'s rows of the trade kinds `listing_type`
+/// reads that `reads` accepts.
+fn unified_trades_live_kind_sql(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
@@ -1025,7 +1070,7 @@ pub(super) fn unified_trades_live_sql(
              AND {item_checks}",
         served = served_chain_sql("t"),
         shift = ITEM_ID_SHIFT,
-        listable = super::trade_events::listable_on_chain_sql("t", now_p),
+        listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
         counted = super::trades::counted_sql("t.", since_p),
         item_checks = item_order_checks_sql("sent.contract_address", &item_num),
@@ -1041,9 +1086,18 @@ fn unified_trades_legs_sql(
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
-    reads: Option<&str>,
+    reads: Option<TradeReads>,
 ) -> String {
+    use super::shop::ShopListingType::{Primary, Secondary};
     let trade_kind = trade_kind_sql(listing_type);
+    let reads = match (listing_type, reads) {
+        (None, Some(reads)) => Some(format!(
+            "((t.type = 'public_item_order' AND {}) OR (t.type = 'public_nft_order' AND {}))",
+            reads(Primary),
+            reads(Secondary)
+        )),
+        (kind, reads) => kind.zip(reads).map(|(k, r)| r(k)),
+    };
     let of = contracts_p
         .map(|p| format!(" AND l.contract_address_sent IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
@@ -1072,7 +1126,7 @@ fn unified_trades_legs_sql(
              AND (t.type <> 'public_nft_order' OR {backed}) \
              AND {item_checks}",
         served = served_chain_sql("t"),
-        listable = super::trade_events::listable_on_chain_sql("t", now_p),
+        listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
         backed = nft_leg_backed_sql(now_p, eth, matic),
         counted = super::trades::counted_sql("t.", since_p),
         item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
@@ -3972,3 +4026,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "unified_trades_parity.rs"]
+mod unified_trades_parity;

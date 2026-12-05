@@ -102,6 +102,7 @@ mod webhook_startup_tests {
         drop(listener);
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "not-a-postgres-url"),
+            ("SERVE_STANDALONE", "true"),
             ("SERVE_METRICS_BIND", bind.as_str()),
             ("LIVEKIT_API_KEY", "APItest"),
             ("LIVEKIT_API_SECRET", "test-secret"),
@@ -210,6 +211,7 @@ mod metrics_tests {
 }
 
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
+    config.validate_serve_messaging()?;
     config.node.init_tracing();
     install_metrics(&config.node.serve_metrics_bind)?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
@@ -284,15 +286,32 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ))
     .context("building the HTTP client")?;
 
+    // Before any limiter that reads the process-wide count is built. The
+    // content and worlds settings read the count from `config` instead.
+    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
+    if config.node.fleet_api_processes > 1 {
+        tracing::info!(
+            processes = config.node.fleet_api_processes,
+            "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
+        );
+    }
+
     // Fleet-wide jobs run in one process at a time through leases in the
-    // database; an API replica (FLEET_JOBS_ENABLED=false) stands them down.
+    // database. An API replica can opt into the durable Comms cleanup leases.
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
     if !config.node.fleet_jobs_enabled {
-        tracing::info!("FLEET_JOBS_ENABLED=false: fleet jobs stand down in this process");
+        tracing::info!(
+            comms_cleanup_standby = config.node.comms_cleanup_standby,
+            "general fleet jobs stand down on this API replica"
+        );
     }
-    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool)?);
+    let mut jobs = crate::settings::jobs_from_config(&config, &pool)?;
+    if config.node.comms_cleanup_standby {
+        jobs = jobs.with_standby_jobs(comms::gatekeeper::CLEANUP_JOBS);
+    }
+    let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
@@ -702,6 +721,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .with_denylist(content.denylist.clone())
     .with_forwarder(content_forwarder);
     content.attach_writes(config.writes.content_writes(), Arc::new(deployer));
+    // Locally published entities are handed to the asset-bundle function
+    // (`abgen-conversion` job, src/abgen.rs) while ABGEN_LAMBDA_FUNCTION is set.
+    crate::abgen::start(
+        &config,
+        &pool,
+        &jobs,
+        worlds.names.clone(),
+        content.denylist.clone(),
+    )?;
     // Spool directories of POST /entities requests a crashed process left;
     // older than any live request, so a running replica's are never touched.
     {
@@ -732,12 +760,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .context("loading content.denylist")?;
     content.spawn_jobs(&jobs);
     // The remote moderation lists (DENYLIST_URLS; Decentraland's on a
-    // mirror), fetched once before the routes serve and every 120 s after,
-    // into the same projection; a failed fetch is logged, never fatal.
+    // mirror): the lists the node stored are loaded before the routes
+    // serve, into the same projection. A URL with no stored list yet (the
+    // node's first start with it) is fetched once here, for this process
+    // only; the leased job stores it. A failure is logged, never fatal.
     let denylist_urls = config.content.denylist_urls()?;
     if !denylist_urls.is_empty() {
+        let unstored = match content.load_remote_denylist(&denylist_urls).await {
+            Ok((_, unstored)) => unstored,
+            Err(error) => {
+                tracing::warn!(%error, "stored remote denylists not loaded at boot; fetching them");
+                denylist_urls.clone()
+            }
+        };
         let (remote, errors) = content
-            .reload_remote_denylist(&http_client, &denylist_urls)
+            .reload_remote_denylist(&http_client, &unstored)
             .await;
         for error in &errors {
             tracing::warn!(%error, "remote denylist fetch failed at boot");
@@ -1346,7 +1383,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .communities
         .set_explorer_flags(explorer_api.flags.clone());
     social.communities.load_flags().await?;
-    if let Err(error) = social.communities.refresh_flags(&explorer_api).await {
+    if let Err(error) = social
+        .communities
+        .refresh_flags_at_start(&explorer_api)
+        .await
+    {
         tracing::warn!(%error,"initial DAPPS flags refresh failed; retaining the stored document");
     }
     social
@@ -1655,6 +1696,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 http_client.clone(),
             )),
             ops_admin,
+            abgen_status: crate::abgen::status_router(&config, &pool),
             snapshot_gen,
         },
     );

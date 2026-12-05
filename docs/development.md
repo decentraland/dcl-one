@@ -361,8 +361,8 @@ file reaches.
 Linux jobs run on `ubuntu-26.04` unless they compile the explorer natively or test what
 they compiled. Those run on `ubuntu-24.04`. The uuav runtime set is a Nix build, so its
 libraries do not come from the runner image; its macOS leg runs on `macos-26`. The headless
-server package for Linux and the headless smoke test build on
-`ubuntu-22.04`, so that package needs glibc 2.35 or newer. macOS jobs run on `macos-15`,
+server packages for Linux and the headless smoke test build on
+`ubuntu-22.04` (ARM64 on `ubuntu-22.04-arm`), so those packages need glibc 2.35 or newer. macOS jobs run on `macos-15`,
 Windows jobs on `windows-2025`; `xlarge` and `16core` where the explorer's test suite and
 headless packages need them. The Creator Hub jobs that hold a write permission or a secret
 keep `ubuntu-latest`, `macos-latest` and `windows-latest`. Its other Linux jobs run on
@@ -401,8 +401,9 @@ below the limit that the step names: the delete takes one to two minutes.
 
 `BEVY_E2E_WINDOWS_RUNNER` stays the separate switch for the GPU scenarios job, the one
 privileged job on a variable because GitHub hosts no such machine; its runner must serve no
-`RUNNER_*` label. The benchmark legs keep their laptop labels from
-`tooling/benchmark-inputs.py`. The job that holds the UI library's Figma file key (`key-scan`
+`RUNNER_*` label. Benchmark laptop registration and job scheduling belong to
+`decentraland/performance-testing`. When remote benchmarking is enabled, dcl-one automatically submits eligible builds of PRs labelled `performance-suite` (a temporary limit, until the laptops can take every Explorer PR) through the
+[GitHub App dispatcher](../.github/workflows/bevy-explorer-benchmark-dispatch.yml). The job that holds the UI library's Figma file key (`key-scan`
 in `ui-library-key-scan.yml`) follows the same rule under its own check, the key reader
 policy (`library/ui/figma/test/workflows.test.ts`).
 
@@ -410,10 +411,11 @@ policy (`library/ui/figma/test/workflows.test.ts`).
 | --- | --- | ---: | --- |
 | `RUNNER_LINUX_X86_UBUNTU_22_04` | `ubuntu-22.04` | 1 | bevy-explorer-headless-build |
 | `RUNNER_LINUX_X86_UBUNTU_22_04_16CORE` | `ubuntu-22.04-16core` | 1 | bevy-explorer-ci |
-| `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 3 | bevy-explorer-ci, bevy-explorer-scenes, creator-hub-e2e |
+| `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 4 | bevy-explorer-ci (2), bevy-explorer-scenes, creator-hub-e2e |
 | `RUNNER_LINUX_X86_UBUNTU_24_04_16CORE` | `ubuntu-24.04-16core` | 3 | bevy-explorer-ci (3) |
-| `RUNNER_LINUX_X86` | `ubuntu-26.04` | 47 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-benchmark (2), bevy-explorer-ci (4), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (6), gateway-images, protocol, sdk (2), sdk-release (1), social-captures, social-voice-release, structure (2), ui-library (2), uuav |
-| `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 4 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images |
+| `RUNNER_LINUX_X86` | `ubuntu-26.04` | 58 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-ci (6), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, cast-presenter, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (7), gateway-images, message-router, multiplayer-images (2), protocol, rust-deps, scene-insights-images (2), scene-supervisor-images, sdk (3), sdk-release, social-captures, social-voice-release, structure (2), ui-library (3), uuav |
+| `RUNNER_LINUX_ARM_UBUNTU_22_04` | `ubuntu-22.04-arm` | 1 | bevy-explorer-headless-build |
+| `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 7 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images, multiplayer-images, scene-insights-images, scene-supervisor-images |
 | `RUNNER_WINDOWS` | `windows-2025` | 2 | bevy-explorer-e2e, uuav |
 | `RUNNER_WINDOWS_16CORE` | `windows-2025-16core` | 2 | bevy-explorer-ci, bevy-explorer-headless-build |
 | `RUNNER_MACOS` | `macos-15` | 3 | development (3) |
