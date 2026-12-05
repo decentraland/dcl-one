@@ -4873,6 +4873,26 @@ FROM pg_index
 WHERE indexrelid = to_regclass('shop.nft_event_receipt_to_idx');
 ```
 
+## Catalogue items requested by ID
+
+An ID batch on `/v3/catalog/items` looks up each distinct contract address and
+numeric item ID on the networks admitted by the catalogue read. The page uses
+the requested filters and sort, with network as the last tie-breaker. Search
+reads the collection name before pagination. Sale and price filters and price
+sorts consult the best eligible primary offer before selecting the page.
+The page retains an offer used in filtering or sorting. A batch ordered and
+filtered solely on items reads offers only for its selected page.
+
+The offer lookup starts at `trade_assets_item_contract_item_idx`, which indexes
+the parent contract address and canonical unsigned item ID and includes the
+asset ID. The number of leg candidates depends on the historical records for
+that exact key, including expired and received legs. The live listing checks
+still decide which of those offers the item
+can serve. The insert trigger copies the contract from the parent asset, and
+a composite foreign key follows contract changes and parent deletion. Step
+`0119_shop_trade_item_contract` fills existing item legs from their parents in
+the schema migration transaction.
+
 ## Shop open-trades reads that name a contract
 
 Workload: the item page's listing read and the checkout's store-mint and
