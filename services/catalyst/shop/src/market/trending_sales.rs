@@ -99,6 +99,17 @@ impl SignalSale {
 
 const RECENT_SALES: &str = include_str!("trending_signals.sql");
 
+pub(super) fn warn_if_capped(net: ChainNet, from: i64, cap: i64, count: i64) {
+    if count >= cap {
+        tracing::warn!(
+            network = net.db_name(),
+            from,
+            cap,
+            "the trending signal's read reached its safety cap; the window's older sales may have been left out"
+        );
+    }
+}
+
 /// Both networks' sales publications, as the request's snapshot took them.
 #[derive(Debug, Clone)]
 pub struct Published {
@@ -173,14 +184,7 @@ impl Published {
                 .fetch_all(&mut *c)
                 .await
                 .map_err(readers::index_read_error)?;
-            if super::casts::len_i64(rows.len()) >= cap {
-                tracing::warn!(
-                    network = net.db_name(),
-                    from,
-                    cap,
-                    "the trending signal's read reached its safety cap; the window's older sales may have been left out"
-                );
-            }
+            warn_if_capped(*net, from, cap, super::casts::len_i64(rows.len()));
             out.extend(rows);
         }
         self.ensure_fresh()?;
@@ -654,18 +658,16 @@ mod tests {
         missing.contract = contract.into();
         insert(&pool, &missing).await;
         async fn owner_of_second_slot(pool: &PgPool, from: i64) -> String {
-            sqlx::query(super::super::creator_rail::BUILD_PARTS)
-                .bind("ethereum")
-                .bind(100_i64)
-                .bind(from)
-                .bind(listings::mana_token(1))
-                .bind(1_i64)
-                .bind(2_i64)
-                .bind(true)
-                .bind(None::<i64>)
-                .execute(pool)
-                .await
-                .unwrap();
+            super::super::creator_rail::build_parts(
+                &mut pool.acquire().await.unwrap(),
+                ChainNet::Ethereum,
+                100,
+                from,
+                2,
+                None,
+            )
+            .await
+            .unwrap();
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT creator,sales FROM shop.creator_rail_part
                 WHERE network='ethereum' AND window_start=$1 AND sales>0",
@@ -756,6 +758,59 @@ mod tests {
         fn text(&self) -> String {
             String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
         }
+    }
+
+    #[tokio::test]
+    async fn the_standings_build_warns_at_the_cap_before_dropping_missing_creators() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let net = ChainNet::Matic;
+        let now = Utc::now().timestamp() - 60;
+        let from = super::super::items::midnight_days_ago(30);
+        let first = sale(net, 1, 1, now, "store", "1");
+        add_item(&pool, net, &first.contract, "1", SELLER).await;
+        insert(&pool, &first).await;
+        insert(&pool, &sale(net, 2, 1, now - 1, "store", "1")).await;
+        let logs = Captured::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        let mut c = pool.acquire().await.unwrap();
+        super::super::creator_rail::build_parts(&mut c, net, 100, from, 3, None)
+            .await
+            .unwrap();
+        assert!(!logs.text().contains("safety cap"), "one below the cap");
+        insert(&pool, &sale(net, 3, 1, now - 2, "store", "999")).await;
+        super::super::creator_rail::build_parts(&mut c, net, 100, from, 3, None)
+            .await
+            .unwrap();
+        let text = logs.text();
+        let warnings: Vec<_> = text.lines().filter(|l| l.contains("safety cap")).collect();
+        assert_eq!(warnings.len(), 1, "{text}");
+        assert!(
+            warnings[0].contains("matic")
+                && warnings[0].contains(&format!("from={from}"))
+                && warnings[0].contains("cap=3"),
+            "{text}"
+        );
+        let attributed: i64 = sqlx::query_scalar(
+            "SELECT sales FROM shop.creator_rail_part
+            WHERE window_start=$1 AND network='matic' AND creator=$2",
+        )
+        .bind(from)
+        .bind(SELLER)
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(
+            attributed, 2,
+            "the third signal consumed a slot without contributing revenue"
+        );
     }
 
     /// A read that reaches the safety cap keeps each network's newest `cap`

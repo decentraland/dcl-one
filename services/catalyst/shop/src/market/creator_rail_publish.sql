@@ -26,10 +26,12 @@ earnings AS (
     WHERE p.network=$1 AND (p.sales>0 OR p.items>0) AND NOT EXISTS (
         SELECT FROM contribution c WHERE (c.window_start,c.creator)=(p.window_start,p.creator)
     )
-)
+), updated AS (
 INSERT INTO shop.creator_rail_part AS p(network,window_start,creator,volume,sales,items,collections)
 SELECT $1,window_start,creator,volume,sales,items,collections FROM changed ORDER BY window_start,creator
 ON CONFLICT(network,window_start,creator) DO UPDATE SET
     volume=excluded.volume, sales=excluded.sales, items=excluded.items, collections=excluded.collections
 WHERE (p.volume,p.sales,p.items,p.collections) IS DISTINCT FROM
       (excluded.volume,excluded.sales,excluded.items,excluded.collections)
+)
+SELECT count(*) FROM signals

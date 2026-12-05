@@ -9,7 +9,7 @@ use super::chain_walk::ChainNet;
 use super::shop::TopCreator;
 use super::{items, listings, readers, trending_sales};
 
-pub(super) const BUILD_PARTS: &str = concat!(
+const BUILD_PARTS: &str = concat!(
     "WITH signals AS MATERIALIZED (",
     include_str!("trending_signals.sql"),
     include_str!("creator_rail_publish.sql")
@@ -72,17 +72,15 @@ pub(super) async fn publish(
         .bind(name).bind(from).fetch_one(&mut *c).await?;
     if let (Some(_), Some(through)) = (x.catalogue_block, x.sale_block) {
         if x.rebuild {
-            sqlx::query(BUILD_PARTS)
-                .bind(name)
-                .bind(through)
-                .bind(from)
-                .bind(listings::mana_token(net.chain_id()))
-                .bind(net.chain_id())
-                .bind(trending_sales::TRENDING_SALES_SAFETY_CAP)
-                .bind(x.rebuild_roster)
-                .bind(x.old_window)
-                .execute(&mut *c)
-                .await?;
+            build_parts(
+                c,
+                net,
+                through,
+                from,
+                trending_sales::TRENDING_SALES_SAFETY_CAP,
+                x.old_window.filter(|_| !x.rebuild_roster),
+            )
+            .await?;
             sqlx::query(
                 "DELETE FROM shop.creator_rail_part WHERE network=$1 AND sales=0 AND items=0",
             )
@@ -123,6 +121,30 @@ pub(super) async fn publish(
             .await?
         }
     };
+    Ok(())
+}
+
+/// The materialized signal supplies both the contributions and the cap count.
+pub(super) async fn build_parts(
+    c: &mut PgConnection,
+    net: ChainNet,
+    through: i64,
+    from: i64,
+    cap: i64,
+    previous_roster: Option<i64>,
+) -> sqlx::Result<()> {
+    let count: i64 = sqlx::query_scalar(BUILD_PARTS)
+        .bind(net.db_name())
+        .bind(through)
+        .bind(from)
+        .bind(listings::mana_token(net.chain_id()))
+        .bind(net.chain_id())
+        .bind(cap)
+        .bind(previous_roster.is_none())
+        .bind(previous_roster)
+        .fetch_one(c)
+        .await?;
+    trending_sales::warn_if_capped(net, from, cap, count);
     Ok(())
 }
 
