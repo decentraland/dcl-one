@@ -3349,7 +3349,8 @@ mod tests {
                 let ready: bool = sqlx::query_scalar(
                     "SELECT EXISTS (
                     SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)
-                    AND NOT EXISTS (SELECT FROM shop.curation_repair_dirty)",
+                    AND NOT EXISTS (SELECT FROM shop.curation_repair_dirty)
+                    AND NOT EXISTS (SELECT FROM shop.curation_repair_dirty_receipt)",
                 )
                 .bind(start)
                 .fetch_one(&mut *tx)
@@ -3547,6 +3548,192 @@ mod tests {
             &[(-1, 1), (-1, 2), (-1, 3)],
         )
         .await;
+    }
+
+    async fn seed_curation_receipt(pool: &PgPool, block: i64, resolved: bool) {
+        sqlx::query(
+            "INSERT INTO shop.collection_event
+            (network,block_number,log_index,block_time,kind,contract_address)
+            VALUES ('matic',$1,1,1,'set_approved','a')",
+        )
+        .bind(block)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.collection_event_tx
+            (network,block_number,log_index,tx_hash,tx_index,resolved,strict)
+            VALUES ('matic',$1,1,'0x'||repeat('a',64),1,$2,$2)",
+        )
+        .bind(block)
+        .bind(resolved)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn old_snapshot(pool: &PgPool) -> sqlx::Transaction<'_, sqlx::Postgres> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_current_snapshot()")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_truncation_matches_history_across_snapshots() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let block = curations::rescue_start(137) - 1;
+        seed_curation_receipt(&pool, block, true).await;
+
+        // A truncating writer's snapshot predates the first publication.
+        let mut truncate = old_snapshot(&pool).await;
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+        sqlx::query("TRUNCATE shop.collection_event_tx")
+            .execute(&mut *truncate)
+            .await
+            .unwrap();
+        truncate.commit().await.unwrap();
+        assert_projection(&pool, 137, block, [1, 0, 0, 1], &[(-1, 1)]).await;
+
+        // A reader's snapshot predates truncation, but it first opens the
+        // source relations after truncation commits.
+        sqlx::query(
+            "INSERT INTO shop.collection_event_tx
+            (network,block_number,log_index,tx_hash,tx_index,resolved,strict)
+            VALUES ('matic',$1,1,'0x'||repeat('a',64),1,true,true)",
+        )
+        .bind(block)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+        let mut reader = old_snapshot(&pool).await;
+        sqlx::query("TRUNCATE shop.collection_event_tx")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let counts = curations::repair_counts(&mut reader, 137, block)
+            .await
+            .unwrap();
+        assert_eq!(
+            [
+                counts.rowless,
+                counts.unresolved,
+                counts.unchecked,
+                counts.unknown_collections
+            ],
+            [1, 0, 0, 1]
+        );
+        let rows = curations::rowless_candidates(&mut reader, 137, block, 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (
+                rows[0].block_number,
+                rows[0].log_index,
+                rows[0].collection.as_str()
+            ),
+            (block, 1, "a")
+        );
+        reader.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_allows_receipt_settlement_during_a_rewind() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let block = curations::rescue_start(137) - 1;
+        seed_curation_receipt(&pool, block, false).await;
+        assert_projection(&pool, 137, block, [0, 1, 0, 1], &[]).await;
+
+        let mut resolver = pool.begin().await.unwrap();
+        let (version, hash, holder): (String, String, i32) = sqlx::query_as(
+            "SELECT xmin::text,tx_hash,pg_backend_pid() FROM shop.collection_event_tx
+             WHERE network='matic' AND block_number=$1 AND log_index=1 FOR UPDATE SKIP LOCKED",
+        )
+        .bind(block)
+        .fetch_one(&mut *resolver)
+        .await
+        .unwrap();
+        let mut rewind = pool.begin().await.unwrap();
+        let waiter: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *rewind)
+            .await
+            .unwrap();
+        let rewound = tokio::spawn(async move {
+            sqlx::query(
+                "DELETE FROM shop.collection_event WHERE network='matic' AND block_number >= $1",
+            )
+            .bind(block)
+            .execute(&mut *rewind)
+            .await
+            .unwrap();
+            rewind.commit().await.unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                    .bind(holder)
+                    .bind(waiter)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let update = sqlx::query("UPDATE shop.collection_event_tx SET resolved=true,strict=true
+            WHERE network='matic' AND block_number=$1 AND log_index=1 AND tx_hash=$2 AND xmin::text=$3")
+            .bind(block).bind(hash).bind(version).execute(&mut *resolver).await.unwrap();
+        assert_eq!(update.rows_affected(), 1);
+        resolver.commit().await.unwrap();
+        rewound.await.unwrap();
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_resolves_a_receipt_on_its_moved_parent() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let block = curations::rescue_start(137) - 1;
+        seed_curation_receipt(&pool, block, true).await;
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+
+        let mut receipt = pool.begin().await.unwrap();
+        sqlx::query(
+            "DELETE FROM shop.collection_event_tx WHERE network='matic' AND block_number=$1",
+        )
+        .bind(block)
+        .execute(&mut *receipt)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE shop.collection_event SET contract_address='b'
+            WHERE network='matic' AND block_number=$1",
+        )
+        .bind(block)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // The event writer and its refresh finish before the receipt writer.
+        assert_projection(&pool, 137, block, [0, 0, 0, 0], &[]).await;
+        receipt.commit().await.unwrap();
+        assert_projection(&pool, 137, block, [1, 0, 0, 1], &[(-1, 1)]).await;
     }
 
     /// Text the subgraph answers is bounded wherever a diagnostic quotes it:

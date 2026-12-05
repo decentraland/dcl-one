@@ -7397,15 +7397,20 @@ correctly indexed view of the same Polygon deployment.
   Counts filter these positions by the caller's height. Repair pages fetch the
   original event fields for the oldest rowless positions up to their limit.
   - **Writes and rewinds.** Event and receipt statement triggers mark the
-    affected Polygon collections in `shop.curation_repair_dirty` in the same
-    transaction. A change to an earlier add or rescue can change the eligibility
+    affected Polygon collections in `shop.curation_repair_dirty` or the receipt
+    positions in `shop.curation_repair_dirty_receipt` in the same transaction.
+    Readers resolve receipt positions to their current collection in their
+    own snapshot. Settlement therefore needs only its receipt lock. A change
+    to an earlier add or rescue can change the eligibility
     of a later rescue. The job replaces the debt of the whole marked collection
     using the item history in chain order. An existing dirty mark is updated so
     a concurrent writer conflicts with a refresh consuming an older snapshot.
   - **Coverage.** Each read combines the published positions for clean collections
     with live replay for marked collections on its snapshot. The first fill, a
     different rescue-start block, or truncation of either source requires full
-    replay until publication. The schema object pass installs the tables,
+    replay until publication. Truncating a source also truncates the publication
+    marker so older snapshots observe the same visibility for both. The schema
+    object pass installs the tables,
     functions and triggers on existing databases. The first status refresh fills
     all heights from existing history.
   - **Callers.** The collections gate reads rowless positions up to finality.

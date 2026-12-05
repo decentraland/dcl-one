@@ -18243,6 +18243,11 @@ CREATE TABLE shop.curation_repair_projection (
 CREATE TABLE shop.curation_repair_dirty (
     contract_address varchar(42) PRIMARY KEY
 );
+CREATE TABLE shop.curation_repair_dirty_receipt (
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    PRIMARY KEY (block_number, log_index)
+);
 CREATE TABLE shop.curation_repair_debt (
     contract_address varchar(42) NOT NULL,
     block_number bigint NOT NULL,
@@ -18253,35 +18258,36 @@ CREATE TABLE shop.curation_repair_debt (
 CREATE INDEX curation_repair_rowless_position_idx ON shop.curation_repair_debt (block_number, log_index)
     WHERE reason = 'rowless';
 
--- Transition tables coalesce a batch to one mark per affected collection.
--- Updating an existing mark makes a repeatable-read publisher that missed
--- the source change retry if it tries to consume that mark.
+-- Mark the keys in a batch once. Updating an existing mark makes a
+-- repeatable-read publisher that missed the change retry when consuming it.
 CREATE FUNCTION shop.invalidate_curation_repair() RETURNS trigger AS $$
 DECLARE
     source_rows text;
-    collections text;
 BEGIN
     IF TG_OP = 'TRUNCATE' THEN
-        DELETE FROM shop.curation_repair_projection;
+        -- TRUNCATE can empty a source even for an older snapshot, and can
+        -- remove rows inserted after its own snapshot. Coverage must have
+        -- the same visibility in both directions.
+        TRUNCATE shop.curation_repair_projection;
         RETURN NULL;
     END IF;
     source_rows := CASE WHEN TG_OP = 'UPDATE' THEN
         '(SELECT * FROM previous_rows UNION ALL SELECT * FROM changed_rows)'
         ELSE 'changed_rows' END;
     IF TG_TABLE_NAME = 'collection_event' THEN
-        collections := format('SELECT contract_address FROM %s e
-            WHERE network = ''matic'' AND kind IN (''set_approved'', ''rescue_item'', ''add_item'')', source_rows);
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty (contract_address)
+            SELECT DISTINCT contract_address FROM %s e
+            WHERE network = ''matic'' AND kind IN (''set_approved'', ''rescue_item'', ''add_item'')
+            ORDER BY contract_address ON CONFLICT (contract_address)
+            DO UPDATE SET contract_address = EXCLUDED.contract_address', source_rows);
     ELSE
-        -- A cascaded receipt delete may already have lost its parent.
-        -- The event trigger marks the deleted event's own collection. Lock a
-        -- surviving parent against a concurrent move to another collection.
-        collections := format('SELECT e.contract_address FROM %s x JOIN shop.collection_event e
-            USING (network, block_number, log_index) WHERE x.network = ''matic''
-            FOR SHARE OF e', source_rows);
+        -- The resolver locks the receipt first and a rewind locks its parent
+        -- first. Resolve the parent on the reader's snapshot, including moves.
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty_receipt (block_number, log_index)
+            SELECT DISTINCT block_number, log_index FROM %s x WHERE network = ''matic''
+            ORDER BY block_number, log_index ON CONFLICT (block_number, log_index)
+            DO UPDATE SET log_index = EXCLUDED.log_index', source_rows);
     END IF;
-    EXECUTE format('INSERT INTO shop.curation_repair_dirty (contract_address)
-        SELECT DISTINCT contract_address FROM (%s) addresses ORDER BY contract_address
-        ON CONFLICT (contract_address) DO UPDATE SET contract_address = EXCLUDED.contract_address', collections);
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;

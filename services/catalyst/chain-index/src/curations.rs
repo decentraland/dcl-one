@@ -201,11 +201,19 @@ fn live_debt(filter: &str) -> String {
 }
 
 const READY: &str = "EXISTS (SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)";
+// A receipt writer records positions without taking a lock on the event.
+const DIRTY_COLLECTIONS: &str = "dirty AS MATERIALIZED (
+    SELECT contract_address FROM shop.curation_repair_dirty
+    UNION
+    SELECT e.contract_address FROM shop.curation_repair_dirty_receipt r
+    CROSS JOIN LATERAL (SELECT contract_address FROM shop.collection_event e
+        WHERE e.network = 'matic' AND (e.block_number, e.log_index) = (r.block_number, r.log_index)
+        LIMIT 1) e)";
 static ALL_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| live_debt(""));
 static DIRTY_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     let collection = live_debt("AND e.contract_address = d.contract_address");
     format!(
-        "SELECT live.* FROM shop.curation_repair_dirty d
+        "SELECT live.* FROM dirty d
              CROSS JOIN LATERAL ({collection} OFFSET 0) live"
     )
 });
@@ -213,13 +221,16 @@ static DIRTY_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 // Each reader sees the publication, source changes and the corresponding dirty
 // marks in one statement, even on an autocommit connection.
 static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!("coverage AS MATERIALIZED (SELECT {READY} AS ready), debt AS (
+    format!(
+        "coverage AS MATERIALIZED (SELECT {READY} AS ready), {DIRTY_COLLECTIONS}, debt AS (
         SELECT p.* FROM shop.curation_repair_debt p
         WHERE (SELECT ready FROM coverage) AND p.block_number <= $2
-          AND NOT EXISTS (SELECT FROM shop.curation_repair_dirty d WHERE d.contract_address = p.contract_address)
+          AND NOT EXISTS (SELECT FROM dirty d WHERE d.contract_address = p.contract_address)
         UNION ALL SELECT * FROM ({dirty}) changed WHERE (SELECT ready FROM coverage)
         UNION ALL SELECT * FROM ({all}) cold WHERE NOT (SELECT ready FROM coverage))",
-        dirty = DIRTY_DEBT.as_str(), all = ALL_DEBT.as_str())
+        dirty = DIRTY_DEBT.as_str(),
+        all = ALL_DEBT.as_str()
+    )
 });
 
 /// Publish all heights in the status job's repeatable-read transaction.
@@ -234,7 +245,8 @@ pub async fn refresh_repair_debt(
     let start = rescue_start(chain_id);
     bound(tx, deadline).await?;
     let (ready, dirty): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {READY}, EXISTS (SELECT FROM shop.curation_repair_dirty)"
+        "SELECT {READY}, EXISTS (SELECT FROM shop.curation_repair_dirty)
+          OR EXISTS (SELECT FROM shop.curation_repair_dirty_receipt)"
     )))
     .bind(start)
     .fetch_one(&mut **tx)
@@ -244,12 +256,17 @@ pub async fn refresh_repair_debt(
     }
     let (clear, source) = if ready {
         (
-            "DELETE FROM shop.curation_repair_debt p USING shop.curation_repair_dirty d
-          WHERE p.contract_address = d.contract_address",
-            DIRTY_DEBT.as_str(),
+            format!(
+                "WITH {DIRTY_COLLECTIONS} DELETE FROM shop.curation_repair_debt p USING dirty d
+                  WHERE p.contract_address = d.contract_address"
+            ),
+            format!("WITH {DIRTY_COLLECTIONS} {}", DIRTY_DEBT.as_str()),
         )
     } else {
-        ("DELETE FROM shop.curation_repair_debt", ALL_DEBT.as_str())
+        (
+            "DELETE FROM shop.curation_repair_debt".to_owned(),
+            ALL_DEBT.to_string(),
+        )
     };
     bound(tx, deadline).await?;
     sqlx::query(sqlx::AssertSqlSafe(clear))
@@ -262,6 +279,10 @@ pub async fn refresh_repair_debt(
     ))).bind(start).bind(i64::MAX).execute(&mut **tx).await?;
     bound(tx, deadline).await?;
     sqlx::query("DELETE FROM shop.curation_repair_dirty")
+        .execute(&mut **tx)
+        .await?;
+    bound(tx, deadline).await?;
+    sqlx::query("DELETE FROM shop.curation_repair_dirty_receipt")
         .execute(&mut **tx)
         .await?;
     if !ready {
