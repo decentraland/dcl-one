@@ -32,6 +32,17 @@ describe('Chip', () => {
       expect(onClick).toHaveBeenCalledTimes(1)
     })
 
+    it('takes the filter variant, removed whole with its own close icon', () => {
+      const onClear = vi.fn()
+      render(<Chip label="Deals" variant="filter" clearOnly onClear={onClear} clearLabel="Remove Deals" clearIcon={<i data-testid="close" />} />)
+      const chip = screen.getByRole('button', { name: 'Remove Deals' })
+      expect(chip.className).toMatch(/filter/)
+      expect(chip.className).not.toMatch(/dark/)
+      expect(chip).toContainElement(screen.getByTestId('close'))
+      fireEvent.click(chip)
+      expect(onClear).toHaveBeenCalledTimes(1)
+    })
+
     it('does nothing on a click without onClick', () => {
       render(<Chip label="Hats" />)
       expect(() => fireEvent.click(screen.getByRole('button', { name: 'Hats' }))).not.toThrow()

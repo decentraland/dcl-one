@@ -5,7 +5,9 @@
 //! never reaches the database. A spend it admits is then charged to the
 //! key's row of `ops.rate_limit_buckets`, which holds the same bucket for
 //! every process: `full_at`, the time the bucket is back to full. One
-//! conditional upsert charges it, and a refused spend writes nothing.
+//! conditional upsert charges it. A refused spend leaves the row as it was;
+//! its statement still locks the row, which the database records. The table
+//! is unlogged, so a spend waits for no write-ahead log flush.
 //!
 //! The shared tier never makes a request fail that the process's own tier
 //! admits for any reason but the budget: a store that errors or does not
@@ -420,7 +422,7 @@ mod tests {
         assert_eq!(
             full_at(&pool, "test-shared", &key).await,
             at(now, 60),
-            "a refused spend writes nothing"
+            "a refused spend leaves the row as it was"
         );
         drop(second.reserve_at(&pool, &key, 1, at(now, 6)).await.unwrap());
         assert_eq!(full_at(&pool, "test-shared", &key).await, at(now, 66));

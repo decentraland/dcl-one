@@ -4,13 +4,14 @@
 // Clicking a toast opens where it leads (a friend request, a passport) or the notifications panel.
 // A gift's toast takes its turn in the same queue and is drawn as the gift pill, at the top centre.
 
+import { EventEntry, eventEntryBadge } from '@dcl/one-ui'
 import { useSyncExternalStore } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
 import type { OpenExternalUrl } from '../gallery/reelActions'
 import { giftOf } from '../gifting/GiftReceivedPopup'
 import { GiftToast } from '../gifting/GiftToast'
-import { banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -76,6 +77,25 @@ export function NotificationToastHost({
     else if (!notifications.open) notifications.toggle()
   }
   const label = body != null ? `${title}. ${body}` : title
+  const eventBadge = eventEntryBadge(n.type)
+  if (eventBadge) {
+    return (
+      <div className={styles.host} aria-live="polite">
+        <EventEntry
+          key={n.id}
+          variant="floating"
+          badge={eventBadge}
+          title={title}
+          description={body}
+          image={image}
+          time={ago(n.timestamp)}
+          openLabel={label}
+          onOpen={open}
+          onDismiss={showNext}
+        />
+      </div>
+    )
+  }
   const gift = giftOf(n)
   if (gift != null) {
     return (

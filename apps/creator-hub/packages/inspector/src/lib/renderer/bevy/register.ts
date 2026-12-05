@@ -124,7 +124,7 @@ const LOAD_BURST_QUIET_MS = 1500;
 export function registerBevyRenderer(): void {
   registerRenderer({
     id: 'bevy',
-    label: 'Bevy (experimental)',
+    label: 'Bevy',
     mount: async ({ canvas, container, loadAsset }) => {
       // The engine runs in its own iframe in the viewport container; the shared
       // (Babylon) canvas is hidden while Bevy is active and restored on dispose.

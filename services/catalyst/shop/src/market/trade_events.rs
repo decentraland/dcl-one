@@ -906,9 +906,42 @@ pub(crate) fn caught_up_sql(c: &str) -> String {
     )
 }
 
+/// The `trade_events` cursors [`listable_on_cursors_sql`] reads, as a SELECT: each cursor whose
+/// verdicts are published at `now_p` ([`verdicts_ready_sql`]), with its `network`, `chain_id`,
+/// `folded_block` and `caught_up` ([`caught_up_sql`]). Both depend on the cursor alone, so a
+/// statement reads them once instead of once per trade.
+pub(crate) fn trade_cursors_sql(now_p: &str) -> String {
+    format!(
+        "SELECT c.network, c.chain_id, c.folded_block, {caught_up} AS caught_up \
+         FROM shop.chain_cursor c WHERE c.indexer = 'trade_events' AND {ready}",
+        caught_up = caught_up_sql("c"),
+        ready = verdicts_ready_sql("c", now_p),
+    )
+}
+
+/// [`listable_on_chain_sql`] over `cursors`, the name of a relation holding
+/// [`trade_cursors_sql`]'s rows at the same instant: the same answer for every trade.
+pub(crate) fn listable_on_cursors_sql(t: &str, cursors: &str) -> String {
+    listable_from(t, &format!("{cursors} c"), "TRUE", "c.caught_up")
+}
+
 /// [`listable_on_chain_sql`] with `caught_up`, a predicate over the cursor `c`, in place of
 /// [`caught_up_sql`]: the checks for events past the fold run where it is not true.
 fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
+    listable_from(
+        t,
+        "shop.chain_cursor c",
+        &format!(
+            "c.indexer = 'trade_events' AND {ready}",
+            ready = verdicts_ready_sql("c", now_p)
+        ),
+        caught_up,
+    )
+}
+
+/// The listable check of trade `t` on the cursor rows `cursor_from` binds as `c`, kept by
+/// `cursor_where`, with `caught_up` a predicate over `c`.
+fn listable_from(t: &str, cursor_from: &str, cursor_where: &str, caught_up: &str) -> String {
     let watched = DEPLOYMENTS
         .iter()
         .flat_map(|(chain, deployments)| {
@@ -921,12 +954,12 @@ fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "EXISTS (SELECT FROM shop.chain_cursor c
+        "EXISTS (SELECT FROM {cursor_from}
                  JOIN (VALUES {watched}) AS venue(chain_id, address, requires_digest)
                    ON venue.chain_id = c.chain_id AND venue.address = lower({t}.contract)
                  JOIN shop.trade_chain_state s ON s.trade_id = {t}.id AND s.network = c.network
-                 WHERE c.indexer = 'trade_events' AND c.network = lower({t}.network)
-                   AND c.chain_id = {t}.chain_id AND {ready}
+                 WHERE {cursor_where} AND c.network = lower({t}.network)
+                   AND c.chain_id = {t}.chain_id
                    AND s.status = 'open' AND s.digest_failed_at IS NULL
                    AND s.folded_block BETWEEN 0 AND c.folded_block
                    AND (NOT venue.requires_digest OR s.digest IS NOT NULL)
@@ -951,7 +984,6 @@ fn listable_on_chain_with(t: &str, now_p: &str, caught_up: &str) -> String {
                          AND e.block_number > c.folded_block AND e.new_index IS NOT NULL
                          AND e.kind = 'contract_index_increased'
                    ))))",
-        ready = verdicts_ready_sql("c", now_p),
     )
 }
 
