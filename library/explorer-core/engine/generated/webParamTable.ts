@@ -279,6 +279,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "The landing page's Segment anonymous id, stamped on every analytics event so the warehouse joins this session to the web visit it came from"
   },
   {
+    "name": "referrer",
+    "kind": "string",
+    "delivery": "launch",
+    "doc": "The wallet that invited this player (`0x` and 40 hex digits; anything else is ignored), as the launcher forwards it from the download link or, on the web, an invite's link carries it: a new account registers its referral with it once its first profile is published"
+  },
+  {
     "name": "ff",
     "kind": "string",
     "delivery": "launch",

@@ -307,7 +307,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/explorer_ui_state` (the menu page the HUD reports, the scene request waiting for it, the
   page a scene opened and the last verdict of `openExplorerUi`),
   `/home_state` (the signed-in account's home and the home that applies at startup;
-  `/home_clear` takes that account's home back), `/entity_screen_position <entity>
+  `/home_clear` takes that account's home back), `/referral_state` (a new account's referral
+  registration: `referrerKnown`, `awaiting`, `inFlight` and the `post` and `patch` results,
+  listed in [running](../docs/guidelines/running.md)), `/entity_screen_position <entity>
   [--bounds]` (pixels, `normalized` and `screen`), `/photo_mode [on|off]` (the camera reel's in-world camera: its state, or open or
   close it; `--position`, `--look-at` and `--fov` place it, replying once it is there) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
   names why), plus the older `/player_position`, `/get_user_data`, `/connected_players`, `/time`

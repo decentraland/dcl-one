@@ -287,6 +287,15 @@ State, in every build:
   that expires before the teleport request is answered (during a realm change, say) has no
   `sceneHash`. Without `--wait` it answers at once, and `--timeout-seconds` without `--wait` is an
   error.
+- `/referral_state`: a new account's referral registration as JSON, the Referral registration
+  debug section's readout: `referrerKnown`, `awaiting` (the confirmed new account's first
+  profile is not published yet), `inFlight` (a request is under way), and the `post` and `patch`
+  results: `post` is `idle`, `sending`, then `registered`, `refused` or `failed`, or, from the
+  login's DAO peer check, `not new` (the peer has a profile for the account), `not confirmed new`
+  (it gave no profile not-found in time) or `environment mismatch` (the `SocialApi` endpoint
+  and the base domain are different Decentraland environments, so no peer was asked); `patch` is
+  `idle`, `sending`, then `signed up`, `no referral`, `not pending` or `failed`, `not sent` when
+  the attribution was not made and `cancelled` when the account signed out first.
 - `/reload --current --wait [--timeout-seconds S]` (or `/reload <hash> --wait`): reloads the scene
   and answers once the new instance runs, shows its content and a frame with it was presented:
   `reloaded`, `sceneHash`, `sceneState`, `ticksWaited`, `renderedFrames`, `settleMs`, `settled`, a

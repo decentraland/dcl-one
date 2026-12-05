@@ -56,6 +56,9 @@ pub(super) struct ClientLoginDelivery {
     next_attempt: u64,
     result: &'static str,
     discarded: usize,
+    /// A new account's referral attribution is being made: no report goes out until it is
+    /// (`referral::ReferralRegistration::holds_login_report`).
+    held: bool,
 }
 
 impl Default for ClientLoginDelivery {
@@ -74,6 +77,7 @@ impl Default for ClientLoginDelivery {
             next_attempt: 0,
             result: "",
             discarded: 0,
+            held: false,
         }
     }
 }
@@ -128,6 +132,10 @@ impl ClientLoginDelivery {
         });
         self.active = Some(address);
         self.result = "queued";
+    }
+
+    pub(super) fn hold(&mut self, held: bool) {
+        self.held = held;
     }
 
     pub(super) fn drive(&mut self, wallet: &Wallet) {
@@ -245,6 +253,10 @@ impl ClientLoginDelivery {
         if !self.memory_only && !self.queue.ready() {
             return;
         }
+        if self.held {
+            self.result = "waiting for referral";
+            return;
+        }
         let Some(event) = self
             .queue
             .events
@@ -319,7 +331,7 @@ async fn send(
 
 // Native reqwest needs body consumption for reuse; browser fetch manages its connections.
 #[cfg(not(target_arch = "wasm32"))]
-async fn drain(mut response: reqwest::Response) {
+pub(crate) async fn drain(mut response: reqwest::Response) {
     // Bound error bodies and wall time; small responses return connections to the pool.
     let _ = async_std::future::timeout(Duration::from_secs(1), async {
         let mut bytes = 0;

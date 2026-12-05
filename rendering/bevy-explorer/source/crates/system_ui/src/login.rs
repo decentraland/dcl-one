@@ -40,13 +40,16 @@ use wallet::{
 };
 
 #[path = "client_login.rs"]
-mod client_login;
+pub(crate) mod client_login;
 
 pub struct LoginPlugin;
 
 impl Plugin for LoginPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(client_login::ClientLoginPlugin);
+        app.add_plugins((
+            client_login::ClientLoginPlugin,
+            crate::referral::ReferralPlugin,
+        ));
         app.add_event::<LoginType>().add_systems(
             Update,
             (
@@ -344,17 +347,15 @@ fn parse_auth_identity(payload: &str) -> Result<(Address, EphemeralKey, Vec<Chai
     Ok(parts)
 }
 
-/// Fetch the profile, retrying on failure. Ok(None) means the user has no profile (or
-/// `default_on_error` was set); a persistent failure must otherwise fail the login rather
-/// than fall back to a default profile, or we would deploy the default over the user's
-/// existing server-side profile. Retries are patient because the realm may still be
-/// resolving when login runs (on web the page can fire `/login_identity` at boot), which
-/// reads as a fetch failure. Errors carry the PROFILE_FETCH_FAILED prefix so UIs can
+/// Fetch the profile, retrying on failure. Ok(None) means the user has no profile; a persistent
+/// failure must fail the login unless the player chose `default_on_error`, or we would deploy the
+/// default over the user's existing server-side profile. Retries are patient because the realm
+/// may still be resolving when login runs (on web the page can fire `/login_identity` at boot),
+/// which reads as a fetch failure. Errors carry the PROFILE_FETCH_FAILED prefix so UIs can
 /// offer retrying with `default_on_error`.
 async fn get_profile_with_retry(
     address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
-    default_on_error: bool,
 ) -> Result<Option<UserProfile>, String> {
     const ATTEMPTS: u32 = 5;
     let mut last_error = String::default();
@@ -367,10 +368,6 @@ async fn get_profile_with_retry(
             Err(e) => last_error = e.to_string(),
         }
     }
-    if default_on_error {
-        warn!("continuing with default profile after fetch failure: {last_error}");
-        return Ok(None);
-    }
     Err(format!("{PROFILE_FETCH_FAILED}: {last_error}"))
 }
 
@@ -379,21 +376,48 @@ enum LoginProfile {
     /// On the server.
     Deployed(UserProfile),
     /// Built here for an account with none; deployed on entry, or by the welcome page.
-    New(UserProfile),
+    /// `absence`: the DAO peer's answer, asked only when the catalyst answered that the account
+    /// has none (rather than the read failing and the player choosing to continue with a
+    /// default) and the launch carries an inviter.
+    New {
+        profile: UserProfile,
+        absence: Option<crate::referral::Absence>,
+    },
 }
 
+/// `referred`: the launch carries an inviter for an account that is not a guest's. Then an account
+/// the catalyst has no profile for is also asked of the DAO peer, before the login completes: its
+/// first profile is published after, and the peer may serve it.
 async fn login_profile(
     root_address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
     default_on_error: bool,
     pick: Option<NewAccountPick>,
+    referred: bool,
 ) -> Result<LoginProfile, String> {
-    match get_profile_with_retry(root_address, ipfs.clone(), default_on_error).await? {
-        Some(profile) => Ok(LoginProfile::Deployed(profile)),
-        None => Ok(LoginProfile::New(
-            new_account_profile(root_address, ipfs, pick).await,
-        )),
-    }
+    let absent = match get_profile_with_retry(root_address, ipfs.clone()).await {
+        Ok(Some(profile)) => return Ok(LoginProfile::Deployed(profile)),
+        Ok(None) => true,
+        Err(error) if default_on_error => {
+            warn!("continuing with default profile after fetch failure: {error}");
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    let address = format!("{root_address:#x}");
+    let absence = async {
+        if absent && referred {
+            Some(crate::referral::confirm_new(&address).await)
+        } else {
+            None
+        }
+    };
+    let (profile, absence) = bevy::tasks::futures_lite::future::zip(
+        new_account_profile(root_address, ipfs, pick),
+        absence,
+    )
+    .await;
+    Ok(LoginProfile::New { profile, absence })
 }
 
 /// Records in the profile whether the account is a guest's, whatever an earlier deploy said: a
@@ -607,6 +631,10 @@ fn process_login_bridge(
     world_hold: Option<Res<WorldHold>>,
     preview: Res<PreviewMode>,
     autopilot: Option<Res<Autopilot>>,
+    (mut referral, launch_referrer): (
+        ResMut<crate::referral::ReferralRegistration>,
+        Res<crate::referral::LaunchReferrer>,
+    ),
 ) {
     for ev in e.read().cloned() {
         match ev {
@@ -666,6 +694,7 @@ fn process_login_bridge(
             SystemApi::LoginPrevious(default_on_error, rpc_result_sender) => {
                 let ipfs = ipfas.ipfs().clone();
                 let maybe_previous_login = get_previous_login(&config);
+                let referrer = launch_referrer.address().is_some();
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let Some(previous_login) = maybe_previous_login else {
                         rpc_result_sender.send(Err("No Previous Login Available".to_string()));
@@ -679,8 +708,11 @@ fn process_login_bridge(
                         guest_account,
                     } = previous_login;
 
+                    let referred = referrer && !guest_account;
                     let profile =
-                        match login_profile(root_address, ipfs, default_on_error, None).await {
+                        match login_profile(root_address, ipfs, default_on_error, None, referred)
+                            .await
+                        {
                             Ok(profile) => profile,
                             Err(e) => {
                                 rpc_result_sender.send(Err(e));
@@ -714,6 +746,7 @@ fn process_login_bridge(
             }
             SystemApi::LoginNew(default_on_error, code_sender, result_sender) => {
                 let ipfs = ipfas.ipfs().clone();
+                let referrer = launch_referrer.address().map(str::to_owned);
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let req = init_remote_ephemeral_request().await;
                     let req = match req {
@@ -729,7 +762,7 @@ fn process_login_bridge(
                     code_sender.send(Ok(None));
 
                     let (root_address, local_wallet, auth, _) =
-                        match finish_remote_ephemeral_request(req).await {
+                        match finish_remote_ephemeral_request(req, referrer.as_deref()).await {
                             Ok(res) => res,
                             Err(e) => {
                                 code_sender.send(Err(e.to_string()));
@@ -738,8 +771,11 @@ fn process_login_bridge(
                             }
                         };
 
+                    let referred = referrer.is_some();
                     let profile =
-                        match login_profile(root_address, ipfs, default_on_error, None).await {
+                        match login_profile(root_address, ipfs, default_on_error, None, referred)
+                            .await
+                        {
                             Ok(profile) => profile,
                             Err(e) => {
                                 result_sender.send(Err(e));
@@ -768,6 +804,7 @@ fn process_login_bridge(
                 // produced by whatever sign-in method the user used) — finalize the wallet
                 // from it directly, no auth-server request/poll. Mirrors LoginPrevious.
                 let ipfs = ipfas.ipfs().clone();
+                let referred = launch_referrer.address().is_some() && !guest_account;
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let (root_address, ephemeral_key, auth) = match parse_auth_identity(&payload) {
                         Ok(parts) => parts,
@@ -778,7 +815,9 @@ fn process_login_bridge(
                     };
 
                     let profile =
-                        match login_profile(root_address, ipfs, default_on_error, pick).await {
+                        match login_profile(root_address, ipfs, default_on_error, pick, referred)
+                            .await
+                        {
                             Ok(profile) => profile,
                             Err(e) => {
                                 rpc_result_sender.send(Err(e));
@@ -824,7 +863,8 @@ fn process_login_bridge(
                             return Err(());
                         }
                     };
-                    let profile = match login_profile(root_address, ipfs, false, None).await {
+                    let profile = match login_profile(root_address, ipfs, false, None, false).await
+                    {
                         Ok(profile) => profile,
                         Err(e) => {
                             rpc_result_sender.send(Err(e));
@@ -844,6 +884,7 @@ fn process_login_bridge(
             SystemApi::LoginGuest => {
                 *login_task = None;
                 login_events.pause();
+                referral.reset();
                 wallet.finalize_as_guest();
                 segment_config.update_identity(
                     format!("{:#x}", wallet.address().unwrap()),
@@ -869,6 +910,7 @@ fn process_login_bridge(
             SystemApi::Logout => {
                 *login_task = None;
                 login_events.pause();
+                referral.reset();
                 wallet.disconnect();
                 segment_config.reset_identity(&avatar_reports);
                 current_profile.profile = None;
@@ -920,10 +962,13 @@ fn process_login_bridge(
                     guest_account,
                     &avatar_reports,
                 );
-                let (mut profile, deployed) = match profile {
-                    LoginProfile::Deployed(profile) => (profile, true),
-                    LoginProfile::New(profile) => (profile, false),
+                let (mut profile, deployed, absence) = match profile {
+                    LoginProfile::Deployed(profile) => (profile, true, None),
+                    LoginProfile::New { profile, absence } => (profile, false, absence),
                 };
+                // only an account the catalyst and the DAO peer both said has no profile is new:
+                // one read through a failure may already have a profile and an inviter
+                referral.login_completed(&wallet, guest_account, absence, &launch_referrer);
                 let resave = mark_account(&mut profile, guest_account);
                 current_profile.profile = Some(profile);
                 current_profile.is_deployed = deployed;
@@ -942,6 +987,9 @@ fn process_login_bridge(
             None => *login_task = Some(task),
         }
     }
+    // the referral is registered before the login event: a login reported before the referral
+    // exists counts no day
+    login_events.hold(referral.holds_login_report());
     login_events.drive(&wallet);
 }
 

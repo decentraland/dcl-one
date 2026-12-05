@@ -944,6 +944,8 @@ fn update_url_params(
             hold_world: false,
             session_id: None,
             campaign_anon_user_id: None,
+            // the invite this load arrived with: a copied link must not carry the player's inviter
+            referrer: None,
             ..launched.client
         },
     };
