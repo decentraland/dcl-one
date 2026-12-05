@@ -106,9 +106,38 @@ export const sameAction = (a: ActionWire, b: ActionWire): boolean =>
   ('System' in a && 'System' in b && a.System === b.System) ||
   ('Scene' in a && 'Scene' in b && a.Scene === b.Scene)
 
+interface BindingsIndex {
+  system: Map<string, InputIdentifierWire[]>
+  scene: Map<string, InputIdentifierWire[]>
+}
+
+const bindingsIndexCache = new WeakMap<BindingEntry[], BindingsIndex>()
+
+function indexBindings(bindings: BindingEntry[]): BindingsIndex {
+  let cached = bindingsIndexCache.get(bindings)
+  if (!cached) {
+    const system = new Map<string, InputIdentifierWire[]>()
+    const scene = new Map<string, InputIdentifierWire[]>()
+    for (const [action, inputs] of bindings) {
+      // Keep the first matching entry for each action to match Array.prototype.find semantics.
+      if ('System' in action) {
+        if (!system.has(action.System)) system.set(action.System, inputs)
+      } else if ('Scene' in action) {
+        if (!scene.has(action.Scene)) scene.set(action.Scene, inputs)
+      }
+    }
+    cached = { system, scene }
+    bindingsIndexCache.set(bindings, cached)
+  }
+  return cached
+}
+
 /** All identifiers bound to an action (empty until the table arrives / if unbound). */
 export function bindingsForAction(snap: BindingsSnapshot, action: ActionWire): InputIdentifierWire[] {
-  return snap.bindings.find(([a]) => sameAction(a, action))?.[1] ?? []
+  const index = indexBindings(snap.bindings)
+  if ('System' in action) return index.system.get(action.System) ?? []
+  if ('Scene' in action) return index.scene.get(action.Scene) ?? []
+  return []
 }
 
 /** Is this wire string a plain keyboard KeyCode (vs mouse/gamepad/axis-direction)? */
