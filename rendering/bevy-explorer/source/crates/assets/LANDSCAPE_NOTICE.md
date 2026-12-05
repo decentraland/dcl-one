@@ -31,7 +31,7 @@ each is baked by the explorer's own impostor library, boimp (git revision
 `rendering/bevy-explorer/patches/boimp`, MIT or Apache-2.0), from the model of the same name
 under `src/assets/landscape/trees/` dressed in its textures, so it carries that model's licence.
 The bake photographs the model, held still and with its textures at full size (no mips), from
-13 by 13 directions all around it (boimp's spherical grid), 256 by 256 texels each with 8 by 8
+13 by 13 directions all around it (boimp's spherical grid), 128 by 128 texels each with 8 by 8
 samples per texel, framing a sphere around the model's bounds, and stores it in boimp's larger
 palette of 4096 entries with the depth per texel, built with boimp's default palette weights
 (`GRID_MODE`, `GRID_SIZE`, `TILE_SIZE` and `PALETTE_RMSE` in

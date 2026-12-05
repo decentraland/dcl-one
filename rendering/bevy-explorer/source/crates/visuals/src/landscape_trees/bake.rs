@@ -28,9 +28,9 @@ use super::{
 /// Views from all around: a player standing under a tree looks up at it, which the upper
 /// hemisphere's views leave out.
 pub(crate) const GRID_MODE: GridMode = GridMode::Spherical;
-/// 13 by 13 views of 256 by 256 texels. A view frames the model's bounding sphere.
+/// 13 by 13 views of 128 by 128 texels. A view frames the model's bounding sphere.
 pub(crate) const GRID_SIZE: u32 = 13;
-pub(crate) const TILE_SIZE: u32 = 256;
+pub(crate) const TILE_SIZE: u32 = 128;
 /// The RGB error (0 to 255) above which boimp stores its larger palette (4096 entries, the depth
 /// per texel): none, so every impostor takes it. In 256 entries Tree03's trunk takes its leaves'
 /// green.
