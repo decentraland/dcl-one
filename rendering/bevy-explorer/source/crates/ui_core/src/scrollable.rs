@@ -273,11 +273,6 @@ fn update_scrollables(
         stack_index: u32,
     }
 
-    let mut events = events
-        .read()
-        .map(|ev| (ev.scrollable, ev.position))
-        .collect::<HashMap<_, _>>();
-
     for &action in SCROLL_SET.actions.iter().flatten() {
         input_manager
             .priorities()
@@ -287,6 +282,22 @@ fn update_scrollables(
         InputType::Action(Action::Scene(CommonInputAction::IaPointer)),
         InputPriority::Scroll,
     );
+
+    if input_manager.just_up(CommonInputAction::IaPointer) {
+        *clicked_slider = None;
+        *clicked_scrollable = None;
+    }
+
+    if scrollables.is_empty() && bars.is_empty() && sliders.is_empty() {
+        events.clear();
+        resize_events.clear();
+        return;
+    }
+
+    let mut events = events
+        .read()
+        .map(|ev| (ev.scrollable, ev.position))
+        .collect::<HashMap<_, _>>();
 
     let Ok(window) = window.single() else {
         return;
@@ -312,11 +323,6 @@ fn update_scrollables(
 
         Some(window_cursor_position * scale_factor)
     };
-
-    if input_manager.just_up(CommonInputAction::IaPointer) {
-        *clicked_slider = None;
-        *clicked_scrollable = None;
-    }
 
     let mut vertical_scrollers = HashMap::new();
     let mut horizontal_scrollers = HashMap::new();
@@ -458,7 +464,10 @@ fn update_scrollables(
             }
         } else {
             // or if we don't need a scrollbar, make sure the content position is at zero
-            style.left = Val::Px(0.0);
+            style
+                .reborrow()
+                .map_unchanged(|style| &mut style.left)
+                .set_if_neq(Val::Px(0.0));
         }
 
         if ratio.y < 1.0 {
@@ -482,10 +491,16 @@ fn update_scrollables(
                 );
             }
         } else {
-            style.top = Val::Px(0.0);
+            style
+                .reborrow()
+                .map_unchanged(|style| &mut style.top)
+                .set_if_neq(Val::Px(0.0));
         }
 
-        scrollable.content_size = child_size;
+        scrollable
+            .reborrow()
+            .map_unchanged(|scrollable| &mut scrollable.content_size)
+            .set_if_neq(child_size);
     }
 
     // make sure we only update a single scrollable. when the cursor is over overlapping panels
@@ -524,11 +539,15 @@ fn update_scrollables(
             continue;
         };
 
-        style.display = if info.visible {
+        let target_display = if info.visible {
             Display::Flex
         } else {
             Display::None
         };
+        style
+            .reborrow()
+            .map_unchanged(|style| &mut style.display)
+            .set_if_neq(target_display);
 
         if info.redraw {
             // parent either moved, was resized or the content size changed. in any case, reposition/resize the bars
@@ -588,11 +607,15 @@ fn update_scrollables(
             continue;
         };
 
-        style.display = if info.visible {
+        let target_display = if info.visible {
             Display::Flex
         } else {
             Display::None
         };
+        style
+            .reborrow()
+            .map_unchanged(|style| &mut style.display)
+            .set_if_neq(target_display);
 
         // if anything changes we will redraw the slider and re-paginate the content
         let mut update_position = false;
@@ -980,3 +1003,6 @@ impl DuiTemplate for TwoWayScrollTemplate {
         ctx.render_template(commands, "scrollable-base", props)
     }
 }
+
+#[cfg(test)]
+mod bench;
