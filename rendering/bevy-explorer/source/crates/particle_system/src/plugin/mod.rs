@@ -454,14 +454,58 @@ fn tick_emitters(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
-    use dcl_component::proto_components::sdk::components::pb_particle_system::SimulationSpace;
+    use bevy::{
+        render::{
+            camera::RenderTarget,
+            gpu_readback::{Readback, ReadbackComplete},
+            render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor},
+            RenderApp,
+        },
+        time::TimeUpdateStrategy,
+    };
+    use dcl_component::proto_components::{
+        common::{FloatRange, Vector3},
+        sdk::components::pb_particle_system::{self, Shape, SimulationSpace},
+    };
+    use pipeline_test::{
+        compile_pipelines, fragment_pipelines, gpu_errors, headless_app, render_target,
+    };
 
     use super::*;
 
     const RATE: f32 = 140.;
     const SPEED: f32 = 15.;
+
+    /// An emitter as `sync_emitters` makes one, in a scene that is active.
+    fn emitter(
+        app: &mut App,
+        config: EmitterConfig,
+        buffer: Handle<ShaderStorageBuffer>,
+        material: Handle<ParticleMaterial>,
+    ) -> ParticleEmitter {
+        let scene_root = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<ActiveScenes>()
+            .insert(scene_root);
+        ParticleEmitter {
+            buffer,
+            capacity: config.max_particles,
+            features: config.features,
+            spawner: Spawner::new(&config),
+            config,
+            steps: Vec::new(),
+            ring: ParticleRing::default(),
+            scene_root,
+            material,
+            pending_prewarm: false,
+            emitted_from: None,
+        }
+    }
 
     fn app_with_emitter(particle_system: PbParticleSystem) -> (App, Entity) {
         let mut app = App::new();
@@ -470,28 +514,12 @@ mod tests {
             .init_resource::<ParticleMeshes>()
             .init_resource::<Assets<Mesh>>()
             .add_systems(Update, tick_emitters);
-        let scene_root = app.world_mut().spawn_empty().id();
-        app.world_mut()
-            .resource_mut::<ActiveScenes>()
-            .insert(scene_root);
         let config = EmitterConfig::from_proto(&particle_system);
-        let capacity = config.max_particles;
+        let emitter = emitter(&mut app, config, Handle::default(), Handle::default());
         let emitter = app
             .world_mut()
             .spawn((
-                ParticleEmitter {
-                    buffer: Handle::default(),
-                    capacity,
-                    features: config.features,
-                    spawner: Spawner::new(&config),
-                    config,
-                    steps: Vec::new(),
-                    ring: ParticleRing::default(),
-                    scene_root,
-                    material: Handle::default(),
-                    pending_prewarm: false,
-                    emitted_from: None,
-                },
+                emitter,
                 GlobalTransform::default(),
                 MeshTag(0),
                 Mesh3d::default(),
@@ -524,72 +552,69 @@ mod tests {
         steps[0]
     }
 
-    /// Where the simulation shader starts each particle of a step, along x (`spawn` in
-    /// simulate.wgsl, for a particle with no speed).
-    fn spawned_at(step: &SimParams) -> Vec<f32> {
-        let emitter = step.emitter_transform.w_axis.x;
-        (0..step.spawn_count)
-            .map(|n| {
-                let left = if n >= step.spread_count {
-                    0.
-                } else {
-                    1. - (step.spread_first + n as f32 * step.spread_step).clamp(0., 1.)
-                };
-                emitter - step.emitter_travel.x * left
-            })
-            .collect()
+    fn set_active(app: &mut App, emitter: Entity, active: bool) {
+        app.world_mut()
+            .get_mut::<ParticleEmitter>(emitter)
+            .unwrap()
+            .config
+            .active = active;
     }
 
     #[test]
-    fn a_moving_emitter_leaves_its_particles_evenly_along_its_path() {
+    fn a_moving_emitter_hands_the_shader_its_travel_and_evenly_timed_particles() {
         let (mut app, emitter) = app_with_emitter(trail());
-        let mut x = 0.;
-        let mut positions = Vec::new();
+        let (mut x, mut now) = (0., 0.);
+        let mut left_at = Vec::new();
         // the first frame starts the emission; uneven frames after it
-        for dt in [0.016, 0.017, 0.033, 0.009, 0.016, 0.05, 0.0167, 0.02] {
+        let frames = [0.016, 0.017, 0.033, 0.009, 0.016, 0.05, 0.0167, 0.02];
+        for (index, dt) in frames.into_iter().enumerate() {
+            let from = x;
             x += SPEED * dt;
-            positions.extend(spawned_at(&frame(&mut app, emitter, dt, x)));
+            let step = frame(&mut app, emitter, dt, x);
+            let travel = if index == 0 { 0. } else { x - from };
+            assert!(
+                step.emitter_travel.distance(Vec3::new(travel, 0., 0.)) < 1e-5,
+                "frame {index}: travel {} of {travel}",
+                step.emitter_travel
+            );
+            // no burst: every particle of the step is the rate's
+            assert_eq!(step.spread_count, step.spawn_count);
+            for n in 0..step.spread_count {
+                let at = step.spread_first + n as f32 * step.spread_step;
+                assert!(
+                    (0. ..=1.0001).contains(&at),
+                    "particle {n} at {at} of its step"
+                );
+                left_at.push(now + at * dt);
+            }
+            now += dt;
         }
-        assert!(positions.len() >= 20, "{} particles", positions.len());
-        // from the second frame on, neighbours are one particle's travel apart, across frames too
-        let first_frame = (RATE * 0.016) as usize;
-        for pair in positions[first_frame..].windows(2) {
+        assert!(left_at.len() >= 20, "{} particles", left_at.len());
+        // the particles leave the emitter one rate interval apart, across frames too
+        for pair in left_at.windows(2) {
             let gap = pair[1] - pair[0];
-            assert!((gap - SPEED / RATE).abs() < 2e-3, "gap {gap}");
+            assert!((gap - 1. / RATE).abs() < 1e-4, "gap {gap}");
         }
-        // and none is ahead of the emitter
-        assert!(positions.iter().all(|position| *position <= x + 1e-4));
     }
 
     #[test]
-    fn an_emitter_that_starts_emitting_leaves_no_trail_to_where_it_was() {
+    fn an_emitter_that_starts_emitting_has_no_travel_from_where_it_was() {
         let mut particle_system = trail();
         particle_system.active = Some(false);
         let (mut app, emitter) = app_with_emitter(particle_system);
         frame(&mut app, emitter, 0.016, 0.);
         // moved 30 m while off, and switched on there
-        app.world_mut()
-            .get_mut::<ParticleEmitter>(emitter)
-            .unwrap()
-            .config
-            .active = true;
+        set_active(&mut app, emitter, true);
         let step = frame(&mut app, emitter, 0.016, 30.);
-        assert!(step.spawn_count > 0);
-        assert!(spawned_at(&step).iter().all(|position| *position == 30.));
+        assert!(step.spread_count > 0);
+        assert_eq!(step.emitter_travel, Vec3::ZERO);
         // switched off and on again later, it does not reach back to where it last emitted
-        app.world_mut()
-            .get_mut::<ParticleEmitter>(emitter)
-            .unwrap()
-            .config
-            .active = false;
+        set_active(&mut app, emitter, false);
         frame(&mut app, emitter, 0.016, 60.);
-        app.world_mut()
-            .get_mut::<ParticleEmitter>(emitter)
-            .unwrap()
-            .config
-            .active = true;
+        set_active(&mut app, emitter, true);
         let step = frame(&mut app, emitter, 0.016, 60.);
-        assert!(spawned_at(&step).iter().all(|position| *position == 60.));
+        assert!(step.spread_count > 0);
+        assert_eq!(step.emitter_travel, Vec3::ZERO);
     }
 
     #[test]
@@ -601,5 +626,311 @@ mod tests {
         // the second frame owes 4 particles to a ring with 1 slot free
         let step = frame(&mut app, emitter, 0.03, 0.45);
         assert_eq!((step.spawn_count, step.spread_count), (1, 1));
+    }
+
+    /// The renderer with the particle material and simulation as `ParticleSystemPlugin` adds
+    /// them, `tick_emitters`, and a camera. Each frame lasts what `TimeUpdateStrategy` says.
+    fn gpu_app() -> App {
+        let mut app = headless_app();
+        crate::embed_shaders(&mut app);
+        app.add_plugins((
+            MaterialPlugin::<ParticleMaterial> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            ParticleSimulatePlugin,
+        ))
+        .init_resource::<ActiveScenes>()
+        .init_resource::<ParticleMeshes>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            16,
+        )))
+        .add_systems(
+            PostUpdate,
+            tick_emitters.after(TransformSystem::TransformPropagate),
+        );
+        app.finish();
+        app.cleanup();
+        let target = render_target(&mut app);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera {
+                target: RenderTarget::Image(target.into()),
+                ..default()
+            },
+            Transform::from_xyz(0., 0., 5.).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        app
+    }
+
+    /// An emitter with its buffer and material on the GPU. `readable` lets a test copy the
+    /// buffer back.
+    fn gpu_emitter(app: &mut App, mut config: EmitterConfig, readable: bool) -> Entity {
+        let capacity = config.max_particles;
+        config.render.capacity = capacity;
+        let mut buffer = particle_buffer(capacity);
+        if readable {
+            buffer.buffer_description.usage |= BufferUsages::COPY_SRC;
+        }
+        let buffer = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderStorageBuffer>>()
+            .add(buffer);
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<ParticleMaterial>>()
+            .add(ParticleMaterial {
+                params: config.render,
+                particles: buffer.clone(),
+                texture: None,
+                features: config.features,
+                alpha_mode: config.alpha_mode,
+            });
+        let emitter = emitter(app, config, buffer, material.clone());
+        app.world_mut()
+            .spawn((
+                emitter,
+                Transform::default(),
+                Visibility::Hidden,
+                Mesh3d::default(),
+                MeshMaterial3d(material),
+                MeshTag(0),
+                NoFrustumCulling,
+            ))
+            .id()
+    }
+
+    /// How many compiled compute pipelines run simulate.wgsl.
+    fn simulate_pipelines(app: &App) -> usize {
+        let shader = app
+            .world()
+            .resource::<AssetServer>()
+            .get_handle::<Shader>("embedded://particle_system/shaders/simulate.wgsl")
+            .expect("simulate.wgsl never loaded")
+            .id();
+        app.sub_app(RenderApp)
+            .world()
+            .resource::<PipelineCache>()
+            .pipelines()
+            .filter(|pipeline| {
+                matches!(
+                    &pipeline.descriptor,
+                    PipelineDescriptor::ComputePipelineDescriptor(descriptor)
+                        if descriptor.shader.id() == shader
+                ) && matches!(pipeline.state, CachedPipelineState::Ok(_))
+            })
+            .count()
+    }
+
+    /// Compiles the simulate pipeline for every set of the feature bits it varies on (each
+    /// shape, in world and in local space, with and without the speed limit and the rotation
+    /// over time) and the render pipeline in both spaces, then runs frames that dispatch them
+    /// with the bind groups `prepare_particle_sims` builds. Needs a GPU, so `#[ignore]`d:
+    ///
+    /// ```text
+    /// cargo test -p particle_system every_simulate_pipeline_variant_compiles -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn every_simulate_pipeline_variant_compiles() {
+        let mut app = gpu_app();
+        let errors = gpu_errors(&app);
+        let variants: Vec<u32> = (0..=features::SIM_MASK)
+            .filter(|bits| bits & !features::SIM_MASK == 0)
+            .collect();
+        for bits in &variants {
+            let mut config = EmitterConfig::from_proto(&PbParticleSystem {
+                rate: Some(RATE),
+                max_particles: Some(64),
+                ..Default::default()
+            });
+            config.features = (config.features & !features::SIM_MASK) | bits;
+            gpu_emitter(&mut app, config, false);
+        }
+
+        compile_pipelines(&mut app);
+        for _ in 0..5 {
+            app.update();
+        }
+
+        assert_eq!(simulate_pipelines(&app), variants.len());
+        let render = fragment_pipelines(&app, "embedded://particle_system/shaders/render.wgsl");
+        assert!(render >= 2, "{render} render pipelines");
+        let errors = errors.lock().unwrap();
+        assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n"));
+    }
+
+    /// The position and age of each live particle in a buffer copied back from the GPU
+    /// (`Particle` in common.wgsl).
+    fn live_particles(bytes: &[u8]) -> Vec<(Vec3, f32)> {
+        let float = |particle: &[u8], at: usize| {
+            f32::from_le_bytes(particle[at..at + 4].try_into().unwrap())
+        };
+        bytes
+            .as_chunks::<{ PARTICLE_SIZE as usize }>()
+            .0
+            .iter()
+            .filter_map(|particle| {
+                let position =
+                    Vec3::new(float(particle, 0), float(particle, 4), float(particle, 8));
+                let (age, lifetime) = (float(particle, 12), float(particle, 28));
+                (lifetime > 0. && age < lifetime).then_some((position, age))
+            })
+            .collect()
+    }
+
+    /// Runs the simulation on the GPU for two emitters moved together at 15 m/s through uneven
+    /// frames, 140 particles a second with no speed of their own, and reads their buffers back:
+    /// - in world space, the particles lie 15 / 140 m apart along the path, each as old as the
+    ///   time since it left the emitter;
+    /// - in local space, every particle is at the emitter's origin.
+    ///
+    /// Needs a GPU, so `#[ignore]`d:
+    ///
+    /// ```text
+    /// cargo test -p particle_system a_moving_emitter_leaves_an_even_trail_on_the_gpu -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn a_moving_emitter_leaves_an_even_trail_on_the_gpu() {
+        let mut app = gpu_app();
+        let errors = gpu_errors(&app);
+        let still = |space: SimulationSpace, active: bool| {
+            EmitterConfig::from_proto(&PbParticleSystem {
+                rate: Some(RATE),
+                lifetime: Some(30.),
+                max_particles: Some(1024),
+                initial_velocity_speed: Some(FloatRange { start: 0., end: 0. }),
+                // a box of no size: every particle leaves from the emitter's origin
+                shape: Some(Shape::Box(pb_particle_system::Box {
+                    size: Some(Vector3::default()),
+                })),
+                simulation_space: Some(space as i32),
+                active: Some(active),
+                ..Default::default()
+            })
+        };
+        let spaces = [SimulationSpace::PssWorld, SimulationSpace::PssLocal];
+
+        // the pipelines compile on emitters that are then dropped, so that every particle of
+        // the ones read back is simulated
+        let warm_up = spaces.map(|space| gpu_emitter(&mut app, still(space, true), false));
+        compile_pipelines(&mut app);
+        for entity in warm_up {
+            app.world_mut().despawn(entity);
+        }
+
+        let emitters = spaces.map(|space| gpu_emitter(&mut app, still(space, false), true));
+        for _ in 0..3 {
+            app.update();
+        }
+        for entity in emitters {
+            set_active(&mut app, entity, true);
+        }
+        // the first frame starts the emission where the emitters stand; uneven frames after it
+        let mut x = 0.;
+        let mut moved_for = 0.;
+        for (index, micros) in [
+            16_000, 17_000, 33_000, 9_000, 16_000, 50_000, 16_700, 20_000, 16_000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = Duration::from_micros(micros);
+            if index > 0 {
+                x += SPEED * frame.as_secs_f32();
+                moved_for += frame.as_secs_f32();
+            }
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+            for entity in emitters {
+                app.world_mut()
+                    .get_mut::<Transform>(entity)
+                    .unwrap()
+                    .translation
+                    .x = x;
+            }
+            app.update();
+        }
+        // nothing is emitted while the buffers are copied back
+        for entity in emitters {
+            set_active(&mut app, entity, false);
+        }
+
+        let read = emitters.map(|entity| {
+            let buffer = app
+                .world()
+                .get::<ParticleEmitter>(entity)
+                .unwrap()
+                .buffer
+                .clone();
+            let bytes: Arc<Mutex<Option<Vec<u8>>>> = default();
+            let sink = bytes.clone();
+            app.world_mut().spawn(Readback::buffer(buffer)).observe(
+                move |trigger: Trigger<ReadbackComplete>| {
+                    *sink.lock().unwrap() = Some(trigger.event().0.clone());
+                },
+            );
+            bytes
+        });
+        for _ in 0..20 {
+            app.update();
+            if read.iter().all(|bytes| bytes.lock().unwrap().is_some()) {
+                break;
+            }
+        }
+        let [world, local] =
+            read.map(|bytes| live_particles(&bytes.lock().unwrap().take().expect("no readback")));
+        {
+            let errors = errors.lock().unwrap();
+            assert!(errors.is_empty(), "GPU errors:\n{}", errors.join("\n"));
+        }
+
+        let spacing = SPEED / RATE;
+        assert!(world
+            .iter()
+            .all(|(position, _)| position.y == 0. && position.z == 0.));
+        // the particles of the frame that started the emission are where the emitter stood
+        let mut trail: Vec<(f32, f32)> = world
+            .iter()
+            .filter(|(position, _)| position.x > 1e-4)
+            .map(|(position, age)| (position.x, *age))
+            .collect();
+        trail.sort_by(|a, b| a.0.total_cmp(&b.0));
+        println!(
+            "{} particles on {x} m of path: {:?}",
+            trail.len(),
+            trail.iter().map(|(x, _)| x).collect::<Vec<_>>()
+        );
+        let expected = RATE * moved_for;
+        assert!(
+            (trail.len() as f32 - expected).abs() <= 1.,
+            "{} particles of {expected}",
+            trail.len()
+        );
+        let (oldest, newest) = (trail[0], trail[trail.len() - 1]);
+        assert!(
+            oldest.0 <= spacing + 1e-3,
+            "the trail starts at {}",
+            oldest.0
+        );
+        assert!(
+            newest.0 <= x + 1e-4 && x - newest.0 < spacing + 1e-3,
+            "the trail ends at {} behind the emitter at {x}",
+            newest.0
+        );
+        for pair in trail.windows(2) {
+            let gap = pair[1].0 - pair[0].0;
+            assert!((gap - spacing).abs() < 1e-3, "gap {gap} of {spacing}");
+            // the one further back left the emitter one rate interval earlier
+            let older_by = pair[0].1 - pair[1].1;
+            assert!((older_by - 1. / RATE).abs() < 2e-4, "{older_by} s older");
+        }
+
+        assert!(local.len() >= trail.len(), "{} particles", local.len());
+        assert!(
+            local.iter().all(|(position, _)| *position == Vec3::ZERO),
+            "local-space particles away from the emitter: {local:?}"
+        );
     }
 }

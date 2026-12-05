@@ -55,8 +55,9 @@ fn spawn(p: ptr<function, Particle>, rng: ptr<function, Rng>, n: u32) {
     (*p).age = 0.0;
     (*p).lifetime = params.lifetime;
 #ifdef WORLD_SPACE
-    // a particle starts where the emitter was when it left, and has flown since: a moving
-    // emitter leaves its step's particles along its path, not in one spot
+    // A particle starts where the emitter was when it left, aged by the rest of the step and
+    // flown that long at its initial velocity. One whose lifetime is shorter than the rest of
+    // the step starts dead.
     let left = step_left(n);
     let velocity = quat_rotate(params.emitter_rotation, direction) * speed;
     (*p).age = left * params.dt;

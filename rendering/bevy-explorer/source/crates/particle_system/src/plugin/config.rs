@@ -452,8 +452,6 @@ impl Spawner {
         self.accumulator -= whole;
         let rate_count = whole as u32;
         let mut count = rate_count;
-        // the rate fills one particle every `1 / rate` seconds from the step's start, the first
-        // of them once what the earlier steps left owed is made up
         let per_step = config.rate * dt;
         let (first, step) = if rate_count > 0 && per_step > 0. {
             ((1. - owed) / per_step, 1. / per_step)
