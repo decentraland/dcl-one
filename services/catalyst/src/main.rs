@@ -252,6 +252,25 @@ enum ExploreCommand {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
     },
+    /// Compare the Genesis places a whole-catalogue derive pass
+    /// (`PLACES_DERIVE_FROM_CONTENT` without the places mirror) would hold
+    /// with the mirrored ones, before the mirror is turned off
+    /// (`explore::places::compare`; runbook: docs/places.md). Read-only: the
+    /// places are derived in memory from the active scene deployments,
+    /// whatever scope the node's job runs with, and every read shares one
+    /// read-only transaction, so no row is written, stamped or pruned.
+    /// Prints one JSON report: the totals (derived, mirrored, matched on the
+    /// base parcel, matched by a shared parcel, on one side only) and, per
+    /// compared field, the differing rows, how many of them follow the
+    /// legacy rule for that field, whether the difference is expected, and
+    /// `--samples` rows of it.
+    ComparePlaces {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        /// Sample rows kept per difference.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u16).range(0..=100))]
+        samples: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -829,6 +848,32 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         } => {
             let pool = operator_pool(&database_url).await?;
             let out = explore::events::moderators::list(&pool).await?;
+            println!("{}", serde_json::to_string(&out)?);
+            Ok(())
+        }
+        Command::Explore {
+            command:
+                ExploreCommand::ComparePlaces {
+                    database_url,
+                    samples,
+                },
+        } => {
+            // The report is the only thing on stdout.
+            tracing_subscriber::fmt()
+                .with_target(false)
+                .with_writer(std::io::stderr)
+                .init();
+            let pool = db::connect_pool(
+                &database_url,
+                &db::PoolSettings {
+                    max_connections: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .context("connecting to DATABASE_URL")?;
+            db::bootstrap(&pool).await?;
+            let out = explore::places::compare::run(&pool, usize::from(samples)).await?;
             println!("{}", serde_json::to_string(&out)?);
             Ok(())
         }
