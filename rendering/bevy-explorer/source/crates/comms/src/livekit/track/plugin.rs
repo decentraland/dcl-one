@@ -45,7 +45,7 @@ use crate::{
     global_crdt::{PlayerMessage, PlayerUpdate},
     livekit::{
         participant::{ActiveSpeaker, HostedBy, LivekitParticipant},
-        plugin::{PlayerUpdateTask, PlayerUpdateTasksMut},
+        plugin::PlayerUpdateTasksMut,
         track::{
             Audio, Camera, LivekitTrack, Microphone, PublishedBy, ScreenshareAudio,
             ScreenshareVideo, SubscribeToAudioTrack, SubscribeToTrack, Subscribed, Subscribing,
@@ -223,24 +223,18 @@ fn track_published(
         if track.source() == TrackSource::Microphone {
             entity_cmd.try_insert(ProximityMicrophone);
         }
-        let task = livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room_entity,
-                        message: PlayerMessage::AudioStreamAvailable {
-                            transport: room_entity,
-                        },
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        });
-        player_update_tasks.push(PlayerUpdateTask {
-            runtime: (*livekit_runtime).clone(),
-            task,
-        });
+        player_update_tasks.send(
+            sender,
+            PlayerUpdate {
+                transport_id: room_entity,
+                message: PlayerMessage::AudioStreamAvailable {
+                    transport: room_entity,
+                },
+                address,
+            }
+            .into(),
+            &livekit_runtime,
+        );
     }
 }
 
@@ -305,25 +299,18 @@ fn track_unpublished(
         let Some(sender) = transport_senders.get(room_entity) else {
             return;
         };
-        let task = livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room_entity,
-                        message: PlayerMessage::AudioStreamUnavailable {
-                            transport: room_entity,
-                        },
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        });
-
-        player_update_tasks.push(PlayerUpdateTask {
-            runtime: (*livekit_runtime).clone(),
-            task,
-        });
+        player_update_tasks.send(
+            sender,
+            PlayerUpdate {
+                transport_id: room_entity,
+                message: PlayerMessage::AudioStreamUnavailable {
+                    transport: room_entity,
+                },
+                address,
+            }
+            .into(),
+            &livekit_runtime,
+        );
     }
 }
 
