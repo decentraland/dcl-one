@@ -10029,6 +10029,46 @@ builds it from its own indexes.
   `DROP INDEX CONCURRENTLY` and its schema-qualified name, and build it
   again before migrating.
 
+## Satellite render caches
+
+`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
+the region renders that the `satellite` mirror pass keeps in
+`explore.satellite_region` and in the blob store. The code of the route reads
+no table: it reads the index that each process loads from that table after a
+pass, the region blobs from storage, and the tile grid in memory. Storage
+asks the moderation tables on each read. The caches of the route are process
+memory. None is stored, and a restart starts them empty.
+
+- **Workload:** a map client asks for the tiles of its viewport, and each
+  pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
+  costs a storage read and a decode for each region under it, then a paint
+  and a PNG encode. A storage read asks the moderation tables before it
+  hands out the bytes ("Replica display projections and blob authority").
+- **Output cache:** the encoded tiles by tile, least recently used first
+  out, at most `SATELLITE_OUTPUT_ENTRIES` (4,096). An entry is served only
+  for the generation of the region index (it moves when the region set or a
+  blob id changes) and the land version of the grid (`/v2/tiles/info`'s
+  `landVersion`) that it was painted from. A grid update that changes only
+  prices or listings keeps the stored tiles. A complete stored tile stays
+  until the generation or the land version changes, the cache drops it, or
+  the process restarts. So a region blob that is removed or withheld after
+  a tile was painted stays in that tile for that time. A tile painted
+  without one of its regions (the blob is missing or unreadable), or whose
+  PNG encode failed, is served only for the grid content it was painted
+  from, so the next request after a grid update paints it again and reads
+  that region again.
+- **Source cache:** the decoded regions by blob id, least recently used
+  first out, inside `SATELLITE_SOURCE_BUDGET_MB` (256 MiB). A decoded
+  region has no time limit: it stays, also after its blob is removed or
+  withheld, until the cache drops it or the process restarts.
+- **Limits:** 4 tiles render at once, one render for a tile at a time. A
+  render keeps its slot from its first region read to its encoded tile. A
+  miss that cannot start its render in 10 s answers 503.
+- **Invariants:** a tile is never served from a region index or a land
+  version other than the current ones. A tile painted without a region, or
+  whose PNG encode failed, is never served for another grid content than
+  the one it was painted from.
+
 ## Place curation overlays
 
 Operators' place and world decisions are a few writes a day; the places mirror and the derive pass rewrite every catalogue row's `raw` on each pass. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.

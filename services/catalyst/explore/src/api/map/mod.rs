@@ -286,31 +286,12 @@ impl TileStore {
         Some(&self.entries[idx].1)
     }
 
-    pub fn get(&self, key: &str) -> Option<&Tile> {
-        if let Some((x, y)) = parse_canonical_coord_id(key) {
-            return self.get_at(x, y);
-        }
-        let idx = self
-            .entries
-            .binary_search_by(|(k, _)| k.as_str().cmp(key))
-            .ok()?;
-        Some(&self.entries[idx].1)
-    }
-
     fn entries(&self) -> &[(String, Tile)] {
         &self.entries
     }
 
     pub fn values(&self) -> impl Iterator<Item = &Tile> {
         self.entries.iter().map(|(_, v)| v)
-    }
-}
-
-impl std::ops::Index<&str> for TileStore {
-    type Output = Tile;
-
-    fn index(&self, key: &str) -> &Self::Output {
-        self.get(key).expect("tile key not found in grid")
     }
 }
 
@@ -331,6 +312,9 @@ pub struct Grid {
     /// grid is built or loaded, so every process serving a revision answers
     /// the same pair; never stored in the row.
     pub land_version: String,
+    /// 64-bit numeric form of [`Self::land_version`], used to key caches that
+    /// depend only on parcel land/estate layout and not on prices or listings.
+    pub(crate) land_tag: u64,
     pub overlay_version: String,
     /// estate id -> coords of its owned parcels (estate map.png selection).
     pub estates_owned: HashMap<String, Vec<(i32, i32)>>,
@@ -429,6 +413,7 @@ impl Grid {
         }
         let tiles = TileStore::from_map(tiles);
         let land_version = tiles::land_version(tiles.entries());
+        let land_tag = u64::from_str_radix(&land_version, 16).unwrap_or(0);
         let overlay_version = tiles::overlay_version(&land_version, tiles.entries());
         let default_tiles = tiles::DefaultBodies::build(&tiles);
         Self {
@@ -438,6 +423,7 @@ impl Grid {
             digest,
             content_tag,
             land_version,
+            land_tag,
             overlay_version,
             estates_owned,
             estates_all,
@@ -1710,10 +1696,21 @@ mod tests {
     use super::*;
 
     // What the tests of this crate ask a grid's tiles, kept out of the
-    // serving code: the tiles as the map a grid is made from.
+    // serving code: the tiles as the map a grid is made from, and the tile
+    // under its `"x,y"` id.
     impl TileStore {
         pub(crate) fn to_hash_map(&self) -> HashMap<String, Tile> {
             self.entries.iter().cloned().collect()
+        }
+    }
+
+    impl std::ops::Index<&str> for TileStore {
+        type Output = Tile;
+
+        fn index(&self, key: &str) -> &Self::Output {
+            parse_canonical_coord_id(key)
+                .and_then(|(x, y)| self.get_at(x, y))
+                .expect("tile key not found in grid")
         }
     }
 
