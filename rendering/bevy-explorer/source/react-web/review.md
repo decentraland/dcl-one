@@ -769,9 +769,10 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   answers `shop.balance` without it (`apps/bevy-explorer/src/play/shell/shop/balance.ts`: no purchase code, dialog or wallet),
   and nobody and a guest get their answer with nothing loaded at all (`shell/mount.ts`). Once the Shop is loaded it
   answers, with the same read. The Credits counter, the lobby and the Shop header's Credits ask for the Credits alone
-  (`{ mana: false }`), so none of them waits on the chain. The Shop header's MANA is its own read (`{ mana: true }`),
-  which loads the Shop's code if it isn't yet; a HUD from before these params asks with none and gets the Polygon MANA
-  only where MANA pays in the Shop (`dapps-shop-mana-in-world`).
+  (`{ mana: false }`), so none of them waits on the chain. The Shop header's MANA is its own read (`{ mana: true }`,
+  no Credits read, so neither waits on nor fails with the other), which loads the Shop's code if it isn't yet; a HUD
+  from before these params asks with none and gets the Polygon MANA only where MANA pays in the Shop
+  (`dapps-shop-mana-in-world`).
 - **The Shop header's MANA** (`ManaPill`, beside the Credits): for a self-custody wallet, whether or not MANA pays in
   the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
   Decentraland's red, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands

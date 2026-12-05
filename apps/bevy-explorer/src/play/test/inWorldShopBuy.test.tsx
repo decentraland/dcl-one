@@ -313,7 +313,24 @@ describe('buying in the in-world Shop', () => {
     renderShop()
     expect(await screen.findByLabelText(/^Credits balance: 700/)).toBeTruthy()
     expect(screen.queryByRole('status', { name: /MANA balance/ })).toBeNull()
-    answerMana({ v: 1, credits: balance, mana: '2000000000000000000' })
+    answerMana({ v: 1, mana: '2000000000000000000' })
+    expect(await screen.findByRole('status', { name: /^MANA balance: 2/ })).toBeTruthy()
+    // One read of each as the Shop opens.
+    const asked = shell.request.mock.calls.filter(([method]) => method === 'shop.balance').map(([, params]) => params)
+    expect(asked).toEqual(expect.arrayContaining([{ mana: false }, { mana: true }]))
+    expect(asked).toHaveLength(2)
+  })
+
+  it('shows the MANA when the Credits read fails', async () => {
+    serveCatalogue()
+    answerShell('web3')
+    const usual = shell.request.getMockImplementation()!
+    shell.request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method !== 'shop.balance') return usual(method, params)
+      if ((params as { mana?: boolean } | undefined)?.mana === true) return { v: 1, mana: '2000000000000000000' }
+      throw new Error('credits down')
+    })
+    renderShop()
     expect(await screen.findByRole('status', { name: /^MANA balance: 2/ })).toBeTruthy()
   })
 

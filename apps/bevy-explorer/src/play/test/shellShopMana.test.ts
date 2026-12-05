@@ -332,36 +332,46 @@ describe('the in-world purchase with MANA', () => {
       expect(await caps({ flag: false })).not.toHaveProperty('mana')
     })
 
-    it('names the MANA held with the Credits balance for a self-custody wallet, the flag off too, and none when it can’t be read', async () => {
-      const balance = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.balance', { mana: true })) as { credits: number; mana?: string }
+    it('names the MANA held to the header for a self-custody wallet, the flag off too, and none when it can’t be read', async () => {
+      const balance = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.balance', { mana: true })) as { mana?: string }
       expect(await balance({})).toMatchObject({ mana: (40n * WEI).toString() })
       expect(await balance({ manaBalance: 0n })).toMatchObject({ mana: '0' })
       expect(await balance({ kind: 'managed' })).not.toHaveProperty('mana')
       // The header shows a balance the buyer holds whether or not MANA pays here yet: the flag is the purchase's.
       expect(await balance({ flag: false })).toMatchObject({ mana: (40n * WEI).toString() })
-      // The Credits balance is answered all the same.
-      const unread = await balance({ manaBalance: 'fail' })
-      expect(unread).not.toHaveProperty('mana')
-      expect(unread.credits).toEqual(expect.any(Number))
+      // A read that fails names none.
+      expect(await balance({ manaBalance: 'fail' })).toEqual({ v: 1 })
     })
 
     it('names the MANA held on Ethereum too, for a self-custody wallet, whether or not it may register a NAME', async () => {
       const read = async (opts: Parameters<typeof page>[1] = {}) => {
         const p = page(world(), opts)
-        const answer = (await p.shell.request('shop.balance', { mana: true })) as { credits: number; mana?: string; ethereumMana?: string }
+        const answer = (await p.shell.request('shop.balance', { mana: true })) as { mana?: string; ethereumMana?: string }
         return { answer, chains: p.manaReads }
       }
       // The page's wallet adapter as /play installs it: kind and provider, no NAME sender.
       const named = await read()
       expect(named.answer).toMatchObject({ mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
       expect(named.chains).toContain(CHAIN.ETHEREUM)
-      // Not for an in-app wallet, and none when it can't be read in time; the Credits are answered all the same.
+      // Not for an in-app wallet, and none when it can't be read in time.
       const managed = await read({ kind: 'managed' })
-      expect(managed.answer).not.toHaveProperty('ethereumMana')
+      expect(managed.answer).toEqual({ v: 1 })
       expect(managed.chains).not.toContain(CHAIN.ETHEREUM)
       const unread = await read({ manaBalance: 'fail' })
-      expect(unread.answer).not.toHaveProperty('ethereumMana')
-      expect(unread.answer.credits).toEqual(expect.any(Number))
+      expect(unread.answer).toEqual({ v: 1 })
+    })
+
+    it('reads the Credits once for a header refresh, and the MANA apart: neither waits on nor fails with the other', async () => {
+      const credits = vi.fn(async () => ({ balanceCents: 7000 as UsdCents, credits: 700 }))
+      const p = page(world(), { creditsBalance: credits })
+      // The header asks for each on its own.
+      expect(await p.shell.request('shop.balance', { mana: false })).toEqual({ v: 1, credits: 700 })
+      expect(await p.shell.request('shop.balance', { mana: true })).toEqual({ v: 1, mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
+      expect(credits).toHaveBeenCalledTimes(1)
+      // The Credits service down: the MANA is named all the same, and the Credits read fails on its own.
+      const down = page(world(), { creditsBalance: async () => Promise.reject(new Error('credits down')) })
+      expect(await down.shell.request('shop.balance', { mana: true })).toEqual({ v: 1, mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
+      await expect(down.shell.request('shop.balance', { mana: false })).rejects.toThrow()
     })
 
     it('reads no MANA for the Credits alone: the Credits counter never waits on the chain', async () => {
@@ -392,7 +402,7 @@ describe('the in-world purchase with MANA', () => {
 
     it('reads both chains for the header’s MANA with the flag off, while MANA still doesn’t pay here', async () => {
       const p = page(world(), { flag: false })
-      expect(await p.shell.request('shop.balance', { mana: true })).toMatchObject({ mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
+      expect(await p.shell.request('shop.balance', { mana: true })).toEqual({ v: 1, mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
       expect(p.manaReads).toContain(CHAIN.ETHEREUM)
       expect(await p.shell.request('shop.capabilities', undefined)).not.toHaveProperty('mana')
     })

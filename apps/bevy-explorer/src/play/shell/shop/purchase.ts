@@ -75,6 +75,7 @@ import {
   unitsOf,
   TERMINAL_STATES,
   type ShopBalance,
+  type ShopManaBalance,
   type ShopBuyRequest,
   type ShopCapabilities,
   type ShopOperation,
@@ -3616,27 +3617,36 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       flagsRead = null
     }))
 
-  const balance = async (params: unknown): Promise<ShopBalance | null> => {
+  const balance = async (params: unknown): Promise<ShopBalance | ShopManaBalance | null> => {
     const who = signedIn()
     if (!who) return null
-    // The header's MANA read (ShopBalanceParams' `mana: true`): a self-custody wallet's buyer is told the MANA they hold,
-    // on the chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays
-    // here yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; the header shows a
-    // balance only while it holds some. `mana: false` (the Credits counter, the lobby, the header's Credits) reads none.
-    // No params, a HUD from before them: the Polygon MANA where MANA pays here, as it was then (the flags file read first,
-    // as capabilities does). A read that fails or is late shows none.
     const ask = balanceManaAsk(params)
+    if (ask === 'header') return headerMana(who.buyer)
+    // `mana: false` (the Credits counter, the lobby, the header's Credits): the Credits alone, never waiting on the chain.
+    // No params, a HUD from before them: the Polygon MANA too where MANA pays here, as it was then (the flags file read
+    // first, as capabilities does); a MANA read that fails or is late shows none.
     if (ask === 'legacy') await readFlagsOnce()
-    const web3 = deps.wallet?.kind(who.buyer) === 'web3'
-    const polygon = ask === 'header' ? web3 : ask === 'legacy' && capabilities().mana === true
-    const ethereum = ask === 'header' && web3
-    const [credits, mana, ethereumMana] = await Promise.all([
+    const [credits, mana] = await Promise.all([
       readShellBalance(deps.login, { client: svc.client, balance: svc.balance }),
-      polygon ? manaFlow.readManaInTime(who.buyer) : null,
-      ethereum ? manaFlow.readManaInTime(who.buyer, ethereumChainId()) : null
+      ask === 'legacy' && capabilities().mana ? manaFlow.readManaInTime(who.buyer) : null
     ])
-    if (credits == null) return credits
-    return { ...credits, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }
+    return credits != null && mana != null ? { ...credits, mana: mana.toString() } : credits
+  }
+
+  /**
+   * The Shop header's MANA (ShopBalanceParams' `mana: true`): a self-custody wallet's buyer is told the MANA they hold, on
+   * the chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays here
+   * yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; the header shows a balance
+   * only while it holds some. No Credits read: the header reads them apart, so neither waits on nor fails with the other.
+   * A read that fails or is late shows none.
+   */
+  const headerMana = async (buyer: string): Promise<ShopManaBalance> => {
+    const web3 = deps.wallet?.kind(buyer) === 'web3'
+    const [mana, ethereumMana] = await Promise.all([
+      web3 ? manaFlow.readManaInTime(buyer) : null,
+      web3 ? manaFlow.readManaInTime(buyer, ethereumChainId()) : null
+    ])
+    return { v: SHOP_PROTOCOL, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }
   }
 
   /** One operation by id; with no id, the signed-in buyer's, newest first. */

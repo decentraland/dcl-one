@@ -38,7 +38,7 @@ import {
   type ShopOperation
 } from './shopProtocol'
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
-import { readBalance } from './balance'
+import { readBalance, readManaBalance } from './balance'
 import { inWorldCart } from './cartStore'
 import type { CheckoutSnapshot, ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
@@ -129,18 +129,19 @@ export const purchaseQueries = {
   balance: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer] as const,
-      queryFn: () => readBalance({ mana: false }),
+      queryFn: readBalance,
       staleTime: 30_000,
       enabled: inShell && buyer != null
     }),
   /**
-   * The MANA the buyer holds, as the header shows it beside the Credits: its own read, from the chain. Under the Credits'
-   * key, so whatever reads the Credits again (a purchase, a pack's Credits granted) reads it again too.
+   * The MANA the buyer holds, as the header shows it beside the Credits: its own read, from the chain, with no Credits
+   * read, so neither waits on nor fails with the other. Under the Credits' key, so whatever reads the Credits again (a
+   * purchase, a pack's Credits granted) reads it again too.
    */
   mana: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer, 'mana'] as const,
-      queryFn: () => readBalance({ mana: true }),
+      queryFn: readManaBalance,
       staleTime: 30_000,
       enabled: inShell && buyer != null
     }),
