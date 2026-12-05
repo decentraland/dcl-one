@@ -289,6 +289,8 @@ More switches of the same kind are about memory, not scheduling:
 - `MMAP_LARGE_ALLOCS`: with `--orchestrated` in a linux-gnu build, the engine's allocations of
   128 KiB and over are each mapped on their own and unmapped when freed. Off, glibc raises that
   threshold as large blocks are freed ([runtime settings](platforms.md#runtime-settings)).
+- `SKIP_MEMORY_SAMPLER`: the headless binary starts no memory sampling thread
+  ([runtime settings](platforms.md#runtime-settings)).
 
 ## Content request scheduling
 

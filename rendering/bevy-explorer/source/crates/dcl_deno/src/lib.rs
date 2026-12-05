@@ -102,6 +102,12 @@ pub fn start_malloc_trim(interval: std::time::Duration) -> std::io::Result<()> {
         .map(drop)
 }
 
+/// `1`: a scene's source is dropped once loaded; the headless server sets it for its sidecar.
+pub const SCENE_DROP_SOURCE_ENV: &str = "DCL_SCENE_DROP_SOURCE";
+
+/// Per-scene V8 heap cap in MiB; the headless server's `--scene-heap-mb` sets it.
+pub const SCENE_HEAP_MB_ENV: &str = "DCL_SCENE_HEAP_MB";
+
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
 /// only on the thread that started V8 and on that thread's children, so on a host with memory
 /// protection keys the second test that builds a runtime stops the process. The tests start V8
