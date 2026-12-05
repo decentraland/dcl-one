@@ -1522,3 +1522,31 @@ On the same fixture, starting an absent buyer or contract filter from category k
 On the 307,988-execution fixture, PostgreSQL 17.6 reported 11.6–20.0 ms inside the category trigger for a 2,000-row `sale_asset.item_id` reassignment across three rolled-back updates. For 2,000 inserts the trigger took 8.5, 190.6 and 9.2 ms. Total statement times varied with cache and host load. Building the partial `sale_asset_category_contract` and `nft_event_sale_issue` indexes without `CONCURRENTLY` took 0.55 s and 1.54 s respectively on the local fixture. The DATABASE.md prebuild procedure keeps these builds outside the migration transaction on larger installations.
 
 Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 ms and 182 shared block reads for newest wearables, 0.7 ms and seven reads for Ethereum emotes, and 14.4 ms and 274 reads for price-ordered wearables. The wearable page read 24 keys per network before merging. The count consumed exactly 5,000 entries. After a historical rewrite the count needed 5,000 heap visibility checks. On an all-visible prefix the narrower count index used 31 buffer accesses and zero heap fetches, compared with 168 accesses using the time index for the same cap. On this fixture the height-count index used 12 MiB. The incrementally populated time and price indexes used 79 and 77 MiB respectively.
+
+## Polygon curation repair counts and rows
+
+At a published collections height, the count and rowless queries each probed
+16,791 historical receipts. Their top-level plans touched 89,574 and 73,139
+shared buffers in 308 and 228 ms respectively. Filtering receipts first
+still examined 89,048 collection events and checked the item histories of
+1,610 receiptless rescues. Every one failed the eligibility rule. That rewrite
+used 49,952 and 49,955 buffers for empty debt. Replaying only the collection
+with the most add, rescue and approval events at that height (249) used 725
+buffers and 2.02 ms in a generic plan, with 225 receipt probes.
+
+An isolated PostgreSQL 17 fixture contained 48,000 adds, 17,800 rescues and
+7,400 approvals across 800 collections. The status job's initial publication
+checked all 23,600 eligible positions. The following measurements sum shared
+hits and reads in warm generic plans. Removing one receipt made one collection
+dirty and left one row to repair.
+
+| Query | Published, empty | One dirty collection | Full replay, same dirty fixture |
+| --- | ---: | ---: | ---: |
+| Count and distinct unknown collections | 15 | 216 | 72,242 |
+| Ordered rowless positions and original event payload | 16 | 221 | 72,242 |
+
+Published empty reads touched no historical event or receipt. The dirty reads
+probed 31 receipts in the affected collection. A separate local database restart
+before each empty read gave 0.44 ms execution and seven shared reads for counts,
+and 0.15 ms and five shared reads for repair rows. The operating system retained
+its file cache. A first fill or chain switch still incurs a full replay.

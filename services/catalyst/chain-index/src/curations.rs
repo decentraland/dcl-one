@@ -185,19 +185,104 @@ pub struct Candidate {
     pub metadata: Option<String>,
 }
 
-/// The candidates with no row at or below `$2`, oldest first, at most `$3`
-/// (`$1` is [`rescue_start`]).
-static ROWLESS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+// A rescue only depends on earlier events of its own item. Replaying a whole
+// collection therefore also covers inserts, edits and rewinds before a rescue.
+fn live_debt(filter: &str) -> String {
+    let candidates = candidates_cte("$1", "$2", filter);
     format!(
-        "WITH {} \
-         SELECT c.block_number, c.log_index, c.contract_address, c.block_time, c.kind, c.item_id, \
-                c.flag, c.content_hash, c.metadata \
-         FROM candidates c \
-         WHERE NOT EXISTS (SELECT 1 FROM shop.collection_event_tx x WHERE x.network = 'matic' \
-                           AND x.block_number = c.block_number AND x.log_index = c.log_index) \
-         ORDER BY c.block_number, c.log_index LIMIT $3",
-        candidates_cte("$1", "$2", "")
+        "WITH {candidates}
+        SELECT c.contract_address, c.block_number, c.log_index,
+               CASE WHEN x.network IS NULL THEN 'rowless'
+                    WHEN NOT x.resolved THEN 'unresolved' ELSE 'unchecked' END AS reason
+        FROM candidates c LEFT JOIN shop.collection_event_tx x
+          ON x.network = 'matic' AND (x.block_number, x.log_index) = (c.block_number, c.log_index)
+        WHERE {SETTLED} IS NOT TRUE"
     )
+}
+
+const READY: &str = "EXISTS (SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)";
+static ALL_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| live_debt(""));
+static DIRTY_DEBT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let collection = live_debt("AND e.contract_address = d.contract_address");
+    format!(
+        "SELECT live.* FROM shop.curation_repair_dirty d
+             CROSS JOIN LATERAL ({collection} OFFSET 0) live"
+    )
+});
+
+// Each reader sees the publication, source changes and the corresponding dirty
+// marks in one statement, even on an autocommit connection.
+static DEBT_CTE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!("coverage AS MATERIALIZED (SELECT {READY} AS ready), debt AS (
+        SELECT p.* FROM shop.curation_repair_debt p
+        WHERE (SELECT ready FROM coverage) AND p.block_number <= $2
+          AND NOT EXISTS (SELECT FROM shop.curation_repair_dirty d WHERE d.contract_address = p.contract_address)
+        UNION ALL SELECT * FROM ({dirty}) changed WHERE (SELECT ready FROM coverage)
+        UNION ALL SELECT * FROM ({all}) cold WHERE NOT (SELECT ready FROM coverage))",
+        dirty = DIRTY_DEBT.as_str(), all = ALL_DEBT.as_str())
+});
+
+/// Publish all heights in the status job's repeatable-read transaction.
+/// A writer updates its collection's mark even if already present. A conflict
+/// consuming that mark rolls back the publication along with the status write.
+pub async fn refresh_repair_debt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    chain_id: i64,
+    deadline: std::time::Instant,
+) -> sqlx::Result<()> {
+    use crate::shared::postgres::bound_statement as bound;
+    let start = rescue_start(chain_id);
+    bound(tx, deadline).await?;
+    let (ready, dirty): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {READY}, EXISTS (SELECT FROM shop.curation_repair_dirty)"
+    )))
+    .bind(start)
+    .fetch_one(&mut **tx)
+    .await?;
+    if ready && !dirty {
+        return Ok(());
+    }
+    let (clear, source) = if ready {
+        (
+            "DELETE FROM shop.curation_repair_debt p USING shop.curation_repair_dirty d
+          WHERE p.contract_address = d.contract_address",
+            DIRTY_DEBT.as_str(),
+        )
+    } else {
+        ("DELETE FROM shop.curation_repair_debt", ALL_DEBT.as_str())
+    };
+    bound(tx, deadline).await?;
+    sqlx::query(sqlx::AssertSqlSafe(clear))
+        .execute(&mut **tx)
+        .await?;
+    bound(tx, deadline).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.curation_repair_debt (contract_address, block_number, log_index, reason) {source}
+         ON CONFLICT (contract_address, block_number, log_index) DO UPDATE SET reason = EXCLUDED.reason"
+    ))).bind(start).bind(i64::MAX).execute(&mut **tx).await?;
+    bound(tx, deadline).await?;
+    sqlx::query("DELETE FROM shop.curation_repair_dirty")
+        .execute(&mut **tx)
+        .await?;
+    if !ready {
+        bound(tx, deadline).await?;
+        sqlx::query("INSERT INTO shop.curation_repair_projection (singleton, rescue_start) VALUES (true, $1)
+             ON CONFLICT (singleton) DO UPDATE SET rescue_start = EXCLUDED.rescue_start")
+            .bind(start).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+static ROWLESS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!("WITH {}, page AS MATERIALIZED (
+        SELECT block_number, log_index FROM debt WHERE reason = 'rowless'
+        ORDER BY block_number, log_index LIMIT $3)
+        SELECT e.block_number, e.log_index, e.contract_address, e.block_time, e.kind, e.item_id::text,
+               e.flag, e.content_hash, e.metadata
+        FROM page CROSS JOIN LATERAL (
+            SELECT e.* FROM shop.collection_event e WHERE e.network = 'matic'
+              AND (e.block_number, e.log_index) = (page.block_number, page.log_index) LIMIT 1
+        ) e ORDER BY page.block_number, page.log_index", DEBT_CTE.as_str())
 });
 
 /// The candidates of chain `chain_id`'s Polygon catalogue at or below block
@@ -264,15 +349,11 @@ const SETTLED: &str = "(x.resolved AND (x.curator IS NOT NULL OR x.strict))";
 
 static COUNTS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "WITH {} \
-         SELECT count(*) FILTER (WHERE x.network IS NULL) AS rowless, \
-                count(*) FILTER (WHERE x.network IS NOT NULL AND NOT x.resolved) AS unresolved, \
-                count(*) FILTER (WHERE x.resolved AND x.curator IS NULL AND NOT x.strict) AS unchecked, \
-                count(DISTINCT c.contract_address) FILTER (WHERE {SETTLED} IS NOT TRUE) AS unknown_collections \
-         FROM candidates c \
-         LEFT JOIN shop.collection_event_tx x \
-           ON x.network = 'matic' AND x.block_number = c.block_number AND x.log_index = c.log_index",
-        candidates_cte("$1", "$2", "")
+        "WITH {} SELECT count(*) FILTER (WHERE reason = 'rowless') AS rowless,
+        count(*) FILTER (WHERE reason = 'unresolved') AS unresolved,
+        count(*) FILTER (WHERE reason = 'unchecked') AS unchecked,
+        count(DISTINCT contract_address) AS unknown_collections FROM debt",
+        DEBT_CTE.as_str()
     )
 });
 

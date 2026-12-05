@@ -381,21 +381,7 @@ impl Db<'_> {
     }
 }
 
-/// Bounds the transaction's next statements, server side, by the time left
-/// until `deadline`, their lock waits included: a statement still running
-/// then is cancelled by the server, so its connection is free again when its
-/// caller gives up on it. A timeout restarts with every statement, so a
-/// caller that must end by `deadline` sets it again before each one.
-pub(super) async fn bound(conn: &mut PgConnection, deadline: Instant) -> sqlx::Result<()> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    sqlx::query(
-        "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)",
-    )
-    .bind(format!("{}ms", left.as_millis().max(1)))
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
+pub(super) use crate::shared::postgres::bound_statement as bound;
 
 /// Runs the repair for one gate attempt ([`ATTEST_BUDGET`]) on the Polygon
 /// catalogue at or below the finalized block `finalized`. A no-op without a
@@ -3220,6 +3206,16 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
         tx.rollback().await?;
         return Ok(false);
     }
+    if let Err(e) =
+        curations::refresh_repair_debt(&mut tx, ChainNet::Matic.chain_id(), deadline).await
+    {
+        // A concurrent refresh or source write owns the newer snapshot. Its
+        // dirty marks will also be visible to readers before the next refresh.
+        if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("40001") {
+            return Ok(false);
+        }
+        return Err(e.into());
+    }
     let counted = count(&mut tx, deadline).await?;
     bound(&mut tx, deadline).await?;
     let counts = counted.counts;
@@ -3302,6 +3298,256 @@ pub async fn warn_without_source(pool: &PgPool) -> Option<curations::RepairCount
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Compare each page (including its payload and ordering) and all four
+    // counters to a full replay on the very same database snapshot.
+    async fn assert_projection(
+        pool: &PgPool,
+        chain: i64,
+        through: i64,
+        counts: [i64; 4],
+        positions: &[(i64, i32)],
+    ) {
+        let start = curations::rescue_start(chain);
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        // Position expectations come from the original history rule. Fetch
+        // their payloads independently of the repair query's page join.
+        let mut expected = Vec::new();
+        for &(offset, log_index) in positions {
+            let block_number = start + offset;
+            let row = sqlx::query(
+                "SELECT contract_address, block_time, kind, item_id::text,
+                flag, content_hash, metadata FROM shop.collection_event
+                WHERE network = 'matic' AND block_number = $1 AND log_index = $2",
+            )
+            .bind(block_number)
+            .bind(log_index)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            expected.push(Candidate {
+                block_number,
+                log_index,
+                collection: row.get("contract_address"),
+                block_time: row.get("block_time"),
+                kind: row.get("kind"),
+                item_id: row.get("item_id"),
+                flag: row.get("flag"),
+                content_hash: row.get("content_hash"),
+                metadata: row.get("metadata"),
+            });
+        }
+        for published in [false, true] {
+            if published {
+                curations::refresh_repair_debt(&mut tx, chain, Instant::now() + SUMMARY_WITHIN)
+                    .await
+                    .unwrap();
+                let ready: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                    SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)
+                    AND NOT EXISTS (SELECT FROM shop.curation_repair_dirty)",
+                )
+                .bind(start)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                assert!(ready);
+            }
+            let actual = curations::repair_counts(&mut tx, chain, through)
+                .await
+                .unwrap();
+            assert_eq!(
+                [
+                    actual.rowless,
+                    actual.unresolved,
+                    actual.unchecked,
+                    actual.unknown_collections
+                ],
+                counts
+            );
+            let mut pages = Vec::new();
+            for limit in [0, 1, i64::MAX] {
+                pages.push(
+                    curations::rowless_candidates(&mut tx, chain, through, limit)
+                        .await
+                        .unwrap(),
+                );
+            }
+            assert_eq!(pages[0], []);
+            assert_eq!(pages[1], expected[..expected.len().min(1)]);
+            assert_eq!(pages[2], expected);
+            let mut replay = sqlx::Acquire::begin(&mut *tx).await.unwrap();
+            sqlx::query("DELETE FROM shop.curation_repair_projection")
+                .execute(&mut *replay)
+                .await
+                .unwrap();
+            assert_eq!(
+                curations::repair_counts(&mut replay, chain, through)
+                    .await
+                    .unwrap(),
+                actual
+            );
+            for (limit, page) in [0, 1, i64::MAX].into_iter().zip(pages) {
+                assert_eq!(
+                    curations::rowless_candidates(&mut replay, chain, through, limit)
+                        .await
+                        .unwrap(),
+                    page
+                );
+            }
+            replay.rollback().await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_matches_history_through_settlement_and_rewind() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let start = curations::rescue_start(137);
+        sqlx::query("INSERT INTO shop.collection_event
+            (network, block_number, log_index, block_time, kind, contract_address, item_id, content_hash, metadata)
+            SELECT 'matic', $1::bigint + b, l, 10, k, c, i, h, 'metadata' FROM (VALUES
+            (-2,1,'set_approved','a',NULL,NULL), (-1,1,'add_item','a',1,'x'),
+            (0,1,'rescue_item','b',NULL,NULL), (0,2,'set_approved','c',NULL,NULL),
+            (1,1,'rescue_item','a',1,'x'), (1,2,'rescue_item','a',1,'y'),
+            (1,3,'rescue_item','a',1,'y'), (2,1,'rescue_item','z',1,'z')) v(b,l,k,c,i,h)")
+            .bind(start).execute(&pool).await.unwrap();
+        assert_projection(
+            &pool,
+            137,
+            start + 2,
+            [3, 0, 0, 2],
+            &[(-2, 1), (0, 1), (1, 2)],
+        )
+        .await;
+        assert_projection(&pool, 137, start, [2, 0, 0, 2], &[(-2, 1), (0, 1)]).await;
+
+        // Removing the original AddItem also removes the later candidate.
+        sqlx::query("DELETE FROM shop.collection_event WHERE block_number=$1")
+            .bind(start - 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_projection(&pool, 137, start + 2, [2, 0, 0, 2], &[(-2, 1), (0, 1)]).await;
+        sqlx::query("INSERT INTO shop.collection_event (network,block_number,log_index,block_time,
+            kind,contract_address,item_id,content_hash) VALUES ('matic',$1,1,10,'add_item','a',1,'x')")
+            .bind(start-1).execute(&pool).await.unwrap();
+        assert_projection(
+            &pool,
+            137,
+            start + 2,
+            [3, 0, 0, 2],
+            &[(-2, 1), (0, 1), (1, 2)],
+        )
+        .await;
+
+        sqlx::query("INSERT INTO shop.collection_event_tx (network,block_number,log_index,tx_hash,tx_index,resolved)
+            SELECT network,block_number,log_index,'0x'||repeat('a',64),0,block_number=$1
+            FROM shop.collection_event WHERE (block_number,log_index) IN (($1,1),($1::bigint+1,2))")
+            .bind(start).execute(&pool).await.unwrap();
+        assert_projection(&pool, 137, start + 2, [1, 1, 1, 2], &[(-2, 1)]).await;
+        sqlx::query("UPDATE shop.collection_event_tx SET resolved=true,strict=true")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_projection(&pool, 137, start + 2, [1, 0, 0, 1], &[(-2, 1)]).await;
+
+        // Rewind both receipts with their events; replay a different branch
+        // at the same position. An earlier publication still sees its prefix.
+        sqlx::query("DELETE FROM shop.collection_event WHERE block_number >= $1")
+            .bind(start)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO shop.collection_event (network,block_number,log_index,block_time,
+            kind,contract_address,item_id,content_hash,metadata) VALUES ('matic',$1,1,99,'rescue_item','b',NULL,NULL,'replacement')")
+            .bind(start).execute(&pool).await.unwrap();
+        assert_projection(&pool, 137, start, [2, 0, 0, 2], &[(-2, 1), (0, 1)]).await;
+        assert_projection(&pool, 137, start - 1, [1, 0, 0, 1], &[(-2, 1)]).await;
+        assert_projection(&pool, 80002, i64::MAX, [0, 0, 0, 0], &[]).await;
+        assert_projection(&pool, 137, start, [2, 0, 0, 2], &[(-2, 1), (0, 1)]).await;
+
+        sqlx::query(
+            "INSERT INTO shop.collection_event_tx (network,block_number,log_index,tx_hash)
+            VALUES ('matic',$1,1,'0x'||repeat('a',64))",
+        )
+        .bind(start)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_projection(&pool, 137, start, [1, 1, 0, 2], &[(-2, 1)]).await;
+        sqlx::query("TRUNCATE shop.collection_event_tx")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_projection(&pool, 137, start, [2, 0, 0, 2], &[(-2, 1), (0, 1)]).await;
+    }
+
+    #[tokio::test]
+    async fn curation_repair_projection_keeps_a_concurrent_dirty_mark() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let start = curations::rescue_start(137);
+        let insert = "INSERT INTO shop.collection_event
+            (network,block_number,log_index,block_time,kind,contract_address)
+            VALUES ('matic',$1,$2,10,'set_approved','a')";
+        sqlx::query(insert)
+            .bind(start - 1)
+            .bind(1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_projection(&pool, 137, start, [1, 0, 0, 1], &[(-1, 1)]).await;
+        sqlx::query(insert)
+            .bind(start - 1)
+            .bind(2)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut publisher = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *publisher)
+            .await
+            .unwrap();
+        let marks: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_repair_dirty")
+            .fetch_one(&mut *publisher)
+            .await
+            .unwrap();
+        assert_eq!(marks, 1);
+        sqlx::query(insert)
+            .bind(start - 1)
+            .bind(3)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let conflict =
+            curations::refresh_repair_debt(&mut publisher, 137, Instant::now() + SUMMARY_WITHIN)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            conflict
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("40001")
+        );
+        publisher.rollback().await.unwrap();
+        assert_projection(
+            &pool,
+            137,
+            start,
+            [3, 0, 0, 1],
+            &[(-1, 1), (-1, 2), (-1, 3)],
+        )
+        .await;
+    }
 
     /// Text the subgraph answers is bounded wherever a diagnostic quotes it:
     /// a deployment of several kilobytes, answered or pinned, gives a line of
