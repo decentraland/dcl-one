@@ -42,6 +42,7 @@ impl WorldScene {
 pub struct WorldAbout {
     pub world: Option<WorldRecord>,
     pub scenes: Vec<WorldScene>,
+    pub has_local_scene: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -73,30 +74,40 @@ fn world_scene_from_row(r: &PgRow) -> WorldScene {
     }
 }
 
-/// The world row (if any) and its scenes newest-first in one statement (a
-/// tie goes to the greater entity id, the last row `/scenes` pages);
-/// either side may be absent independently.
+/// The world row (if any), its newest scene (a tie goes to the greater
+/// entity id, the last row `/scenes` pages), and whether the world has any
+/// locally published scene, in one statement; either side may be absent
+/// independently.
 pub async fn world_about(pool: &PgPool, world_name: &str) -> AppResult<WorldAbout> {
-    let rows = sqlx::query(concat!(
+    let row = sqlx::query(concat!(
         r#"SELECT w.name, w.blocked_since, q.created_at AS quota_blocked_since,
                   w.spawn_coordinates, w.skybox_time,
                   w.single_player, w.realm_name_override,
-                  s.entity_id, s.entity, s.parcels, s.deployer, s.mirror_source
+                  s.entity_id, s.entity, s.parcels, s.deployer, s.mirror_source,
+                  CASE
+                    WHEN s.entity_id IS NULL THEN false
+                    WHEN s.mirror_source IS NULL THEN true
+                    ELSE EXISTS (
+                      SELECT 1 FROM worlds.world_scenes
+                      WHERE world_name = lower($1) AND mirror_source IS NULL
+                    )
+                  END AS has_local_scene
            FROM (SELECT * FROM worlds.worlds WHERE name = lower($1)) w
            LEFT JOIN worlds.quota_blocks q ON q.wallet = w.owner AND "#,
         crate::core::quota::quota_blockable_world!(),
         r#"
            FULL OUTER JOIN (
-             SELECT entity_id, entity, parcels, deployer, mirror_source, created_at
+             SELECT entity_id, entity, parcels, deployer, mirror_source
              FROM worlds.world_scenes WHERE world_name = lower($1)
-           ) s ON true
-           ORDER BY s.created_at DESC NULLS LAST, s.entity_id DESC"#,
+             ORDER BY created_at DESC, entity_id DESC
+             LIMIT 1
+           ) s ON true"#,
     ))
     .bind(world_name)
-    .fetch_all(pool)
+    .fetch_optional(pool)
     .await?;
 
-    let world = rows.first().and_then(|r| {
+    let world = row.as_ref().and_then(|r| {
         r.get::<Option<String>, _>("name").map(|name| WorldRecord {
             name,
             blocked_since: r.get("blocked_since"),
@@ -107,12 +118,20 @@ pub async fn world_about(pool: &PgPool, world_name: &str) -> AppResult<WorldAbou
             realm_name_override: r.get("realm_name_override"),
         })
     });
-    let scenes = rows
-        .iter()
+    let scenes = row
+        .as_ref()
         .filter(|r| r.get::<Option<String>, _>("entity_id").is_some())
         .map(world_scene_from_row)
+        .into_iter()
         .collect();
-    Ok(WorldAbout { world, scenes })
+    let has_local_scene = row
+        .as_ref()
+        .is_some_and(|r| r.get::<bool, _>("has_local_scene"));
+    Ok(WorldAbout {
+        world,
+        scenes,
+        has_local_scene,
+    })
 }
 
 /// The world a realm name override stands for when a client signs it: a
