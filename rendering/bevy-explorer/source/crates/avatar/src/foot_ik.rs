@@ -299,13 +299,23 @@ fn read_avatar_globals(
     rig: &FootIkRig,
     helper: &TransformHelper,
     parents: &Query<&ChildOf>,
+    include_solve_parents: bool,
 ) -> Option<AvatarGlobals> {
     let avatar = helper.compute_global_transform(avatar_ent).ok()?;
-    let parent_global = |child: Entity| {
-        parents
-            .get(child)
-            .ok()
-            .and_then(|c| helper.compute_global_transform(c.parent()).ok())
+    let (hips_parent, l_upper_parent, r_upper_parent) = if include_solve_parents {
+        let parent_global = |child: Entity| {
+            parents
+                .get(child)
+                .ok()
+                .and_then(|c| helper.compute_global_transform(c.parent()).ok())
+        };
+        (
+            parent_global(rig.hips),
+            parent_global(rig.left.upper),
+            parent_global(rig.right.upper),
+        )
+    } else {
+        (None, None, None)
     };
     Some(AvatarGlobals {
         avatar,
@@ -315,9 +325,9 @@ fn read_avatar_globals(
         r_hip: helper.compute_global_transform(rig.right.upper).ok(),
         r_knee: helper.compute_global_transform(rig.right.lower).ok(),
         r_foot: helper.compute_global_transform(rig.right.foot).ok(),
-        hips_parent: parent_global(rig.hips),
-        l_upper_parent: parent_global(rig.left.upper),
-        r_upper_parent: parent_global(rig.right.upper),
+        hips_parent,
+        l_upper_parent,
+        r_upper_parent,
     })
 }
 
@@ -366,18 +376,6 @@ fn apply_foot_ik(
             *runtime = FootIkRuntime::default();
             continue;
         }
-        // Phase 1: fresh globals (see `read_avatar_globals`).
-        let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
-            continue;
-        };
-        let avatar_global = g.avatar;
-        // Scale world-unit thresholds by the avatar's Y scale so a non-unit
-        // avatar (e.g. shrunk/grown via wearable or emote) still plants its
-        // feet correctly. The IK math itself already operates in world space
-        // via GlobalTransform-derived positions, so limb lengths and the
-        // pelvis-drop math don't need any scale fixup — only these tuned
-        // thresholds do. Y-scale only: shear isn't expected on avatars.
-        let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
 
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
@@ -389,12 +387,32 @@ fn apply_foot_ik(
             .map(|e| e.transition_seconds())
             .unwrap_or(config.min_transition_seconds)
             .max(config.min_transition_seconds);
-        runtime.anim_w = if target > runtime.anim_w {
+        let new_anim_w = if target > runtime.anim_w {
             (runtime.anim_w + dt / transition).min(target)
         } else {
             (runtime.anim_w - dt / transition).max(target)
         };
-        let w_anim = runtime.anim_w;
+        let active_ik = new_anim_w > 0.0;
+
+        // Phase 1: fresh globals (see `read_avatar_globals`). When IK weight is
+        // zero, skip solve-only parent lookups and bone rotation decompositions
+        // while keeping raycasts and contact engagement history up to date.
+        let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents, active_ik) else {
+            continue;
+        };
+        if new_anim_w != runtime.anim_w {
+            runtime.anim_w = new_anim_w;
+        }
+        let w_anim = new_anim_w;
+        let avatar_global = g.avatar;
+        // Scale world-unit thresholds by the avatar's Y scale so a non-unit
+        // avatar (e.g. shrunk/grown via wearable or emote) still plants its
+        // feet correctly. The IK math itself already operates in world space
+        // via GlobalTransform-derived positions, so limb lengths and the
+        // pelvis-drop math don't need any scale fixup — only these tuned
+        // thresholds do. Y-scale only: shear isn't expected on avatars.
+        let avatar_transform = avatar_global.compute_transform();
+        let s = avatar_transform.scale.y.abs().max(1e-3);
 
         // Bound the raycasts to scenes containing *this* avatar's position, plus the ground
         // outside any scene.
@@ -404,7 +422,6 @@ fn apply_foot_ik(
             .chain(global_ground.iter())
             .collect();
 
-        let pole_dir = avatar_global.compute_transform().rotation * Vec3::NEG_Z;
         let avatar_y = avatar_global.translation().y;
 
         // Pass 1: per-leg raycast.
@@ -420,6 +437,7 @@ fn apply_foot_ik(
                     h,
                     k,
                     f,
+                    active_ik,
                     log_now,
                 )
             }),
@@ -434,6 +452,7 @@ fn apply_foot_ik(
                     h,
                     k,
                     f,
+                    active_ik,
                     log_now,
                 )
             }),
@@ -477,7 +496,11 @@ fn apply_foot_ik(
             // On (re-)engagement after a disengaged frame, snap.
             let animated_y = p.c.y;
             let raw_target_y = p.target_c.y;
-            let desired_final_y = animated_y + (raw_target_y - animated_y) * w;
+            let desired_final_y = if active_ik {
+                animated_y + (raw_target_y - animated_y) * w
+            } else {
+                animated_y
+            };
             let desired_rel = desired_final_y - avatar_y;
             let final_rel = if was_engaged {
                 let max_step = config.target_velocity_limit * s * dt;
@@ -487,6 +510,10 @@ fn apply_foot_ik(
                 desired_rel
             };
             state.last_final_rel = final_rel;
+
+            if !active_ik {
+                continue;
+            }
             let final_y = avatar_y + final_rel;
 
             // Back-derive the IK target so the slerped foot lands at final_y.
@@ -539,6 +566,12 @@ fn apply_foot_ik(
                 leg_w[1]
             );
         }
+
+        if !active_ik {
+            continue;
+        }
+
+        let pole_dir = avatar_transform.rotation * Vec3::NEG_Z;
 
         // Pass 2: pelvis drop.
         let mut pelvis_drop = 0.0f32;
@@ -603,6 +636,7 @@ fn apply_foot_ik(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_leg(
     label: &str,
     config: &FootIkConfig,
@@ -613,6 +647,7 @@ fn plan_leg(
     hip_g: GlobalTransform,
     knee_g: GlobalTransform,
     foot_g: GlobalTransform,
+    need_rotations: bool,
     log_now: bool,
 ) -> Option<LegPlan> {
     let a = hip_g.translation();
@@ -688,6 +723,16 @@ fn plan_leg(
         );
     }
 
+    let (cur_hip_global_rot, cur_knee_global_rot, cur_foot_global_rot) = if need_rotations {
+        (
+            hip_g.compute_transform().rotation,
+            knee_g.compute_transform().rotation,
+            foot_g.compute_transform().rotation,
+        )
+    } else {
+        (Quat::IDENTITY, Quat::IDENTITY, Quat::IDENTITY)
+    };
+
     Some(LegPlan {
         a,
         b,
@@ -698,9 +743,9 @@ fn plan_leg(
         reach_ok,
         required_drop,
         contact_normal,
-        cur_hip_global_rot: hip_g.compute_transform().rotation,
-        cur_knee_global_rot: knee_g.compute_transform().rotation,
-        cur_foot_global_rot: foot_g.compute_transform().rotation,
+        cur_hip_global_rot,
+        cur_knee_global_rot,
+        cur_foot_global_rot,
     })
 }
 
@@ -754,4 +799,327 @@ fn compute_leg_ik(
         knee_local_rot,
         foot_local_rot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use collectibles::EmoteUrn;
+    use dcl_component::{proto_components::sdk::components::PbAvatarShape, SceneEntityId};
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        update_world::mesh_collider::{ColliderId, SharedShape},
+    };
+
+    fn emote_with_urn(urn: &str) -> ActiveEmote {
+        let mut emote = ActiveEmote::default();
+        emote.urn = EmoteUrn::new(urn).unwrap();
+        emote
+    }
+
+    fn setup_foot_ik_app(with_ground: bool) -> (App, Entity, FootIkRig, Option<Entity>) {
+        let mut app = App::new();
+        app.init_resource::<FootIkConfig>()
+            .init_resource::<Time>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .add_systems(Update, apply_foot_ik);
+
+        let ground = if with_ground {
+            let mut collider = SceneColliderData::default();
+            collider.set_physics_shape(
+                &ColliderId {
+                    entity: SceneEntityId::ROOT,
+                    name: None,
+                    index: 0,
+                },
+                SharedShape::cuboid(10.0, 0.1, 10.0),
+                Vec3::new(0.0, -0.1, 0.0),
+                Quat::IDENTITY,
+            );
+            Some(app.world_mut().spawn((GlobalGroundCollider, collider)).id())
+        } else {
+            None
+        };
+
+        let avatar = app
+            .world_mut()
+            .spawn((
+                AvatarShape(PbAvatarShape::default()),
+                Transform::from_translation(Vec3::ZERO),
+                GlobalTransform::IDENTITY,
+                FootIkRuntime::default(),
+            ))
+            .id();
+
+        let hips = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 0.9, 0.0)),
+                GlobalTransform::default(),
+                ChildOf(avatar),
+            ))
+            .id();
+
+        let spawn_leg = |world: &mut World, x: f32| {
+            let upper = world
+                .spawn((
+                    Transform::from_translation(Vec3::new(x, -0.05, 0.0)),
+                    GlobalTransform::default(),
+                    ChildOf(hips),
+                ))
+                .id();
+            let lower = world
+                .spawn((
+                    Transform::from_translation(Vec3::new(0.0, -0.4, 0.0)),
+                    GlobalTransform::default(),
+                    ChildOf(upper),
+                ))
+                .id();
+            let foot = world
+                .spawn((
+                    Transform::from_translation(Vec3::new(0.0, -0.35, 0.0)),
+                    GlobalTransform::default(),
+                    ChildOf(lower),
+                ))
+                .id();
+            LegBones { upper, lower, foot }
+        };
+
+        let left = spawn_leg(app.world_mut(), -0.1);
+        let right = spawn_leg(app.world_mut(), 0.1);
+        let rig_copy = FootIkRig { hips, left, right };
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(FootIkRig { hips, left, right });
+
+        (app, avatar, rig_copy, ground)
+    }
+
+    fn step(app: &mut App, secs: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(secs));
+        app.update();
+    }
+
+    #[test]
+    fn zero_weight_skips_ik_writes_while_tracking_contact_history() {
+        let (mut app, avatar, rig, _ground) = setup_foot_ik_app(true);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(emote_with_urn("walk"));
+
+        app.world_mut().increment_change_tick();
+        let before_tick = app.world().read_change_tick();
+        let before_left_rot = app
+            .world()
+            .get::<Transform>(rig.left.upper)
+            .unwrap()
+            .rotation;
+        step(&mut app, 0.1);
+        let after_tick = app.world().read_change_tick();
+
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert_eq!(rt.anim_w, 0.0);
+        // Contact engagement still ramps during grounded zero-weight frames.
+        assert!(rt.legs[0].engaged > 0.0);
+        assert!(rt.legs[1].engaged > 0.0);
+        // Bone transforms are neither modified nor marked changed while w_anim == 0.0.
+        assert_eq!(
+            app.world()
+                .get::<Transform>(rig.left.upper)
+                .unwrap()
+                .rotation,
+            before_left_rot
+        );
+        for bone in [
+            rig.hips,
+            rig.left.upper,
+            rig.left.lower,
+            rig.left.foot,
+            rig.right.upper,
+            rig.right.lower,
+            rig.right.foot,
+        ] {
+            assert!(
+                !app.world()
+                    .entity(bone)
+                    .get_ref::<Transform>()
+                    .unwrap()
+                    .last_changed()
+                    .is_newer_than(before_tick, after_tick),
+                "zero-weight frame should not dirty bone Transform"
+            );
+        }
+    }
+
+    #[test]
+    fn grounded_move_to_idle_preserves_full_engagement() {
+        let (mut app, avatar, _rig, _ground) = setup_foot_ik_app(true);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(emote_with_urn("walk"));
+
+        // Grounded locomotion frames keep contact engagement warmed up at 1.0.
+        for _ in 0..10 {
+            step(&mut app, 0.1);
+        }
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert_eq!(rt.anim_w, 0.0);
+        assert_eq!(rt.legs[0].engaged, 1.0);
+        assert_eq!(rt.legs[1].engaged, 1.0);
+
+        // First idle frame inherits full engagement so IK follows the animation ramp immediately.
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(emote_with_urn("idle_male"));
+        step(&mut app, 0.05);
+
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert!(rt.anim_w > 0.0);
+        assert_eq!(rt.legs[0].engaged, 1.0);
+        assert_eq!(rt.legs[1].engaged, 1.0);
+    }
+
+    #[test]
+    fn moving_without_contact_regaining_contact_on_first_idle_ramps_and_smooths() {
+        let (mut app, avatar, _rig, _ground) = setup_foot_ik_app(false);
+        app.world_mut().entity_mut(avatar).insert((
+            emote_with_urn("walk"),
+            FootIkRuntime {
+                anim_w: 0.0,
+                legs: [
+                    LegEngState {
+                        engaged: 1.0,
+                        last_final_rel: 0.25,
+                    },
+                    LegEngState {
+                        engaged: 1.0,
+                        last_final_rel: 0.25,
+                    },
+                ],
+            },
+        ));
+
+        // Moving without ground contact ramps engagement down to 0.0.
+        for _ in 0..10 {
+            step(&mut app, 0.1);
+        }
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert_eq!(rt.anim_w, 0.0);
+        assert_eq!(rt.legs[0].engaged, 0.0);
+        assert_eq!(rt.legs[1].engaged, 0.0);
+
+        // Regain reachable ground on the exact first idle frame: engagement must ramp by
+        // dt / engage_transition_seconds rather than jumping straight to 1.0.
+        let mut collider = SceneColliderData::default();
+        collider.set_physics_shape(
+            &ColliderId {
+                entity: SceneEntityId::ROOT,
+                name: None,
+                index: 0,
+            },
+            SharedShape::cuboid(10.0, 0.1, 10.0),
+            Vec3::new(0.0, -0.1, 0.0),
+            Quat::IDENTITY,
+        );
+        app.world_mut().spawn((GlobalGroundCollider, collider));
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(emote_with_urn("idle_male"));
+
+        let dt = 0.05;
+        let expected_step = dt / FootIkConfig::default().engage_transition_seconds;
+        step(&mut app, dt);
+
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert!(
+            (rt.legs[0].engaged - expected_step).abs() < 1e-5,
+            "expected engagement ramp step {expected_step}, got {}",
+            rt.legs[0].engaged
+        );
+        let first_rel = rt.legs[0].last_final_rel;
+
+        // A sudden large step up on the next frame is velocity-limited via last_final_rel.
+        let mut high_collider = SceneColliderData::default();
+        high_collider.set_physics_shape(
+            &ColliderId {
+                entity: SceneEntityId::ROOT,
+                name: None,
+                index: 1,
+            },
+            SharedShape::cuboid(10.0, 0.1, 10.0),
+            Vec3::new(0.0, 0.25, 0.0),
+            Quat::IDENTITY,
+        );
+        app.world_mut().spawn((GlobalGroundCollider, high_collider));
+        step(&mut app, dt);
+
+        let rt_next = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        let max_step = FootIkConfig::default().target_velocity_limit * dt;
+        assert!(
+            (rt_next.legs[0].last_final_rel - first_rel).abs() <= max_step + 1e-5,
+            "expected last_final_rel change within velocity cap {max_step}, got delta {}",
+            (rt_next.legs[0].last_final_rel - first_rel).abs()
+        );
+    }
+
+    #[test]
+    fn idle_loss_of_contact_and_resumed_engagement_ramp_smoothly() {
+        let (mut app, avatar, _rig, ground) = setup_foot_ik_app(true);
+        let ground = ground.unwrap();
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(emote_with_urn("idle_male"));
+
+        // Ramp into full idle engagement.
+        for _ in 0..20 {
+            step(&mut app, 0.05);
+        }
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert_eq!(rt.anim_w, 1.0);
+        assert_eq!(rt.legs[0].engaged, 1.0);
+        assert_eq!(rt.legs[1].engaged, 1.0);
+
+        // Remove ground collider: engagement ramps down smoothly while staying idle.
+        app.world_mut().despawn(ground);
+        step(&mut app, 0.1);
+        let rt = app.world().get::<FootIkRuntime>(avatar).unwrap();
+        assert!(
+            rt.legs[0].engaged > 0.0 && rt.legs[0].engaged < 1.0,
+            "expected smooth ramp-out on contact loss, got {}",
+            rt.legs[0].engaged
+        );
+        for _ in 0..10 {
+            step(&mut app, 0.1);
+        }
+        assert_eq!(
+            app.world().get::<FootIkRuntime>(avatar).unwrap().legs[0].engaged,
+            0.0
+        );
+
+        // Restore ground collider: engagement ramps back up smoothly.
+        let mut collider = SceneColliderData::default();
+        collider.set_physics_shape(
+            &ColliderId {
+                entity: SceneEntityId::ROOT,
+                name: None,
+                index: 0,
+            },
+            SharedShape::cuboid(10.0, 0.1, 10.0),
+            Vec3::new(0.0, -0.1, 0.0),
+            Quat::IDENTITY,
+        );
+        app.world_mut().spawn((GlobalGroundCollider, collider));
+        step(&mut app, 0.1);
+        let resumed = app.world().get::<FootIkRuntime>(avatar).unwrap().legs[0].engaged;
+        assert!(
+            resumed > 0.0 && resumed < 1.0,
+            "expected smooth ramp-in on resumed contact, got {resumed}"
+        );
+    }
 }
