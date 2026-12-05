@@ -31,6 +31,7 @@ use common::{
         SerializedProfile,
     },
     rpc::{RpcCallEvent, RpcEventSender, RpcResultSender, RpcStreamSender},
+    runtime_analytics::RuntimeAnalytics,
     sets::SceneSets,
     structs::{AppConfig, PlayerAddress, PrimaryUser},
     util::{TaskCompat, TaskExt},
@@ -54,6 +55,7 @@ pub struct UserProfilePlugin;
 
 impl Plugin for UserProfilePlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         app.add_systems(
             Update,
             (
@@ -318,12 +320,16 @@ impl ProfileEntry {
     }
 }
 
-type ProfileBatch = Task<Vec<(Address, Result<Option<UserProfile>, anyhow::Error>)>>;
+type ProfileBatch = (
+    web_time::Instant,
+    Task<Vec<(Address, Result<Option<UserProfile>, anyhow::Error>)>>,
+);
 type CompactAnswer = Result<Vec<(Address, Option<CompactProfile>)>, CompactFetchError>;
 
 struct CompactBatch {
     addresses: Vec<Address>,
     task: Task<CompactAnswer>,
+    started: web_time::Instant,
 }
 
 enum CompactFetchError {
@@ -1052,13 +1058,32 @@ impl CurrentUserProfile {
     }
 }
 
+fn local_profile_fetch(
+    local: Option<Address>,
+    address: Address,
+    compact: bool,
+    elapsed: std::time::Duration,
+    found: bool,
+) -> Option<RuntimeAnalytics> {
+    (local == Some(address)).then_some(RuntimeAnalytics::ProfileFetched {
+        compact,
+        elapsed,
+        found,
+    })
+}
+
 /// Run the fetch cascade for every entry that wants one: catalyst batches of the tier its
 /// readers need, pacing unsatisfied entries with `PROFILE_FETCH_RETRY`. All fetch policy
 /// lives here — the fetchers themselves are dumb HTTP. Entries nobody has asked about
 /// recently are dropped here too, so departed peers and one-off lookups (unknown addresses
 /// especially, which never satisfy) stop being re-fetched for the rest of the session.
-fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
+fn drive_profile_fetches(
+    mut manager: ProfileManager,
+    wallet: Res<Wallet>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
+) {
     let ProfileManager { cache, ipfs } = &mut manager;
+    let local = wallet.address();
 
     // apply landed compact batches; a catalyst without the route turns every fetch full
     let mut landed = Vec::new();
@@ -1066,17 +1091,28 @@ fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
         .compact_batches
         .retain_mut(|batch| match batch.task.complete() {
             Some(result) => {
-                landed.push((std::mem::take(&mut batch.addresses), result));
+                landed.push((
+                    std::mem::take(&mut batch.addresses),
+                    result,
+                    batch.started.elapsed(),
+                ));
                 false
             }
             None => true,
         });
     let now = web_time::Instant::now();
-    for (addresses, result) in landed {
+    for (addresses, result, elapsed) in landed {
         match result {
             Ok(found) => {
                 for (address, compact) in found {
                     if let Some(entry) = cache.entries.get_mut(&address) {
+                        analytics.write_batch(local_profile_fetch(
+                            local,
+                            address,
+                            true,
+                            elapsed,
+                            compact.is_some(),
+                        ));
                         entry.apply_compact(compact, now);
                     }
                 }
@@ -1094,15 +1130,23 @@ fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
     } = &mut **cache;
 
     // apply landed batches; the cascade concludes here either way
-    batches.retain_mut(|batch| {
+    batches.retain_mut(|(started, batch)| {
         let Some(results) = batch.complete() else {
             return true;
         };
+        let elapsed = started.elapsed();
         for (address, result) in results {
             let Some(entry) = entries.get_mut(&address) else {
                 continue;
             };
             entry.fetching = None;
+            analytics.write_batch(local_profile_fetch(
+                local,
+                address,
+                false,
+                elapsed,
+                matches!(&result, Ok(Some(_))),
+            ));
             match result {
                 Ok(Some(profile)) => {
                     entry.apply(profile, ProfileSource::Catalyst);
@@ -1125,7 +1169,6 @@ fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
 
     // evict stale entries, except the local player's (so a same-version local edit isn't
     // replaced by a lagging catalyst answer), and collect due entries into batches
-    let local = wallet.address();
     let compact_unsupported = cache.compact_unsupported;
     let mut full = Vec::new();
     let mut compact = Vec::new();
@@ -1163,16 +1206,20 @@ fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
         } else {
             requests.aggregated += 1;
         }
-        batches.push(IoTaskPool::get().spawn_compat(fetch_profiles(
-            lambdas.clone(),
-            chunk.to_vec(),
-            ipfs.ipfs().clone(),
-        )));
+        batches.push((
+            web_time::Instant::now(),
+            IoTaskPool::get().spawn_compat(fetch_profiles(
+                lambdas.clone(),
+                chunk.to_vec(),
+                ipfs.ipfs().clone(),
+            )),
+        ));
     }
     for chunk in compact.chunks(PROFILE_REQUEST_BATCH) {
         requests.compact += 1;
         compact_batches.push(CompactBatch {
             addresses: chunk.to_vec(),
+            started: web_time::Instant::now(),
             task: IoTaskPool::get().spawn_compat(fetch_compact_profiles(
                 compact_base.clone(),
                 chunk.to_vec(),
@@ -2294,6 +2341,43 @@ mod deploy_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_analytics_reports_only_the_current_wallet_in_both_tiers() {
+        let local = Address::with_last_byte(1);
+        let elapsed = std::time::Duration::from_millis(20);
+        let mut events = Events::<RuntimeAnalytics>::default();
+        for compact in [true, false] {
+            for byte in 1..=64 {
+                let address = Address::with_last_byte(byte);
+                events.send_batch(local_profile_fetch(
+                    None, address, compact, elapsed, compact,
+                ));
+                events.send_batch(local_profile_fetch(
+                    Some(local),
+                    address,
+                    compact,
+                    elapsed,
+                    compact,
+                ));
+            }
+        }
+        assert_eq!(
+            events.drain().collect::<Vec<_>>(),
+            [
+                RuntimeAnalytics::ProfileFetched {
+                    compact: true,
+                    elapsed,
+                    found: true
+                },
+                RuntimeAnalytics::ProfileFetched {
+                    compact: false,
+                    elapsed,
+                    found: false
+                },
+            ],
+        );
+    }
 
     #[test]
     fn evicts_only_stale_idle_entries() {

@@ -67,6 +67,16 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   outgrow its cap unnoticed, and the entry ranks as unused until it is read. Reads go through
   `web_cache::find`, which records the use. How the cap and the least-recently-used eviction
   work is in `web_cache.rs` and `deploy/web/service_worker.js`.
+- **A url download leaves the browser's cache out, until the profile image host is fixed.** A
+  stopgap, to remove with decentraland/dcl-one#3483. A download keyed by its url (a profile's
+  face, a url a scene gives) is sent with the `reload` cache mode (`skips_browser_cache` in
+  `crates/ipfs/src/download.rs`). `profile-images.decentraland.org` redirects a face to a bucket
+  that sends its CORS headers only to a request with an `Origin`, and `Vary: Origin` on no other
+  answer. The page shows the player's own face in an `<img>`, a request without an `Origin`, so
+  the browser holds a copy without the headers and answers the engine's request with it, which
+  fails. The engine's own cache is read first, so a url it holds is not downloaded again. A
+  download named by a content hash, and one with no cache key (preview content, an inline
+  entity's files), keep the browser's cache.
 - **Two GPUs: Chrome takes the low-power one.** On a laptop with integrated and discrete GPUs,
   Chrome's WebGPU renders on the integrated one while native wgpu takes the discrete one: on one
   laptop the same web build ran much slower (measurements (evidence supplied for the task)).
@@ -222,3 +232,22 @@ Explorer's wgpu (upstream `v24.0.5` plus the series in `rendering/bevy-explorer/
   first run. Run the headless binary against a scene before pushing anything that touches
   shared systems.
 - Every scene-facing capability needs the headless question answered: see the security page.
+
+### Runtime settings
+
+The headless binary applies these at startup (`src/bin/headless.rs`); the server image sets
+none of them. The JS sidecar inherits the engine's environment. The settings marked
+`--orchestrated` spend CPU to hold less memory, which pays on a packed server node: a
+production server is always orchestrated, and a local run keeps the allocators' defaults.
+
+| Setting | What it is | Default | Applies to | Override |
+|---|---|---|---|---|
+| `DCL_SCENE_V8_FLAGS` | Space-separated V8 flags the sidecar sets before V8 starts (`dcl_deno::init_runtime`). The default caps a scene isolate's semi-spaces at 1 MiB: V8 sizes the young generation for a browser tab, and an idle isolate commits it in full | `--max-semi-space-size=1` | every headless run, so a scene runs locally with the heap it has on a server | set the variable; empty = V8's own sizes |
+| Transparent huge pages | Off for the engine process (`PR_SET_THP_DISABLE`) and, inherited, the sidecar. On a node with THP `always`, both otherwise commit several times the memory they use | off | every headless run on Linux | none |
+| Engine allocator | glibc malloc in a linux-gnu build, mimalloc in the others, chosen at compile time. The sidecar is on mimalloc in every build | per build | every run of that build | none |
+| Malloc arenas | The engine's limit on glibc arenas (`M_ARENA_MAX`). glibc's own is 8 per core, and each arena keeps its own free memory | 2 | `--orchestrated`, linux-gnu | none |
+| Memory trim | The engine calls `malloc_trim`, which returns the freed memory glibc keeps in its arenas | every 10 s | `--orchestrated`, linux-gnu | none |
+| `MIMALLOC_PURGE_DELAY` | Milliseconds before the sidecar's mimalloc returns freed pages to the OS; mimalloc's own default is 10 | `0` | `--orchestrated` | set the variable |
+
+A memory or CPU profile from the desktop client, or from a headless run on macOS, does not
+match the linux server: the allocator, the arenas and the trim differ.

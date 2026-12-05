@@ -4,7 +4,14 @@ import ChromeBody from '../../components/AppChrome/ChromeBody'
 import SiteLayout from '../../components/AppChrome/SiteLayout'
 
 export type ShopSection =
-  'overview' | 'event' | 'collectibles' | 'names' | 'lands' | 'my-items' | 'activity'
+  | 'overview'
+  | 'event'
+  | 'collectibles'
+  | 'names'
+  | 'lands'
+  | 'my-items'
+  | 'my-store'
+  | 'activity'
 export type ShopNavSet = 'shop' | 'marketplace'
 export type ShopNavTab = TabsBarItem & { id: ShopSection }
 

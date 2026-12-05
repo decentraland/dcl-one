@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::access::Ban;
+use crate::gatekeeper::moderation::maintenance::drain_removed_places;
 use crate::gatekeeper::moderation::test_support::StubBanStatus;
 use crate::gatekeeper::streaming::cast::{
     build_stream_links, is_valid_presenter_identity, shown_name, watcher_wallet,
@@ -3782,7 +3784,7 @@ async fn removing_a_place_removes_the_publishers_of_its_key() {
         .execute(&pool)
         .await
         .unwrap();
-    let cleaned = crate::gatekeeper::moderation::maintenance::run_once(&h.state).await;
+    let cleaned = drain_removed_places(&h.state, &CancellationToken::new()).await;
     assert!(cleaned.is_ok(), "{cleaned:?}");
 
     assert_revoked(&h, &key, &scene.room, &streamer).await;
@@ -4194,7 +4196,7 @@ async fn a_genesis_redeploy_keeps_the_bans_and_admins_until_the_place_is_removed
         .execute(&pool)
         .await
         .unwrap();
-    let cleaned = crate::gatekeeper::moderation::maintenance::run_once(&h.state).await;
+    let cleaned = drain_removed_places(&h.state, &CancellationToken::new()).await;
     assert!(cleaned.is_ok(), "{cleaned:?}");
     let (bans, admins): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM social.scene_bans WHERE place_id = $1), \
