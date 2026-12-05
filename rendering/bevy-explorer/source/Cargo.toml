@@ -333,7 +333,7 @@ fixed_decimal = "0.7"
 writeable = "0.6"
 jiff = "0.2"
 # what runs a scene's wasm on native (crates/dcl_wasmtime)
-wasmtime = { version = "47", default-features = false, features = [
+wasmtime = { version = "50.0.4", default-features = false, features = [
   "runtime",
   "cranelift",
   "std",
