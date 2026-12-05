@@ -334,6 +334,7 @@ const AUTH_ROUTES: Array<[RegExp, string]> = [
   [/^\/auth\/callback\/?$/i, "/auth/callback"],
   [/^\/auth\/mobile\/?$/i, "/auth/mobile"],
   [/^\/auth\/native\/?$/i, "/auth/native"],
+  [/^\/auth\/quick-setup\/?$/i, "/auth/quick-setup"],
   [/^\/auth\/pair\/[^/]+\/?$/i, "/auth/pair/:session"],
   [/^\/auth\/requests\/[^/]+\/?$/i, "/auth/requests/:id"],
 ];

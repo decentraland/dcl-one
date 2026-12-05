@@ -93,6 +93,17 @@ describe("authTracker", () => {
     expect(raw.toLowerCase()).not.toContain(ACCOUNT.slice(2).toLowerCase());
   });
 
+  it("sends the profile setup's checkpoint 3, reached and completed, naming no account", () => {
+    const tracker = authTracker("sid-1");
+    tracker.setupCheckpoint("reached");
+    tracker.setupCheckpoint("completed");
+    expect(tracks()).toEqual([
+      ["Onboarding Checkpoint", { checkpointId: 3, action: "reached", source: "auth" }],
+      ["Onboarding Checkpoint", { checkpointId: 3, action: "completed", source: "auth" }],
+    ]);
+    expect(bodies.every((b) => b.userId === undefined)).toBe(true);
+  });
+
   it("sends nothing without a session id, or without the auth source's key", () => {
     authTracker("").loginSuccess(ACCOUNT, "web3");
     expect(bodies).toHaveLength(0);

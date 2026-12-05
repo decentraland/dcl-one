@@ -3,8 +3,9 @@
 // Deploying a content entity from the browser without dcl-catalyst-client: files and the entity JSON are
 // hashed exactly as the content server re-hashes them (CIDv1, raw leaves, 256 KiB UnixFS chunks behind a
 // dag-pb root for anything larger), the entity id is signed by the session's ephemeral key on top of its
-// auth chain, and everything goes to `POST {peer}/content/entities` as multipart form data. ui3 cannot
-// import sites, so the hashing lives here too (the vectors in its test are the ones sites pins).
+// auth chain, and everything goes to `POST {peer}/content/entities` as multipart form data. The hashing is
+// `library/hashing`'s (`@dcl/hashing`) rule, kept here because these pages also render on the server, where that
+// package's dependencies do not load; its test pins the same vectors.
 
 import type { AuthIdentity, AuthLink } from "@web-core/auth/identity";
 
@@ -134,6 +135,7 @@ export async function deployEntity(opts: {
   built: BuiltEntity;
   authChain: AuthLink[];
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<void> {
   const form = new FormData();
   form.append("entityId", opts.built.entityId);
@@ -147,6 +149,6 @@ export async function deployEntity(opts: {
     copy.set(bytes);
     form.append(hash, new Blob([copy.buffer]), hash);
   }
-  const res = await (opts.fetchImpl ?? fetch)(`${opts.contentUrl}/entities`, { method: "POST", body: form });
+  const res = await (opts.fetchImpl ?? fetch)(`${opts.contentUrl}/entities`, { method: "POST", body: form, signal: opts.signal });
   if (!res.ok) throw new Error(`The content server refused the deployment (${res.status}): ${await res.text().catch(() => "")}`);
 }

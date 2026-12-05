@@ -9,7 +9,7 @@
 import { buildStoreMetadata, emptyStore, storeFromEntity, storeUrn, type CreatorStore, type StoreDraft, type StoreEntity } from "@shop/market/creatorStore";
 import { catalystBase } from "@web-core/catalyst/client";
 import type { AuthIdentity } from "@web-core/auth/identity";
-import { buildEntity, deployEntity, hashV1, signEntityId } from "./entity";
+import { buildEntity, deployEntity, hashV1, signEntityId } from "@/data/lib/catalyst/entity";
 
 /** Upstream `fetchStore` (marketplace FETCH_STORE): the active store entity; an empty store when there is none or on error. */
 export async function fetchStore(address: string, opts: { base?: string; fetchImpl?: typeof fetch } = {}): Promise<CreatorStore> {

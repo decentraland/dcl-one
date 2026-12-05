@@ -129,3 +129,15 @@ describe("when the server asks the node about itself", () => {
     });
   });
 });
+
+describe("when the page names the Decentraland peer of the node's network", () => {
+  it.each([
+    [1, "https://peer.decentraland.org"],
+    [11155111, "https://peer.decentraland.zone"],
+    [137, null],
+    [undefined, null],
+  ])("should name it for network %s as %s", async (networkId, peer) => {
+    const { daoPeerUrl } = await import("./node-network.server");
+    expect(daoPeerUrl(networkId)).toBe(peer);
+  });
+});

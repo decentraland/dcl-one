@@ -32,6 +32,17 @@ describe("when a visitor subscribes to the newsletter", () => {
     });
   });
 
+  describe("and the caller names where it was asked for", () => {
+    it("should send that source instead of the site's host", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await subscribeSiteNewsletter("a@example.com", "auth");
+
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ email: "a@example.com", source: "auth" });
+    });
+  });
+
   describe("and the service refuses it", () => {
     it("should let go of the body and reject with the status", async () => {
       const refused = new Response("nope", { status: 422 });
