@@ -24,6 +24,7 @@ pub mod runtime_analytics;
 pub mod scrub;
 pub mod sets;
 pub mod sky_preset;
+pub mod storage_route;
 pub mod structs;
 pub mod sync;
 pub mod terrain;

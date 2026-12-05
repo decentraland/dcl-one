@@ -783,6 +783,7 @@ pub(crate) fn initialize_scene(
         if mobile_ui.0 && super_user.is_none() {
             scene_context.platform = Some("mobile".to_owned());
         }
+        scene_context.storage_service = common::storage_route::scene_storage_service();
 
         let wake = SceneWake::default();
         let (main_sx, kill_guard) = spawn_scene(

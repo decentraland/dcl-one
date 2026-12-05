@@ -168,6 +168,13 @@ before `signedFetch` sends a request. Bodyless calls retain their existing compa
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
+On a server whose storage service is not `storage.decentraland.org` or `.zone`, the engine and
+the scene runtime apply one route (`common::storage_route`) to a request for those hosts before
+anything reads its URL: it goes to the storage service's origin with its path and query, or is
+refused. The signature covers the final path, the address checks and the Fetch permission see the
+final URL, and a storage delegation is attached only to https at exactly the storage service's
+host and port. The scene's `Response.url` stays the URL it requested.
+
 A service that relies on a signed body must require `hashPayload` and compare it
 with the SHA-256 of the bytes it receives before it processes the request.
 
