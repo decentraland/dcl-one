@@ -209,9 +209,9 @@ async fn preview_delay_leaves_the_slot_free_and_shared_readers_can_cancel() {
         assert!(Arc::ptr_eq(&first.download, &second.download));
         assert_eq!(io.request_slots.available_permits(), 1);
         drop(first);
-        assert_eq!(io.in_flight.lock_ignore_poison().len(), 1);
+        assert_eq!(io.in_flight.lock_ignore_poison().entries.len(), 1);
         drop(second);
-        until(|| io.in_flight.lock_ignore_poison().is_empty()).await;
+        until(|| io.in_flight.lock_ignore_poison().entries.is_empty()).await;
         assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 0);
         assert_eq!(io.request_slots.available_permits(), 1);
     })
@@ -384,7 +384,7 @@ async fn dropping_shared_readers_withdraws_only_the_last_claim_of_each_owner() {
         assert_eq!(mid.await.unwrap().unwrap().as_ref(), b"x");
         let mut result = far.result();
         assert!(matches!(&*result.wait_for(Option::is_some).await.unwrap(), Some(Ok(bytes)) if bytes.as_ref() == b"x"));
-        assert!(io.in_flight.lock_ignore_poison().is_empty());
+        assert!(io.in_flight.lock_ignore_poison().entries.is_empty());
     }).await.expect("shared reader priority did not settle");
 }
 
@@ -398,8 +398,10 @@ async fn last_shared_reader_cancels_a_queued_attempt_and_a_retry_timer() {
         until(|| io.request_slots.has_waiters()).await;
         let queued_handle = queued.download.clone();
         drop(queued);
-        until(|| !io.request_slots.has_waiters() && io.in_flight.lock_ignore_poison().is_empty())
-            .await;
+        until(|| {
+            !io.request_slots.has_waiters() && io.in_flight.lock_ignore_poison().entries.is_empty()
+        })
+        .await;
         assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 0);
         drop(queued_handle);
         drop(blocker);
@@ -409,7 +411,7 @@ async fn last_shared_reader_cancels_a_queued_attempt_and_a_retry_timer() {
         until(|| io.request_metrics.status_failures.load(Ordering::Relaxed) == 1).await;
         let sleeping_handle = sleeping.download.clone();
         drop(sleeping);
-        until(|| io.in_flight.lock_ignore_poison().is_empty()).await;
+        until(|| io.in_flight.lock_ignore_poison().entries.is_empty()).await;
         drop(sleeping_handle);
         assert_eq!(io.request_metrics.attempts.load(Ordering::Relaxed), 1);
         assert_eq!(io.request_metrics.retries.load(Ordering::Relaxed), 0);
@@ -477,7 +479,7 @@ async fn a_stale_upgrade_cannot_revive_a_download_after_its_last_reader_left() {
         assert!(old_result.changed().await.is_err());
         drop(stale);
         until(|| io.request_slots.has_waiters()).await;
-        assert_eq!(io.in_flight.lock_ignore_poison().len(), 1, "old cleanup must preserve the replacement");
+        assert_eq!(io.in_flight.lock_ignore_poison().entries.len(), 1, "old cleanup must preserve the replacement");
         drop(blocker);
         server.reply("same", OK).await;
         let mut result = new.result();
@@ -1196,4 +1198,59 @@ fn a_prefix_load_keeps_its_length_in_its_asset_path() {
         IpfsPath::new_from_url("https://example.org/a.gif", "image").prefix_len(),
         None
     );
+}
+
+#[tokio::test]
+async fn dead_in_flight_entries_stay_bounded_and_live_downloads_stay_shared() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let start = |name: &str, owner: Option<&str>| {
+            io.share_download(
+                CacheKey::Url(name.to_owned()),
+                1,
+                name.into(),
+                server.url(name),
+                owner.map(str::to_owned),
+            )
+        };
+        // A download dropped before it runs leaves a dead entry.
+        let leave_dead_entries = |label: &str| {
+            for i in 0..IN_FLIGHT_PRUNE_MIN_ENTRIES {
+                drop(start(&format!("{label}-{i}"), None));
+            }
+            assert_eq!(
+                io.in_flight.lock_ignore_poison().entries.len(),
+                IN_FLIGHT_PRUNE_MIN_ENTRIES
+            );
+        };
+
+        // The next download removes the dead entries.
+        leave_dead_entries("dead");
+        let live = start("live", None);
+        assert_eq!(io.in_flight.lock_ignore_poison().entries.len(), 1);
+        drop(live);
+
+        // A burst of live downloads keeps every entry: a second reader joins the download.
+        let blocker = io.request_slots.try_acquire().unwrap();
+        let live_count = IN_FLIGHT_PRUNE_MIN_ENTRIES + 20;
+        let readers: Vec<_> = (0..live_count)
+            .map(|i| shared(&io, &server, &format!("active-{i}"), "scene"))
+            .collect();
+        for i in [0, live_count / 2, live_count - 1] {
+            let (_joined, task) = start(&format!("active-{i}"), Some("other"));
+            assert!(task.is_none(), "active-{i} started a second download");
+        }
+        drop(readers);
+        until(|| io.in_flight.lock_ignore_poison().entries.is_empty()).await;
+
+        // After the burst, dead entries stay bounded by twice the burst.
+        for i in 0..4 * live_count {
+            drop(start(&format!("late-{i}"), None));
+            assert!(io.in_flight.lock_ignore_poison().entries.len() <= 2 * live_count);
+        }
+        drop(blocker);
+    })
+    .await
+    .expect("in-flight cleanup test did not finish");
 }

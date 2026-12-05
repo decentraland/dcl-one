@@ -20,7 +20,49 @@ impl SharedReader {
     }
 }
 
-pub(super) type InFlightDownloads = Mutex<HashMap<String, Weak<SharedDownload>>>;
+pub(super) type InFlightDownloads = Mutex<InFlightMap>;
+
+const IN_FLIGHT_PRUNE_MIN_ENTRIES: usize = 64;
+
+/// Tracks active downloads by URL and amortizes dead weak-entry cleanup behind a high-water mark
+/// so bursts of new downloads do not scan the whole map under the lock on every insertion.
+pub(super) struct InFlightMap {
+    entries: HashMap<String, Weak<SharedDownload>>,
+    next_prune_len: usize,
+}
+
+impl Default for InFlightMap {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::default(),
+            next_prune_len: IN_FLIGHT_PRUNE_MIN_ENTRIES,
+        }
+    }
+}
+
+impl InFlightMap {
+    fn get(&self, key: &str) -> Option<&Weak<SharedDownload>> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: String, value: Weak<SharedDownload>) {
+        if self.entries.len() >= self.next_prune_len {
+            self.entries.retain(|_, entry| entry.strong_count() > 0);
+            self.next_prune_len = (self.entries.len() * 2).max(IN_FLIGHT_PRUNE_MIN_ENTRIES);
+        }
+        self.entries.insert(key, value);
+    }
+
+    fn remove_if_same(&mut self, key: &str, identity: &Weak<SharedDownload>) {
+        if self
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.ptr_eq(identity))
+        {
+            self.entries.remove(key);
+        }
+    }
+}
 
 /// How a download is attempted: its headers and body-inactivity timeouts, and how many attempts
 /// it may make.
@@ -134,7 +176,6 @@ impl IpfsIo {
                 );
             }
         }
-        entries.retain(|_, entry| entry.strong_count() > 0);
         let (cancel, cancelled) = oneshot::channel();
         let (reader, attempts) = DownloadReaders::first(
             &self.request_slots,
@@ -163,12 +204,7 @@ impl IpfsIo {
             };
             // Another reader may already have started a new generation for the same URL.
             let mut entries = io.in_flight.lock_ignore_poison();
-            if entries
-                .get(&remote)
-                .is_some_and(|entry| entry.ptr_eq(&identity))
-            {
-                entries.remove(&remote);
-            }
+            entries.remove_if_same(&remote, &identity);
             drop(entries);
             if let Some(result) = result {
                 sender.send_replace(Some(result));
@@ -817,3 +853,7 @@ fn skips_browser_cache(cache_key: Option<&CacheKey>) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "download_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "in_flight_bench.rs"]
+mod in_flight_bench;
