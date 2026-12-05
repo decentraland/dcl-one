@@ -277,6 +277,9 @@ pub fn creator_profiles(
     addresses: &HashSet<String>,
     denylist: &Denylist,
 ) -> HashMap<String, CreatorProfile> {
+    if addresses.is_empty() {
+        return HashMap::new();
+    }
     directory
         .as_array()
         .into_iter()
@@ -307,9 +310,6 @@ pub(super) async fn ranked_profiles(
     sources: &str,
     addresses: &[String],
 ) -> Option<HashMap<String, CreatorProfile>> {
-    if addresses.is_empty() {
-        return Some(HashMap::new());
-    }
     let key = directory_key(sources);
     if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
         let wanted = addresses.iter().cloned().collect();
@@ -317,6 +317,12 @@ pub(super) async fn ranked_profiles(
     }
     let deadline = tokio::time::Instant::now() + DIRECTORY_WAIT;
     let read = async {
+        if state.readers.refresh_blocked(&key, DIRECTORY_RETRY_AFTER) {
+            return None;
+        }
+        if addresses.is_empty() {
+            return Some(HashMap::new());
+        }
         let seek_key = "ranked-creator-profiles";
         let id = state
             .readers
