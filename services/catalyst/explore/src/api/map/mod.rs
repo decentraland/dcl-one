@@ -334,6 +334,9 @@ pub struct Grid {
     /// grid is built or loaded, so every process serving a revision answers
     /// the same pair; never stored in the row.
     pub land_version: String,
+    /// 64-bit numeric form of [`Self::land_version`], used to key caches that
+    /// depend only on parcel land/estate layout and not on prices or listings.
+    pub land_tag: u64,
     pub overlay_version: String,
     /// estate id -> coords of its owned parcels (estate map.png selection).
     pub estates_owned: HashMap<String, Vec<(i32, i32)>>,
@@ -432,6 +435,7 @@ impl Grid {
         }
         let tiles = TileStore::from_map(tiles);
         let land_version = tiles::land_version_sorted(tiles.entries());
+        let land_tag = u64::from_str_radix(&land_version, 16).unwrap_or(0);
         let overlay_version = tiles::overlay_version_entries(&land_version, tiles.entries());
         let default_tiles = tiles::DefaultBodies::build(&tiles);
         Self {
@@ -441,6 +445,7 @@ impl Grid {
             digest,
             content_tag,
             land_version,
+            land_tag,
             overlay_version,
             estates_owned,
             estates_all,
