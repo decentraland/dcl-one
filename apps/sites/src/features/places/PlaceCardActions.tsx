@@ -95,6 +95,8 @@ export function PlaceCardActions({
         return (
           <CardActionButton
             key={label}
+            appearance="toggle"
+            size="lg"
             aria-label={`${label} ${card.title}`}
             aria-pressed={pressed[label]}
             aria-busy={loading || undefined}
@@ -104,7 +106,13 @@ export function PlaceCardActions({
           />
         );
       })}
-      <CardActionButton aria-label={`Share ${card.title}`} onClick={() => void share()} icon={<MenusShare size={24} aria-hidden="true" />} />
+      <CardActionButton
+        appearance="toggle"
+        size="lg"
+        aria-label={`Share ${card.title}`}
+        onClick={() => void share()}
+        icon={<MenusShare size={24} aria-hidden="true" />}
+      />
     </>
   );
 }

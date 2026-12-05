@@ -1,0 +1,131 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it } from 'vitest'
+import { waitForFixture } from './fixture-state.helpers'
+import { productionBrowser } from './production-browser.helpers'
+
+const b = productionBrowser('test/consumer/card-action-browser.tsx')
+
+type Box = { name: string; width: number; height: number; icon: number }
+
+async function open(width: number) {
+  await b.session.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false
+  })
+  const errorStart = b.session.runtimeErrors.length
+  await b.session.navigate(b.origin)
+  await waitForFixture(
+    'CardAction fixture',
+    () =>
+      b.evaluate<boolean>(
+        `Boolean(document.querySelector('[data-state="calendar"]')?.getBoundingClientRect().width)`
+      ),
+    Boolean,
+    () => b.evaluate('new Promise(resolve=>requestAnimationFrame(()=>resolve(null)))'),
+    () => b.session.runtimeErrors.slice(errorStart)
+  )
+}
+
+const boxes = () =>
+  b.evaluate<Box[]>(
+    `Array.from(document.querySelectorAll('[data-case], [data-state]'), el => {
+      const r = el.getBoundingClientRect(), i = el.querySelector('[data-glyph]').getBoundingClientRect()
+      return { name: el.dataset.case ?? el.dataset.state, width: r.width, height: r.height, icon: i.width }
+    })`
+  )
+
+const background = (state: string) =>
+  b.evaluate<string>(
+    `getComputedStyle(document.querySelector('[data-state="${state}"]')).backgroundColor`
+  )
+
+const desktop = { xl: [56, 24], lg: [48, 24], md: [40, 20], sm: [32, 16] } as const
+const mobile = { xl: [56, 24], lg: [52, 24], md: [48, 20], sm: [44, 16] } as const
+
+function expected(width: number) {
+  const rows: Box[] = []
+  for (const viewport of ['desktop', 'mobile', 'responsive'] as const) {
+    const table =
+      viewport === 'mobile' || (viewport === 'responsive' && width < 768) ? mobile : desktop
+    for (const [size, [box, icon]] of Object.entries(table)) {
+      rows.push({ name: `${viewport} ${size}`, width: box, height: box, icon })
+    }
+  }
+  return rows
+}
+
+describe('when a CardActionButton uses the toggle appearance', () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  it.each([1440, 390])(
+    'should draw each size and viewport at its square and icon size at %ipx',
+    async (width) => {
+      await open(width)
+      const measured = await boxes()
+      expect(measured.filter((box) => box.name.includes(' '))).toEqual(expected(width))
+      const calendar = measured.find((box) => box.name === 'calendar')
+      expect(calendar).toEqual({
+        name: 'calendar',
+        width: width < 768 ? 48 : 40,
+        height: width < 768 ? 48 : 40,
+        icon: 20
+      })
+    }
+  )
+
+  it('should size an image glyph by the toggle size, as it does an SVG glyph', async () => {
+    await open(1440)
+    const images = await b.evaluate<Record<string, [number, number]>>(
+      `Object.fromEntries(Array.from(document.querySelectorAll('[data-image]'), el => {
+        const i = el.querySelector('img').getBoundingClientRect()
+        return [el.dataset.image, [i.width, i.height]]
+      }))`
+    )
+    expect(images).toEqual({ sm: [16, 16], md: [20, 20], lg: [24, 24] })
+  })
+
+  it('should keep the legacy action at its rectangular size', async () => {
+    await open(1440)
+    expect((await boxes()).find((box) => box.name === 'legacy')).toEqual({
+      name: 'legacy',
+      width: 57,
+      height: 46,
+      icon: 24
+    })
+  })
+
+  it('should drop the idle container but keep it while pressed, and drop it again when disabled', async () => {
+    await open(1440)
+    expect(await background('off')).toBe('rgba(0, 0, 0, 0)')
+    expect(await background('on')).not.toBe('rgba(0, 0, 0, 0)')
+    expect(await background('disabled')).toBe('rgba(0, 0, 0, 0)')
+  })
+})
+
+describe('when the calendar action is a CardActionLink', () => {
+  it('should stay a native new-tab link whose click nothing cancels', async () => {
+    await open(1440)
+    const link = await b.evaluate<{
+      tag: string
+      href: string
+      target: string
+      prevented: boolean
+    }>(`(() => {
+      const link = document.querySelector('[data-state="calendar"]')
+      let prevented = null
+      document.addEventListener('click', event => { prevented = event.defaultPrevented; event.preventDefault() }, { once: true })
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      return { tag: link.tagName, href: link.getAttribute('href'), target: link.target, prevented }
+    })()`)
+    expect(link).toEqual({
+      tag: 'A',
+      href: 'https://calendar.example.com/add',
+      target: '_blank',
+      prevented: false
+    })
+  })
+})

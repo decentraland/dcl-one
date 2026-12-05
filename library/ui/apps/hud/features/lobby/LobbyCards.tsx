@@ -306,6 +306,7 @@ export function UpcomingEventCard({
       </span>
       <span className={styles.actions}>
         <CardActionButton
+          appearance="toggle"
           size="sm"
           aria-label={interested ? 'Not interested' : 'Interested'}
           aria-pressed={interested}
@@ -313,12 +314,14 @@ export function UpcomingEventCard({
           icon={<img src={interested ? reminderOn : reminderOff} alt="" width={24} height={24} />}
         />
         <CardActionButton
+          appearance="toggle"
           size="sm"
           aria-label="Add to calendar"
           onClick={onCalendar}
           icon={<img src={addToCalendar} alt="" width={24} height={24} />}
         />
         <CardActionButton
+          appearance="toggle"
           size="sm"
           aria-label="Share"
           onClick={(e) => onShare(e.currentTarget)}

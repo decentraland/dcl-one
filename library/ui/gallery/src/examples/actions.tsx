@@ -2,11 +2,13 @@ import {
   Button,
   BarButton,
   CardActionButton,
+  CardActionLink,
   Chip,
   CloseButton,
   CopyFeedback,
   FriendCTA,
   GeneralAdd,
+  GeneralAddToCalendar,
   GeneralBell,
   GeneralCopy,
   GeneralEdit,
@@ -503,8 +505,8 @@ export const actionEntries: GalleryEntry[] = [
   {
     name: 'CardActionButton',
     group: 'Actions',
-    summary: 'The round icon action on a card.',
-    components: ['CardActionButton'],
+    summary: 'The icon action on a card, as a button or a link, with the toggle appearance.',
+    components: ['CardActionButton', 'CardActionLink'],
     examples: [
       {
         id: 'states',
@@ -515,6 +517,54 @@ export const actionEntries: GalleryEntry[] = [
             <CardActionButton aria-label="Share" icon={<MenusShare size={24} />} />
             <CardActionButton aria-label="Like" disabled />
             <CardActionButton aria-label="Share" size="sm" icon={<MenusShare size={24} />} />
+          </div>
+        )
+      },
+      {
+        id: 'toggle-sizes',
+        title: 'Toggle appearance: xl, lg, md and sm',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm'] as const).map((size) => (
+              <CardActionButton
+                key={size}
+                appearance="toggle"
+                size={size}
+                aria-label={`Like ${size}`}
+              />
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'toggle-states',
+        title:
+          'Toggle appearance: off, on, disabled, without container, mobile and a calendar link',
+        render: () => (
+          <div className={layout.row}>
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed={false} />
+            <CardActionButton appearance="toggle" aria-label="Like" aria-pressed />
+            <CardActionButton appearance="toggle" aria-label="Like" disabled />
+            <CardActionButton
+              appearance="toggle"
+              container={false}
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionButton
+              appearance="toggle"
+              viewport="mobile"
+              aria-label="Share"
+              icon={<MenusShare size={24} />}
+            />
+            <CardActionLink
+              appearance="toggle"
+              href="https://calendar.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add to calendar"
+              icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+            />
           </div>
         )
       }
