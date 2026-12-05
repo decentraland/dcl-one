@@ -173,13 +173,23 @@ const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
 const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
-/// Leases an API replica configured for durable cleanup can acquire.
-pub const CLEANUP_JOBS: &[&str] = &[
-    BAN_REMOVAL_JOB,
-    STREAMING_CLEANUP_JOB,
-    PLACE_REMOVAL_JOB,
-    VOICE_EXPIRATION_JOB,
-];
+const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
+
+/// Every serve can compact shared webhook receipts. The other cleanup leases
+/// also need a replica configured to perform their media operations.
+pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
+    if media_cleanup {
+        &[
+            WEBHOOK_COMPACTION_JOB,
+            BAN_REMOVAL_JOB,
+            STREAMING_CLEANUP_JOB,
+            PLACE_REMOVAL_JOB,
+            VOICE_EXPIRATION_JOB,
+        ]
+    } else {
+        &[WEBHOOK_COMPACTION_JOB]
+    }
+}
 
 impl RawSettings {
     /// The old binary's defaults for everything but the credentials.
