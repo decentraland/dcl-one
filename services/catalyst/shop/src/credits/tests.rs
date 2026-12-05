@@ -2173,13 +2173,21 @@ async fn replay_cancel_and_expiry_of_reservations() {
         .expect_err("balance pledged to a live authorization is unspendable");
     assert!(matches!(blocked, ApiError::PaymentRequired(_)));
 
-    // the expiry sweep frees stale ones: the retired one to 'released', the live one to 'expired'
+    // the expiry sweep frees stale ones once the CreditUsed index has read
+    // past them: the retired one to 'released', the live one to 'expired'
     sqlx::query("UPDATE credits.authorizations SET expires_at = $2 WHERE address = $1")
         .bind(&addr)
         .bind(super::store::now() - chrono::Duration::minutes(1))
         .execute(&pool)
         .await
         .unwrap();
+    assert_eq!(
+        credits.expire_stale_authorizations().await.unwrap(),
+        0,
+        "with no index nothing has read the chain past them"
+    );
+    super::usage_tests::index_folded_past_now(&pool).await;
+    let credits = credits.with_usage_index(137);
     assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 2);
     assert_eq!(authorized_count(&pool, &addr).await, 0);
     assert_eq!(
@@ -7637,7 +7645,8 @@ async fn an_operation_is_recovered_whatever_the_catalogue_the_feed_or_its_expiry
         .execute(&pool)
         .await
         .unwrap();
-    let credits = Credits::new(pool.clone());
+    super::usage_tests::index_folded_past_now(&pool).await;
+    let credits = Credits::new(pool.clone()).with_usage_index(137);
     assert_eq!(credits.expire_stale_authorizations().await.unwrap(), 1);
     let stored = |status: &'static str| {
         let pool = pool.clone();

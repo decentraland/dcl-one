@@ -4412,9 +4412,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
     `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
-    another pledge of the same wallet with that hash was consumed. Only with
-    the CreditUsed index configured: without it the sweep expires on the
-    clock, and an unindexed use cannot be ruled out;
+    another pledge of the same wallet with that hash was consumed. The sweep
+    expires a pledge only once the CreditUsed index has folded past its
+    expiry (`usage::expiry_bound_sql`), and none on a node without the index;
   - `repeated_expiry`, keyed by wallet, item and the newest attempt this sweep
     expired: three or more expired or released pledges of the wallet for one
     line item, or for the collection a line names with no item, token or name
