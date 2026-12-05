@@ -106,8 +106,28 @@ deployment must:
    settled intent is history, not work still to do.
 
 `treasury_proceeds_reconciliation` is not imported, because Catalyst has no
-table for it. The waitlist's delivery outbox and availability baseline start
-fresh, as `MAPPING.md` says.
+table for it.
+
+### Availability alerts and images at handover
+
+The waitlist subscription and the queued email are different records. Import
+carries whether the subscription is pending or already notified; it does not
+carry an email waiting in the previous delivery queue. The node's first
+availability observation is a baseline, and only a later unavailable-to-available
+transition creates an alert.
+
+For example, an item becomes available just before handover, but its email has
+not been sent. Importing that pending subscription while the item is already
+available does not send the missed email. Drain the previous delivery queue or
+reconcile those unsent transitions before stopping it. Do not clear an imported
+notified marker to force a send: that can duplicate an email already delivered.
+
+Likewise, importing an outfit's thumbnail row does not copy its image bytes.
+For this source there is no built-in `migrate.py blobs shop-server` copier; the
+external copy must put the bytes in the node's blob store and record their
+inventory before the row import. A successful ledger import proves neither an
+email handover nor an image transfer. These are separate cutover checks, as
+`tooling/migration/sources/shop-server/MAPPING.md` describes.
 
 ### Readiness evidence
 
