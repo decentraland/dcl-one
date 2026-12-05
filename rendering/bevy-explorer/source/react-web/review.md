@@ -768,7 +768,15 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
 - **What the read costs the shell:** the lobby reads at every start, so before the Shop's code is loaded the shell
   answers `shop.balance` without it (`apps/bevy-explorer/src/play/shell/shop/balance.ts`: no purchase code, dialog or wallet),
   and nobody and a guest get their answer with nothing loaded at all (`shell/mount.ts`). Once the Shop is loaded it
-  answers, with the same read.
+  answers, with the same read. The Credits counter, the lobby and the Shop header's Credits ask for the Credits alone
+  (`{ mana: false }`), so none of them waits on the chain. The Shop header's MANA is its own read (`{ mana: true }`),
+  which loads the Shop's code if it isn't yet; a HUD from before these params asks with none and gets the Polygon MANA
+  only where MANA pays in the Shop (`dapps-shop-mana-in-world`).
+- **The Shop header's MANA** (`ManaPill`, beside the Credits): for a self-custody wallet, whether or not MANA pays in
+  the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
+  Decentraland's red, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
+  too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
+  pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
 - **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
   buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
   site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
@@ -781,8 +789,9 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   keyboard's focus or is pressed. The price's button answers only `ARM_MS` (500 ms) after the packs appear
   (`design/ArmedButton`). While waiting it links to the payment page; CLOSE takes the panel away and stops nothing.
 - Tests: `library/ui/apps/hud/test/credits.test.tsx`, `creditsTopUpPanel.test.tsx`, `shopPanel.test.tsx`; the `/play`
-  side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts` and
-  `shellMount.test.ts`. Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the
+  side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts`,
+  `shellMount.test.ts`, `shellShopMana.test.ts` (the MANA rules per request) and `inWorldShopBuy.test.tsx` (the header's
+  pills). Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the
   same; the panel is drawn by the `/play` shell, so it has no visual baseline.
 
 ## Map

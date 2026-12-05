@@ -283,15 +283,38 @@ describe('buying in the in-world Shop', () => {
     expect(screen.queryByRole('status', { name: /^MANA balance/ })).toBeNull()
   })
 
-  it('keeps the Polygon MANA beside the NAMEs while no Ethereum MANA is read (a managed wallet)', async () => {
-    serveCatalogue()
-    answerShell()
+  it('keeps the Polygon MANA beside the NAMEs and the Lands while no Ethereum MANA is read (a self-custody wallet whose Ethereum read failed)', async () => {
+    serveCatalogue({ 'dapps-shop-marketplace-features': true })
+    answerShell('web3')
     const usual = shell.request.getMockImplementation()!
     shell.request.mockImplementation(async (method: string, params?: unknown) => (method === 'shop.balance' ? { v: 1, credits: balance, mana: '2000000000000000000' } : usual(method, params)))
     renderShop()
     await userEvent.click(await screen.findByRole('tab', { name: 'Names' }))
     expect(await screen.findByRole('status', { name: /^MANA balance: 2/ })).toBeTruthy()
     expect(screen.queryByRole('status', { name: /^Ethereum MANA balance/ })).toBeNull()
+    await userEvent.click(await screen.findByRole('tab', { name: 'Lands' }, { timeout: 5000 }))
+    expect(await screen.findByRole('status', { name: /^MANA balance: 2/ })).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /^Ethereum MANA balance/ })).toBeNull()
+  })
+
+  it('shows the Credits without waiting for the MANA, read on its own', async () => {
+    serveCatalogue()
+    answerShell('web3')
+    const usual = shell.request.getMockImplementation()!
+    let answerMana: (answer: unknown) => void = () => {}
+    const manaRead = new Promise((resolve) => (answerMana = resolve))
+    shell.request.mockImplementation(async (method: string, params?: unknown) => {
+      if (method !== 'shop.balance') return usual(method, params)
+      // The chain is slow: the MANA read answers only later; the Credits read asks for no MANA.
+      if ((params as { mana?: boolean } | undefined)?.mana === true) return manaRead
+      expect(params).toEqual({ mana: false })
+      return { v: 1, credits: balance }
+    })
+    renderShop()
+    expect(await screen.findByLabelText(/^Credits balance: 700/)).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /MANA balance/ })).toBeNull()
+    answerMana({ v: 1, credits: balance, mana: '2000000000000000000' })
+    expect(await screen.findByRole('status', { name: /^MANA balance: 2/ })).toBeTruthy()
   })
 
   it.each([

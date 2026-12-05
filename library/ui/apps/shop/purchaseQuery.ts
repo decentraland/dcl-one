@@ -125,10 +125,21 @@ export const purchaseQueries = {
       staleTime: 30_000,
       enabled: inShell
     }),
+  /** The Credits alone, so the header's Credits never wait on the chain. */
   balance: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer] as const,
-      // The header shows the MANA beside the Credits: this read asks for it.
+      queryFn: () => readBalance({ mana: false }),
+      staleTime: 30_000,
+      enabled: inShell && buyer != null
+    }),
+  /**
+   * The MANA the buyer holds, as the header shows it beside the Credits: its own read, from the chain. Under the Credits'
+   * key, so whatever reads the Credits again (a purchase, a pack's Credits granted) reads it again too.
+   */
+  mana: (buyer: string | null) =>
+    queryOptions({
+      queryKey: ['shop', 'credits', buyer, 'mana'] as const,
       queryFn: () => readBalance({ mana: true }),
       staleTime: 30_000,
       enabled: inShell && buyer != null
@@ -161,12 +172,12 @@ export function useCreditsBalance(buyer: string | null): number | undefined {
 export const MIN_SHOWN_MANA_WEI = 10n ** 16n
 
 /**
- * The MANA the buyer holds on the chain the Shop settles on, in wei, read with the Credits balance for a self-custody
- * wallet; undefined where the shell names none (another wallet, a read that failed) and for a balance under
- * MIN_SHOWN_MANA_WEI, so the header shows it only while the buyer holds some.
+ * The MANA the buyer holds on the chain the Shop settles on, in wei, read for a self-custody wallet (purchaseQueries'
+ * `mana`); undefined where the shell names none (another wallet, a read that failed), until it answers, and for a
+ * balance under MIN_SHOWN_MANA_WEI, so the header shows it only while the buyer holds some.
  */
 export function useManaBalance(buyer: string | null): ManaWei | undefined {
-  return shownMana(useQuery(purchaseQueries.balance(buyer)).data?.mana)
+  return shownMana(useQuery(purchaseQueries.mana(buyer)).data?.mana)
 }
 
 /** The buyer's Ethereum MANA as the header takes it: whether it was read at all, and what of it is shown. */
@@ -177,9 +188,9 @@ export interface EthereumManaBalance {
   mana: ManaWei | undefined
 }
 
-/** The MANA the buyer holds on Ethereum, read with the Credits balance for a self-custody wallet (EthereumManaBalance). */
+/** The MANA the buyer holds on Ethereum, read for a self-custody wallet (purchaseQueries' `mana`, EthereumManaBalance). */
 export function useEthereumManaBalance(buyer: string | null): EthereumManaBalance {
-  const sent = useQuery(purchaseQueries.balance(buyer)).data?.ethereumMana
+  const sent = useQuery(purchaseQueries.mana(buyer)).data?.ethereumMana
   return { read: typeof sent === 'string' && UINT.test(sent), mana: shownMana(sent) }
 }
 

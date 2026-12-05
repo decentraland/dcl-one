@@ -370,13 +370,31 @@ describe('the in-world purchase with MANA', () => {
       expect(p.manaReads).toEqual([])
     })
 
-    it('answers a Shop header from before the balance params as it was: capabilities with MANA, then the MANA held', async () => {
+    it('answers a Shop header from before the balance params as it was: capabilities with MANA, then the Polygon MANA held', async () => {
       for (const params of [undefined, {}]) {
         const p = page(world(), {})
         expect(await p.shell.request('shop.capabilities', undefined)).toMatchObject({ mana: true })
-        expect(await p.shell.request('shop.balance', params)).toMatchObject({ credits: expect.any(Number), mana: (40n * WEI).toString() })
-        expect(p.manaReads).toContain(CHAIN.ETHEREUM)
+        const answer = await p.shell.request('shop.balance', params)
+        expect(answer).toMatchObject({ credits: expect.any(Number), mana: (40n * WEI).toString() })
+        expect(answer).not.toHaveProperty('ethereumMana')
+        expect(p.manaReads).not.toContain(CHAIN.ETHEREUM)
       }
+    })
+
+    it('reads no MANA for a header from before the balance params where MANA doesn’t pay here, as it was', async () => {
+      for (const opts of [{ flag: false }, { kind: 'managed' as const }]) {
+        const p = page(world(), opts)
+        expect(await p.shell.request('shop.capabilities', undefined)).not.toHaveProperty('mana')
+        expect(await p.shell.request('shop.balance', undefined)).toEqual({ v: 1, credits: expect.any(Number) })
+        expect(p.manaReads).toEqual([])
+      }
+    })
+
+    it('reads both chains for the header’s MANA with the flag off, while MANA still doesn’t pay here', async () => {
+      const p = page(world(), { flag: false })
+      expect(await p.shell.request('shop.balance', { mana: true })).toMatchObject({ mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
+      expect(p.manaReads).toContain(CHAIN.ETHEREUM)
+      expect(await p.shell.request('shop.capabilities', undefined)).not.toHaveProperty('mana')
     })
 
     it('isn’t offered for an in-app wallet', async () => {

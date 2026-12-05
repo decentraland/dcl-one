@@ -109,18 +109,20 @@ export interface ShopCapabilities {
 }
 
 /**
- * `shop.balance`'s params. `mana: true`: the Shop's header, which shows the MANA (ShopBalance's `mana` and `ethereumMana`,
- * read from the chain); the shell loads the Shop's code to answer it. `mana: false`: the Credits alone (the HUD's Credits
- * counter, the lobby), never waiting on the chain. No params: a HUD from before them, answered as it was, the MANA too
- * once the Shop's code is loaded.
+ * `shop.balance`'s params. `mana: true`: the Shop's header MANA read (ShopBalance's `mana` and `ethereumMana`, from the
+ * chain); the shell loads the Shop's code to answer it. `mana: false`: the Credits alone (the HUD's Credits counter, the
+ * lobby, the header's Credits), never waiting on the chain. No params: a HUD from before them, answered as it was then,
+ * the Polygon MANA only where MANA pays here (capabilities' `mana`) once the Shop's code is loaded.
  */
 export interface ShopBalanceParams {
   mana?: boolean
 }
 
-/** Whether a `shop.balance` request wants the MANA too (ShopBalanceParams): any but one that says `mana: false`. */
-export const balanceAsksMana = (params: unknown): boolean =>
-  !(typeof params === 'object' && params !== null && (params as ShopBalanceParams).mana === false)
+/** What MANA a `shop.balance` request asks for (ShopBalanceParams): `header`, `none`, or `legacy` (no params). */
+export function balanceManaAsk(params: unknown): 'header' | 'none' | 'legacy' {
+  const mana = typeof params === 'object' && params !== null ? (params as ShopBalanceParams).mana : undefined
+  return mana === true ? 'header' : mana === false ? 'none' : 'legacy'
+}
 
 export interface ShopBalance {
   v: typeof SHOP_PROTOCOL
@@ -128,14 +130,15 @@ export interface ShopBalance {
   credits: number
   /**
    * The MANA the buyer holds on the chain the Shop settles on, in wei as a decimal string, for a buyer signed in with a
-   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`). Not sent to a request for the Credits alone
-   * (ShopBalanceParams); absent for any other buyer, and when it couldn't be read in time.
+   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`), to the header's MANA read; to a request
+   * with no params only where MANA pays here (ShopBalanceParams). Absent for any other buyer or request, and when it
+   * couldn't be read in time.
    */
   mana?: string
   /**
    * The MANA the buyer holds on Ethereum (a NAME's currency), in wei as a decimal string, for a buyer signed in with a
-   * self-custody wallet. Not sent to a request for the Credits alone (ShopBalanceParams); absent for any other buyer,
-   * and when it couldn't be read in time.
+   * self-custody wallet, to the header's MANA read alone (ShopBalanceParams). Absent for any other buyer or request, and
+   * when it couldn't be read in time.
    */
   ethereumMana?: string
 }

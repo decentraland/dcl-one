@@ -7,19 +7,9 @@ import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana } from '@shop/model/money'
-import { GeneralMana, GeneralPolygonMana } from '@dcl/one-ui'
+import { ShopManaMark } from '@dcl/one-ui'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import styles from './PriceTag.module.css'
-
-/**
- * A MANA amount's mark in the in-world Shop: the design system's MANA glyph for its network (as ShopManaMark draws it
- * for the web Shop), drawn in the text's colour, Ethereum MANA's in Decentraland's red, as the Marketplace does.
- * `data-network` names it.
- */
-export function NetworkManaMark({ size = 16, network = 'polygon' }: { size?: number; network?: 'ethereum' | 'polygon' }): React.JSX.Element {
-  const Glyph = network === 'ethereum' ? GeneralMana : GeneralPolygonMana
-  return <Glyph size={size} className={network === 'ethereum' ? styles.ethereumMana : undefined} data-network={network} aria-hidden="true" />
-}
 
 export function PriceTag({
   price,
@@ -32,6 +22,8 @@ export function PriceTag({
   coin?: 'mark' | 'full'
   network?: 'ethereum' | 'polygon'
 }): React.JSX.Element {
+  // The design system's MANA mark for the network, Ethereum MANA's in Decentraland's red.
+  const manaMark = <ShopManaMark size={size} network={network} className={network === 'ethereum' ? styles.ethereumMana : undefined} />
   switch (price.kind) {
     case 'credits':
       return (
@@ -49,14 +41,14 @@ export function PriceTag({
     case 'mana':
       return (
         <span title={`${formatMana(price.mana, { group: true })} MANA`}>
-          <NetworkManaMark size={size} network={network} />
+          {manaMark}
           {formatMana(price.mana, { group: true, decimals: 2 })}
         </span>
       )
     case 'manaAtCheckout':
       return (
         <span>
-          <NetworkManaMark size={size} network={network} />
+          {manaMark}
           MANA
         </span>
       )

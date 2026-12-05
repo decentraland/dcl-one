@@ -334,7 +334,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
   const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale')
   // The pick is its listing as the page on screen reads it now (a new asking price included), and holds only while the page
-  // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it.
+  // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it. So is
+  // one a sale on an earlier page moved onto another: rare, and the player picks it again where it now stands.
   const resaleShown = resalePicked == null ? null : (resales.data?.items.find((r) => r.contract === resalePicked.contract && r.tokenId === resalePicked.tokenId) ?? null)
   useEffect(() => {
     if (resalePicked != null && resaleShown == null && resales.data != null && !resales.isPlaceholderData) setResalePicked(null)

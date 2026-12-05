@@ -68,7 +68,7 @@ import {
   SHOP_EVENT,
   SHOP_METHODS,
   SHOP_PROTOCOL,
-  balanceAsksMana,
+  balanceManaAsk,
   isTerminal,
   MAX_PURCHASE_UNITS,
   sameItem,
@@ -3619,16 +3619,21 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const balance = async (params: unknown): Promise<ShopBalance | null> => {
     const who = signedIn()
     if (!who) return null
-    // A self-custody wallet's buyer is told the MANA they hold, on the chain the Shop settles on and on Ethereum (a NAME's
-    // currency), read from the chain whether or not MANA pays here yet (capabilities' `mana`, behind its flag) or this page
-    // may send a NAME's registration: the header shows a balance only while it holds some. A read that fails or is late
-    // shows none. The Credits counter and the lobby ask for the Credits alone (ShopBalanceParams' `mana: false`), so they
-    // never wait on the chain; a HUD from before those params asks with none, and is answered as it was.
-    const web3 = balanceAsksMana(params) && deps.wallet?.kind(who.buyer) === 'web3'
+    // The header's MANA read (ShopBalanceParams' `mana: true`): a self-custody wallet's buyer is told the MANA they hold,
+    // on the chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays
+    // here yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; the header shows a
+    // balance only while it holds some. `mana: false` (the Credits counter, the lobby, the header's Credits) reads none.
+    // No params, a HUD from before them: the Polygon MANA where MANA pays here, as it was then (the flags file read first,
+    // as capabilities does). A read that fails or is late shows none.
+    const ask = balanceManaAsk(params)
+    if (ask === 'legacy') await readFlagsOnce()
+    const web3 = deps.wallet?.kind(who.buyer) === 'web3'
+    const polygon = ask === 'header' ? web3 : ask === 'legacy' && capabilities().mana === true
+    const ethereum = ask === 'header' && web3
     const [credits, mana, ethereumMana] = await Promise.all([
       readShellBalance(deps.login, { client: svc.client, balance: svc.balance }),
-      web3 ? manaFlow.readManaInTime(who.buyer) : null,
-      web3 ? manaFlow.readManaInTime(who.buyer, ethereumChainId()) : null
+      polygon ? manaFlow.readManaInTime(who.buyer) : null,
+      ethereum ? manaFlow.readManaInTime(who.buyer, ethereumChainId()) : null
     ])
     if (credits == null) return credits
     return { ...credits, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }
