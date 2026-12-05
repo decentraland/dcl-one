@@ -210,6 +210,29 @@ fn maintain_gltf_name_cache(
     }
 }
 
+/// Without a renderer the names a scene is told are the only thing read from a glTF's source, so
+/// they are cached as soon as it loads and the document and GLB blob released. Otherwise a model
+/// the scene only preloads (`AssetLoad`) keeps both for as long as it stays loaded.
+fn release_gltf_sources(
+    mut events: EventReader<AssetEvent<Gltf>>,
+    mut cache: ResMut<GltfNameCache>,
+    mut gltfs: ResMut<Assets<Gltf>>,
+) {
+    for ev in events.read() {
+        let AssetEvent::LoadedWithDependencies { id } = ev else {
+            continue;
+        };
+        if gltfs.get(*id).is_none_or(|gltf| gltf.source.is_none()) {
+            continue;
+        }
+        let Some(gltf) = gltfs.get_mut(*id) else {
+            continue;
+        };
+        cache.0.insert(*id, GltfNames::extract(gltf));
+        gltf.source = None;
+    }
+}
+
 impl Plugin for GltfDefinitionPlugin {
     fn build(&self, app: &mut App) {
         app.add_crdt_lww_component::<PbGltfContainer, GltfDefinition>(
@@ -237,6 +260,9 @@ impl Plugin for GltfDefinitionPlugin {
                 .before(update_gltf),
         );
         app.add_systems(Update, (maintain_gltf_name_cache, maintain_shared_meshes));
+        if app.world().contains_resource::<NoRenderApp>() {
+            app.add_systems(Update, release_gltf_sources);
+        }
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
         app.add_systems(Update, check_gltfs_ready.in_set(SceneSets::PostInit));
         app.add_systems(

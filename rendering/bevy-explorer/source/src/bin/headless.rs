@@ -43,9 +43,14 @@ use wallet::{
     sign_request, Wallet,
 };
 
+// On linux-gnu the engine runs on glibc's malloc: with mimalloc it held about twice its live heap
+// and kept the load-time peak. The choice is per build, so every run there has it; the settings
+// that go with it on a server are `tune_for_server`'s.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
+const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -364,7 +369,61 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
     rx
 }
 
+/// Transparent huge pages back the allocator's sparse arenas and V8's pages with 2 MiB pages, so on
+/// a node with THP set to `always` an idle engine and its scene host commit several times the
+/// memory they use. Turned off for this process before anything large is allocated; the JS
+/// sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
+/// but only acts when THP is already disabled.
+#[cfg(target_os = "linux")]
+fn disable_transparent_huge_pages() {
+    // SAFETY: PR_SET_THP_DISABLE takes integer arguments and changes no memory we hold
+    if unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) } != 0 {
+        eprintln!(
+            "[headless] could not disable transparent huge pages: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// The allocator settings of a production server, which is always orchestrated: they spend CPU
+/// to hold less memory, which pays on a packed node and not in a local run. Called before any
+/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
+/// environment.
+fn tune_for_server() {
+    // two malloc arenas instead of up to eight per core: the engine's threads mostly wait, and
+    // every extra arena keeps its own free memory
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallopt takes integers and changes no memory we hold
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } != 1 {
+            eprintln!("[headless] could not limit malloc arenas");
+        }
+    }
+    // the JS sidecar keeps mimalloc (it is the desktop client's too): it hands freed pages back
+    // at once instead of after a delay
+    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+        std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
+    }
+}
+
+/// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
+/// leaves its peak behind until it is trimmed back to the OS. An orchestrated server's system.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_freed_memory(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) {
+    const INTERVAL: Duration = Duration::from_secs(10);
+    let now = time.elapsed();
+    if last.is_some_and(|last| now.saturating_sub(last) < INTERVAL) {
+        return;
+    }
+    *last = Some(now);
+    // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+    unsafe { libc::malloc_trim(0) };
+}
+
 fn main() -> AppExit {
+    #[cfg(target_os = "linux")]
+    disable_transparent_huge_pages();
+
     let session_time: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(
         web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
@@ -386,11 +445,20 @@ fn main() -> AppExit {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let args = parse_args();
     TIMEOUT.set(args.timeout).ok();
+    if args.orchestrated {
+        tune_for_server();
+    }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
+    // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
+    // semi-spaces in full while idle. Every headless run has the server's, so a scene runs
+    // locally with the heap it has there
+    if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
+        std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
+    }
     init_runtime().unwrap();
 
     println!(
@@ -506,6 +574,12 @@ fn main() -> AppExit {
     }
 
     app.add_systems(PreUpdate, supervisor);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if args.orchestrated {
+            app.add_systems(Last, trim_freed_memory);
+        }
+    }
     #[cfg(unix)]
     {
         shutdown_signal::install();
