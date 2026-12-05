@@ -451,6 +451,7 @@ pub fn build_matrix(
 /// The longest the holdings scan may stream before the rebuild gives up (the
 /// old loader's scan deadline; the statement's own timeout bounds the SQL).
 pub const HOLDINGS_SCAN_DEADLINE: Duration = Duration::from_secs(900);
+/// Wall-clock budget for reading and matching all candidate rows.
 const CANDIDATE_SCAN_DEADLINE: Duration = Duration::from_secs(900);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -580,8 +581,12 @@ async fn rebuild_locked(
     };
     let mut is_candidate = vec![false; builder.keys.len()];
     tokio::time::timeout(CANDIDATE_SCAN_DEADLINE, async {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql("SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = '900s'")
+            .execute(&mut *tx)
+            .await?;
         let mut candidates = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
-            .fetch(&mut *conn);
+            .fetch(&mut *tx);
         while let Some(row) = candidates.try_next().await? {
             if let Some(id) = builder.lookup_item(
                 row.try_get("network")?,
@@ -591,7 +596,8 @@ async fn rebuild_locked(
                 is_candidate[ix(id)] = true;
             }
         }
-        Ok::<_, sqlx::Error>(())
+        drop(candidates);
+        tx.commit().await
     })
     .await
     .map_err(|_| anyhow::anyhow!("the item-neighbours candidate scan timed out"))??;
