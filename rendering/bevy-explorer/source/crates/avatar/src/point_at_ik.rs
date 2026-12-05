@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{platform::collections::HashSet, prelude::*};
 use common::{
     sets::PostUpdateSets,
     structs::{PointAtSync, PrimaryUser},
@@ -6,8 +6,8 @@ use common::{
 use dcl_component::transform_and_parent::DclTranslation;
 
 use crate::{
-    animate::EmoteProp, find_bone, pause_hidden::PausedAnimation, two_bone_ik::solve_two_bone,
-    AvatarShape,
+    animate::EmoteProp, find_bones, pause_hidden::PausedAnimation, two_bone_ik::solve_two_bone,
+    AvatarProcessed, AvatarShape,
 };
 
 pub struct PointAtIkPlugin;
@@ -153,7 +153,17 @@ const FINGER_CURLS: &[(&str, f32, Vec3)] = &[
 
 pub(crate) fn cache_point_at_rig(
     mut commands: Commands,
-    needs_rig: Query<Entity, (With<AvatarShape>, Without<PointAtIkRig>)>,
+    changed_needs_rig: Query<
+        Entity,
+        (
+            With<AvatarShape>,
+            Without<PointAtIkRig>,
+            Or<(Added<AvatarShape>, Changed<Children>)>,
+        ),
+    >,
+    needs_rig: Query<(), (With<AvatarShape>, Without<PointAtIkRig>)>,
+    built: Query<&ChildOf, Added<AvatarProcessed>>,
+    mut removed_rig: RemovedComponents<PointAtIkRig>,
     has_rig: Query<(Entity, &PointAtIkRig), With<AvatarShape>>,
     children_q: Query<&Children>,
     name_q: Query<&Name>,
@@ -171,23 +181,34 @@ pub(crate) fn cache_point_at_rig(
         }
     }
 
-    for avatar in &needs_rig {
-        let upper = find_bone(avatar, "avatar_rightarm", &children_q, &name_q, &props_q);
-        let lower = find_bone(
+    let mut candidates = HashSet::new();
+    candidates.extend(&changed_needs_rig);
+    candidates.extend(built.iter().map(ChildOf::parent));
+    candidates.extend(removed_rig.read());
+    if candidates.is_empty() {
+        return;
+    }
+
+    let finger_names: [&str; FINGER_CURLS.len()] = std::array::from_fn(|i| FINGER_CURLS[i].0);
+
+    for avatar in candidates {
+        if !needs_rig.contains(avatar) {
+            continue;
+        }
+
+        let [upper, lower, hand] = find_bones(
             avatar,
-            "avatar_rightforearm",
+            ["avatar_rightarm", "avatar_rightforearm", "avatar_righthand"],
             &children_q,
             &name_q,
             &props_q,
         );
-        let hand = find_bone(avatar, "avatar_righthand", &children_q, &name_q, &props_q);
         if let (Some(upper), Some(lower), Some(hand)) = (upper, lower, hand) {
+            let finger_entities = find_bones(hand, finger_names, &children_q, &name_q, &props_q);
             let curled_fingers: Vec<(Entity, f32, Vec3)> = FINGER_CURLS
                 .iter()
-                .filter_map(|(name, deg, axis)| {
-                    find_bone(avatar, name, &children_q, &name_q, &props_q)
-                        .map(|e| (e, *deg, *axis))
-                })
+                .zip(finger_entities)
+                .filter_map(|((_, deg, axis), entity)| entity.map(|e| (e, *deg, *axis)))
                 .collect();
             debug!(
                 "point_at_ik: cached rig for {:?} (arm: {:?}, forearm: {:?}, hand: {:?}, fingers: {})",
@@ -490,3 +511,6 @@ fn wrap_180_deg(deg: f32) -> f32 {
     }
     d
 }
+
+#[cfg(test)]
+mod bench;

@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{platform::collections::HashSet, prelude::*};
 use bevy_console::ConsoleCommand;
 use common::sets::PostUpdateSets;
 use console::DoAddConsoleCommand;
@@ -11,10 +11,10 @@ use texture_camera::CameraLayers;
 
 use crate::{
     animate::{ActiveEmote, EmoteProp},
-    find_bone,
+    find_bones,
     pause_hidden::PausedAnimation,
     two_bone_ik::solve_two_bone,
-    AvatarShape,
+    AvatarProcessed, AvatarShape,
 };
 
 /// World/default render layer. Avatars whose `CameraLayers` doesn't include
@@ -128,13 +128,24 @@ fn foot_ik_console_command(
 pub(crate) fn cache_foot_ik_rig(
     mut commands: Commands,
     config: Res<FootIkConfig>,
+    changed_needs_rig: Query<
+        Entity,
+        (
+            With<AvatarShape>,
+            Without<FootIkRig>,
+            Or<(Added<AvatarShape>, Changed<Children>, Changed<CameraLayers>)>,
+        ),
+    >,
     needs_rig: Query<(Entity, Option<&CameraLayers>), (With<AvatarShape>, Without<FootIkRig>)>,
+    built: Query<&ChildOf, Added<AvatarProcessed>>,
+    mut removed_layers: RemovedComponents<CameraLayers>,
+    mut removed_rig: RemovedComponents<FootIkRig>,
     has_rig: Query<(Entity, &FootIkRig, Option<&CameraLayers>), With<AvatarShape>>,
+    processed: Query<(), With<AvatarProcessed>>,
     children_q: Query<&Children>,
     name_q: Query<&Name>,
     props_q: Query<(), With<EmoteProp>>,
     globals: Query<&GlobalTransform>,
-    mut log_counter: Local<u32>,
 ) {
     // Invalidate any cached rig whose bones no longer exist (e.g. a wearable
     // reload despawned the old armature), or whose avatar has flipped to a
@@ -159,17 +170,35 @@ pub(crate) fn cache_foot_ik_rig(
         }
     }
 
-    for (avatar, layers) in &needs_rig {
+    let mut candidates = HashSet::new();
+    candidates.extend(&changed_needs_rig);
+    candidates.extend(built.iter().map(ChildOf::parent));
+    candidates.extend(removed_layers.read());
+    candidates.extend(removed_rig.read());
+
+    for avatar in candidates {
+        let Ok((_, layers)) = needs_rig.get(avatar) else {
+            continue;
+        };
         if is_display_only(layers) {
             continue;
         }
-        let hips = find_bone(avatar, "avatar_hips", &children_q, &name_q, &props_q);
-        let lu = find_bone(avatar, "avatar_leftupleg", &children_q, &name_q, &props_q);
-        let ll = find_bone(avatar, "avatar_leftleg", &children_q, &name_q, &props_q);
-        let lf = find_bone(avatar, "avatar_leftfoot", &children_q, &name_q, &props_q);
-        let ru = find_bone(avatar, "avatar_rightupleg", &children_q, &name_q, &props_q);
-        let rl = find_bone(avatar, "avatar_rightleg", &children_q, &name_q, &props_q);
-        let rf = find_bone(avatar, "avatar_rightfoot", &children_q, &name_q, &props_q);
+
+        let [hips, lu, ll, lf, ru, rl, rf] = find_bones(
+            avatar,
+            [
+                "avatar_hips",
+                "avatar_leftupleg",
+                "avatar_leftleg",
+                "avatar_leftfoot",
+                "avatar_rightupleg",
+                "avatar_rightleg",
+                "avatar_rightfoot",
+            ],
+            &children_q,
+            &name_q,
+            &props_q,
+        );
 
         if let (Some(hips), Some(lu), Some(ll), Some(lf), Some(ru), Some(rl), Some(rf)) =
             (hips, lu, ll, lf, ru, rl, rf)
@@ -194,19 +223,20 @@ pub(crate) fn cache_foot_ik_rig(
                 },
                 FootIkRuntime::default(),
             ));
-        } else if config.enabled {
-            *log_counter = log_counter.wrapping_add(1);
-            if *log_counter % 120 == 1 {
-                let mut all_names = Vec::new();
-                collect_descendant_names(avatar, &children_q, &name_q, &mut all_names, 0);
-                warn!(
-                    "foot_ik: missing bones (hips={} lu={} ll={} lf={} ru={} rl={} rf={}); descendant names ({}): {:?}",
-                    hips.is_some(), lu.is_some(), ll.is_some(), lf.is_some(),
-                    ru.is_some(), rl.is_some(), rf.is_some(),
-                    all_names.len(),
-                    all_names.iter().take(80).collect::<Vec<_>>(),
-                );
-            }
+        } else if config.enabled
+            && children_q
+                .get(avatar)
+                .is_ok_and(|kids| kids.iter().any(|c| processed.contains(c)))
+        {
+            let mut all_names = Vec::new();
+            collect_descendant_names(avatar, &children_q, &name_q, &mut all_names, 0);
+            warn!(
+                "foot_ik: missing bones (hips={} lu={} ll={} lf={} ru={} rl={} rf={}); descendant names ({}): {:?}",
+                hips.is_some(), lu.is_some(), ll.is_some(), lf.is_some(),
+                ru.is_some(), rl.is_some(), rf.is_some(),
+                all_names.len(),
+                all_names.iter().take(80).collect::<Vec<_>>(),
+            );
         }
     }
 }
