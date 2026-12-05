@@ -1,8 +1,9 @@
 import { getAvatarBackgroundColor, getDisplayName } from "@web-core/profile/avatarColor";
+import { withDeadline } from "@/core/lib/deadline";
 
 import { profileFaceUrl, profileSnapshotUrl } from "../../auth/profile-face-url";
 import { siteUrl } from "../bases";
-import { getJSON } from "../client";
+import { getJSON, postPublicJSON } from "../client";
 import type { GetOptions } from "../client";
 import { z } from "zod";
 import { absentWhenNull } from "../absent";
@@ -79,6 +80,83 @@ export async function fetchProfile(
   );
   const env = parseProfileEnvelope(raw);
   return env.avatars[0] ?? null;
+}
+
+/** How long the setup's profile check may hold a new account before it goes on without an answer. */
+const PROFILE_STATE_TIMEOUT_MS = 10_000;
+
+export type ProfileState = "complete" | "incomplete" | "unknown";
+
+export type ProfileStateOptions = {
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  /** The Decentraland peer of this node's network (`daoPeerUrl`), or null when the network is not known. */
+  daoPeer: string | null;
+};
+
+/**
+ * Whether `address` has a deployed profile whose first avatar has a name, even an empty one. This node is read first
+ * (its active entity on the content server, which answers an error when it can't read); a named profile there is
+ * enough. This node may not hold an older profile, so no profile here counts only once the Decentraland peer of its
+ * network answers that it has none either. "unknown" when either can't say, or no peer is known, which never counts
+ * as no profile.
+ */
+export async function profileState(
+  address: string,
+  { signal, fetchImpl, daoPeer }: ProfileStateOptions,
+): Promise<ProfileState> {
+  const account = normalizeAddress(address);
+  try {
+    const entities = await postPublicJSON(
+      "/content/entities/active",
+      { pointers: [account] },
+      { signal: withDeadline(PROFILE_STATE_TIMEOUT_MS, signal), fetchImpl },
+    );
+    if (!Array.isArray(entities)) return "unknown";
+    if (hasNamedProfile(entities)) return "complete";
+  } catch {
+    return "unknown";
+  }
+  if (!daoPeer) return "unknown";
+  return daoProfileState(daoPeer, account, signal, fetchImpl);
+}
+
+/**
+ * The Decentraland peer's answer: a profile in a 200, no profile only in its own not-found (a 404 whose `message` or
+ * `error` says "profile not found", as the peers answer `{"error":"Not Found","message":"Profile not found"}`), or
+ * "unknown" for anything else, a bare 404 from a proxy or a missing route included.
+ */
+async function daoProfileState(
+  daoPeer: string,
+  account: string,
+  signal?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ProfileState> {
+  try {
+    const response = await fetchImpl(`${daoPeer}/lambdas/profiles/${account}`, {
+      signal: withDeadline(PROFILE_STATE_TIMEOUT_MS, signal),
+    });
+    if (response.status !== 200 && response.status !== 404) return "unknown";
+    const body = (await response.json().catch(() => null)) as { avatars?: unknown; error?: unknown; message?: unknown } | null;
+    if (response.status === 200) {
+      if (!Array.isArray(body?.avatars)) return "unknown";
+      return (body.avatars[0] as { name?: unknown } | undefined)?.name !== undefined ? "complete" : "incomplete";
+    }
+    const notFound = [body?.message, body?.error].some(
+      (text) => typeof text === "string" && /profile not found/i.test(text),
+    );
+    return notFound ? "incomplete" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Whether a profile entity list holds one whose first avatar has a name, even an empty one. */
+export function hasNamedProfile(entities: unknown[]): boolean {
+  return entities.some((entity) => {
+    const avatars = (entity as { metadata?: { avatars?: unknown } } | null)?.metadata?.avatars;
+    return Array.isArray(avatars) && (avatars[0] as { name?: unknown } | undefined)?.name !== undefined;
+  });
 }
 
 type ProfileInfoField = { key: string; label: string; value: string; icon: string };

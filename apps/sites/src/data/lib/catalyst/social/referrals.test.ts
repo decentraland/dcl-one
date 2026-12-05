@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const client = vi.hoisted(() => ({ signedGetJSON: vi.fn() }));
+const client = vi.hoisted(() => ({ signedGetJSON: vi.fn(), postJSON: vi.fn() }));
 vi.mock("../client", async (original) => ({
   ...(await original<typeof import("../client")>()),
   signedGetJSON: client.signedGetJSON,
+  postJSON: client.postJSON,
 }));
 
 import type { AuthIdentity } from "../../auth/types";
 
 import {
   fetchReferralProgress,
+  markReferralSignedUp,
   nextReferralTier,
   REFERRAL_TIERS,
   referralInviteUrl,
   referralJourneyProgress,
+  registerReferral,
 } from "./referrals";
 
 const identity: AuthIdentity = {
@@ -89,5 +92,37 @@ describe("referralInviteUrl", () => {
   it("puts the handle after /invite on the site's origin", () => {
     expect(referralInviteUrl("https://example.org/", "0xabc")).toBe("https://example.org/invite/0xabc");
     expect(referralInviteUrl("https://example.org", "A Name")).toBe("https://example.org/invite/A%20Name");
+  });
+});
+
+describe("the invite's referral steps", () => {
+  const REFERRER = `0x${"ab".repeat(20)}`;
+
+  it("registers the invite with a signed POST of the referrer", async () => {
+    client.postJSON.mockResolvedValue(undefined);
+    await registerReferral(identity, REFERRER);
+    expect(client.postJSON).toHaveBeenCalledWith(
+      "/v1/referral-progress",
+      { referrer: REFERRER },
+      expect.objectContaining({ identity, method: "POST", signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it("marks the signup with a signed PATCH and no body", async () => {
+    client.postJSON.mockResolvedValue(undefined);
+    await markReferralSignedUp(identity);
+    expect(client.postJSON).toHaveBeenCalledWith(
+      "/v1/referral-progress",
+      undefined,
+      expect.objectContaining({ identity, method: "PATCH", signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it("never throws when the node refuses", async () => {
+    client.postJSON.mockRejectedValue(new Error("400 Invited user has already reached the maximum"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(registerReferral(identity, REFERRER)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

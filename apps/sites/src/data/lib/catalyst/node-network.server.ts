@@ -14,6 +14,19 @@ const KNOWN_TTL_MS = 600_000;
 /** What the page needs from its node's `/about`: the chain it works on and the address it serves lambdas at. */
 export type NodeAbout = { networkId: number; lambdasUrl?: string };
 
+const DAO_PEER_BY_NETWORK: Record<number, string> = {
+  1: "https://peer.decentraland.org",
+  11155111: "https://peer.decentraland.zone",
+};
+
+/**
+ * The Decentraland peer of a node's network, which holds every account's profile there: mainnet's for `networkId` 1,
+ * sepolia's for 11155111, and null for any other network or when the node can't tell.
+ */
+export function daoPeerUrl(networkId: number | undefined): string | null {
+  return (networkId !== undefined && DAO_PEER_BY_NETWORK[networkId]) || null;
+}
+
 let known: NodeAbout | undefined;
 let knownAt = 0;
 let failedAt = 0;

@@ -19,3 +19,12 @@ export function rememberEmail(email: string | null): void {
     // Only the profile setup's prefill needs it.
   }
 }
+
+/** The email `rememberEmail` kept, or the one an older sign-in kept; none after a wallet sign-in. */
+export function rememberedEmail(): string | null {
+  try {
+    return localStorage.getItem(MAGIC_USER_EMAIL_KEY) || localStorage.getItem(THIRDWEB_USER_EMAIL_KEY) || null;
+  } catch {
+    return null;
+  }
+}

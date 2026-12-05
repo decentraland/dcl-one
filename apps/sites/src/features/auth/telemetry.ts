@@ -65,6 +65,11 @@ export type AuthTracker = {
   loginError(error: unknown, context: LoginErrorContext): void;
   /** `Onboarding Checkpoint` 2 reached, without its identifier until the decision on personal data. */
   checkpointReached(account: string, method: ConnectionOption | "social"): void;
+  /**
+   * `Onboarding Checkpoint` 3: `reached` when the profile setup shows its form, `completed` once its profile is
+   * saved. Without its identifier, email or wallet until the decision on personal data.
+   */
+  setupCheckpoint(action: "reached" | "completed"): void;
   otpVerified(): void;
   /** `OTP Verification Failure`, as the failure's category. */
   otpFailed(error: unknown): void;
@@ -76,6 +81,7 @@ const NOTHING: AuthTracker = {
   loginSuccess() {},
   loginError() {},
   checkpointReached() {},
+  setupCheckpoint() {},
   otpVerified() {},
   otpFailed() {},
   otpResent() {},
@@ -92,6 +98,7 @@ export function authTracker(sid: string): AuthTracker {
     loginError: (error, context) => client.track("Login Error", { error: authErrorCategory(error), context }),
     checkpointReached: (_account, method) =>
       client.track("Onboarding Checkpoint", { checkpointId: 2, action: "reached", source: "auth", metadata: { loginMethod: method } }),
+    setupCheckpoint: (action) => client.track("Onboarding Checkpoint", { checkpointId: 3, action, source: "auth" }),
     otpVerified: () => client.track("OTP Verification Success", {}),
     otpFailed: (error) => client.track("OTP Verification Failure", { error: authErrorCategory(error) }),
     otpResent: () => client.track("OTP Resend", {}),
@@ -120,6 +127,7 @@ function sessionTracker(): Deferred {
     loginSuccess: later("loginSuccess"),
     loginError: later("loginError"),
     checkpointReached: later("checkpointReached"),
+    setupCheckpoint: later("setupCheckpoint"),
     otpVerified: later("otpVerified"),
     otpFailed: later("otpFailed"),
     otpResent: later("otpResent"),

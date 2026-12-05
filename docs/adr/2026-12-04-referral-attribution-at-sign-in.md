@@ -1,8 +1,8 @@
-# ADR: Referral attribution from the invite to the Explorer
+# ADR: Referral attribution in the profile setup and in the Explorer
 
 - Status: Proposed
 - Date: 2026-12-04
-- Decision: The invite, download and jump pages carry the referrer to the installer and to `/play`. The Explorer registers an invite only for an account it creates itself, when a referrer reached it, the catalyst answered that the account has no profile and Decentraland's peer, in the environment the referral requests go to, confirms it has none, and the client login report waits until the registration is answered.
+- Decision: The invite, download and jump pages carry the referrer to the installer and to `/play`. A profile setup page registers the invite when it opens and marks it signed up once the profile is deployed. The Explorer registers an invite only for an account it creates itself, when a referrer reached it, the catalyst answered that the account has no profile and Decentraland's peer, in the environment the referral requests go to, confirms it has none, and the client login report waits until the registration is answered.
 
 ## Context
 
@@ -25,6 +25,35 @@ counts no day. The PATCH needs the row the POST made.
   `apps/sites/src/core/lib/referrer.ts`), which only the download pages read
   when the URL lost it: a later visit elsewhere in the tab is not credited to
   an earlier invite.
+- `/auth/quick-setup?redirectTo=…&referrer=…` (`apps/sites/src/pages/auth/`,
+  view in `library/ui/apps/sites/auth/`) sets up an account without a named
+  profile. A named profile on this node, or one that can't be read, goes on
+  to the target. This node may not hold an older profile (it skips those
+  older than `SYNC_PROFILE_MAX_AGE_DAYS`, and a read-through miss answers an
+  empty list), so no profile here counts only once the DAO peer of the
+  node's network answers not-found too: `peer.decentraland.org` for
+  `networkId` 1 and `peer.decentraland.zone` for 11155111 in the node's
+  `/about`. Any other network, or a node that can't tell, has no peer, and
+  no profile here then counts as unknown. Only a 200 with a profile or the
+  peer's own not-found is its answer: a 404 whose `message` or `error`
+  contains "profile not found", ignoring case, as the peers answer
+  `{"error":"Not Found","message":"Profile not found"}`. A bare
+  `{"error":"Not Found"}`, as a proxy or a missing route answers, and any
+  other status or body are unknown. Otherwise the page sends the signed POST once,
+  from the browser, so the node records the invitee's own address for the
+  IP quota. Its form takes a name (letters and digits, at most 15), the
+  terms and the newsletter, with a preview of a random default look. On
+  submit it deploys that default under the name, then sends the signed
+  PATCH, then signs up the newsletter; a failed deployment sends no PATCH.
+- The deploy reads the profile the same way first and deploys nothing over a
+  named profile or when it can't tell. It reads the default look from the
+  same peer's `/content/entities/active`, since this node may not hold the
+  defaults. A named profile found by a retry counts as saved only when an
+  earlier attempt sent the deployment and lost its answer (a network
+  failure, an abort, the deadline or a 5xx, which a gateway in front of the
+  node may answer after the node committed); after a refusal (a 4xx) or a
+  failure before the deployment went out, the page goes on as for any named
+  profile.
 - The Explorer's referrer comes from the launch: `--referrer`, or on web the
   entry URL's, which the download page's and the jump pages' links carry. Only
   `0x` or `0X` and 40 hex digits count. A `decentraland://` link carries none:

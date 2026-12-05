@@ -1,5 +1,6 @@
 import type { AuthIdentity } from "../../auth/types";
-import { signedGetJSON } from "../client";
+import { withDeadline } from "@/core/lib/deadline";
+import { postJSON, signedGetJSON } from "../client";
 import { ReferralProgressStatsSchema } from "../generated-schemas/communities";
 
 const PATH = "/v1/referral-progress";
@@ -27,6 +28,33 @@ export async function fetchReferralProgress(
     if (/^https:\/\//i.test(image.url)) rewardImages[image.tier] = image.url;
   }
   return { accepted: raw.invitedUsersAccepted, viewed: raw.invitedUsersAcceptedViewed, rewardImages };
+}
+
+/** How long a referral step may hold the profile setup. */
+const REFERRAL_STEP_TIMEOUT_MS = 10_000;
+
+async function referralStep(
+  identity: AuthIdentity,
+  method: "POST" | "PATCH",
+  body: unknown,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    await postJSON(PATH, body, { identity, method, signal: withDeadline(REFERRAL_STEP_TIMEOUT_MS, signal) });
+  } catch (err) {
+    // Best effort: the setup goes on without the step.
+    console.warn(`[referral] ${method} failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** Registers the signed-in account as invited by `referrer` (a wallet address). Never throws. */
+export function registerReferral(identity: AuthIdentity, referrer: string, signal?: AbortSignal): Promise<void> {
+  return referralStep(identity, "POST", { referrer }, signal);
+}
+
+/** Marks the signed-in account's invite as signed up once its profile is deployed. Never throws. */
+export function markReferralSignedUp(identity: AuthIdentity, signal?: AbortSignal): Promise<void> {
+  return referralStep(identity, "PATCH", undefined, signal);
 }
 
 export type ReferralRarity = "epic" | "legendary" | "exotic" | "mythic" | "swag";

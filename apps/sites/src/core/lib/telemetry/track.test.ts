@@ -745,6 +745,7 @@ describe("page, identify, gates and the telemetry client (fetch mocked)", () => 
     it("names the sign-in routes and never their ids or a capability in the query", () => {
       for (const [path, search, route] of [
         ["/auth/native", "?id=SECRET-ID&ephemeral=0xEPHEMERAL&expiration=2026-12-01", "/auth/native"],
+        ["/auth/quick-setup", "?redirectTo=%2Fdownload", "/auth/quick-setup"],
         ["/auth/pair/PAIR-SESSION-1", "", "/auth/pair/:session"],
         ["/AUTH/requests/123e4567-e89b-42d3-a456-426614174000", "?authRequestId=REQ-1&flow=deeplink", "/auth/requests/:id"],
         ["/auth/something-new/extra", "?x=1", "/auth/*"],
