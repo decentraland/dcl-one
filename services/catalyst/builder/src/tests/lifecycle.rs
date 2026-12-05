@@ -2275,22 +2275,112 @@ async fn a_delivery_that_predates_a_merge_leaves_the_merged_acceptance_waiting()
             .0,
         200
     );
-    let (row, sent): (Uuid, Value) =
-        sqlx::query_as("SELECT id, body FROM builder.terms_acceptances WHERE collection_id = $1")
-            .bind(id)
-            .fetch_one(&node.pool)
-            .await
-            .unwrap();
+    let stale = Uuid::new_v4();
+    let (row, _, _) = crate::terms::claim_due(&node.pool, stale, &[])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         call(&node.app, Some(OWNER_KEY), "POST", &path, Some(accept('b')))
             .await
             .0,
         200
     );
-    crate::terms::delivered(&node.state, row, &sent)
-        .await
-        .unwrap();
+    assert!(
+        !crate::terms::settle(&node.pool, row, stale, crate::terms::Sent::Delivered)
+            .await
+            .unwrap()
+    );
     assert_eq!(pending_terms(&node.pool, id).await, vec![(false, 0)]);
+}
+
+#[tokio::test]
+async fn interrupted_terms_claim_preserves_attempts_and_fences_the_replaced_worker() {
+    let Some(pool) = own_pool(3).await else {
+        return;
+    };
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (pos, id) in ids.iter().enumerate() {
+        sqlx::query("INSERT INTO builder.terms_acceptances(id,collection_id,signer,event,body,attempts,next_attempt_at)
+            VALUES($1,$1,'tester','publish_collection_tos','{}',5,timestamp '2020-01-01'+make_interval(mins=>$2))")
+            .bind(id).bind(i32::try_from(pos).unwrap()).execute(&pool).await.unwrap();
+    }
+    let stale = Uuid::new_v4();
+    let (id, _, _) = crate::terms::claim_due(&pool, stale, &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(id, ids[0]);
+    let budget: Vec<(i32, bool)> = sqlx::query_as(
+        "SELECT attempts, forward_claim IS NULL FROM builder.terms_acceptances WHERE id=ANY($1)",
+    )
+    .bind(ids.as_slice())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(budget.contains(&(5, false)) && budget.contains(&(5, true)));
+    sqlx::query(
+        "UPDATE builder.terms_acceptances SET next_attempt_at=timestamp '2010-01-01' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let replacement = Uuid::new_v4();
+    let (retried, _, _) = crate::terms::claim_due(&pool, replacement, &[])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried, id);
+    assert!(
+        !crate::terms::settle(&pool, id, stale, crate::terms::Sent::Delivered)
+            .await
+            .unwrap()
+    );
+    assert!(
+        crate::terms::settle(&pool, id, replacement, crate::terms::Sent::Delivered)
+            .await
+            .unwrap()
+    );
+    let next = Uuid::new_v4();
+    assert_eq!(
+        crate::terms::claim_due(&pool, next, &[])
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        ids[1]
+    );
+}
+
+#[tokio::test]
+async fn only_a_write_capable_builder_with_a_warehouse_registers_the_terms_forwarder() {
+    let Some(pool) = own_pool(3).await else {
+        return;
+    };
+    for (url, writes, registered) in [
+        (None, true, false),
+        (Some("http://localhost"), false, false),
+        (Some("http://localhost"), true, true),
+    ] {
+        let node = node_over(
+            pool.clone(),
+            Options {
+                warehouse: url.map(str::to_owned),
+                writes,
+                ..Options::default()
+            },
+        )
+        .await;
+        let jobs = catalyst_jobs::Jobs::new().with_fleet_jobs(false);
+        node.state.spawn_jobs(&jobs);
+        assert_eq!(
+            jobs.report()
+                .iter()
+                .any(|j| j.name == "builder-terms-forward"),
+            registered
+        );
+    }
 }
 
 /// A committee member dropped from the committee between the publication's

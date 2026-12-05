@@ -658,14 +658,15 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_periodic_boxed(name.into(), cfg, boxed_body(task))
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_boxed(name.into(), cfg, task)
     }
 
     fn spawn_periodic_boxed(
         &self,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
@@ -685,7 +686,8 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        self.spawn_periodic_scoped_boxed(parent, name.into(), cfg, boxed_body(task))
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_scoped_boxed(parent, name.into(), cfg, task)
     }
 
     fn spawn_periodic_scoped_boxed(
@@ -693,7 +695,7 @@ impl Jobs {
         parent: &JobContext,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
@@ -716,6 +718,22 @@ impl Jobs {
         F: FnMut(JobContext) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
+        let task = fixed_periodic_body(cfg.interval, task);
+        self.spawn_periodic_leased_boxed(name.into(), cfg, task)
+    }
+
+    /// A leased periodic job whose successful pass returns the delay before its next pass.
+    /// Startup, failed passes and lease handoff follow the same policy as a fixed schedule.
+    pub fn spawn_periodic_leased_with_delay<F, Fut>(
+        &self,
+        name: impl Into<String>,
+        cfg: PeriodicCfg,
+        task: F,
+    ) -> CancellationToken
+    where
+        F: FnMut(JobContext) -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
+    {
         self.spawn_periodic_leased_boxed(name.into(), cfg, boxed_body(task))
     }
 
@@ -723,7 +741,7 @@ impl Jobs {
         &self,
         name: String,
         cfg: PeriodicCfg,
-        task: JobBody,
+        task: JobBody<Duration>,
     ) -> CancellationToken {
         let log_name = name.clone();
         let cfg = self.periodic_cfg(cfg);
@@ -790,23 +808,34 @@ impl Jobs {
     }
 }
 
-type JobFuture = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
-type JobBody = Box<dyn FnMut(JobContext) -> JobFuture + Send>;
+type JobFuture<T = ()> = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
+type JobBody<T = ()> = Box<dyn FnMut(JobContext) -> JobFuture<T> + Send>;
 
 /// Erases a job body so the job machinery is compiled once, not per caller.
-fn boxed_body<F, Fut>(mut body: F) -> JobBody
+fn boxed_body<F, Fut, T>(mut body: F) -> JobBody<T>
+where
+    F: FnMut(JobContext) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    Box::new(move |ctx| Box::pin(body(ctx)))
+}
+
+fn fixed_periodic_body<F, Fut>(interval: Duration, mut task: F) -> JobBody<Duration>
 where
     F: FnMut(JobContext) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    Box::new(move |ctx| Box::pin(body(ctx)))
+    boxed_body(move |ctx| {
+        let pass = task(ctx);
+        async move { pass.await.map(|()| interval) }
+    })
 }
 
 async fn run_periodic(
     ctx: JobContext,
     log_name: String,
     cfg: PeriodicCfg,
-    task: Arc<tokio::sync::Mutex<JobBody>>,
+    task: Arc<tokio::sync::Mutex<JobBody<Duration>>>,
 ) -> anyhow::Result<()> {
     let metrics = instrumentation::PeriodicJob::new(&log_name);
     let first_delay = cfg.first_delay(&log_name);
@@ -839,14 +868,14 @@ async fn run_periodic(
         let elapsed_ms = millis(elapsed);
         observation.finish(
             match &outcome {
-                Ok(Ok(())) => "success",
+                Ok(Ok(_)) => "success",
                 Ok(Err(_)) => "error",
                 Err(_) => "panic",
             },
             elapsed,
         );
         let wait = match outcome {
-            Ok(Ok(())) => {
+            Ok(Ok(next_delay)) => {
                 failures = 0;
                 tracing::debug!(job = %log_name, pass, elapsed_ms, "pass ok");
                 let mut trace = ctx.trace.lock();
@@ -857,7 +886,7 @@ async fn run_periodic(
                     Some(detail) => format!("pass {pass} ok in {elapsed_ms} ms: {detail}"),
                     None => format!("pass {pass} ok in {elapsed_ms} ms"),
                 });
-                cfg.interval
+                next_delay
             }
             Ok(Err(err)) => {
                 failures += 1;
@@ -2192,6 +2221,29 @@ mod tests {
         });
         rx.recv().await.unwrap();
         assert_eq!(jobs.report()[0].passes, 2);
+        assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leased_sweep_uses_its_success_delay_and_the_configured_error_delay() {
+        let jobs = Jobs::new();
+        let (tx, mut rx) = unbounded_channel();
+        let mut passes = 0;
+        jobs.spawn_periodic_leased_with_delay(
+            "sweep",
+            PeriodicCfg::every(Duration::from_secs(5)),
+            move |_ctx| {
+                passes += 1;
+                tx.send(tokio::time::Instant::now()).unwrap();
+                let result = match passes {
+                    1 => Ok(Duration::from_secs(30)),
+                    2 => Ok(Duration::from_secs(1)),
+                    _ => Err(anyhow::anyhow!("database unavailable")),
+                };
+                std::future::ready(result)
+            },
+        );
+        assert_eq!(gaps(&mut rx, 4).await, [30, 1, 5].map(Duration::from_secs));
         assert!(jobs.shutdown(Duration::from_secs(1)).await.is_empty());
     }
 
