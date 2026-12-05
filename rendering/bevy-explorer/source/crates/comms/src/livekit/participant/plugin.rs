@@ -284,7 +284,7 @@ fn admit_member<M: RoomMember>(
     }
     let entity = cmd.id();
     if let Ok(mut index) = indexes.get_mut(room) {
-        index.insert(key, entity);
+        index.admit(key, entity);
     }
     Some(entity)
 }
@@ -370,9 +370,7 @@ fn participant_entity_removed<M: RoomMember>(
             // a rejoin under the same identity may have replaced the entry already
             if let Ok(mut index) = indexes.get_mut(hosted.get()) {
                 let key = ParticipantIndex::key(&identity);
-                if index.get(&key) == Some(&trigger.target()) {
-                    index.remove(&key);
-                }
+                index.remove_entity(&key, trigger.target());
             }
             rate_limiter.windows.remove(&(hosted.get(), identity));
         }
@@ -939,6 +937,53 @@ mod tests {
         assert_eq!(members(&mut world), vec![("PA_new", false)]);
         assert_eq!(indexed(&world, room), Some("PA_new"));
         assert_eq!(world.resource::<Leaves>().0, vec![true]);
+    }
+
+    #[test]
+    fn a_rejoin_invalidates_exact_index_before_and_after_flush_until_old_leaves() {
+        let (mut world, room) = room_world();
+        join(&mut world, room, "PA_old", false);
+        let hosted_len = |world: &World| {
+            world
+                .get::<HostingParticipants>(room)
+                .map_or(0, |h| h.collection().len())
+        };
+        assert!(world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
+
+        // Reconnect triggered without flushing commands yet: hosted still has 1 entity,
+        // by_identity still has 1 key, yet is_exact_for must already be false.
+        world.trigger(Joined {
+            room,
+            member: Member {
+                sid: "PA_new",
+                identity: "0xAbC",
+            },
+            local: false,
+        });
+        assert_eq!(hosted_len(&world), 1);
+        assert!(!world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
+
+        // Still false after flush while both PA_old and PA_new coexist.
+        world.flush();
+        assert_eq!(hosted_len(&world), 2);
+        assert!(!world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
+
+        // Once PA_old departs and flushes, the index is exact again.
+        leave(&mut world, room, "PA_old");
+        assert_eq!(hosted_len(&world), 1);
+        assert!(world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
     }
 
     #[test]
