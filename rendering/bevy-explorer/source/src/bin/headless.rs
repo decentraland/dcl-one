@@ -51,6 +51,9 @@ use wallet::{
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
 const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
+/// Allocations of this size and over are mapped on their own and unmapped when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
 /// Malloc arenas in the engine; the scene host has one per scene thread, and no fewer than this.
 const MALLOC_ARENAS: u8 = 2;
 /// Seconds between returning freed memory to the OS, in the engine and in the scene host.
@@ -390,9 +393,10 @@ fn disable_transparent_huge_pages() {
 }
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
-/// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
-/// environment.
+/// to hold less memory, which pays on a packed node and not in a local run. In the engine: the
+/// malloc arena limit, the fixed mmap threshold for large allocations
+/// (`DCL_HEADLESS_MMAP_LARGE_ALLOCS`) and the periodic trim. Called before any thread starts, so
+/// no malloc arena but the first exists yet and the JS sidecar inherits the environment.
 fn tune_for_server(args: &Args) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -404,6 +408,14 @@ fn tune_for_server(args: &Args) {
             if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
                 eprintln!("[headless] could not limit malloc arenas");
             }
+        }
+        // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
+        // load-time buffers then stay in the heap until the next trim instead of being unmapped
+        if common::util::headless_switch("MMAP_LARGE_ALLOCS")
+            // SAFETY: as above
+            && unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOC_BYTES) } != 1
+        {
+            eprintln!("[headless] could not fix the malloc mmap threshold");
         }
         // glibc keeps freed memory inside its arenas: a scene that finished loading or was
         // removed leaves its peak behind until it is trimmed back to the OS. Started after the
