@@ -5851,9 +5851,19 @@ async fn the_migration_ranks_an_installation_without_a_new_event() {
     };
     let pool = &db.pool;
     // A stamped database before the rank: neither the table, the indexes,
-    // the columns nor the step.
+    // the columns nor the step, nor the name rank built on them.
     sqlx::raw_sql(
-        "DROP TABLE land_authz.token_rank; \
+        "DROP TRIGGER lock_right_name_rank ON land_authz.token_right; \
+         DROP TRIGGER rank_right_for_name ON land_authz.token_right; \
+         DROP TRIGGER clear_rights_for_name ON land_authz.token_right; \
+         DROP TRIGGER lock_metadata_name_rank ON shop.land_data; \
+         DROP TRIGGER rank_land_name ON shop.land_data; \
+         DROP TRIGGER clear_land_names ON shop.land_data; \
+         DROP TRIGGER order_inserted_long_names ON shop.land_data; \
+         DROP TRIGGER order_updated_long_names ON shop.land_data; \
+         DROP TRIGGER land_data_offline_truncate ON shop.land_data; \
+         DROP TABLE land_authz.token_name_rank; \
+         DROP TABLE land_authz.token_rank; \
          DROP INDEX land_authz.token_right_owned_rank_idx; \
          DROP INDEX land_authz.token_right_estate_rank_idx; \
          ALTER TABLE land_authz.token_right DROP COLUMN minted_block, DROP COLUMN minted_log, DROP COLUMN estate_size;",
@@ -5970,7 +5980,17 @@ async fn the_rank_seed_counts_zero_and_skips_a_fresh_database() {
         .unwrap();
     assert_eq!(rows, 0, "a fresh bootstrap has no rank");
     sqlx::raw_sql(
-        "DROP TABLE land_authz.token_rank; \
+        "DROP TRIGGER lock_right_name_rank ON land_authz.token_right; \
+         DROP TRIGGER rank_right_for_name ON land_authz.token_right; \
+         DROP TRIGGER clear_rights_for_name ON land_authz.token_right; \
+         DROP TRIGGER lock_metadata_name_rank ON shop.land_data; \
+         DROP TRIGGER rank_land_name ON shop.land_data; \
+         DROP TRIGGER clear_land_names ON shop.land_data; \
+         DROP TRIGGER order_inserted_long_names ON shop.land_data; \
+         DROP TRIGGER order_updated_long_names ON shop.land_data; \
+         DROP TRIGGER land_data_offline_truncate ON shop.land_data; \
+         DROP TABLE land_authz.token_name_rank; \
+         DROP TABLE land_authz.token_rank; \
          DROP INDEX land_authz.token_right_owned_rank_idx; \
          DROP INDEX land_authz.token_right_estate_rank_idx; \
          ALTER TABLE land_authz.token_right DROP COLUMN minted_block, DROP COLUMN minted_log, DROP COLUMN estate_size; \

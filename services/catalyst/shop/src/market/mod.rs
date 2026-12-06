@@ -1387,15 +1387,16 @@ pub fn router(state: SharedState) -> Router {
 }
 
 /// The POST and PUT routes that write no market data, so they answer while
-/// data writes are off: the historical holdings reads, the Wert signature
-/// (it only signs and asks Wert for a session), and the Transak widget and
-/// token refresh (they write only the shared access token).
+/// data writes are off: the historical holdings reads, the profile faces read,
+/// the Wert signature (it only signs and asks Wert for a session), and the
+/// Transak widget and token refresh (they write only the shared access token).
 const OPEN_PATHS: &[&str] = &[
     historical::READ_PATHS[0],
     historical::READ_PATHS[1],
     historical::READ_PATHS[2],
     historical::READ_PATHS[3],
     historical::READ_PATHS[4],
+    profiles::faces::PATH,
     wert::PATH,
     transak::WIDGET_PATH,
     transak::TOKEN_PATH,
@@ -1564,6 +1565,10 @@ pub fn market_router(state: SharedState) -> Router {
         )
         .route("/v1/admin/audit", get(admin::list_audit))
         .route("/v1/activity", get(activity::get_activity))
+        .route(
+            profiles::faces::PATH,
+            post(profiles::faces::profile_faces).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
         .route(
             wert::PATH,
             post(wert::sign).layer(DefaultBodyLimit::max(64 * 1024)),

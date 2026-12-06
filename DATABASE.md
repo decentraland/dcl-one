@@ -56,6 +56,11 @@ the data and its operations.
    records it in `meta.schema_steps`; `services/catalyst/tests/`). A step
    that drops, renames, retypes or deletes is refused: that change is its own
    reviewed release (record the data-safe release procedure and evidence in the task report).
+   A step may also set or reset a table's autovacuum storage parameters
+   (`SET (autovacuum_… = …)`, `RESET (…)`; a SHARE UPDATE EXCLUSIVE lock, no
+   row touched) to what the table's `WITH (…)` declares; any other storage
+   parameter is refused. `catalyst schema status` does not compare storage
+   parameters, the upgrade test does.
    A changed body of a hash-named function (`content.deploy_entity_<hash>`,
    `content.unpublish_scene_<hash>`, `social.world_authorization_started_<hash>`,
    `social.world_secret_refund_<hash>`, the `explore.*_<hash>` functions the
@@ -1469,6 +1474,46 @@ After the steps, the object pass creates every object of `schemas/` the
 database lacks and re-creates each view it has in place, so a column a step
 adds reaches the view; a view change that drops, renames or retypes a column
 is a release, because the replacement refuses it.
+The object pass runs in the migrate transaction, under the pool's statement
+timeout, and a deploy stops the writers only for a release. So an index of a
+large table that the writers keep writing is listed in
+`schema_migrate::CONCURRENT_INDEXES`: when its table was there before the run,
+the migration builds it with `CREATE INDEX CONCURRENTLY` after the transaction
+commits. Its SHARE UPDATE EXCLUSIVE lock lets the table's readers and writers
+go on. The build runs on a connection of its own, with no statement or lock
+timeout, under an advisory lock shared by every migration, and never beside a
+step of the same run.
+- **What is kept.** A listed index that is valid and has the layout's
+  definition (`pg_get_indexdef`, compared against the layout's statement run on
+  an empty copy of the table) is kept, for example a prebuild by hand. Any
+  other index of that name is dropped first: invalid, or another predicate,
+  columns or method. A build of it that another session still runs is waited
+  for first, then its result is checked the same way.
+- **What is never listed.** A unique index (between dropping a stale one and
+  the end of the build, nothing would enforce it) and an `ON ONLY` index
+  (PostgreSQL never builds one concurrently); a migration whose list names one
+  fails before applying anything.
+- **Failure.** A listed index that ends invalid is dropped, and the migration
+  fails saying the steps and the other objects are committed; the next run
+  builds it again.
+- **Waits.** A concurrent build waits for every transaction older than each of
+  its phases, and for an anti-wraparound autovacuum of the table (an ordinary
+  one yields). A migration waiting for another's build lock, or for a build,
+  logs every 30 s who holds it and where the build is
+  (`pg_stat_progress_create_index`, the transaction it waits for).
+- **A dead process.** The build session checks its client every 10 s
+  (`client_connection_check_interval`), so the build of a migration whose
+  process died stops. It leaves an invalid index, which the next run drops and
+  builds again.
+
+An index only counts as present when it is valid, so status reports an invalid
+one as missing; serve starts and warns, as for a missing index. An invalid
+index that is not listed (a concurrent build by hand that failed or still
+runs) is left as it is: dropping it in the transaction would hold ACCESS
+EXCLUSIVE on its table until the commit. Migrate reports it; once it is
+dropped with `DROP INDEX CONCURRENTLY`, the next run creates it. The object
+pass compares an unlisted valid index by name, not by definition. A fresh
+`catalyst schema apply` builds every index in its one transaction.
 
 The binary requires schema version 3. Stop all writers, pollers and administrative
 write paths, and verify a backup restore before a release. A version-1 database
@@ -3289,17 +3334,48 @@ social-service-ea import copies the lifetime counters and moves
 occurrences that end later; it imports no producer receipts. See "Community ranking"
 in `tooling/migration/sources/social-service-ea/MAPPING.md`.
 
-The existing leased event collector keeps a scalar source-key cursor and a
-recurrence ordinal window. It selects 100 event keys through the existing primary
-key before reading schedules, expanding at most 100 recurrence positions per
-event or probing receipts. One pass shares a three-second budget across at most
-1,024 pages and commits at most 100 new occurrences. Page receipts and lifetime
-counter changes commit before cursor advancement. Cancellation, SQL failure and
-process restart retain durable deduplication; cursor state is only local work
-progress. Full cyclic revisits reconsider backdated inserts, duration edits and
-appended recurrences. No end-time watermark hides these changes. A long catalogue
-or recurrence list can take multiple minute passes; these bounds do not establish
-ranking freshness in production.
+The leased event collector (`community-ranking-events`, every minute) reads what
+is due rather than the catalogue. Triggers on `explore.event`, `social.communities`
+and `social.community_ranking_events` append what changed to
+`social.community_ranking_dirty` in the writer's own transaction; writers read
+nothing derived. A truncate of a source, the journal or a derived table journals a
+rebuild. The collector is the journal's only consumer, serialized by an advisory
+lock, under pinned `DateStyle` and `TimeZone`:
+
+- The drain recomputes each journaled event's occurrences: deterministic dates into
+  `social.community_ranking_due` (keyed by community and occurrence, read by end
+  time), clock-relative dates (`now`, `today`, `tomorrow`, `yesterday`) into
+  `social.community_ranking_live`, one row per distinct value. An event's dates are
+  read in windows of ordinals that detoast `raw` once. A drain transaction takes up
+  to 200 journal entries; a 2 s statement timeout halves that number, which the job
+  keeps from pass to pass (each commit doubles it back), and a single entry that
+  still times out goes to the journal's tail with half its window (a community entry
+  becomes its events' entries), so one slow head never holds the rest. The drain's
+  3 s budget is checked between transactions, never by abandoning one midway, so no
+  orphaned statement keeps the advisory lock. A window 0 drops the event's queued
+  continuations of an earlier chain. A drain error is reported after the pass's
+  credit, which runs anyway.
+- The credit takes at most 100 occurrences a pass: up to 400 due pending rows, then
+  one page of at most 100 live keys after the pass's cursor, read by key before any
+  lock. Each candidate's community is locked with `SKIP LOCKED`, and each is
+  verified against the event as it is now: its current end and start decide whether
+  it is due, the order, and the receipt's time. A stale pending row cannot hold the
+  cap. The cursor moves past the last key the page examined, and past a held event's
+  last value, so a held community costs a page its keys and never a scan. A due live
+  key that loses the cap to earlier ones waits for the next cycle of the cursor,
+  as the 100-a-pass collector it replaced. Each credit inserts its receipt in a
+  savepoint under a 100 ms lock timeout; another writer's uncommitted receipt defers
+  that key for a pass. A credit removes the pending row of its key whichever input
+  named it. After the credits, the pass changes each credited community's counters
+  once, so a community's row gains one version a pass however many of its occurrences
+  the pass credits. A held xmin horizon keeps every version, so a version per credit
+  would grow the passes over one community's backlog toward the timeout. The receipt checks
+  probe the primary key once per key (`OFFSET 0` keeps them out of an anti-join,
+  which a session's generic plan could run over all of a community's receipts).
+
+Receipts and counter changes commit with the pass; a failed or cancelled pass
+retains durable deduplication, and the journal and the live cursor are the only
+work state. These bounds do not establish ranking freshness in production.
 
 `social.community_ranking_events` retains local producer receipts with primary key
 `(kind,event_key,community_id)`. One photo may contribute to several communities;
@@ -3308,9 +3384,11 @@ External decoded events preserve the upstream consumer's repeated increments,
 including its finally-acknowledge behavior on handler failure. The receipt relation
 does not turn that transport into an exactly-once consumer.
 
-Community deletion probes `community_voice_notifications.community_id` and
-`community_ranking_events.community_id` through their cascading foreign keys.
-Both have a leading community-id index. The raw notification key and the ranking
+Community deletion probes `community_voice_notifications.community_id`,
+`community_ranking_events.community_id`, `community_ranking_due.community_id` and
+`community_ranking_live.community_id` through their cascading foreign keys. Each
+has a leading community-id index, so a deleted community's pending and live rows
+go with it and never hold a slot of the credit's page. The raw notification key and the ranking
 receipt's `(kind,event_key,community_id)` key serve different access patterns.
 Synthetic warm measurements and insertion costs are recorded in `METRICS.md`;
 they are not production capacity measurements.
@@ -3418,12 +3496,12 @@ CREATE INDEX CONCURRENTLY place_metadata_creator_idx ON explore.place (LOWER(raw
 CREATE INDEX CONCURRENTLY place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
 ```
 
-The object pass checks the schema-qualified index name only and creates only
-the objects the database lacks, so it then skips the three. Before migrating,
+The object pass keeps a valid index of the schema-qualified name without
+comparing its definition, so it then skips the three. Before migrating,
 verify `pg_index.indisvalid` for each and compare
 `pg_get_indexdef(indexrelid)` with the schema. A failed concurrent build
-leaves an invalid index of that name: drop it and rebuild it before running
-migrate.
+leaves an invalid index of that name, which migrate leaves as it is: drop it
+and rebuild it before running migrate.
 
 ## Community place ids
 
@@ -3725,7 +3803,7 @@ The object pass builds missing wallet indexes in the migration transaction,
 blocking writes to the indexed tables until the transaction commits. To build
 ahead, run each definition from `schemas/40_social.sql` with `CREATE INDEX
 CONCURRENTLY` outside a transaction. Migration, bootstrap and schema status
-check the index name only. Before migrating, verify `pg_index.indisvalid` and
+check the index name and validity, not its definition. Before migrating, verify `pg_index.indisvalid` and
 compare `pg_get_indexdef(indexrelid)` with the schema. Drop and rebuild an
 invalid or mismatched index before relying on it.
 
@@ -4417,9 +4495,9 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
     `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
-    another pledge of the same wallet with that hash was consumed. Only with
-    the CreditUsed index configured: without it the sweep expires on the
-    clock, and an unindexed use cannot be ruled out;
+    another pledge of the same wallet with that hash was consumed. The sweep
+    expires a pledge only once the CreditUsed index has folded past its
+    expiry (`usage::expiry_bound_sql`), and none on a node without the index;
   - `repeated_expiry`, keyed by wallet, item and the newest attempt this sweep
     expired: three or more expired or released pledges of the wallet for one
     line item, or for the collection a line names with no item, token or name
@@ -4763,7 +4841,8 @@ out. Every 64 nonces the same statement deletes the
 wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
 count read just before it. A definite not-sent answer (an error before the
 send, a lock session that ended, a node refusal answered as not sent) writes
-nothing. `rebroadcast` writes nothing. Both statements run on the lock's
+nothing. `rebroadcast` allocates no nonce; it writes only while a recorded
+transaction waits behind a free nonce (below). Both statements run on the lock's
 transaction, so they commit when the lock is released, and a session that ends
 early loses them with it. The send, the write and the commit run in a task of
 their own, and that task logs the outcome, so a dropped caller cannot roll
@@ -4774,8 +4853,19 @@ by sending a transaction at it. See the
 [stored nonce ADR](docs/adr/2026-12-02-relayer-stored-nonce.md).
 
 The re-send of a recorded transaction (`rebroadcast`) takes the same lock
-around its send. Under the lock it does not send the recorded bytes when the
-`pending` count has passed their nonce and the node does not know them.
+around its send. Under the lock it sends the recorded bytes only when the
+`pending` count equals their nonce. At any other count it sends nothing: when
+the node finds the recorded transaction it answers that it is known, and
+otherwise it answers a retryable timeout, since past the count a transaction
+holds the nonce and below it a lower nonce is free, so the count cannot show
+whether another transaction holds the recorded nonce. While it waits below the
+count, one statement on the lock's transaction sets `sent_at` of the
+`shop.relayer_sent_nonces` row at the recorded nonce to the clock, only when
+that row still holds the recorded hash and the wallet's `max_pending` is still
+below the nonce. A gap fill then passes over that nonce while the transaction
+is retried. Once any process has read the count at that nonce (or a fill
+brought `max_pending` there), a lagging backend's waits no longer restart it,
+and the nonce can be filled after the window.
 
 Workload: one lock transaction per relayed, signed or re-sent transaction, with
 one primary-key read-and-update of `shop.relayer_nonces` and one statement
@@ -4846,7 +4936,7 @@ CREATE INDEX CONCURRENTLY nft_event_receipt_to_idx
     WHERE kind IN ('issue_v1', 'name_registered');
 ```
 
-Before deploying, confirm that the following query returns one row with `indisvalid` true and the keys and predicate shown above. The object pass checks the schema-qualified index name, so it skips the prebuilt index. An interrupted concurrent build can leave an invalid index with that name.
+Before deploying, confirm that the following query returns one row with `indisvalid` true and the keys and predicate shown above. The object pass keeps a valid index of the schema-qualified name without comparing its definition, so it skips the prebuilt index. An interrupted concurrent build can leave an invalid index with that name, which migrate leaves as it is until it is dropped.
 
 ```sql
 SELECT indisvalid, pg_get_indexdef(indexrelid)
@@ -4984,6 +5074,57 @@ Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
 nodes, sort methods and memory.
 
+## The trending rail's lookup by item key
+
+Workload: `/v3/catalog/trending` hydrates the items its sales signal names,
+and the suggested rail's rows go through the same lookup
+(`shop::items_by_keys`, `shop_queries::build_items_by_keys_sql`). On the
+development deployment, a 7-day signal holds about 460 keys.
+
+- **Rounds.** The trending rail hydrates only the keys its ranking can reach
+  (`shop_recommendations::TrendingRounds`).
+  - `rank_trending` fills 60% of the page by sale count and the rest by
+    volume among what that pass left. So its answer depends on two prefixes:
+    - the first sales-slot available keys in sales order;
+    - the first volume-slot available keys in volume order, after those
+      picks.
+  - Each round hydrates the next keys of each order whose prefix is still
+    open. The first round takes twice the page size from each order, and
+    each later round twice as many as the one before.
+  - The rounds stop when both prefixes are closed. The answer then equals the
+    ranking over every key.
+  - Every round reads the route's catalogue snapshot (one `REPEATABLE READ`
+    transaction).
+  - On the development deployment's signal, `first=12` takes one round of 48
+    of 463 keys.
+- **Each key costs its own rows.**
+  - The open trades are those of the request's listing type and of the keys'
+    contracts.
+  - The item orders are those of the keys' sent assets, read through
+    `trade_assets_item_contract_item_idx`. The lookup repeats the index's
+    canonical-ID predicate.
+  - When the listing legs are read, they are those of the keys, through
+    `trade_listing_legs_read_item`.
+  - Every branch reads `shop.items` by its primary key.
+  - NFT orders read live keep the contract scope: a token's item comes from
+    its ID, which no index lists.
+  - The item-order restriction ignores the network, so it reads a superset.
+    The outer filter keeps each item on its own network.
+  - No row depends on another item's: the winner and `listing_count` are per
+    item. So a batch answers each key as a batch of one would.
+- **The residual cost.** A key reads its item's whole sent-asset history,
+  closed trades included, because the index lists every sent asset of the
+  item.
+- **Tests.**
+  - The `shop` test `the_keyed_hydration_reads_the_rows_of_the_contract_scoped_one`
+    compares the build with a contract-scoped oracle. It covers key sets that
+    split a contract, collide across networks or are malformed, the trending
+    and suggested filters, live reads, built legs and a journaled trade.
+  - `ranked_hydration_ranks_what_every_key_ranks` checks that the rounds rank
+    what every key ranks, and bounds how many there are.
+  - `the_trending_rounds_read_one_snapshot` ends a listing between two rounds
+    from another connection, and the answer stays the same.
+
 ## Shop open-trade feeds that name no contract
 
 Workload: the Shop's default feeds, newest first and one row per item
@@ -5027,7 +5168,9 @@ Invariants:
   The other readers of the CTE (the LAND map, `/v1/orders`, the NFT reads and
   `/v3/catalog/items`) pass no reads and keep one read of both kinds.
 - Reads that name contracts keep starting from
-  `idx_trade_assets_sent_contract`. With the previous SQL, the LAND map, a
+  `idx_trade_assets_sent_contract`, except the item orders of the lookup by
+  key, which start from the keys' items ("The trending rail's lookup by
+  item key"). With the previous SQL, the LAND map, a
   contract-scoped catalogue read, trending's enrichment and the
   `/v3/catalog/items` reads kept their plans and buffers whether or not the
   two indexes existed.
@@ -5684,7 +5827,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS checkouts_reversing_idx
     ON credits.checkouts (id) WHERE status = 'reversing';
 ```
 
-Check each schema-qualified index before migrating. The schema object pass recognizes indexes by name. An interrupted concurrent build can leave an invalid index under that name.
+Check each schema-qualified index before migrating. The schema object pass keeps a valid index by name, without comparing its definition. An interrupted concurrent build can leave an invalid index under that name, which migrate leaves as it is until it is dropped.
 
 ```sql
 SELECT indexrelid::regclass, indisvalid, pg_get_indexdef(indexrelid)
@@ -6748,7 +6891,42 @@ matching published LAND authorization fold.
 
 The digest step selects at most 2,000 V3 trades of the network per
 statement: those without a verdict row, and those whose row has no digest
-and no failure newer than 10 minutes. For each trade it takes the stored
+and no failure newer than 10 minutes. It reads them where they are
+recorded, not by testing every trade of the network:
+- `shop.trade_digest_queue`. Statement triggers queue a trade, under its
+  network in lower case, whichever binary writes:
+  - when it is inserted;
+  - when an update changes its network or its contract (an import's
+    correction);
+  - when its verdict is deleted (a rebuild), under both walked networks:
+    the verdict was stored under one, the delete sees the trade on one, and
+    an update committed while the delete is open can move the trade to the
+    other, whose drain may already have consumed that move's row while the
+    verdict was still visible. The drain of the network the trade is not on
+    drops its row;
+  - when the verdicts are truncated (an offline reset), every trade, under its
+    network: a TRUNCATE fires no DELETE trigger. Its exclusive lock holds the
+    drains back until it commits. A TRUNCATE of the queue itself queues the
+    object pass's seed again. Both resets run at READ COMMITTED, where the
+    reseed's read sees what the writers the TRUNCATE waited for committed;
+    at REPEATABLE READ or SERIALIZABLE the reset is refused and rolled back.
+
+  Only the digest step drains it. After its pass, in the fold's transaction,
+  one statement deletes the network's rows its snapshot shows need no step:
+  a digest or a failure, no V3 contract, another network, no trade. The
+  queue is append-only, one row per change, so a change committed while that
+  statement runs keeps its own row. A verdict any fold writes before the step
+  reaches its trade leaves the trade queued, whichever binary folded it;
+- the failures due again, through `trade_chain_state_digest_failed_idx`
+  (only failed rows: the other contracts' trades have no digest either, and
+  never a failure).
+
+The schema object pass creates the queue and seeds it once, after its
+triggers: every trade without a verdict, and every verdict with neither a
+digest nor a failure. That takes in the trades of every contract, which the
+step's first pass per network reads and drains.
+
+For each trade it takes the stored
 digest when the signature recovers the signer over it. Otherwise it rebuilds
 the digest from the row on the same condition. A trade that gains a digest
 is refolded (`folded_block = -1`). A trade that cannot get one is marked
@@ -10376,7 +10554,8 @@ CREATE INDEX CONCURRENTLY revocations_chain_hash_idx ON credits.revocations
 ```
 
 Verify the definition and `pg_index.indisvalid` before running migrate.
-The object pass checks its name. Drop an invalid index before retrying.
+The object pass keeps a valid index by name and leaves an invalid one as it
+is. Drop an invalid index before retrying.
 
 ### Credit revocation sends
 
@@ -10446,7 +10625,9 @@ profiles and the Registry's profile batches (`/lambdas/profiles`, `POST
 `/emotes`, `/lambdas/collections/*-by-owner`), the explorer backpack,
 `/v1/users/{a}/wearables` and `/emotes`, outfits, the `/v1/orders` owner
 guard, the wearable and emote pages of `/v1/nfts` and, where the node walks
-the NFT index, `/v1/owners`. Content deployment
+the NFT index, `/v1/owners`. The profile faces (`/v1/profiles/faces`) read
+it for NAMEs only, with an empty item set, so they need Ethereum's
+publication alone. Content deployment
 validation does not read it: it checks ownership by RPC at the entity's block.
 No ownership reader reads `shop.usage_grants`, which keeps the rows of the
 retired escrow leases.
@@ -10502,10 +10683,15 @@ Queries, all bounded by one owner, one batch, one item or one v1 collection:
   category. A request opens one snapshot: the gate is checked on it every
   time, the rows are read on it, and a memoized answer runs no query after
   the gate;
-- the profile batch: up to 128 profiles' `(owner, URN)` pairs unnested, v2
-  pairs joined to `shop.nft` on `(network, contract_address, item_id)` and
-  `owner`, v1 pairs through `shop.collections.urn` and `wearable_id`, newest
-  transfer first (`transferred_block`, `transferred_log` descending);
+- the profile batch: up to 128 profiles' `(owner, URN)` pairs unnested,
+  newest transfer first (`transferred_block`, `transferred_log` descending,
+  then the token). v2 pairs read `nft_owner_items_idx` index-only on its four
+  keys `(owner, network, contract_address, item_id)`. v1 pairs resolve their
+  collections once (`shop.collections` has no index on `urn`; Ethereum's
+  are few), then each pair reads the same index by owner, Ethereum and the
+  collection's contract behind an `OFFSET 0` fence, comparing `wearable_id`
+  in full on the row. Without the fence the planner read every token of the
+  collection by `nft_pkey`, about 6,200 rows per pair on the dev deployment;
 - the orders guard: the shared open-trades query reads ownership by the
   exact contract and token primary key and checks for newer transfers
   with the per-token event index. Readers use the published snapshot on
@@ -10542,18 +10728,53 @@ Measured on a seeded database (3.0M Polygon tokens over 100,000 items with a
 skewed popularity, 300,000 owners of whom 20 hold about 30,000 tokens each,
 200,000 Ethereum v1 tokens and 300,000 names; PostgreSQL 18, warm cache):
 
-- the profile batch: each `(owner, URN)` pair is a `BitmapAnd` of
-  `nft_owner_idx` and `nft_item_idx`; 128 owners by 10 URNs took 220 ms, one
-  profile of 10 items 17 ms, and a 30,000-token owner wearing the ten
-  most-held items 21 ms. An index on `(owner, network, contract_address,
-  item_id)` cut those to 22, 0.2 and 0.9 ms, but at 442 MB against
-  `nft_owner_idx`'s 55 MB, and it made the planner read a 30,000-token
-  owner's inventory in 1.35 s instead of 89 ms, so it was not added;
+- the profile batch, before `nft_owner_items_idx`: each `(owner, URN)` pair
+  was a `BitmapAnd` of `nft_owner_idx` and `nft_item_idx`; 128 owners by 10
+  URNs took 220 ms, one profile of 10 items 17 ms, and a 30,000-token owner
+  wearing the ten most-held items 21 ms. An index on `(owner, network,
+  contract_address, item_id)` cut those to 22, 0.2 and 0.9 ms, but the
+  planner then read a 30,000-token owner's inventory through it, probing it
+  once per catalogue item (1.35 s instead of 89 ms). `nft_owner_items_idx`
+  is that index with the profile reads' columns included and the predicate
+  `transferred_block >= 0`, true of every row (a block number) and stated
+  only by the two profile statements, so no other reader can plan with it:
+  the inventory and the owner pages keep `nft_owner_idx`'s plans (measured
+  in METRICS.md, "Profile ownership reads");
 - an inventory read: 89 to 99 ms for a 30,000-token owner, 0.2 ms for a
   typical one;
 - `/v1/nfts`: an owner's `category=wearable` page 95 ms and its capped total
   131 ms for the 30,000-token owner, under 1 ms for a typical owner (with the
   names leg when no category is named).
+
+`nft_owner_items_idx` holds bounded columns only (`wearable_id` is unbounded
+text and stays on the heap): two `varchar(42)`, `network` under
+`nft_network_known`, two `numeric(78,0)`, a `bigint` and an `integer`, about
+211 bytes at most with ASCII addresses (each `varchar(42)` allows up to 168
+bytes of UTF-8), well inside the index tuple limit. On the dev deployment's
+5.4M tokens it takes about 800 MB. It is listed in
+`schema_migrate::CONCURRENT_INDEXES`, so migrate builds it with `CREATE INDEX
+CONCURRENTLY` after its transaction, while the nft folds keep writing
+`shop.nft` (see "Bootstrap, schema versions and local writes"). A prebuild by hand is
+optional; to take the build out of the deploy, run this in autocommit
+beforehand, with the definition of `schemas/30_shop.sql`:
+
+```sql
+CREATE INDEX CONCURRENTLY nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
+    INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
+```
+
+Migrate keeps a valid prebuild of this definition. It waits for a prebuild
+still running, and drops and builds again one that is invalid or of another
+definition (one without `transferred_block >= 0` would let an owner's
+inventory probe this index once per catalogue item). To check a prebuild:
+
+```sql
+SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
+WHERE indexrelid = to_regclass('shop.nft_owner_items_idx');
+```
+
+An invalid one is rebuilt by the next migrate, or by hand after `DROP INDEX
+CONCURRENTLY shop.nft_owner_items_idx`.
 
 A LAND or estate `/v1/nfts` page on a configured NFT walker reads the LAND
 publication and any required NFT publications in one repeatable-read snapshot.
@@ -10777,7 +10998,7 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
 
-**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+**The shapes ranked**, each "all" status, newest first or by name, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
 
 | Shape | Rows |
 | --- | --- |
@@ -10786,6 +11007,16 @@ The first transfer's block then orders as its time, and a block's tokens order b
 | `category=estate` | owned estates with members |
 
 **The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Name order.** The same default sections and publication gate serve `sortBy=name`.
+`land_authz.token_name_rank` joins two independently written facts by registry and numeric token ID.
+The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
+
+Each registry seeks its eligible keys in name order, NULLs last. All LAND merges the parcel and nonempty-estate windows, with registry address and numeric token ID breaking ties. The reader applies the offset once and fetches details for the winning keys. Metadata names can exceed the B-tree key-size limit. The regular indexes accept up to 2,000 bytes. Longer names have a separate ordered index per eligible section, on an ordinal the metadata writer keeps for every oversize name of a registry, including names waiting for a right. Ordinals start 2^32 apart and equal names share one. The writer places a new or changed oversize name by binary search over its registry's ordinals: at most 63 index probes, each comparing the original names in the database collation. It then takes an equal name's ordinal, or one between the neighbours. When no integer is left in a gap, the registry's ordinals are respaced in their current order without comparing names. A statement that writes more than 256 oversize names in a registry, and more than a quarter of the registry's, ranks that registry by name once instead. A rank row whose name changes loses its ordinal in the same row trigger. Each statement then places every key it wrote whose oversize name has no ordinal, a key moved onto an equal name included, so an upsert's INSERT and UPDATE batches each place names only against ordinals that still follow their names. Writers placing oversized names also update the marker row, so a repeatable-read writer whose snapshot misses a newer writer's placement fails with a serialization error and retries on a fresh snapshot. Removing or shortening a name leaves the other ordinals in place. The read takes at most one window from each index and compares the original names when merging them.
+
+**Writer cost.** The rank maintenance is per changed row: an upsert of the token's rank row, and a delete when the row no longer carries a right or a name. A transfer between owners changes no eligibility and returns early. An oversize name adds its placement. Neither the rights fold nor the metadata fold holds the advisory lock across network calls: each takes it at its first source statement and releases it at commit. The figures are in `METRICS.md` ("LAND sorted by name"). Returned member coordinates scale with the number of parcels in the selected estates.
+
+The schema object pass installs the source triggers and seeds the new table from both sources in a READ COMMITTED transaction, even if the session default is REPEATABLE READ. The seed then sees writers that committed while trigger installation waited for them. Source writes wait while it installs and seeds the rank. It requires no numbered migration.
 
 **Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
 
@@ -11167,7 +11398,7 @@ The procedure:
 3. Restart the writer.
 4. Reopen reads once the cursor is published again (`folded_block` not NULL).
 
-### The LAND on-sale offers: the LAND page's recently listed reads
+### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 
 The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
 
@@ -11176,7 +11407,9 @@ The LAND page's on-sale reads verified every open LAND listing per request: its 
 - `v3`: one row per candidate (trade, sent leg, received leg) of an open NFT trade the owner signed. Keyed by both legs' ids, so two payment legs of one trade stay two offers.
 - Each row also holds the token's category, its estate size, the clock inputs (expiry, `effective_since`, `mirrored_from`, `mirrored_at`), the verdict's height (`verdict_block`) and the trade's chain.
 - `map_mana` (v3, from version 2): the explorer map prices the offer, received as an ERC-20 of the served Ethereum chain's MANA token. It is part of the row, so a refresh that finds it changed (a received leg's token or type edited in place, which journals the leg) publishes a new generation.
-- The state names the decision's version, the LAND registries and served Ethereum chain, the LAND cursor's `rewrites` and published `folded_block` (`land_stamp`), and `cutoff`: offers expired at or before it were left out. `refreshed_at` is the last pass of that version's refresh, idle or not.
+- Each row holds its token's geography, computed once per token as the live read computes it from `shop.land_proximity`. A parcel takes its own cell (`distance_to_plaza` -1 and `adjacent_to_road` false without one). An estate takes its parcels' least non-negative distance (-1 when none has one) and whether any of them touches a road. Both columns are offer columns, so a token whose geography moves is rewritten at a new generation.
+- Each row holds its token's mint time (`minted_at`): the `block_time` of its first `transfer` in `land_authz.authz_event` by block and log index, 0 without one, computed once per token as the live read's `created_at`. It is an offer column too. The LAND gate clauses cover it: an append past the stamp fails `land_events`, and every other change to the log (a rewind, a replay, the block-time repair) raises the cursor's `rewrites` in its statement, which fails `land_cursor` until a refresh rebuilds.
+- The state names the decision's version, the LAND registries and served Ethereum chain, the LAND cursor's `rewrites` and published `folded_block` (`land_stamp`), and `cutoff`: offers expired at or before it were left out. `refreshed_at` is the last pass of that version's refresh, idle or not. The version is 4: version 2 added `map_mana`, version 3 the geography, version 4 the mint time. Steps `0123_shop_land_listing_geography` and `0125_shop_land_listing_minted_at` give existing rows the defaults, and readers read live until the version-4 refresh rebuilds them.
 - `generation`, from the sequence `shop.land_listing_generation`, so it never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row. `shop.land_listing_removed` holds each token that lost a row (removed or rewritten) with the latest generation that did. So the rows past L and the removed tokens past L, both indexed, are every token touched since generation L. That's a superset of the tokens whose offers differ: an offer changed and restored before the latest generation is still there. Recomputing each returned token is sound. A consumer that read before `base_generation` reads the whole set.
 
 **The decision.** The open-trade builder in decision mode (`catalog::unified_trades_decision_cte`), always over the listing legs' composition (legs, journaled trades live, stale networks live):
@@ -11187,9 +11420,10 @@ The LAND page's on-sale reads verified every open LAND listing per request: its 
 **What owes a refresh** (`shop.land_listing_dirty`):
 - statement triggers on `shop.trade_chain_state` (each Ethereum row's trade, old or new; one `rebuild` past 10,000 rows), `shop.trade_cancellations` (any row: `rebuild`) and `shop.nft_order` (an `order` entry when either side of a row is an Ethereum LAND or Estate order);
 - the listing-legs drain's Ethereum pass, in its own transaction: every trade its batch names and every leg id it consumed, unfiltered, or one `rebuild` whenever it rebuilds the legs;
-- an offline `TRUNCATE` of those three tables (`rebuild`). Online, it is refused (`shop.refuse_online_truncate`).
+- an offline `TRUNCATE` of those three tables (`rebuild`). Online, it is refused (`shop.refuse_online_truncate`);
+- any write to `shop.land_proximity`, one `rebuild` per statement in the writer's transaction, and the same refusal and offline marker for its `TRUNCATE`. The map is static and reseeded only by a rebuild, but a cell write changes a token's geography without moving the LAND cursor.
 
-The LAND inputs (`land_authz.token_right`, `land_authz.estate_land`) owe nothing here. Every change to them moves the LAND cursor, and the gate's LAND clauses read the cursor: a fold publishes a newer event, and a rewind or replay raises `rewrites`. A `TRUNCATE` of the folded rights is an offline reset in `land_authz` (above, "LAND rights reset"), which unpublishes the cursor and raises `rewrites`. The offers then read live and are cleared, until the fold has rebuilt the rights and published them.
+The LAND inputs (`land_authz.token_right`, `land_authz.estate_land`) owe nothing here, including an estate's geography, which follows its members. Every change to them moves the LAND cursor, and the gate's LAND clauses read the cursor: a fold publishes a newer event, and a rewind or replay raises `rewrites`. A `TRUNCATE` of the folded rights is an offline reset in `land_authz` (above, "LAND rights reset"), which unpublishes the cursor and raises `rewrites`. The offers then read live and are cleared, until the fold has rebuilt the rights and published them.
 
 Whether an entry changes the offers is decided only by the refresh and by readers, each on its own snapshot. A trade matters when a stored offer came from it or it sells a LAND or Estate token now. A leg matters through the stored offers' leg ids, its current trade or the legs projected earlier. `order` and `rebuild` always matter.
 
@@ -11216,11 +11450,11 @@ A failure rolls everything back, the consumed entries included.
 
 `catalyst_shop_land_listing_reads_total{path}` counts the LAND page's reads by path (`offers`, or the clause). `catalyst_shop_land_listing_refreshes_total{reason}` counts the refreshes that built (by reason), cleared or stood down. `catalyst_shop_land_listing_copied_total{kind}` counts the drain's copies.
 
-**The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts and pages those winners, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. The price histogram reads the winners' prices.
+**The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts those winners by the requested order, `recently_listed` (`order_created_at`), `cheapest` (`order_price`, the legacy price first) or `newest` and no sort (the mint time, carried as `created_at`), each with the live read's tie keys, pages them, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. Every other sort reads live (`land_listing_sorts`). The price histogram reads the winners' prices.
 
-**The shapes**, on sale with no owner or other filter, a minimum estate size of at most one:
+**The shapes**, on sale with no owner or other filter but a minimum estate size of at most one and the geography filters (`adjacentToRoad`, `minDistanceToPlaza`, `maxDistanceToPlaza`), which test the stored geography before the sort, the page and the capped total, as `push_filters` tests the live source's. The page's details take the geography from the page's keys rather than reading `shop.land_proximity` again:
 
-| Shape | `/v1/nfts` (`recently_listed`) | `/v1/prices` |
+| Shape | `/v1/nfts` (`recently_listed`, `cheapest`, `newest`, none) | `/v1/prices` |
 | --- | --- | --- |
 | `isLand` / `category=land` | page and capped total | prices |
 | `category=parcel` | page and capped total | prices |
@@ -11244,6 +11478,10 @@ A failure rolls everything back, the consumed entries included.
 **Migration.** New objects only, in the object pass: the sequence, the four tables, the trigger functions and the triggers. The legs' predicate version moves to 2, so each network's legs rebuild once after deploy. Until the first refresh after deploy, readers read live.
 
 Version 2 adds `map_mana`: step `0121_shop_land_listing_map_mana` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, nullable, no backfill; a database that predates the table gets it from the object pass), then the four map indexes in the object pass. The first version-2 refresh rebuilds every row; until then the LAND page and the map read live. A version-1 binary still running during a rollout leaves `map_mana` NULL and writes its version on the state, so version-2 readers read live again until a version-2 refresh publishes.
+
+Version 3 adds the geography: step `0123_shop_land_listing_geography` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, `NOT NULL` with the constant defaults -1 and false, so no rewrite; a database that predates the table gets it from the object pass), then the `shop.land_proximity` triggers in the object pass. The rows keep the defaults until the first version-3 refresh, which rewrites every token whose geography differs from them; until then the LAND page and the map read live. A version-2 binary still running during a rollout writes rows without geography and its version on the state, so version-3 readers read live again until a version-3 refresh publishes; a version-3 refresh within 10 minutes makes the older one stand down.
+
+Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS minted_at bigint NOT NULL DEFAULT 0`, no rewrite; a database that predates the table gets it from the object pass). Readers read live until the first version-4 refresh, which rewrites every token whose mint time differs from the default, and an older binary's refresh stands down while a version-4 refresh is fresh.
 
 ### Fold-written projections and their publication
 

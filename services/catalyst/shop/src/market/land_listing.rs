@@ -41,8 +41,9 @@ use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA, LandNetwork};
 
 /// The version of the decision the offers are built by: a reader of
 /// another version reads live, and the refresh rebuilds offers another
-/// version built. Version 2 publishes `map_mana`.
-pub const VERSION: i32 = 2;
+/// version built. Version 2 publishes `map_mana`; version 3 each offer's
+/// geography; version 4 each offer's mint time (`minted_at`).
+pub const VERSION: i32 = 4;
 
 /// How far before the refresh's clock an offer must have expired to be left
 /// out (`cutoff`). A reader whose clock precedes the cutoff reads live, so
@@ -376,8 +377,9 @@ pub(super) fn map_marks_sql(now_p: &str, since_p: &str) -> String {
 /// The CTE items of a gated read at the bound clock `now_p` (a timestamp),
 /// `now_ms_p` (its milliseconds) and trades floor `since_p`, ending with
 /// `land_listing_qualified`: one row per token with a live offer, its
-/// category and estate size, and the order columns the live read's `listed`
-/// carries for it:
+/// category, estate size and geography (`distance_to_plaza` as the live
+/// read's `int`), its mint time as `created_at` (the live read's `newest`
+/// key), and the order columns the live read's `listed` carries for it:
 /// - the legacy offer, if it has not expired;
 /// - the v3 winner among the offers that have not expired, are effective,
 ///   pass the trades floor, whose verdict the trade-events cursor publishes
@@ -400,22 +402,26 @@ pub(super) fn qualified_ctes_sql(
         "{publication}, \
          land_listing_v3 AS MATERIALIZED ( \
            SELECT DISTINCT ON (l.token_address, l.token_id) l.token_address, l.token_id, l.category, l.estate_size, \
-                  l.amount, l.created_at \
+                  l.distance_to_plaza, l.adjacent_to_road, l.minted_at, l.amount, l.created_at \
            FROM shop.land_listing l \
            WHERE l.kind = 'v3' AND {served} \
            ORDER BY l.token_address, l.token_id, {latest}), \
          land_listing_legacy AS MATERIALIZED ( \
-           SELECT l.token_address, l.token_id, l.category, l.estate_size, l.order_id, l.marketplace_address, \
-                  l.legacy_price, l.legacy_expires_at, l.legacy_created_at, l.legacy_updated_at \
+           SELECT l.token_address, l.token_id, l.category, l.estate_size, l.distance_to_plaza, l.adjacent_to_road, \
+                  l.minted_at, l.order_id, l.marketplace_address, l.legacy_price, l.legacy_expires_at, l.legacy_created_at, \
+                  l.legacy_updated_at \
            FROM shop.land_listing l WHERE l.kind = 'legacy' AND l.legacy_expires_at > {now_ms_p}), \
          land_listing_qualified AS MATERIALIZED ( \
            SELECT 'ethereum'::text AS network, k.token_address AS contract_address, k.token_id, k.category, k.estate_size, \
+                  k.distance_to_plaza::int AS distance_to_plaza, k.adjacent_to_road, k.minted_at AS created_at, \
                   lo.order_id, lo.marketplace_address AS order_marketplace, lo.legacy_price, lo.legacy_expires_at, \
                   lo.legacy_created_at, lo.legacy_updated_at, v.amount AS v3_price, v.created_at AS v3_created_at, \
                   COALESCE(lo.legacy_price, v.amount) AS order_price, \
                   COALESCE(lo.legacy_created_at * 1000, (EXTRACT(EPOCH FROM v.created_at) * 1000)::bigint) AS order_created_at \
-           FROM (SELECT token_address, token_id, category, estate_size FROM land_listing_legacy \
-                 UNION SELECT token_address, token_id, category, estate_size FROM land_listing_v3) k \
+           FROM (SELECT token_address, token_id, category, estate_size, distance_to_plaza, adjacent_to_road, minted_at \
+                 FROM land_listing_legacy \
+                 UNION SELECT token_address, token_id, category, estate_size, distance_to_plaza, adjacent_to_road, minted_at \
+                 FROM land_listing_v3) k \
            LEFT JOIN land_listing_legacy lo ON lo.token_address = k.token_address AND lo.token_id = k.token_id \
            LEFT JOIN land_listing_v3 v ON v.token_address = k.token_address AND v.token_id = k.token_id)",
         publication = publication_ctes_sql(land, now_p),
@@ -426,7 +432,10 @@ pub(super) fn qualified_ctes_sql(
 /// The staging statement of a refresh for `land`: one temporary table,
 /// from one statement snapshot, holding the build's stamps (`m_*`, the LAND
 /// cursor's `rewrites` and published `folded_block`) on every row, and the
-/// candidate offers (`present`). With no candidate it holds one row whose
+/// candidate offers (`present`), each with its token's geography and mint
+/// time, computed once per token as the live read computes them
+/// (`nft_reads::land_source`).
+/// With no candidate it holds one row whose
 /// `present` is NULL; with no published LAND cursor of these registries,
 /// none. `carried_generation` is the generation of the published row a
 /// candidate equals in every column, if any (keys are unique, so at most
@@ -477,9 +486,31 @@ fn staging_sql(land: LandNetwork) -> String {
                 AND tr.token_id = CASE WHEN u.token_id ~ '^[0-9]{{1,78}}$' THEN u.token_id::numeric END \
            WHERE u.type = 'public_nft_order' AND lower(u.network) = 'ethereum' \
              AND u.contract_address_sent IN ('{land_registry}', '{estate_registry}') \
-             AND tr.token_id::text = u.token_id AND tr.owner IS NOT NULL AND u.signer = tr.owner) \
+             AND tr.token_id::text = u.token_id AND tr.owner IS NOT NULL AND u.signer = tr.owner), \
+         land_listing_geo AS MATERIALIZED ( \
+           SELECT t.token_address, t.token_id, \
+                  CASE WHEN t.token_address = '{land_registry}' THEN COALESCE(lp.distance_to_plaza, -1) \
+                       ELSE COALESCE((SELECT min(p.distance_to_plaza) FROM land_authz.estate_land m \
+                                      JOIN land_authz.token_right pt ON pt.token_address = '{land_registry}' AND pt.token_id = m.land_token_id \
+                                      JOIN shop.land_proximity p ON p.x = pt.x AND p.y = pt.y \
+                                      WHERE m.estate_token_id = t.token_id AND p.distance_to_plaza >= 0), -1) END::smallint AS distance_to_plaza, \
+                  CASE WHEN t.token_address = '{land_registry}' THEN COALESCE(lp.adjacent_to_road, false) \
+                       ELSE EXISTS (SELECT 1 FROM land_authz.estate_land m \
+                                    JOIN land_authz.token_right pt ON pt.token_address = '{land_registry}' AND pt.token_id = m.land_token_id \
+                                    JOIN shop.land_proximity p ON p.x = pt.x AND p.y = pt.y \
+                                    WHERE m.estate_token_id = t.token_id AND p.adjacent_to_road) END AS adjacent_to_road, \
+                  COALESCE((SELECT e.block_time FROM land_authz.authz_event e \
+                            WHERE e.token_address = t.token_address AND e.token_id = t.token_id AND e.kind = 'transfer' \
+                            ORDER BY e.block_number, e.log_index LIMIT 1), 0) AS minted_at \
+           FROM (SELECT DISTINCT token_address, token_id FROM land_listing_cand) t \
+           LEFT JOIN land_authz.token_right tr ON t.token_address = '{land_registry}' \
+                AND tr.token_address = t.token_address AND tr.token_id = t.token_id \
+           LEFT JOIN shop.land_proximity lp ON lp.x = tr.x AND lp.y = tr.y), \
+         land_listing_offer AS ( \
+           SELECT c.*, g.distance_to_plaza, g.adjacent_to_road, g.minted_at \
+           FROM land_listing_cand c JOIN land_listing_geo g USING (token_address, token_id)) \
          SELECT m.*, c.*, o.generation AS carried_generation \
-         FROM land_listing_meta m LEFT JOIN land_listing_cand c ON true \
+         FROM land_listing_meta m LEFT JOIN land_listing_offer c ON true \
          LEFT JOIN shop.land_listing o ON o.kind = c.kind AND o.token_address = c.token_address \
               AND o.token_id = c.token_id AND {same}",
         trades = super::catalog::unified_trades_decision_cte("$1", "$3"),
@@ -504,7 +535,7 @@ fn same_offer_sql(a: &str, b: &str) -> String {
 const OFFER_COLUMNS: &str = "kind, token_address, token_id, category, estate_size, owner, order_id, \
     marketplace_address, legacy_price, legacy_expires_at, legacy_created_at, legacy_updated_at, trade_id, \
     sent_asset_id, received_asset_id, chain_id, created_at, expires_at, effective_since, mirrored_from, \
-    mirrored_at, amount, beneficiary, verdict_block, map_mana";
+    mirrored_at, amount, beneficiary, verdict_block, map_mana, distance_to_plaza, adjacent_to_road, minted_at";
 
 /// What a refresh did.
 #[derive(Debug, Clone, PartialEq, Eq)]
