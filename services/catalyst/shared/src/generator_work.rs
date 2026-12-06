@@ -36,7 +36,7 @@
 //! error instead of running the command unconfined.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use imp::{GeneratorJob, GeneratorWorkVolume};
 
@@ -72,6 +72,45 @@ pub enum GpuAccess {
 pub enum ChildOutput {
     Discard,
     Capture,
+}
+
+/// Opens the work volume of a caller that opted into confinement, so a node
+/// that cannot confine its generator refuses to start instead of failing its
+/// first job. `work_root` must exist and pass [`GeneratorWorkVolume::verify`]
+/// against `protected`, and a probe job, removed again, proves the Landlock
+/// ruleset can be built. A protected directory not created yet is checked at
+/// its nearest existing ancestor, the filesystem it would be created on.
+pub fn open_confined(
+    work_root: &Path,
+    protected: &[PathBuf],
+    gpu: GpuAccess,
+) -> Result<GeneratorWorkVolume, GeneratorWorkError> {
+    let existing = protected
+        .iter()
+        .map(|path| nearest_existing(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&Path> = existing.iter().map(PathBuf::as_path).collect();
+    let volume = GeneratorWorkVolume::verify(work_root, &refs)?;
+    let probe = volume.create_job(&format!("probe-{}", uuid::Uuid::new_v4().simple()), gpu)?;
+    let _ = std::fs::remove_dir_all(probe.path());
+    Ok(volume)
+}
+
+fn nearest_existing(path: &Path) -> Result<PathBuf, GeneratorWorkError> {
+    path.ancestors()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .find(|p| p.exists())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| GeneratorWorkError::Unverified {
+            path: path.to_path_buf(),
+            reason: "neither the directory nor any ancestor exists".into(),
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -1017,6 +1056,70 @@ mod imp {
                 GeneratorWorkVolume::verify(&a.mount_point, &[&b.mount_point]),
                 Err(GeneratorWorkError::SharedFilesystem { .. })
             ));
+        }
+
+        #[test]
+        fn open_confined_refuses_one_filesystem_and_a_missing_root() {
+            let fixture = Fixture::new();
+            // A protected directory not created yet is checked where it would be.
+            assert!(matches!(
+                super::super::open_confined(
+                    &fixture.work(),
+                    &[fixture.uploads().join("not/yet")],
+                    GpuAccess::None
+                ),
+                Err(GeneratorWorkError::SharedFilesystem { .. }
+                    | GeneratorWorkError::Unverified { .. })
+            ));
+            assert!(matches!(
+                super::super::open_confined(
+                    &fixture.base.join("missing"),
+                    &[fixture.uploads()],
+                    GpuAccess::None
+                ),
+                Err(GeneratorWorkError::Io { .. })
+            ));
+            let entries: Vec<_> = fs::read_dir(fixture.work()).expect("work").collect();
+            assert_eq!(entries.len(), 1, "no probe job is left");
+        }
+
+        #[test]
+        fn a_missing_directory_is_checked_at_its_nearest_ancestor() {
+            let fixture = Fixture::new();
+            assert_eq!(
+                super::super::nearest_existing(&fixture.uploads().join("a/b")).expect("ancestor"),
+                fixture.uploads()
+            );
+            assert_eq!(
+                super::super::nearest_existing(Path::new("no-such-dir/x")).expect("ancestor"),
+                Path::new(".")
+            );
+        }
+
+        /// With `GENERATOR_WORK_TEST_PROTECTED_DIR`, a verified volume opens,
+        /// its probe job proves the ruleset and is removed again.
+        #[test]
+        fn open_confined_probes_and_leaves_no_job() {
+            let Some(protected) = std::env::var_os("GENERATOR_WORK_TEST_PROTECTED_DIR") else {
+                skip(
+                    "open_confined_probes_and_leaves_no_job",
+                    "GENERATOR_WORK_TEST_PROTECTED_DIR is unset",
+                );
+                return;
+            };
+            if !landlock_ready("open_confined_probes_and_leaves_no_job") {
+                return;
+            }
+            let fixture = Fixture::new();
+            let volume = super::super::open_confined(
+                &fixture.work(),
+                &[PathBuf::from(protected).join("not-created")],
+                GpuAccess::CharDevices,
+            )
+            .expect("separate filesystems");
+            let entries: Vec<_> = fs::read_dir(fixture.work()).expect("work").collect();
+            assert_eq!(entries.len(), 1, "the probe job is removed");
+            volume.create_job("job-1", GpuAccess::None).expect("job");
         }
 
         /// Set `GENERATOR_WORK_TEST_PROTECTED_DIR` to a directory on another

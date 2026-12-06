@@ -19,7 +19,28 @@ pub(super) fn imposters_bake_settings(config: &Config) -> explore::imposters::Ra
         timeout_secs: Some(config.imposters.bvimposters_bake_timeout_secs),
         max_failures: Some(config.imposters.bvimposters_bake_max_failures),
         quarantine_secs: Some(config.imposters.bvimposters_bake_quarantine_secs),
+        work_dir: non_empty(&config.imposters.bvimposters_bake_work_dir),
+        confine: generator_confinement(config),
     }
+}
+
+/// Under `GENERATOR_CONFINEMENT=strict`, the directories a generator's work
+/// volume must stay apart from: the blob store with its default upload
+/// spools, the content upload spool, the badge art and the asset-bundle and
+/// imposter caches. `None` runs the generators unconfined.
+pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::PathBuf>> {
+    if config.node.generator_confinement != "strict" {
+        return None;
+    }
+    let non_empty = Config::non_empty;
+    let mut protected = vec![
+        std::path::PathBuf::from(&config.node.storage_root_folder),
+        std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
+        std::path::PathBuf::from(&config.imposters.bvimposters_store_root),
+    ];
+    protected.extend(config.content.upload_spool_folder.clone());
+    protected.extend(non_empty(&config.social.badges_assets_dir).map(std::path::PathBuf::from));
+    Some(protected)
 }
 
 /// The six write switches as `GET /writes` reports them.
@@ -255,8 +276,48 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
 
 #[cfg(test)]
 mod tests {
-    use super::{builder_settings, comms_settings};
+    use super::{builder_settings, comms_settings, generator_confinement, imposters_bake_settings};
     use crate::config::Config;
+    use std::path::PathBuf;
+
+    /// Unset, both generators run as before; `strict` hands each the upload,
+    /// blob and cache directories its work volume must stay apart from.
+    #[test]
+    fn strict_generator_confinement_protects_the_upload_and_cache_directories() {
+        let base = [("DATABASE_URL", "postgres:///catalyst")];
+        let unset = Config::parse_env_for_tests(base).unwrap();
+        assert_eq!(generator_confinement(&unset), None);
+        assert_eq!(imposters_bake_settings(&unset).confine, None);
+        assert!(
+            Config::parse_env_for_tests(base.into_iter().chain([("GENERATOR_CONFINEMENT", "on")]))
+                .is_err()
+        );
+
+        let strict = Config::parse_env_for_tests(base.into_iter().chain([
+            ("GENERATOR_CONFINEMENT", "strict"),
+            ("STORAGE_ROOT_FOLDER", "/data/content"),
+            ("UPLOAD_SPOOL_FOLDER", "/spool"),
+            ("AB_CDN_CACHE_DIR", "/data/ab-cdn"),
+            ("BVIMPOSTERS_STORE_ROOT", "/data/imposters"),
+            ("BADGES_ASSETS_DIR", "/data/badges"),
+            ("BVIMPOSTERS_BAKE_WORK_DIR", "/work/bakes"),
+        ]))
+        .unwrap();
+        let protected: Vec<PathBuf> = [
+            "/data/content",
+            "/data/ab-cdn",
+            "/data/imposters",
+            "/spool",
+            "/data/badges",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(generator_confinement(&strict), Some(protected.clone()));
+        let bake = imposters_bake_settings(&strict);
+        assert_eq!(bake.confine, Some(protected));
+        assert_eq!(bake.work_dir.as_deref(), Some("/work/bakes"));
+    }
 
     #[test]
     fn cleanup_standby_requires_leases_livekit_and_nats() {

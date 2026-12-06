@@ -340,6 +340,11 @@ pub struct ImpostersConfig {
     #[arg(long, env = "BVIMPOSTERS_BAKE_WRAPPER")]
     pub bvimposters_bake_wrapper: Option<String>,
 
+    /// Where each bake's staging directory goes; unset, the store's `tmp/`.
+    /// Required with `GENERATOR_CONFINEMENT=strict`, as the bake's work volume.
+    #[arg(long, env = "BVIMPOSTERS_BAKE_WORK_DIR")]
+    pub bvimposters_bake_work_dir: Option<String>,
+
     /// The renderer binary; unset, `impost` from PATH.
     #[arg(long, env = "BVIMPOSTERS_IMPOST_BIN")]
     pub bvimposters_impost_bin: Option<String>,

@@ -43,11 +43,12 @@ pub mod queue;
 pub mod render;
 pub mod resolver;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::shared::generator_work::{self, GpuAccess};
 use crate::shared::routing::get;
-use anyhow::bail;
+use anyhow::{Context, bail};
 use axum::Router;
 use sqlx::PgPool;
 
@@ -102,11 +103,16 @@ pub struct RawSettings {
     pub render_timeout_seconds: u64,
     /// `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` (1).
     pub render_max_concurrent: u64,
-    /// `PROFILE_IMAGES_RENDER_WORKDIR` (empty: `<cache dir>/.render-tmp`).
+    /// `PROFILE_IMAGES_RENDER_WORKDIR` (empty: `<cache dir>/.render-tmp`);
+    /// with `confine`, an existing directory on a work volume of its own.
     pub render_workdir: String,
     /// This node's public content URL (`content.settings.content_public_url`):
     /// the renderer downloads wearables from it.
     pub content_public_url: String,
+    /// `GENERATOR_CONFINEMENT=strict`: the upload, blob and cache directories
+    /// the render work directory must stay apart from. `None` runs the
+    /// renderer unconfined, as before.
+    pub confine: Option<Vec<PathBuf>>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +202,31 @@ impl Settings {
                     (godot_bin, Some(work_root))
                 }
             };
+            let workdir_root = non_empty(&raw.render_workdir)
+                .unwrap_or_else(|| format!("{cache_dir}/.render-tmp"));
+            let confined = match &raw.confine {
+                Some(protected) => {
+                    if backend == RenderBackend::Godot {
+                        bail!(
+                            "GENERATOR_CONFINEMENT=strict runs only the bevy avatar renderer: \
+                             the godot one needs an X display and its project directory"
+                        );
+                    }
+                    let volume = generator_work::open_confined(
+                        Path::new(&workdir_root),
+                        protected,
+                        GpuAccess::CharDevices,
+                    )
+                    .with_context(|| {
+                        format!(
+                            "GENERATOR_CONFINEMENT=strict: the avatar render work directory \
+                             {workdir_root} (PROFILE_IMAGES_RENDER_WORKDIR) cannot be confined"
+                        )
+                    })?;
+                    Some(Arc::new(volume))
+                }
+                None => None,
+            };
             Some(RenderSettings {
                 backend,
                 bin,
@@ -217,8 +248,8 @@ impl Settings {
                     raw.render_timeout_seconds
                 },
                 max_concurrent: crate::casts::to_usize(raw.render_max_concurrent.max(1)),
-                workdir_root: non_empty(&raw.render_workdir)
-                    .unwrap_or_else(|| format!("{cache_dir}/.render-tmp")),
+                workdir_root,
+                confined,
             })
         } else {
             None

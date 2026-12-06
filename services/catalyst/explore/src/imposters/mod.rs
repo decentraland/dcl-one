@@ -45,6 +45,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shared::generator_work::{self, GpuAccess};
 use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::Router;
@@ -95,6 +96,12 @@ pub struct RawBakeSettings {
     pub timeout_secs: Option<u64>,
     pub max_failures: Option<u64>,
     pub quarantine_secs: Option<u64>,
+    /// `BVIMPOSTERS_BAKE_WORK_DIR`: the staging root; unset, the store's `tmp/`.
+    pub work_dir: Option<String>,
+    /// `GENERATOR_CONFINEMENT=strict`: the upload, blob and cache directories
+    /// the bake work directory must stay apart from (the store root is added
+    /// here). `None` runs the renderer unconfined, as before.
+    pub confine: Option<Vec<PathBuf>>,
 }
 
 /// The upstream imposter CDN and the realm key its tiles live under.
@@ -149,8 +156,36 @@ impl Settings {
         let bake = if raw.bake.enabled {
             let server = non_empty(&raw.bake.impost_server)
                 .context("BVIMPOSTERS_IMPOST_SERVER (the realm the renderer loads) is required with BVIMPOSTERS_BAKE_ENABLED")?;
+            let wrapper = non_empty(&raw.bake.wrapper).unwrap_or_default();
+            let work_dir = non_empty(&raw.bake.work_dir).map(PathBuf::from);
+            let confined = match &raw.bake.confine {
+                Some(protected) => {
+                    anyhow::ensure!(
+                        wrapper.is_empty(),
+                        "GENERATOR_CONFINEMENT=strict runs the imposter renderer without \
+                         BVIMPOSTERS_BAKE_WRAPPER: a display wrapper writes outside the bake job"
+                    );
+                    let dir = work_dir.as_deref().context(
+                        "GENERATOR_CONFINEMENT=strict with BVIMPOSTERS_BAKE_ENABLED requires \
+                         BVIMPOSTERS_BAKE_WORK_DIR, a work volume apart from the imposter store",
+                    )?;
+                    let mut protected = protected.clone();
+                    protected.push(store_root.clone());
+                    let volume =
+                        generator_work::open_confined(dir, &protected, GpuAccess::CharDevices)
+                            .with_context(|| {
+                                format!(
+                                    "GENERATOR_CONFINEMENT=strict: the bake work directory {} \
+                                 (BVIMPOSTERS_BAKE_WORK_DIR) cannot be confined",
+                                    dir.display()
+                                )
+                            })?;
+                    Some(Arc::new(volume))
+                }
+                None => None,
+            };
             Some(bake::BakeConfig {
-                wrapper: non_empty(&raw.bake.wrapper).unwrap_or_default(),
+                wrapper,
                 bin: non_empty(&raw.bake.impost_bin).unwrap_or_else(|| "impost".to_string()),
                 server,
                 content_server: non_empty(&raw.bake.impost_content_server).unwrap_or_default(),
@@ -161,6 +196,8 @@ impl Settings {
                 ),
                 queue_depth: raw.bake.queue_depth.unwrap_or(1).clamp(1, 2) as usize,
                 poll: bake::POLL,
+                work_dir,
+                confined,
             })
         } else {
             None
@@ -574,6 +611,8 @@ mod tests {
             queue_depth: 1,
             // A replica's marker reaches the baker by this poll, not a notify.
             poll: Duration::from_millis(100),
+            work_dir: None,
+            confined: None,
         });
         settings.bake_max_failures = max_failures;
         std::fs::create_dir_all(&settings.store_root).unwrap();
@@ -952,5 +991,55 @@ mod tests {
         assert_eq!(bake.server, "http://127.0.0.1:5210");
         assert_eq!(bake.bin, "impost");
         assert_eq!(bake.queue_depth, 1);
+        assert!(bake.work_dir.is_none() && bake.confined.is_none());
+    }
+
+    /// `GENERATOR_CONFINEMENT=strict` refuses to start a bake it cannot
+    /// confine; unset, the bake runs as before.
+    #[test]
+    fn strict_confinement_refuses_a_bake_it_cannot_confine() {
+        let dir = tempdir("imp-strict");
+        let work = dir.0.join("work");
+        let uploads = dir.0.join("uploads");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&uploads).unwrap();
+        let strict = |wrapper: Option<&str>, work_dir: Option<&std::path::Path>| RawSettings {
+            store_root: Some(dir.0.join("store").display().to_string()),
+            bake: RawBakeSettings {
+                enabled: true,
+                impost_server: Some("http://127.0.0.1:5210".into()),
+                wrapper: wrapper.map(str::to_string),
+                work_dir: work_dir.map(|d| d.display().to_string()),
+                confine: Some(vec![uploads.clone()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let refused = |raw: RawSettings, why: &str| {
+            let err = format!("{:#}", Settings::resolve(raw).unwrap_err());
+            assert!(err.contains(why), "{err}");
+        };
+        refused(strict(None, None), "BVIMPOSTERS_BAKE_WORK_DIR");
+        refused(
+            strict(Some("xvfb-run -a"), Some(&work)),
+            "BVIMPOSTERS_BAKE_WRAPPER",
+        );
+        // One filesystem with the uploads, or no block filesystem at all.
+        refused(strict(None, Some(&work)), "cannot be confined");
+        refused(
+            strict(None, Some(&dir.0.join("missing"))),
+            "cannot be confined",
+        );
+        assert!(
+            std::fs::read_dir(&work).unwrap().next().is_none(),
+            "a refused volume gets no probe job"
+        );
+
+        let mut unset = strict(Some("xvfb-run -a"), Some(&work));
+        unset.bake.confine = None;
+        let bake = Settings::resolve(unset).unwrap().bake.unwrap();
+        assert!(bake.confined.is_none());
+        assert_eq!(bake.wrapper, "xvfb-run -a");
+        assert_eq!(bake.work_dir.as_deref(), Some(work.as_path()));
     }
 }
