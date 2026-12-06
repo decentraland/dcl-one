@@ -294,6 +294,62 @@ async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
     db.close().await;
 }
 
+/// `shop.nft` from before its autovacuum settings: the step sets on an
+/// existing database what the bootstrap's `WITH (...)` declares, and a second
+/// migration applies nothing.
+#[tokio::test]
+async fn the_nft_autovacuum_settings_reach_an_existing_database() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    let options = || async move {
+        let mut options: Vec<String> = sqlx::query_scalar(
+            "SELECT coalesce(reloptions, '{}') FROM pg_class WHERE oid = 'shop.nft'::regclass",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        options.sort();
+        options
+    };
+    let fresh = options().await;
+    assert_eq!(
+        fresh,
+        [
+            "autovacuum_analyze_scale_factor=0",
+            "autovacuum_analyze_threshold=10000",
+            "autovacuum_vacuum_insert_scale_factor=0",
+            "autovacuum_vacuum_insert_threshold=10000",
+            "autovacuum_vacuum_scale_factor=0",
+            "autovacuum_vacuum_threshold=10000",
+        ]
+    );
+    sqlx::raw_sql(
+        "ALTER TABLE shop.nft RESET (autovacuum_vacuum_scale_factor, autovacuum_vacuum_threshold,
+             autovacuum_vacuum_insert_scale_factor, autovacuum_vacuum_insert_threshold,
+             autovacuum_analyze_scale_factor, autovacuum_analyze_threshold);
+        DELETE FROM meta.schema_steps WHERE step='0122_shop_nft_autovacuum';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(options().await.is_empty());
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, ["0122_shop_nft_autovacuum"]);
+    assert_eq!(options().await, fresh);
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
 /// LAND offers that predate `map_mana`: the step adds the column and keeps
 /// the rows, and the object pass then adds the map's indexes over it.
 #[tokio::test]
@@ -658,8 +714,9 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0118_builder_terms_forward_claim",
             "0119_shop_trade_item_contract",
             "0121_shop_land_listing_map_mana",
-            "0122_player_report_evidence_namespace",
+            "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
+            "0124_player_report_evidence_namespace",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

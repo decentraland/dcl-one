@@ -239,6 +239,10 @@ pub fn mappings_includes_nft(
     else {
         return false;
     };
+    mapping_list_includes_token(list, token_id)
+}
+
+fn mapping_list_includes_token(list: &[Value], token_id: &str) -> bool {
     list.iter()
         .any(|m| match m.get("type").and_then(|t| t.as_str()) {
             Some("single") => m.get("id").and_then(|v| v.as_str()) == Some(token_id),
@@ -1174,50 +1178,90 @@ pub async fn fetch_all_third_party_wearables(
 }
 
 fn elements_from(lists: &[Arc<Vec<Value>>], owned_nft_urns: &[String]) -> Vec<TpwElement> {
+    let mut by_contract: HashMap<_, Vec<_>> = HashMap::new();
+    for (idx, nft) in owned_nft_urns.iter().enumerate() {
+        let mut parts = nft.split(':');
+        let (Some(network), Some(contract), Some(token_id)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        by_contract
+            .entry((network, contract))
+            .or_default()
+            .push((idx, nft.as_str(), token_id));
+    }
+    if by_contract.is_empty() {
+        return Vec::new();
+    }
+
     let mut by_urn: HashMap<String, TpwElement> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
+    let mut matched: Vec<(usize, &str)> = Vec::new();
     for entity in lists.iter().flat_map(|l| l.iter()) {
         let Some(meta) = entity.get("metadata") else {
             continue;
         };
-        let mappings = match meta.get("mappings") {
-            Some(m) if !m.is_null() => m,
-            _ => continue,
-        };
-        let Some(entity_urn) = meta.get("id").and_then(|v| v.as_str()).map(str::to_string) else {
+        let Some(mappings) = meta.get("mappings").and_then(Value::as_object) else {
             continue;
         };
-        for nft in owned_nft_urns {
-            let parts: Vec<&str> = nft.split(':').collect();
-            if parts.len() < 3 {
+        let Some(entity_urn) = meta.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        matched.clear();
+        let mut matched_buckets = 0usize;
+        for (network, contracts) in mappings {
+            let Some(contracts) = contracts.as_object() else {
                 continue;
-            }
-            let (network, contract, token_id) = (parts[0], parts[1], parts[2]);
-            if !mappings_includes_nft(mappings, network, contract, token_id) {
-                continue;
-            }
-            let elem = by_urn.entry(entity_urn.clone()).or_insert_with(|| {
-                order.push(entity_urn.clone());
-                TpwElement {
-                    urn: entity_urn.clone(),
-                    individual_data: Vec::new(),
-                    name: meta
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    category: meta
-                        .get("data")
-                        .and_then(|d| d.get("category"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    entity: entity.clone(),
+            };
+            for (contract, rules) in contracts {
+                let Some(list) = rules.as_array() else {
+                    continue;
+                };
+                let Some(nfts) = by_contract.get(&(network.as_str(), contract.as_str())) else {
+                    continue;
+                };
+                let before = matched.len();
+                for &(idx, nft, token_id) in nfts {
+                    if mapping_list_includes_token(list, token_id) {
+                        matched.push((idx, nft));
+                    }
                 }
-            });
-            elem.individual_data
-                .push(json!({ "id": format!("{}:{}", entity_urn, nft), "tokenId": nft }));
+                if matched.len() > before {
+                    matched_buckets += 1;
+                }
+            }
         }
+        if matched.is_empty() {
+            continue;
+        }
+        if matched_buckets > 1 {
+            matched.sort_unstable_by_key(|&(idx, _)| idx);
+        }
+        let elem = by_urn.entry(entity_urn.to_string()).or_insert_with(|| {
+            order.push(entity_urn.to_string());
+            TpwElement {
+                urn: entity_urn.to_string(),
+                individual_data: Vec::new(),
+                name: meta
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                category: meta
+                    .get("data")
+                    .and_then(|d| d.get("category"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                entity: entity.clone(),
+            }
+        });
+        elem.individual_data.extend(
+            matched
+                .iter()
+                .map(|&(_, nft)| json!({ "id": format!("{entity_urn}:{nft}"), "tokenId": nft })),
+        );
     }
     order
         .into_iter()
@@ -2416,5 +2460,57 @@ mod tests {
             "urn:decentraland:matic:collections-thirdparty:tp:c1:hat:matic:0xabc:2"
         );
         assert_eq!(got[1].category, "upper_body");
+    }
+
+    #[test]
+    fn elements_from_preserves_order_and_exact_case_across_networks_and_contracts() {
+        let multi = json!({ "metadata": {
+            "id": "urn:decentraland:matic:collections-thirdparty:tp:c1:multi",
+            "name": "Multi",
+            "data": { "category": "hat" },
+            "mappings": {
+                "matic": {
+                    "0xabc": [{ "type": "multiple", "ids": ["2", "8"] }],
+                    "0xAbC": [{ "type": "single", "id": "7" }]
+                },
+                "mainnet": {
+                    "0xdef": [{ "type": "any" }]
+                }
+            }
+        } });
+        let unmatched = json!({ "metadata": {
+            "id": "urn:decentraland:matic:collections-thirdparty:tp:c1:none",
+            "name": "None",
+            "data": { "category": "hat" },
+            "mappings": { "matic": { "0x999": [{ "type": "any" }] } }
+        } });
+        let lists = vec![Arc::new(vec![multi, unmatched])];
+        let owned = vec![
+            "malformed".to_string(),
+            "matic:0xabc:8".to_string(),
+            "mainnet:0xdef:1".to_string(),
+            "matic:0xAbC:7".to_string(),
+            "matic:0xabc:7".to_string(),
+            "matic:0xAbC:2".to_string(),
+            "matic:0xabc:2:extra".to_string(),
+            "mainnet:0xdef:9".to_string(),
+        ];
+        let got = elements_from(&lists, &owned);
+        assert_eq!(got.len(), 1);
+        let tokens: Vec<&str> = got[0]
+            .individual_data
+            .iter()
+            .map(|d| d["tokenId"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                "matic:0xabc:8",
+                "mainnet:0xdef:1",
+                "matic:0xAbC:7",
+                "matic:0xabc:2:extra",
+                "mainnet:0xdef:9",
+            ]
+        );
     }
 }
