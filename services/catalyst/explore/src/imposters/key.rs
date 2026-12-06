@@ -65,6 +65,35 @@ impl ImposterKey {
     pub fn rel(&self) -> String {
         format!("{}/{}", self.tile.level, self.zip_name())
     }
+
+    /// Where the zip is published for the realm directory `realm_dir`
+    /// ([`realm_dir_of`]): `realms/{realm_dir}/{level}/{x},{y}.{crc}.zip`.
+    pub fn published_rel(&self, realm_dir: &str) -> String {
+        format!("realms/{realm_dir}/{}", self.rel())
+    }
+}
+
+/// The longest realm directory name; most filesystems cap a name at 255 bytes.
+const MAX_REALM_DIR: usize = 255;
+
+/// A realm's directory under `realms/` in the publications: the realm
+/// percent-encoded once, as the renderer names its output directory. `None`
+/// for an empty realm, one with control characters, or one whose name would
+/// be too long or start with a dot (no `.`/`..` segment can form).
+pub fn realm_dir_of(realm: &str) -> Option<String> {
+    if realm.is_empty() || realm.chars().any(char::is_control) {
+        return None;
+    }
+    let dir = urlencoding::encode(realm).into_owned();
+    (dir.len() <= MAX_REALM_DIR && !dir.starts_with('.')).then_some(dir)
+}
+
+/// The realm directory of an already-encoded name: the route's realm
+/// segment (the client escapes it twice and the router undoes one) or a
+/// renderer's output directory. It is decoded once and encoded again, so
+/// `%3a` and `%3A` name one realm and two different realms never share one.
+pub fn realm_dir_of_encoded(encoded: &str) -> Option<String> {
+    realm_dir_of(&urlencoding::decode(encoded).ok()?)
 }
 
 fn parse_coords_crc(stem: &str) -> Option<(i32, i32, u32)> {
@@ -160,6 +189,35 @@ mod tests {
         let key = parse_spec_request("0", "0,100.3504527830-spec.json").unwrap();
         assert_eq!(key.crc, 3504527830);
         assert_eq!(key.spec_member_name(), "0,100-spec.json");
+    }
+
+    #[test]
+    fn realm_dirs_encode_once_and_never_alias() {
+        let main = "https://realm-provider.decentraland.org/main";
+        let dir = realm_dir_of(main).unwrap();
+        assert_eq!(dir, "https%3A%2F%2Frealm-provider.decentraland.org%2Fmain");
+        assert_eq!(realm_dir_of_encoded(&dir).as_deref(), Some(dir.as_str()));
+        assert_eq!(
+            realm_dir_of_encoded("https%3a%2f%2frealm-provider.decentraland.org%2fmain"),
+            Some(dir.clone()),
+            "one realm whatever the case of its escapes"
+        );
+        let other = realm_dir_of("https://my-realm.example.test").unwrap();
+        assert_ne!(dir, other);
+        let key = ImposterKey::new(0, 1, -2, 7).unwrap();
+        assert_ne!(key.published_rel(&dir), key.published_rel(&other));
+        assert_eq!(
+            key.published_rel(&other),
+            "realms/https%3A%2F%2Fmy-realm.example.test/0/1,-2.7.zip"
+        );
+        assert!(crate::publication::valid_key(&key.published_rel(&dir)));
+        for bad in ["", ".", "..", ".hidden", "a\nb"] {
+            assert_eq!(realm_dir_of(bad), None, "{bad:?}");
+        }
+        assert_eq!(realm_dir_of_encoded("%2E%2E"), None);
+        assert_eq!(realm_dir_of_encoded("%FF"), None, "no UTF-8 realm");
+        assert_eq!(realm_dir_of("a/b").as_deref(), Some("a%2Fb"));
+        assert_eq!(realm_dir_of(&"x".repeat(300)), None);
     }
 
     #[test]

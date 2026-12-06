@@ -97,6 +97,9 @@ impl Default for Settings {
 pub struct State {
     pub badges: BadgesStore,
     pub settings: Settings,
+    /// The badge-art namespace at `settings.assets_dir`, shared by the asset
+    /// route and the admin upload.
+    pub art: Option<assets::BadgeArt>,
 }
 
 pub type SharedState = Arc<State>;
@@ -109,6 +112,7 @@ impl State {
             .to_string();
         Self {
             badges: BadgesStore::new(pool, base),
+            art: settings.assets_dir.clone().map(assets::BadgeArt::new),
             settings,
         }
     }

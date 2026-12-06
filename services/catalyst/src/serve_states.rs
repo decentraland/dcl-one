@@ -109,6 +109,8 @@ pub(super) async fn ops_states(
             mem_cache_bytes: Some(config.imposters.bvimposters_mem_cache_bytes),
             upstream_url: imposters_upstream,
             upstream_realm: non_empty(&Some(config.imposters.bvimposters_upstream_realm.clone())),
+            publication_dir: config.imposters.imposters_dir.clone(),
+            bake_dir: config.imposters.imposter_bakes_dir.clone(),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,

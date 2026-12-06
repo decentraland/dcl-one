@@ -249,6 +249,38 @@ impl FileCache {
         Ok(())
     }
 
+    /// [`Self::land`] for blocking callers (a bake harvest): the bytes are
+    /// written to the store's own `tmp/`, so the final rename never crosses
+    /// a filesystem whatever the source of the bytes. The caller runs an
+    /// eviction pass when it is done.
+    pub fn land_blocking(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        use std::io::Write as _;
+        let target = self
+            .path(rel)
+            .with_context(|| format!("invalid cache key {rel:?}"))?;
+        let tmp = self.tmp_dir().join(uuid::Uuid::new_v4().to_string());
+        let written = (|| -> Result<()> {
+            let mut f = std::fs::File::create(&tmp)
+                .with_context(|| format!("creating {}", tmp.display()))?;
+            f.write_all(bytes)
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            f.sync_all()
+                .with_context(|| format!("syncing {}", tmp.display()))?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            std::fs::rename(&tmp, &target).with_context(|| format!("landing {}", target.display()))
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
+        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        self.entries.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub fn spawn_evict_if_over_budget(self: &Arc<Self>) {
         if self.bytes.load(Ordering::Relaxed) <= self.max_bytes {
             return;
@@ -297,7 +329,7 @@ impl FileCache {
         usage
     }
 
-    fn scan(&self) -> Vec<(PathBuf, SystemTime, u64)> {
+    pub(crate) fn scan(&self) -> Vec<(PathBuf, SystemTime, u64)> {
         let mut entries = Vec::new();
         let mut stack = vec![(self.store_dir(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
@@ -417,6 +449,8 @@ const MISS_MAX_ENTRIES: usize = 65536;
 pub enum Source {
     Store,
     Upstream,
+    /// A durable publication (`crate::publication`), outside this cache.
+    Published,
 }
 
 pub enum Served {
@@ -515,6 +549,32 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         Fut: Future<Output = Result<Option<Vec<u8>>>>,
         V: FnOnce(&[u8]) -> Result<()>,
     {
+        let store = self.store.clone();
+        let target = rel.to_string();
+        self.get_into(key, rel, fetch, verify, |bytes| async move {
+            store.land(&target, &bytes).await
+        })
+        .await
+    }
+
+    /// [`Self::get`], with a fetched and verified body kept by `land`
+    /// rather than landed in the file alone (a durable publication beside
+    /// it, `crate::publication`).
+    pub async fn get_into<F, Fut, V, L, LFut>(
+        &self,
+        key: &K,
+        rel: &str,
+        fetch: F,
+        verify: V,
+        land: L,
+    ) -> Result<Served>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Option<Vec<u8>>>>,
+        V: FnOnce(&[u8]) -> Result<()>,
+        L: FnOnce(Bytes) -> LFut,
+        LFut: Future<Output = Result<()>>,
+    {
         if let Some(bytes) = self.cached(key, rel) {
             return Ok(Served::Hit(bytes, Source::Store));
         }
@@ -533,7 +593,7 @@ impl<K: Clone + Hash + Eq> Supply<K> {
                     Ok(Some(bytes)) => {
                         verify(&bytes)?;
                         let bytes = Bytes::from(bytes);
-                        self.store.land(rel, &bytes).await?;
+                        land(bytes.clone()).await?;
                         self.remember(key, bytes.clone());
                         Ok(Served::Hit(bytes, Source::Upstream))
                     }
