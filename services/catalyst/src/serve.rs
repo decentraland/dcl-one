@@ -1709,8 +1709,8 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
 }
 
 /// Staging files of blob writers that died before their rename, swept by one
-/// process per store: every pod sharing the store would otherwise list all
-/// of its shards.
+/// process per store on every CID tree it binds (the content and item-files
+/// trees): every pod sharing the store would otherwise list all of its shards.
 fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
     jobs.spawn_periodic_leased(
         storage::STAGING_SWEEP_JOB,
@@ -1718,7 +1718,9 @@ fn spawn_staging_sweep(jobs: &jobs::Jobs, storage: Arc<storage::Storage>) {
         move |_ctx| {
             let storage = storage.clone();
             async move {
-                storage.sweep_stale_staging().await;
+                for tree in storage.cid_trees() {
+                    tree.sweep_stale_staging().await;
+                }
                 Ok(())
             }
         },
@@ -1738,6 +1740,21 @@ mod staging_sweep_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let storage = Arc::new(storage::Storage::from_config(&dir).await.unwrap());
+        // An abandoned staging file in each tree the store binds.
+        let stale: Vec<std::path::PathBuf> = storage
+            .cid_trees()
+            .map(|tree| {
+                let shard = tree.root().join("abcd");
+                std::fs::create_dir_all(&shard).unwrap();
+                let path = shard.join("bafkreiabandoned.0123.tmp");
+                std::fs::File::create(&path)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600))
+                    .unwrap();
+                path
+            })
+            .collect();
+        assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
 
@@ -1748,6 +1765,9 @@ mod staging_sweep_tests {
             crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
+        for path in &stale {
+            assert!(!path.exists(), "{} was not swept", path.display());
+        }
         jobs.shutdown(Duration::from_secs(1)).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }

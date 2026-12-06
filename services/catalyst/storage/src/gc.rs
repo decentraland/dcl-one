@@ -1,33 +1,32 @@
-//! The ONE blob store's collector. Every domain writes into the same
-//! hash-addressed store (content files and entities, world scenes and
-//! thumbnails, posters, satellite regions, world manifests, community
-//! thumbnails and federated post bodies, camera-reel photos, builder item uploads
-//! (in a tree of their own, [`Storage::item_files`], walked after the main one),
-//! player-report evidence, MLS commits and ciphertexts, snapshot files), so
-//! a file may go only when no domain names it. The store is walked once;
-//! its aged files (untouched for the age floor: at least an hour and the
-//! upload + processing window, the widest gap between a writer storing a
+//! The collector of the registered CID trees ([`Storage::cid_trees`]): the content tree, which
+//! every domain writes into (content files and entities, world scenes and thumbnails, posters,
+//! satellite regions, world manifests, community thumbnails and federated post bodies,
+//! camera-reel photos, player-report evidence, MLS commits and ciphertexts, snapshot files), and
+//! the Builder's private item-files tree ([`Storage::item_files`]). Each tree has a catalog of
+//! its own ([`CONTENT_SOURCES`] with [`JSON_SOURCES`] and the configured global scenes;
+//! [`ITEM_FILES_SOURCES`]), so the same CID in both trees has two independent lifetimes: a
+//! private record never keeps a public copy, nor a public one a private copy. A namespace
+//! without a declared catalog, or a catalog whose columns are missing from the schema, refuses
+//! to unlink. Each tree is walked once; its aged files (untouched for the age floor: at least an
+//! hour and the upload + processing window, the widest gap between a writer storing a
 //! blob and committing the row that names it) are checked in chunks
-//! against every [`REFERENCE_SOURCES`] column (`= ANY`, index-served on the
-//! large tables) and the JSON documents that embed keys (the world scenes'
-//! and pending partial uploads' content lists)
-//! plus the global scenes the configuration names, so memory holds a chunk,
-//! never the corpus. A scene
+//! against every source of that tree's catalog (`= ANY`, index-served on the
+//! large tables), so memory holds a chunk, never the corpus. A scene
 //! whose content list cannot be read exactly aborts the run, a candidate
 //! is re-checked (references and age) right before it is unlinked, under
 //! the exclusive store lock that content deploys (local and synced), world
 //! scene deploys, builder item uploads and the writers committing a row naming
 //! a blob take shared ([`store_for_row`]; read-through copies refetch), an
-//! empty reference set with
+//! empty reference set (no tree's catalog names anything) with
 //! candidates is refused unless asked for, and the dry run reports without
 //! deleting. A writer reclaiming the blobs it staged ([`scan_scenes`], then
 //! [`unlink_orphans_on`]) and content's eviction of a refused read-through
-//! copy run the same reference check under the same lock, without the age
-//! floor.
+//! copy run the same reference check, for the tree of the handle they pass
+//! ([`Pins`]), under the same lock, without the age floor.
 //!
 //! `catalog_is_complete` (the test below) walks the schema: every column
 //! whose name says hash, cid, entity id, thumbnail or image must be listed
-//! as a reference or as [`NOT_STORE_KEYS`] with its reason, so a new table
+//! in a tree's catalog or as [`NOT_STORE_KEYS`] with its reason, so a new table
 //! cannot hold store keys the collector does not know about.
 
 use std::collections::HashSet;
@@ -37,7 +36,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::{Storage, StorageError};
+use super::{Namespace, Storage, StorageError};
 
 pub const MIN_ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
@@ -184,9 +183,12 @@ pub async fn try_lock_run(
     Ok(held.then_some(tx))
 }
 
-/// Every plain column (`schema.table.column`) holding store keys. A chunk
-/// of candidates is checked against each with `column = ANY($1)`.
-pub const REFERENCE_SOURCES: &[&str] = &[
+/// Every plain column (`schema.table.column`) holding keys the content tree's copy stays alive
+/// for. A chunk of candidates is checked against each with `column = ANY($1)`. The Builder's
+/// published item hashes (`items.content_hash`, imported from the chain, and
+/// `items.catalyst_content_hash`, the deployed entity) are public references; its draft and
+/// upload columns are [`ITEM_FILES_SOURCES`], so a private record never keeps a public copy.
+pub const CONTENT_SOURCES: &[&str] = &[
     "content.deployments.entity_id",
     "content.content_files.content_hash",
     "content.active_pointers.entity_id",
@@ -212,14 +214,92 @@ pub const REFERENCE_SOURCES: &[&str] = &[
     "social.mls_commits.welcome_cid",
     "social.mls_message_refs.ciphertext_cid",
     "social.profile_images.blob_cid",
-    "builder.items.local_content_hash",
     "builder.items.content_hash",
     "builder.items.catalyst_content_hash",
-    "builder.uploaded_contents.hash",
     "camera_reel.images.image_hash",
     "camera_reel.images.thumbnail_hash",
     "shop.outfit_thumbnails.blob_cid",
 ];
+
+/// The columns that keep the item-files tree's copy alive: the upload record its only writer
+/// (the Builder's item upload and video routes) commits beside the bytes, and a draft's computed
+/// hash. Neither keeps a public copy ([`CONTENT_SOURCES`]).
+pub const ITEM_FILES_SOURCES: &[&str] = &[
+    "builder.items.local_content_hash",
+    "builder.uploaded_contents.hash",
+];
+
+/// One tree's reference catalog: the row sources that keep its copy of a key alive, and whether
+/// the scene content lists ([`JSON_SOURCES`]) and the configured global scenes ([`Pins`]) do too.
+#[derive(Debug, Clone, Copy)]
+struct Catalog {
+    sources: &'static [&'static [&'static str]],
+    scenes: bool,
+}
+
+impl Catalog {
+    fn sources(self) -> impl Iterator<Item = &'static str> {
+        self.sources.iter().flat_map(|list| list.iter().copied())
+    }
+}
+
+/// Both trees' catalogs at once: what a caller that names no tree keeps
+/// ([`referenced_rows_among_on`]).
+const EVERY_TREE: Catalog = Catalog {
+    sources: &[CONTENT_SOURCES, ITEM_FILES_SOURCES],
+    scenes: true,
+};
+
+/// The catalog of `namespace`'s tree. A namespace without one has no reference authority, so
+/// nothing may be unlinked from it.
+fn catalog(namespace: Namespace) -> Result<Catalog, GcError> {
+    match namespace {
+        Namespace::Content => Ok(Catalog {
+            sources: &[CONTENT_SOURCES],
+            scenes: true,
+        }),
+        Namespace::ItemFiles => Ok(Catalog {
+            sources: &[ITEM_FILES_SOURCES],
+            scenes: false,
+        }),
+        other => Err(GcError::Unreadable(format!(
+            "no reference catalog is declared for the {} tree; refusing to unlink from it",
+            other.name()
+        ))),
+    }
+}
+
+/// The row sources that keep `namespace`'s copy of a key alive; an error for a namespace
+/// without a declared catalog.
+pub fn reference_sources(namespace: Namespace) -> Result<Vec<&'static str>, GcError> {
+    Ok(catalog(namespace)?.sources().collect())
+}
+
+/// Refuses a tree whose reference sources are not all in the schema: a missing column would
+/// otherwise read as a tree nothing names.
+async fn require_sources(
+    pool: &PgPool,
+    namespace: Namespace,
+    catalog: Catalog,
+) -> Result<(), GcError> {
+    let sources: Vec<&str> = catalog.sources().collect();
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT s FROM unnest($1::text[]) s WHERE NOT EXISTS ( \
+           SELECT 1 FROM information_schema.columns c \
+           WHERE c.table_schema || '.' || c.table_name || '.' || c.column_name = s)",
+    )
+    .bind(&sources)
+    .fetch_all(pool)
+    .await?;
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(GcError::Unreadable(format!(
+            "the {} tree's reference sources {missing:?} are missing; refusing to unlink from it",
+            namespace.name()
+        )))
+    }
+}
 
 /// Columns whose names look like store keys but are not, with the reason.
 pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
@@ -542,9 +622,9 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ),
 ];
 
-/// JSON documents that embed store keys, read by [`reference_set`] beside
-/// the plain sources: the world scene and pending upload entities'
-/// `content[].hash`.
+/// JSON documents that embed store keys, read beside the content tree's
+/// plain sources: the world scene and pending upload entities'
+/// `content[].hash`. They keep no item file.
 pub const JSON_SOURCES: &[&str] = &[
     "worlds.world_scenes.entity",
     "worlds.retired_world_scenes.entity",
@@ -676,8 +756,10 @@ async fn check_json_sources(pool: &PgPool) -> Result<(), GcError> {
     }
 }
 
-/// What every reference check keeps beyond the database rows: the global
-/// scenes the configuration names, read from the store.
+/// What a content reference check keeps beyond the database rows: the global
+/// scenes the configuration names, read from the content tree. `storage` is also the
+/// tree a check answers for ([`Storage::namespace`]): an item-files handle reads its own
+/// catalog and no pins.
 #[derive(Clone, Copy)]
 pub struct Pins<'a> {
     pub storage: &'a Storage,
@@ -694,12 +776,16 @@ impl<'a> Pins<'a> {
 }
 
 /// The small reference documents read whole: the global scenes the
-/// configuration names (their entity file and its content list).
+/// configuration names (their entity file and its content list). They pin
+/// only the content tree; empty for any other.
 pub async fn fixed_references(
     conn: &mut sqlx::PgConnection,
     pins: Pins<'_>,
 ) -> Result<HashSet<String>, GcError> {
     let mut keys = HashSet::new();
+    if pins.storage.namespace() != Namespace::Content {
+        return Ok(keys);
+    }
     for entity_id in global_scene_entity_ids(pins.global_scenes_urn) {
         if let Some(bytes) = pins.storage.retrieve_on(&mut *conn, &entity_id).await? {
             let entity: Value = serde_json::from_slice(&bytes).map_err(|e| {
@@ -728,9 +814,10 @@ fn reference_predicate(source: &str) -> &'static str {
     }
 }
 
-/// Whether any domain names any key at all (the empty-set refusal).
+/// Whether any domain names any key in any tree at all (the empty-set refusal: an empty
+/// catalog means an empty or misconfigured database, whichever tree is walked).
 async fn any_reference(pool: &PgPool) -> Result<bool, GcError> {
-    for source in REFERENCE_SOURCES {
+    for source in EVERY_TREE.sources() {
         let (table, column) = split_source(source);
         let live = reference_predicate(source);
         let present: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -745,10 +832,11 @@ async fn any_reference(pool: &PgPool) -> Result<bool, GcError> {
     Ok(false)
 }
 
-/// The keys among `keys` some domain names: the fixed references, one
-/// `= ANY` probe per source (index-served on the large tables) and the world
-/// scenes' and pending uploads' content lists, retired ones included until
-/// evicted. Every path that unlinks by reference runs this check.
+/// The keys among `keys` whose copy in `pins.storage`'s tree some domain names: that tree's
+/// catalog, one `= ANY` probe per source (index-served on the large tables), and for the
+/// content tree the fixed references and the world scenes' and pending uploads' content lists,
+/// retired ones included until evicted. Every path that unlinks by reference runs this check
+/// for the tree it unlinks from.
 pub async fn referenced_among_on(
     conn: &mut sqlx::PgConnection,
     pins: Pins<'_>,
@@ -757,12 +845,25 @@ pub async fn referenced_among_on(
     references_among(conn, pins, keys, true).await
 }
 
-/// [`referenced_among_on`] without the fixed references, which a caller resolved beforehand.
+/// The keys among `keys` any tree's rows name, without the fixed references: every source of
+/// both catalogs, as before the trees had catalogs of their own. A key named for one tree is
+/// kept for both, so only an unlink from the content tree may use it, and an unlink that knows
+/// its tree reads [`referenced_rows_among_in`].
 pub async fn referenced_rows_among_on(
     conn: &mut sqlx::PgConnection,
     keys: &[String],
 ) -> Result<HashSet<String>, GcError> {
-    rows_among(conn, keys, true, ALL_ROWS).await
+    rows_among(conn, EVERY_TREE, keys, true, ALL_ROWS).await
+}
+
+/// [`referenced_rows_among_on`] for `namespace`'s tree alone: its catalog's rows, without the
+/// fixed references.
+pub async fn referenced_rows_among_in(
+    conn: &mut sqlx::PgConnection,
+    namespace: Namespace,
+    keys: &[String],
+) -> Result<HashSet<String>, GcError> {
+    rows_among(conn, catalog(namespace)?, keys, true, ALL_ROWS).await
 }
 
 /// The oldest transaction a scan started now might not see: rows it misses were written at or after it.
@@ -784,12 +885,13 @@ async fn referenced_since(
     if keys.is_empty() {
         return Ok(HashSet::new());
     }
+    let catalog = catalog(pins.storage.namespace())?;
     // Assigning this transaction an id pins `age()` to it.
     let current: i64 = sqlx::query_scalar("SELECT pg_current_xact_id()::text::bigint")
         .fetch_one(&mut *conn)
         .await?;
     let fixed = fixed_references(conn, pins).await?;
-    let mut found = rows_among(conn, keys, true, (current - fence).max(0)).await?;
+    let mut found = rows_among(conn, catalog, keys, true, (current - fence).max(0)).await?;
     found.extend(keys.iter().filter(|k| fixed.contains(*k)).cloned());
     Ok(found)
 }
@@ -830,19 +932,21 @@ async fn references_among(
     keys: &[String],
     pending: bool,
 ) -> Result<HashSet<String>, GcError> {
+    let catalog = catalog(pins.storage.namespace())?;
     if keys.is_empty() {
         return Ok(HashSet::new());
     }
     let fixed = fixed_references(conn, pins).await?;
-    let mut found = rows_among(conn, keys, pending, ALL_ROWS).await?;
+    let mut found = rows_among(conn, catalog, keys, pending, ALL_ROWS).await?;
     found.extend(keys.iter().filter(|k| fixed.contains(*k)).cloned());
     Ok(found)
 }
 
-/// The database rows' part of [`references_among`], counting only scene and
+/// The database rows' part of [`references_among`] for `catalog`, counting only scene and
 /// pending-upload rows at most `max_age` transactions old.
 async fn rows_among(
     conn: &mut sqlx::PgConnection,
+    catalog: Catalog,
     keys: &[String],
     pending: bool,
     max_age: i64,
@@ -851,7 +955,7 @@ async fn rows_among(
     if keys.is_empty() {
         return Ok(found);
     }
-    for source in REFERENCE_SOURCES {
+    for source in catalog.sources() {
         if !pending && PENDING_PREFIXES.iter().any(|p| source.starts_with(p)) {
             continue;
         }
@@ -865,7 +969,9 @@ async fn rows_among(
         .await?;
         found.extend(rows);
     }
-    found.extend(scene_rows_among(conn, keys, pending, max_age).await?);
+    if catalog.scenes {
+        found.extend(scene_rows_among(conn, keys, pending, max_age).await?);
+    }
     Ok(found)
 }
 
@@ -925,6 +1031,7 @@ async fn aged(
 
 /// The scene content lists that name some of a reclaim's keys, read before the store lock
 /// ([`scan_scenes`]); under it [`unlink_orphans_on`] re-reads only rows written since `fence`.
+/// They keep only content-tree copies.
 pub struct SceneScan {
     fence: i64,
     referenced: HashSet<String>,
@@ -940,10 +1047,11 @@ pub async fn scan_scenes(pool: &PgPool, keys: &[String]) -> Result<SceneScan, Gc
     Ok(SceneScan { fence, referenced })
 }
 
-/// Unlinks those of `keys` no domain names, on `lock` (a [`lock_store_exclusive`]
-/// transaction): for a writer reclaiming the blobs it staged, with no age floor. `scan` is
-/// [`scan_scenes`] over the same keys; under the lock only the indexed sources, the fixed
-/// references and the scenes written since its fence are read, as the collector does. The
+/// Unlinks from `pins.storage`'s tree those of `keys` its catalog does not name, on `lock` (a
+/// [`lock_store_exclusive`] transaction): for a writer reclaiming the blobs it staged, with no
+/// age floor. `scan` is [`scan_scenes`] over the same keys; under the lock only the indexed
+/// sources, the fixed references and the scenes written since its fence are read, as the
+/// collector does; scenes and pins count for the content tree only. The
 /// exclusive lock orders it against the writers that take the shared side and re-check the files
 /// they name (see [`lock_store_shared`]); other writers are not ordered. Answers the keys that
 /// could not be unlinked.
@@ -953,9 +1061,10 @@ pub async fn unlink_orphans_on(
     keys: &[String],
     scan: &SceneScan,
 ) -> Result<HashSet<String>, GcError> {
+    let scenes = catalog(pins.storage.namespace())?.scenes;
     let rest: Vec<String> = keys
         .iter()
-        .filter(|k| !scan.referenced.contains(*k))
+        .filter(|k| !(scenes && scan.referenced.contains(*k)))
         .cloned()
         .collect();
     let referenced = referenced_since(&mut *lock, pins, &rest, scan.fence).await?;
@@ -969,10 +1078,11 @@ pub async fn unlink_orphans_on(
     Ok(failed)
 }
 
-/// One collection pass: the store and its item-files tree are walked in chunks
-/// of aged files, each checked against every domain's references; a
-/// candidate is re-checked right before it is unlinked (a deployment may
-/// reuse a stored blob).
+/// One collection pass: each registered CID tree ([`Storage::cid_trees`]) is walked in chunks
+/// of aged files, each checked against that tree's own catalog, so a copy lives as long as its
+/// own tree's references; a candidate is re-checked right before it is unlinked (a deployment
+/// may reuse a stored blob). Every tree's catalog is verified against the schema before
+/// anything is unlinked from any tree.
 pub async fn collect(
     pool: &PgPool,
     storage: &Storage,
@@ -980,20 +1090,24 @@ pub async fn collect(
     options: GcOptions,
 ) -> Result<GcReport, GcError> {
     check_json_sources(pool).await?;
-    let pins = Pins::new(storage, global_scenes_urn);
-    let fixed = {
-        let mut conn = pool.acquire().await?;
-        fixed_references(&mut conn, pins).await?
-    };
-    let refuse_empty =
-        !options.allow_empty_reference_set && fixed.is_empty() && !any_reference(pool).await?;
+    let mut trees = Vec::new();
+    for tree in storage.cid_trees() {
+        let catalog = catalog(tree.namespace())?;
+        require_sources(pool, tree.namespace(), catalog).await?;
+        let pins = Pins::new(tree, global_scenes_urn);
+        let fixed = fixed_references(&mut *pool.acquire().await?, pins).await?;
+        trees.push((tree, catalog, pins, fixed));
+    }
+    let refuse_empty = !options.allow_empty_reference_set
+        && trees.iter().all(|(_, _, _, fixed)| fixed.is_empty())
+        && !any_reference(pool).await?;
     let now = SystemTime::now();
     let mut report = GcReport {
         dry_run: options.dry_run,
         min_age_seconds: options.min_age.as_secs(),
         ..GcReport::default()
     };
-    for tree in storage.cid_trees() {
+    for (tree, catalog, pins, fixed) in trees {
         let mut orphans: Vec<String> = Vec::new();
         let mut chunk: Vec<String> = Vec::with_capacity(CHUNK);
         let mut ids = tree.all_file_ids(None);
@@ -1013,7 +1127,8 @@ pub async fn collect(
                 chunk.sort();
                 chunk.dedup();
                 let referenced =
-                    rows_among(&mut *pool.acquire().await?, &chunk, true, ALL_ROWS).await?;
+                    rows_among(&mut *pool.acquire().await?, catalog, &chunk, true, ALL_ROWS)
+                        .await?;
                 report.references += referenced.len();
                 orphans.extend(chunk.drain(..).filter(|id| !referenced.contains(id)));
             }
@@ -1026,22 +1141,23 @@ pub async fn collect(
             return Err(GcError::EmptyReferenceSet);
         }
         if !options.dry_run {
-            unlink_collected(pool, tree, pins, &orphans, options.min_age, &mut report).await?;
+            unlink_collected(pool, pins, &orphans, options.min_age, &mut report).await?;
         }
     }
     tracing::info!(?report, "blob store collection finished");
     Ok(report)
 }
 
-/// Unlinks each candidate still unreferenced and still aged, under the exclusive store lock.
+/// Unlinks from `pins.storage`'s tree each candidate its catalog still does not name and still
+/// aged, under the exclusive store lock.
 async fn unlink_collected(
     pool: &PgPool,
-    storage: &Storage,
     pins: Pins<'_>,
     orphans: &[String],
     min_age: Duration,
     report: &mut GcReport,
 ) -> Result<(), GcError> {
+    let storage = pins.storage;
     for batch in orphans.chunks(CHUNK) {
         // The full scan runs unlocked; the lock re-checks only what was written since.
         let fence = scene_fence(pool).await?;
@@ -1300,8 +1416,9 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        let known: HashSet<&str> = REFERENCE_SOURCES
+        let known: HashSet<&str> = CONTENT_SOURCES
             .iter()
+            .chain(ITEM_FILES_SOURCES)
             .copied()
             .chain(NOT_STORE_KEYS.iter().map(|(c, _)| *c))
             .chain(JSON_SOURCES.iter().copied())
@@ -1313,14 +1430,319 @@ mod tests {
             .collect();
         assert!(
             unclassified.is_empty(),
-            "classify these columns in storage::gc (REFERENCE_SOURCES or NOT_STORE_KEYS): {unclassified:?}"
+            "classify these columns in storage::gc (CONTENT_SOURCES, ITEM_FILES_SOURCES or NOT_STORE_KEYS): {unclassified:?}"
         );
         let dir =
             std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
         let storage = Storage::from_config(&dir).await.unwrap();
-        referenced_among(&pool, Pins::new(&storage, &[]), &["none".to_string()])
+        for tree in storage.cid_trees() {
+            require_sources(&pool, tree.namespace(), catalog(tree.namespace()).unwrap())
+                .await
+                .expect("every catalog column is in the schema");
+            referenced_among(&pool, Pins::new(tree, &[]), &["none".to_string()])
+                .await
+                .expect("every source statement runs against the schema");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each column keeps one tree's copies: the Builder's upload records and draft hashes the
+    /// private tree's, its published item hashes and every other domain's the public tree's.
+    /// A namespace without a catalog has no reference authority.
+    #[test]
+    fn each_tree_has_its_own_catalog_and_others_have_none() {
+        let content = reference_sources(Namespace::Content).unwrap();
+        let items = reference_sources(Namespace::ItemFiles).unwrap();
+        assert!(content.iter().all(|source| !items.contains(source)));
+        assert!(items.contains(&"builder.uploaded_contents.hash"));
+        assert!(items.contains(&"builder.items.local_content_hash"));
+        assert!(content.contains(&"builder.items.catalyst_content_hash"));
+        assert!(content.contains(&"builder.items.content_hash"));
+        assert!(!content.contains(&"builder.uploaded_contents.hash"));
+        assert_eq!(
+            EVERY_TREE.sources().count(),
+            content.len() + items.len(),
+            "the compatibility check reads both catalogs"
+        );
+        for namespace in Namespace::ALL {
+            let declared = catalog(namespace).is_ok();
+            assert_eq!(
+                declared,
+                matches!(namespace, Namespace::Content | Namespace::ItemFiles),
+                "{namespace:?}"
+            );
+            if !declared {
+                assert!(matches!(
+                    reference_sources(namespace),
+                    Err(GcError::Unreadable(_))
+                ));
+            }
+        }
+    }
+
+    /// Stores `bytes` in `tree` and ages the file past the floor.
+    async fn put_aged(tree: &Storage, bytes: &[u8]) -> String {
+        let key = crate::auth::hash::hash_bytes_v1(bytes);
+        tree.store(&key, Bytes::from(bytes.to_vec())).await.unwrap();
+        let path = tree.file_path(&key).await.unwrap().unwrap();
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(SystemTime::now() - Duration::from_secs(7200)),
+            )
+            .unwrap();
+        key
+    }
+
+    const OWNER: &str = "0x1111111111111111111111111111111111111111";
+
+    async fn insert_item(pool: &PgPool, column: &str, hash: &str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO builder.items (id, eth_address, name, type, {column}) \
+             VALUES ($1, $2, 'Item', 'wearable', $3)"
+        )))
+        .bind(uuid::Uuid::new_v4())
+        .bind(OWNER)
+        .bind(hash)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_upload(pool: &PgPool, hash: &str) {
+        sqlx::query(
+            "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, 1, $2)",
+        )
+        .bind(hash)
+        .bind(OWNER)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_poster(pool: &PgPool, cid: &str) {
+        sqlx::query(
+            "INSERT INTO explore.poster (kind, file, blob_cid, content_type, byte_size, origin, fetched_at) \
+             VALUES ('poster', $1, $1, 'image/png', 1, 'local', timezone('UTC', now()))",
+        )
+        .bind(cid)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn wet() -> GcOptions {
+        GcOptions {
+            dry_run: false,
+            min_age: MIN_ORPHAN_AGE,
+            allow_empty_reference_set: false,
+        }
+    }
+
+    /// The same CID in both trees, named only by private Builder records (an upload record and
+    /// a draft's hash): the collector drops the public copy and keeps the private one.
+    #[tokio::test]
+    async fn a_private_reference_keeps_only_the_item_file_copy() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let items = storage.item_files().unwrap();
+        let uploaded = put_aged(&storage, b"private upload").await;
+        assert_eq!(put_aged(items, b"private upload").await, uploaded);
+        let drafted = put_aged(&storage, b"draft entity").await;
+        put_aged(items, b"draft entity").await;
+        insert_upload(&pool, &uploaded).await;
+        insert_item(&pool, "local_content_hash", &drafted).await;
+        let keys = vec![uploaded.clone(), drafted.clone()];
+
+        let public = referenced_among(&pool, Pins::new(&storage, &[]), &keys)
             .await
-            .expect("every source statement runs against the schema");
+            .unwrap();
+        assert!(public.is_empty(), "private records keep no public copy");
+        let private = referenced_among(&pool, Pins::new(items, &[]), &keys)
+            .await
+            .unwrap();
+        assert_eq!(private, keys.iter().cloned().collect());
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(
+            referenced_rows_among_in(&mut conn, Namespace::Content, &keys)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            referenced_rows_among_on(&mut conn, &keys).await.unwrap(),
+            keys.iter().cloned().collect(),
+            "the compatibility check still reads both catalogs"
+        );
+        drop(conn);
+
+        let dry = collect(
+            &pool,
+            &storage,
+            &[],
+            GcOptions {
+                dry_run: true,
+                ..wet()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((dry.scanned, dry.candidates, dry.removed), (4, 2, 0));
+        let report = collect(&pool, &storage, &[], wet()).await.unwrap();
+        assert_eq!((report.candidates, report.removed, report.failed), (2, 2, 0));
+        for key in &keys {
+            assert!(!storage.exist(key).await.unwrap(), "public copy {key} goes");
+            assert!(items.exist(key).await.unwrap(), "private copy {key} stays");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same CID in both trees, named only by public references (a poster and a published
+    /// Builder item's Catalyst entity): the collector drops the private copy and keeps the
+    /// public one.
+    #[tokio::test]
+    async fn a_public_reference_keeps_only_the_content_copy() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let items = storage.item_files().unwrap();
+        let poster = put_aged(&storage, b"public poster").await;
+        put_aged(items, b"public poster").await;
+        let published = put_aged(&storage, b"published entity").await;
+        put_aged(items, b"published entity").await;
+        insert_poster(&pool, &poster).await;
+        insert_item(&pool, "catalyst_content_hash", &published).await;
+        let keys = vec![poster.clone(), published.clone()];
+
+        let pins = Pins::new(&storage, &[]);
+        assert_eq!(
+            referenced_among(&pool, pins, &keys).await.unwrap(),
+            keys.iter().cloned().collect()
+        );
+        assert_eq!(
+            published_among(&pool, pins, &keys).await.unwrap(),
+            keys.iter().cloned().collect()
+        );
+        assert!(
+            referenced_among(&pool, Pins::new(items, &[]), &keys)
+                .await
+                .unwrap()
+                .is_empty(),
+            "public references keep no private copy"
+        );
+
+        let report = collect(&pool, &storage, &[], wet()).await.unwrap();
+        assert_eq!((report.candidates, report.removed, report.failed), (2, 2, 0));
+        for key in &keys {
+            assert!(storage.exist(key).await.unwrap(), "public copy {key} stays");
+            assert!(!items.exist(key).await.unwrap(), "private copy {key} goes");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A writer reclaiming staged blobs unlinks from the tree of the handle it passes, against
+    /// that tree's catalog: a private record keeps only the private copy, a scene's content list
+    /// only the public one.
+    #[tokio::test]
+    async fn an_immediate_reclaim_reads_the_catalog_of_its_own_tree() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let items = storage.item_files().unwrap();
+        let uploaded = put_aged(&storage, b"reclaimed upload").await;
+        put_aged(items, b"reclaimed upload").await;
+        let scened = put_aged(&storage, b"reclaimed scene file").await;
+        put_aged(items, b"reclaimed scene file").await;
+        insert_upload(&pool, &uploaded).await;
+        sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('reclaim.dcl.eth')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ('reclaim.dcl.eth', 'bafkreireclaim', '[]'::json, $1, $2, '{\"0,0\"}', 1)",
+        )
+        .bind(json!({ "content": [{ "file": "a.glb", "hash": scened }] }))
+        .bind(crate::shared::identity::ZERO_ADDRESS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let keys = vec![uploaded.clone(), scened.clone()];
+
+        for tree in [&storage, &**items] {
+            let scan = scan_scenes(&pool, &keys).await.unwrap();
+            let mut lock = lock_store_exclusive(&pool).await.unwrap();
+            let failed = unlink_orphans_on(&mut lock, Pins::new(tree, &[]), &keys, &scan)
+                .await
+                .unwrap();
+            assert!(failed.is_empty());
+            lock.commit().await.unwrap();
+        }
+        assert!(!storage.exist(&uploaded).await.unwrap());
+        assert!(items.exist(&uploaded).await.unwrap());
+        assert!(storage.exist(&scened).await.unwrap());
+        assert!(!items.exist(&scened).await.unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tree whose catalog names a column the schema lacks refuses the whole run before
+    /// anything is unlinked, from either tree.
+    #[tokio::test]
+    async fn a_missing_reference_source_refuses_to_unlink() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let items = storage.item_files().unwrap();
+        let named = put_aged(&storage, b"named poster").await;
+        insert_poster(&pool, &named).await;
+        let orphan = put_aged(&storage, b"public orphan").await;
+        let item_orphan = put_aged(items, b"private orphan").await;
+        sqlx::query("ALTER TABLE builder.uploaded_contents RENAME COLUMN hash TO hash_moved")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        match collect(&pool, &storage, &[], wet()).await {
+            Err(GcError::Unreadable(message)) => {
+                assert!(message.contains("item-files"), "{message}");
+                assert!(message.contains("builder.uploaded_contents.hash"), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(storage.exist(&orphan).await.unwrap());
+        assert!(items.exist(&item_orphan).await.unwrap());
+        let scan = scan_scenes(&pool, std::slice::from_ref(&item_orphan))
+            .await
+            .unwrap();
+        let mut lock = lock_store_exclusive(&pool).await.unwrap();
+        assert!(
+            unlink_orphans_on(
+                &mut lock,
+                Pins::new(items, &[]),
+                std::slice::from_ref(&item_orphan),
+                &scan
+            )
+            .await
+            .is_err(),
+            "an immediate reclaim fails closed too"
+        );
+        lock.rollback().await.unwrap();
+        assert!(items.exist(&item_orphan).await.unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1551,7 +1973,7 @@ mod tests {
             .unwrap();
         let mut report = GcReport::default();
         let pins = Pins::new(&storage, &[]);
-        unlink_collected(&pool, &storage, pins, &keys, MIN_ORPHAN_AGE, &mut report)
+        unlink_collected(&pool, pins, &keys, MIN_ORPHAN_AGE, &mut report)
             .await
             .unwrap();
         assert_eq!((report.removed, report.refreshed), (1, 1));
