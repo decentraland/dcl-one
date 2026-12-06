@@ -213,9 +213,31 @@ impl FakeGraph {
             .collect()
     }
 
+    /// One request. A document of aliased fields (`c0: orders(... where:
+    /// $w0)`, `c1: ...`) answers each alias as the page of its own filter.
     fn answer(&self, query: &str, vars: &Value) -> Result<Value, ()> {
+        let Some(first_alias) = query.find("c0: ") else {
+            self.requests.lock().unwrap().push(Self::entity_of(query));
+            return self.page(query, vars);
+        };
+        let field = format!("{{ {}", &query[first_alias + "c0: ".len()..]);
+        self.requests.lock().unwrap().push(Self::entity_of(&field));
+        let mut data = serde_json::Map::new();
+        for i in 0.. {
+            let Some(where_) = vars.get(format!("w{i}")) else {
+                break;
+            };
+            let page = self.page(&field, &json!({ "first": vars["first"], "where": where_ }))?;
+            let Some(rows) = page["data"].as_object().and_then(|d| d.values().next()) else {
+                return Ok(page);
+            };
+            data.insert(format!("c{i}"), rows.clone());
+        }
+        Ok(json!({ "data": data }))
+    }
+
+    fn page(&self, query: &str, vars: &Value) -> Result<Value, ()> {
         let entity = Self::entity_of(query);
-        self.requests.lock().unwrap().push(entity.clone());
         // The Graph's own bounds: a request past them is a GraphQL error
         // (HTTP 200), never a longer page.
         for (arg, max) in [("first", 1000), ("skip", 5000)] {
@@ -15967,6 +15989,87 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
         .await
         .unwrap();
     }
+    own.drop().await;
+}
+
+/// On a node that reads its legacy orders and bids from the subgraphs, the
+/// requests of one 30 s expiry window share their memoized pages and counts,
+/// and `/v1/orders/open-by-items` asks each network once per 5,000 rows
+/// instead of twice per contract. An order past its expiry inside the window
+/// is still left out.
+#[tokio::test]
+async fn subgraph_order_readers_bound_their_upstream_requests() {
+    let Some(own) = super::tests::support::OwnDb::create("subgraph_bounds").await else {
+        return;
+    };
+    let up = FakeGraph::new();
+    let url = serve_graph(up.clone()).await;
+    let state = Arc::new(super::MarketplaceState::new(
+        own.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        market_settings(&url, &url, true),
+    ));
+    state.test_allow_loopback.store(true, Ordering::Relaxed);
+    assert!(!super::owned_items::walks_here(&state));
+    super::trade_events::tests::publish_cursors(&own.pool).await;
+    // Both calls of each pair below land in one expiry window, and the order
+    // that expired a millisecond ago is past that window's start.
+    let now_ms = loop {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if (50..25_000).contains(&now_ms.rem_euclid(30_000)) {
+            break now_ms;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let contract = |i: usize| format!("0x{i:040x}");
+    let token = (alloy_primitives::U256::from(1) << 216usize) + alloy_primitives::U256::from(7);
+    let order = |id: &str, expires_at: i64| json!({ "id": id, "marketplaceAddress": "0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539", "nftAddress": contract(1), "tokenId": token.to_string(), "owner": WALLET_A, "buyer": null, "price": "1000000000000000000", "status": "open", "expiresAt": expires_at.to_string(), "createdAt": "1700000000", "updatedAt": "1700000000", "nft": { "issuedId": "7" } });
+    up.set(
+        "orders",
+        vec![
+            order("open", now_ms + 86_400_000),
+            order("expired", now_ms - 1),
+        ],
+    );
+    let app = || market_router(state.clone());
+    let upstream = || std::mem::take(&mut *up.requests.lock().unwrap()).len();
+    let ids = |body: &Value| -> Vec<String> {
+        body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for uri in ["/v1/orders?status=open", "/v1/orders", "/v1/bids"] {
+        let (status, first) = get(app(), uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {first}");
+        assert_eq!(upstream(), 4, "{uri}: a page and a count on each network");
+        let (_, again) = get(app(), uri).await;
+        assert_eq!(upstream(), 0, "{uri}: answered from the memo");
+        assert_eq!(first, again, "{uri}");
+        if uri != "/v1/bids" {
+            assert_eq!(ids(&first), ["open", "open"], "{uri}: one per network");
+        }
+    }
+    let items = |n: usize| {
+        (1..=n)
+            .map(|i| format!("item={}-1", contract(i)))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let by_items = format!("/v1/orders/open-by-items?{}", items(200));
+    let (status, first) = get(app(), &by_items).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(ids(&first), ["open", "open"]);
+    assert_eq!(upstream(), 40, "200 contracts of 500 rows: 20 per network");
+    let (_, again) = get(app(), &by_items).await;
+    assert_eq!(upstream(), 0, "answered from the memo");
+    assert_eq!(first, again);
+    let (status, small) = get(app(), &format!("{by_items}&perContract=25")).await;
+    assert_eq!(status, StatusCode::OK, "{small}");
+    assert_eq!(ids(&small), ["open", "open"]);
+    assert_eq!(upstream(), 2, "5,000 rows: one request per network");
     own.drop().await;
 }
 
