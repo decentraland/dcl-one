@@ -288,14 +288,10 @@ async fn a_win_delivered_early_leaves_the_purchase_credited() {
     .await;
     assert_eq!(num(&available(&pool, &addr).await), 50.0);
     assert_eq!(purchase(&pool, &pi).await, ("paid".into(), 0, 0.0));
+    let other = unique("dp_other");
     ok(
         &app,
-        &dispute(
-            "charge.dispute.created",
-            &unique("dp_other"),
-            &pi,
-            "needs_response",
-        ),
+        &dispute("charge.dispute.created", &other, &pi, "needs_response"),
     )
     .await;
     assert_eq!(
@@ -303,6 +299,14 @@ async fn a_win_delivered_early_leaves_the_purchase_credited() {
         0.0,
         "the win covers its own dispute only"
     );
+    ok(&app, &dispute("charge.dispute.closed", &dp, &pi, "won")).await;
+    assert_eq!(
+        num(&available(&pool, &addr).await),
+        0.0,
+        "an old win cannot restore another dispute's revocation"
+    );
+    ok(&app, &dispute("charge.dispute.closed", &other, &pi, "won")).await;
+    assert_eq!(num(&available(&pool, &addr).await), 50.0);
     cleanup(&pool, &addr).await;
 
     let pending = scratch_wallet().address;
@@ -324,6 +328,63 @@ async fn a_win_delivered_early_leaves_the_purchase_credited() {
     assert_eq!(purchase(&pool, &pi).await, ("paid".into(), 0, 0.0));
     assert_reconciles(&pool, &pending, "a win before the payment").await;
     cleanup(&pool, &pending).await;
+}
+
+#[tokio::test]
+async fn an_unrelated_early_win_does_not_cancel_a_pending_dispute() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let addr = scratch_wallet().address;
+    let pi = unique("pi_pending_identity");
+    let won = unique("dp_won");
+    let pending = unique("dp_unresolved");
+    insert_pending(&state, &addr, &pi).await;
+    ok(&app, &dispute("charge.dispute.closed", &won, &pi, "won")).await;
+    ok(
+        &app,
+        &dispute("charge.dispute.created", &pending, &pi, "needs_response"),
+    )
+    .await;
+    ok(&app, &paid(&pi)).await;
+    assert_eq!(num(&available(&pool, &addr).await), 0.0);
+    assert_eq!(purchase(&pool, &pi).await, ("disputed".into(), 500, 50.0));
+    ok(&app, &dispute("charge.dispute.closed", &won, &pi, "won")).await;
+    assert_eq!(num(&available(&pool, &addr).await), 0.0);
+    ok(
+        &app,
+        &dispute("charge.dispute.closed", &pending, &pi, "won"),
+    )
+    .await;
+    assert_eq!(num(&available(&pool, &addr).await), 50.0);
+    cleanup(&pool, &addr).await;
+}
+
+#[tokio::test]
+async fn an_unknown_legacy_dispute_is_not_restored_by_an_unmatched_win() {
+    let Some(pool) = pool().await else { return };
+    let state = webhook_state(&pool);
+    let app = app(state.clone());
+    let addr = scratch_wallet().address;
+    let pi = unique("pi_legacy_dispute");
+    let dp = unique("dp_unidentified");
+    insert_pending(&state, &addr, &pi).await;
+    ok(
+        &app,
+        &dispute("charge.dispute.created", &dp, &pi, "needs_response"),
+    )
+    .await;
+    sqlx::query("UPDATE credits.payment_reversals SET dispute_id = NULL WHERE payment_intent = $1")
+        .bind(&pi)
+        .execute(&pool)
+        .await
+        .unwrap();
+    ok(&app, &dispute("charge.dispute.closed", &dp, &pi, "won")).await;
+    ok(&app, &paid(&pi)).await;
+    assert_eq!(num(&available(&pool, &addr).await), 0.0);
+    ok(&app, &dispute("charge.dispute.closed", &dp, &pi, "won")).await;
+    assert_eq!(num(&available(&pool, &addr).await), 0.0);
+    cleanup(&pool, &addr).await;
 }
 
 /// A lost dispute keeps its reversal; a closed inquiry revoked nothing and

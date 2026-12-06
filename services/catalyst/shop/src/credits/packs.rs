@@ -707,8 +707,8 @@ impl Credits {
         event_id: &str,
     ) -> Result<ReversalOutcome, ApiError> {
         let target = ReversalTarget::Cumulative(cumulative_refunded_cents);
-        Self::persist_reversal_in_tx(tx, payment_intent_id, &target).await?;
-        self.apply_reversal(tx, payment_intent_id, target, None, event_id)
+        Self::persist_reversal_in_tx(tx, payment_intent_id, &target, None).await?;
+        self.apply_reversal(tx, payment_intent_id, target, None, event_id, None)
             .await
     }
 
@@ -740,25 +740,25 @@ impl Credits {
         event_id: &str,
     ) -> Result<ReversalOutcome, ApiError> {
         Self::lock_payment_in_tx(tx, payment_intent_id).await?;
-        let won: Option<String> = sqlx::query_scalar(
-            "SELECT dispute_id FROM credits.dispute_wins WHERE payment_intent = $1",
+        let won: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM credits.dispute_wins WHERE payment_intent = $1 AND dispute_id = $2)",
         )
         .bind(payment_intent_id)
-        .fetch_optional(&mut **tx)
+        .bind(dispute_id)
+        .fetch_one(&mut **tx)
         .await?;
-        if let Some(won) = won
-            && dispute_id.is_none_or(|id| id == won)
-        {
-            tracing::info!(event_id = %event_id, payment_intent = %payment_intent_id, dispute = %won, "dispute already closed as won; nothing reversed");
+        if won {
             return Ok(ReversalOutcome::NothingToReverse);
         }
-        Self::persist_reversal_in_tx(tx, payment_intent_id, &ReversalTarget::Full).await?;
+        Self::persist_reversal_in_tx(tx, payment_intent_id, &ReversalTarget::Full, dispute_id)
+            .await?;
         self.apply_reversal(
             tx,
             payment_intent_id,
             ReversalTarget::Full,
             Some(status_label),
             event_id,
+            dispute_id,
         )
         .await
     }
@@ -785,6 +785,7 @@ impl Credits {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         payment_intent: &str,
         target: &ReversalTarget,
+        dispute_id: Option<&str>,
     ) -> Result<(), ApiError> {
         Self::lock_payment_in_tx(tx, payment_intent).await?;
         let cumulative = match target {
@@ -792,15 +793,17 @@ impl Credits {
             ReversalTarget::Full => None,
         };
         sqlx::query(
-            "INSERT INTO credits.payment_reversals (payment_intent, refunded_cents, disputed) \
-             VALUES ($1, GREATEST(COALESCE($2::bigint, 0), 0), $2::bigint IS NULL) \
+            "INSERT INTO credits.payment_reversals (payment_intent, refunded_cents, disputed, dispute_id) \
+             VALUES ($1, GREATEST(COALESCE($2::bigint, 0), 0), $2::bigint IS NULL, $3) \
              ON CONFLICT (payment_intent) DO UPDATE \
                  SET refunded_cents = GREATEST(credits.payment_reversals.refunded_cents, EXCLUDED.refunded_cents), \
                      disputed = credits.payment_reversals.disputed OR EXCLUDED.disputed, \
+                     dispute_id = CASE WHEN EXCLUDED.disputed THEN EXCLUDED.dispute_id ELSE credits.payment_reversals.dispute_id END, \
                      updated_at = timezone('UTC', now())",
         )
         .bind(payment_intent)
         .bind(cumulative)
+        .bind(dispute_id)
         .execute(&mut **tx)
         .await?;
         Ok(())
@@ -819,25 +822,32 @@ impl Credits {
         payment_intent: &str,
         event_id: &str,
     ) -> Result<Option<ReversalOutcome>, ApiError> {
-        let recorded: Option<(i64, bool)> = sqlx::query_as(
+        let recorded: Option<(i64, bool, Option<String>)> = sqlx::query_as(
             "SELECT r.refunded_cents, \
-                    r.disputed AND NOT EXISTS ( \
-                        SELECT 1 FROM credits.dispute_wins w WHERE w.payment_intent = r.payment_intent) \
+                    r.disputed AND (r.dispute_id IS NULL OR NOT EXISTS ( \
+                        SELECT 1 FROM credits.dispute_wins w WHERE w.payment_intent = r.payment_intent AND w.dispute_id = r.dispute_id)), r.dispute_id \
              FROM credits.payment_reversals r WHERE r.payment_intent = $1",
         )
         .bind(payment_intent)
         .fetch_optional(&mut **tx)
         .await?;
-        let (target, status_label) = match recorded {
-            Some((_, true)) => (ReversalTarget::Full, Some("disputed")),
-            Some((refunded_cents, false)) if refunded_cents > 0 => {
-                (ReversalTarget::Cumulative(refunded_cents), None)
+        let (target, status_label, dispute_id) = match recorded {
+            Some((_, true, id)) => (ReversalTarget::Full, Some("disputed"), id),
+            Some((refunded_cents, false, _)) if refunded_cents > 0 => {
+                (ReversalTarget::Cumulative(refunded_cents), None, None)
             }
             _ => return Ok(None),
         };
-        self.apply_reversal(tx, payment_intent, target, status_label, event_id)
-            .await
-            .map(Some)
+        self.apply_reversal(
+            tx,
+            payment_intent,
+            target,
+            status_label,
+            event_id,
+            dispute_id.as_deref(),
+        )
+        .await
+        .map(Some)
     }
 
     /// The lock, the clamp and the conditional UPDATE are one statement:
@@ -855,6 +865,7 @@ impl Credits {
         target: ReversalTarget,
         status_label: Option<&str>,
         event_id: &str,
+        dispute_id: Option<&str>,
     ) -> Result<ReversalOutcome, ApiError> {
         let cumulative: Option<i64> = match target {
             ReversalTarget::Cumulative(c) => Some(c),
@@ -949,14 +960,15 @@ impl Credits {
             sqlx::query(
                 "INSERT INTO credits.dispute_revocations \
                      (purchase_id, refunded_cents_before, revoked_credits_before, \
-                      removed_paid, removed_earned, revoke_event_id) \
-                 VALUES ($1, $2, $3::numeric, $4::numeric, $5::numeric, $6) \
+                      removed_paid, removed_earned, revoke_event_id, dispute_id) \
+                 VALUES ($1, $2, $3::numeric, $4::numeric, $5::numeric, $6, $7) \
                  ON CONFLICT (purchase_id) DO UPDATE \
                      SET refunded_cents_before = EXCLUDED.refunded_cents_before, \
                          revoked_credits_before = EXCLUDED.revoked_credits_before, \
                          removed_paid = EXCLUDED.removed_paid, \
                          removed_earned = EXCLUDED.removed_earned, \
                          revoke_event_id = EXCLUDED.revoke_event_id, \
+                         dispute_id = EXCLUDED.dispute_id, \
                          restore_event_id = NULL, restored_at = NULL, \
                          created_at = timezone('UTC', now()) \
                      WHERE credits.dispute_revocations.restore_event_id IS NOT NULL",
@@ -967,6 +979,7 @@ impl Credits {
             .bind(paid)
             .bind(earned)
             .bind(event_id)
+            .bind(dispute_id)
             .execute(&mut **tx)
             .await?;
         }
@@ -1004,9 +1017,7 @@ impl Credits {
         sqlx::query(
             "INSERT INTO credits.dispute_wins (payment_intent, dispute_id, event_id) \
              VALUES ($1, $2, $3) \
-             ON CONFLICT (payment_intent) DO UPDATE \
-                 SET dispute_id = EXCLUDED.dispute_id, event_id = EXCLUDED.event_id, \
-                     created_at = timezone('UTC', now())",
+             ON CONFLICT (payment_intent, dispute_id) DO NOTHING",
         )
         .bind(payment_intent)
         .bind(dispute_id)
@@ -1020,7 +1031,7 @@ impl Credits {
                         r.removed_paid, r.removed_earned \
                  FROM credits.purchases p \
                  JOIN credits.dispute_revocations r ON r.purchase_id = p.id \
-                 WHERE p.stripe_payment_intent = $1 AND r.restore_event_id IS NULL \
+                 WHERE p.stripe_payment_intent = $1 AND r.restore_event_id IS NULL AND r.dispute_id = $3 \
                  FOR UPDATE OF p, r \
              ), upd AS ( \
                  UPDATE credits.purchases p \
@@ -1043,6 +1054,7 @@ impl Credits {
         )
         .bind(payment_intent)
         .bind(event_id)
+        .bind(dispute_id)
         .fetch_optional(&mut **tx)
         .await?;
         let Some(row) = row else {

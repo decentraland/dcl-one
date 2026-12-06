@@ -4583,6 +4583,34 @@ recorded for a lease another claim took over changes nothing. The bootstrap
 defines the table; an existing database gains it from the object pass, so no
 step exists.
 
+## Stripe dispute restoration
+
+The webhook serializes settlement, refunds, dispute reversals and won closures
+by a transaction advisory lock on the PaymentIntent. Reversals received before
+settlement remain in `credits.payment_reversals`, keyed by PaymentIntent,
+with the greatest cumulative refund and the latest dispute identity.
+A won fact suppresses only that exact dispute; a missing legacy identity
+remains disputed until reconciled by an operator.
+
+A reversal of a paid purchase records its previous refund counters and the
+amount actually removed from each wallet bucket in
+`credits.dispute_revocations`, keyed by purchase. The snapshot includes the
+dispute identity. A won closure restores only a matching, unrestored snapshot
+while its purchase is still disputed, and marks the snapshot restored in the
+same transaction as the wallet and ledger entries. Spent credit shortfalls
+are never granted back. Refunds recorded during the dispute are applied after
+restoration. Wallet claim restrictions remain operator-controlled.
+
+`credits.dispute_wins` retains one fact per (PaymentIntent, dispute identity)
+so reordered or repeated events cannot reverse a won dispute or restore a
+different one. These tables are read by their primary keys for each relevant
+webhook; their size follows reversed purchases and dispute identities, rather
+than all webhook deliveries. Snapshots cascade with their purchase; pending
+reversals and won facts are retained because a settlement may arrive later.
+The bootstrap creates the snapshot and win tables; step
+`0119_stripe_dispute_identity` adds nullable identity to existing pending
+reversals without changing their refund amounts or dispute state.
+
 ## Shop broadcast control and pack admission
 
 The operator's broadcast admission control is one `shop.relayer_control` row,

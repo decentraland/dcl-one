@@ -1,0 +1,116 @@
+//! Upgrade regression for pending Stripe dispute identities.
+//! The configured DSN is used only to create and destroy this test's database.
+#![allow(clippy::unwrap_used, reason = "test support")]
+use catalyst_db::{MIGRATIONS_SQL, SCHEMA_SQL, schema_migrate};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+
+struct OwnedDatabase {
+    pool: PgPool,
+    admin: PgPool,
+    name: String,
+}
+
+impl OwnedDatabase {
+    async fn new() -> Option<Self> {
+        let url = match std::env::var("CATALYST_TEST_DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) if std::env::var_os("GITHUB_ACTIONS").is_some() => {
+                panic!("Stripe dispute upgrade requires CATALYST_TEST_DATABASE_URL in CI")
+            }
+            Err(_) => return None,
+        };
+        let options: PgConnectOptions = url.parse().unwrap();
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone().database("postgres"))
+            .await
+            .unwrap();
+        let name = format!(
+            "catalyst_test_lib_{}_dispute_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                options
+                    .database(&name)
+                    .options([("TimeZone", "UTC"), ("search_path", "content,meta")]),
+            )
+            .await
+            .unwrap();
+        catalyst_db::apply_schema(&pool).await.unwrap();
+        Some(Self { pool, admin, name })
+    }
+
+    async fn close(self) {
+        self.pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{}\" WITH (FORCE)",
+            self.name
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        self.admin.close().await;
+    }
+}
+
+const STEP: &str = "0119_stripe_dispute_identity";
+
+#[tokio::test]
+async fn pending_dispute_identity_upgrade_preserves_unknown_reversals() {
+    let Some(db) = OwnedDatabase::new().await else {
+        return;
+    };
+    let pool = &db.pool;
+    // Only this test's owned database is changed to model the older layout.
+    sqlx::raw_sql(
+        "ALTER TABLE credits.payment_reversals DROP COLUMN dispute_id;
+         INSERT INTO credits.payment_reversals(payment_intent, refunded_cents, disputed)
+         VALUES ('pi_before_identity', 123, true);",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(STEP)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let migrated = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(
+        migrated.steps.iter().any(|step| step == STEP),
+        "{migrated:?}"
+    );
+    let reversal: (i64, bool, Option<String>) = sqlx::query_as(
+        "SELECT refunded_cents, disputed, dispute_id FROM credits.payment_reversals
+         WHERE payment_intent = 'pi_before_identity'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(reversal, (123, true, None));
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.payment_reversals")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    db.close().await;
+}

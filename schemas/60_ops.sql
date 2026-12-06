@@ -396,6 +396,7 @@ CREATE TABLE credits.payment_reversals (
     payment_intent text NOT NULL,
     refunded_cents bigint NOT NULL DEFAULT 0,
     disputed boolean NOT NULL DEFAULT false,
+    dispute_id text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT payment_reversals_pkey PRIMARY KEY (payment_intent),
     CONSTRAINT payment_reversals_refunded_check CHECK (refunded_cents >= 0)
@@ -412,6 +413,7 @@ CREATE TABLE credits.payment_reversals (
 -- disputed again. Read by primary key once per won dispute.
 CREATE TABLE credits.dispute_revocations (
     purchase_id bigint NOT NULL,
+    dispute_id text,
     refunded_cents_before bigint NOT NULL,
     revoked_credits_before numeric NOT NULL,
     removed_paid numeric NOT NULL,
@@ -434,14 +436,14 @@ CREATE TABLE credits.dispute_revocations (
 -- a later `charge.dispute.created` / `funds_withdrawn` of the same dispute
 -- (Stripe does not order deliveries) revokes nothing, and a grant that lands
 -- after it does not apply the dispute `payment_reversals` latched. Stripe
--- allows one dispute per charge; the latest win is kept. No foreign key, for
+-- wins are retained separately by dispute identity. No foreign key, for
 -- the same reason as `payment_reversals`.
 CREATE TABLE credits.dispute_wins (
     payment_intent text NOT NULL,
     dispute_id text NOT NULL,
     event_id text NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
-    CONSTRAINT dispute_wins_pkey PRIMARY KEY (payment_intent)
+    CONSTRAINT dispute_wins_pkey PRIMARY KEY (payment_intent, dispute_id)
 );
 
 -- One open cart per wallet; the address is the natural key.
