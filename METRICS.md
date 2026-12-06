@@ -530,6 +530,42 @@ range alone. A pass that walks one publishes the collection about half a
 second later than its fold would have published, and no read is refused in
 between.
 
+## Sales coverage of collections without an NFT watch (2026-12-06)
+
+**Before:** every check of a network's sales publication (each read that
+shows a latest sale, the Account NFT page and the creators directory among
+them) asked whether a collection created by the NFT walk's time had no
+watch. It probed `shop.nft_contract` once per collection of the network.
+
+**After:** it reads the network's earliest creation time in
+`shop.nft_watch_missing`, a set that statement triggers on both tables keep
+equal to that anti-join, and compares it with the walk's time.
+
+**Method:** `EXPLAIN (ANALYZE, BUFFERS)` of the prepared statements, warm.
+Before: on the development deployment's database, read-only, with 6,251
+Polygon and 42 Ethereum collections, all watched. After: on a local
+PostgreSQL 17.6 copy of those collection keys, watches and NFT cursor times,
+with the schema of this tree. The cursor lookup, read on the development
+database by its primary key, took 2 buffers on each network.
+
+| Statement | Plan | Polygon buffers | Polygon ms | Ethereum buffers |
+| --- | --- | ---: | ---: | ---: |
+| Before: the anti-join | custom | 15,474 | 31.9 to 34.5 | 11 |
+| After: the set empty, as on the development data | custom | 1 | 0.005 | 1 |
+| After: one unwatched collection before the walk's time | custom | 2 | 0.009 | |
+| After: 6,000 unwatched collections past the walk's time | custom | 4 | 0.037 | |
+| After: the same | generic | 4 | 0.011 | 3 |
+
+An `EXISTS` over the set with the walk's time joined in read all 6,000 rows
+(70 buffers) under both plans, since the planner expected an early match. The
+minimum reads the index's first entry whatever the set holds.
+
+Writers pay the triggers. On the copy, per statement: a 100-collection
+update that changes no key 0.18 ms (it returns before taking the fence), a
+collection insert 0.07 ms, a watch insert 0.15 ms, a watch progress update
+0.07 ms and a watch delete 0.06 ms. The object pass's seed of the set read
+330 buffers in 1.4 ms.
+
 ## Marketplace v1 items before listing enrichment
 
 On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
