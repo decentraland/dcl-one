@@ -1,13 +1,15 @@
 import { z } from "zod";
 
+import { PROFILE_FACES_PATH } from "@web-core/catalyst/memberProfiles";
+
 import { profileFaceUrl } from "../../auth/profile-face-url";
 import { siteBase } from "../bases";
 import { catalystBase, postPublicJSON, type GetOptions } from "../client";
 import { ETH_ADDRESS_RE } from "../format/address";
 
 /**
- * The name, face and claimed-name flag of a batch of wallets, read from `POST /lambdas/profiles`
- * 100 wallets at a time. Client-safe.
+ * The name, face and claimed-name flag of a batch of wallets, read from the node's profile faces
+ * (`/lambdas/profiles` without the items) 100 wallets at a time. Client-safe.
  */
 
 /** A profile's name and face change rarely. */
@@ -81,7 +83,7 @@ export async function fetchMemberProfiles(
   const profiles: MemberProfiles = {};
   for (let i = 0; i < addresses.length; i += BATCH) {
     const batch = await postPublicJSON(
-      "/lambdas/profiles",
+      PROFILE_FACES_PATH,
       { ids: addresses.slice(i, i + BATCH) },
       { ...opts, base, allowEmpty: true },
     );
