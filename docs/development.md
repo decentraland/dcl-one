@@ -168,8 +168,8 @@ marketplace-server. Step 1 is a precondition of step 2's deploy, and it must lan
    ceiling is separate from the direct signer's signed fee cap.
 
    Creator setup calls pass the network-gas ceiling: `createCollection` on the chain's CollectionManager
-   naming its CollectionFactoryV3, MANA `approve` of that CollectionManager, and `setMinters` that makes the
-   CollectionStore minter permission granted or revoked on a catalogued collection running recorded collection code. Calls
+   naming its CollectionFactoryV3, MANA `approve` of that CollectionManager, and `setMinters` granting or revoking
+   the CollectionStore minter permission on a catalogued collection running recorded collection code. Calls
    are recognized from the signed inner call on Polygon and Amoy; anything else keeps the ceiling. Signature
    verification, the contract allowlist, the wallet quota, simulation and the direct signer's fee cap
    (`RELAYER_MAX_FEE_PER_GAS_WEI`) still apply to them.
