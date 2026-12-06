@@ -17813,7 +17813,10 @@ CREATE TABLE shop.committee_event (
 
 -- Tip forwards (POST /events-notifier/forward-blockchain) waiting for the
 -- MANA transfer index to reach their transaction. Workload: one row per tip,
--- deleted once notified, rejected or an hour old; at most 20 per sender
+-- deleted once notified or rejected, or once the published index's head
+-- block is an hour past it with no transfer of the signer in it (never by
+-- the wall clock alone: an index outage keeps every row, and no forward is
+-- stored while the index does not serve); at most 20 per sender
 -- (under a per-sender advisory lock; past it the sender's oldest unmatched
 -- claim is evicted) and MARKETPLACE_TIP_MAX_PENDING in all (past it the
 -- oldest unmatched claim over 5 minutes old is evicted through
