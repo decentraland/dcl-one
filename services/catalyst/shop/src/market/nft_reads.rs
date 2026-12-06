@@ -6841,16 +6841,9 @@ mod tests {
         own.drop().await;
     }
 
-    /// A repeatable-read writer whose snapshot predates the rank's
-    /// installation cannot place an oversize name among ordinals it cannot
-    /// see: it fails to serialize, and its retry places the name in order.
-    #[tokio::test]
-    async fn an_oversize_writer_older_than_the_rank_retries() {
-        let Some(own) = crate::market::tests::support::OwnDb::create("landlongretry").await else {
-            return;
-        };
-        let pool = &own.pool;
-        let land = crate::land_authz::LAND_MAINNET.land_registry;
+    /// A database from before the name rank: its objects dropped, the
+    /// installation marker included.
+    async fn drop_land_name_rank(pool: &sqlx::PgPool) {
         sqlx::raw_sql(
             "DROP TRIGGER lock_right_name_rank ON land_authz.token_right;
              DROP TRIGGER lock_metadata_name_rank ON shop.land_data;
@@ -6867,26 +6860,10 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
-             VALUES ('{land}', 1, 'owner', 1, 0);
-             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
-             VALUES ('{land}', 1, repeat('M', 2100) || 'z', 1, 0);"
-        )))
-        .execute(pool)
-        .await
-        .unwrap();
-        // The old writer's snapshot, taken before the installation, touches
-        // neither source.
-        let mut old = pool.begin().await.unwrap();
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *old)
-            .await
-            .unwrap();
-        sqlx::query("SELECT pg_current_snapshot()")
-            .execute(&mut *old)
-            .await
-            .unwrap();
+    }
+
+    /// The real migrator, on its own connection, installs the rank.
+    async fn install_land_name_rank(pool: &sqlx::PgPool) {
         let migration_pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect_with((*pool.connect_options()).clone())
@@ -6900,6 +6877,151 @@ mod tests {
         .await
         .unwrap();
         migration_pool.close().await;
+    }
+
+    /// A repeatable-read transaction whose snapshot is taken now, touching
+    /// neither source.
+    async fn pinned_snapshot(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_current_snapshot()")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    /// `sql` on `conn` fails to serialize.
+    async fn refused_to_serialize(conn: &mut sqlx::PgConnection, sql: &str) {
+        let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(conn)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("40001"),
+            "{sql}: {refused}"
+        );
+    }
+
+    /// Writers whose snapshots predate the rank's installation delete a
+    /// token's metadata or its right: neither commits over rank rows it
+    /// cannot see. Their fresh retries leave the first page the legacy one.
+    #[tokio::test]
+    async fn old_snapshot_deletes_retry_after_the_rank_installs() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landolddeletes").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        drop_land_name_rank(pool).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, 'owner', 1, 0 FROM generate_series(1, 3) g;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log) VALUES
+               ('{land}', 1, 'Alpha', 1, 0), ('{land}', 2, 'Beta', 1, 0), ('{land}', 3, 'Gamma', 1, 0);"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut old_names = pinned_snapshot(pool).await;
+        let mut old_rights = pinned_snapshot(pool).await;
+        install_land_name_rank(pool).await;
+        let unname = "DELETE FROM shop.land_data WHERE token_id = 1";
+        let withdraw = "DELETE FROM land_authz.token_right WHERE token_id = 2";
+        refused_to_serialize(&mut old_names, unname).await;
+        old_names.rollback().await.unwrap();
+        refused_to_serialize(&mut old_rights, withdraw).await;
+        old_rights.rollback().await.unwrap();
+        for retry in [unname, withdraw] {
+            let mut tx = pinned_snapshot(pool).await;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(retry.to_owned()))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+            assert_eq!(ranked, legacy, "after {retry}");
+        }
+        let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+        assert_eq!(legacy, ["3"]);
+        assert_eq!(ranked, legacy);
+        own.drop().await;
+    }
+
+    /// One UPDATE moves two metadata keys holding the same oversize name,
+    /// 2 to 3 and then 1 to 2: the moved names are placed, the one landing
+    /// on an equal name included, and the one-row page is the legacy one.
+    #[tokio::test]
+    async fn a_metadata_key_move_places_the_moved_names() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landkeymove").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, 'owner', 1, 0 FROM generate_series(1, 4) g;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 2, repeat('A', 2101) || 'a', 1, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 1, repeat('A', 2101) || 'a', 1, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 4, repeat('A', 2101) || 'z', 1, 0);"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        // Heap order moves 2 first, so the key it frees takes 1.
+        let moved: Vec<i64> = sqlx::raw_sql(
+            "SET enable_indexscan = off; SET enable_bitmapscan = off;
+             UPDATE shop.land_data SET token_id = token_id + 1 WHERE token_id IN (1, 2) RETURNING token_id::bigint;
+             RESET enable_indexscan; RESET enable_bitmapscan;",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+        assert_eq!(moved, [3, 2]);
+        assert_long_names_ordered(pool, "key move").await;
+        let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+        assert_eq!(legacy, ["2"]);
+        assert_eq!(ranked, legacy);
+        own.drop().await;
+    }
+
+    /// A repeatable-read writer whose snapshot predates the rank's
+    /// installation cannot place an oversize name among ordinals it cannot
+    /// see: it fails to serialize, and its retry places the name in order.
+    #[tokio::test]
+    async fn an_oversize_writer_older_than_the_rank_retries() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landlongretry").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        drop_land_name_rank(pool).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             VALUES ('{land}', 1, 'owner', 1, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 1, repeat('M', 2100) || 'z', 1, 0);"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        // The old writer's snapshot, taken before the installation, touches
+        // neither source.
+        let mut old = pinned_snapshot(pool).await;
+        install_land_name_rank(pool).await;
         let insert = format!(
             "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
              VALUES ('{land}', 2, 'owner', 2, 0);

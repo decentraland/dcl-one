@@ -270,10 +270,12 @@ CREATE INDEX token_name_long_estate_idx ON land_authz.token_name_rank (token_add
 CREATE INDEX token_name_long_writer_idx ON land_authz.token_name_rank (token_address, long_order)
     WHERE octet_length(name) > 2000;
 
--- Only an insertion or change of an oversize name needs a new ordinal.
--- Its one row is created with the rank, and every writer that places an
--- oversize name updates it: a repeatable-read writer whose snapshot cannot
--- see the current row, or a newer writer's update, retries with a fresh one.
+-- The rank's installation marker and the oversize names' writer row. Its one
+-- row is created with the rank. Every statement that can change the rank
+-- requires it visible, so a repeatable-read writer whose snapshot predates the
+-- installation retries with a fresh one. Every writer that places an oversize
+-- name also updates it, so a writer whose snapshot misses a newer placement
+-- retries too.
 CREATE TABLE land_authz.long_name_writer (
     singleton boolean PRIMARY KEY CHECK (singleton)
 );
@@ -281,10 +283,15 @@ INSERT INTO land_authz.long_name_writer (singleton) VALUES (true);
 
 -- Folds can visit the same keys in opposite orders. Acquire one lock
 -- before either source statement locks its first token. Readers never
--- take the writer lock.
+-- take the writer lock. A snapshot that cannot see the installation marker
+-- cannot see the rank rows its row triggers would write either.
 CREATE FUNCTION land_authz.lock_name_rank_writer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('land_authz.token_name_rank', 0));
+    IF NOT EXISTS (SELECT 1 FROM land_authz.long_name_writer) THEN
+        RAISE EXCEPTION 'the LAND name rank is newer than this transaction''s snapshot'
+            USING ERRCODE = 'serialization_failure', HINT = 'Retry the transaction.';
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -456,8 +463,9 @@ BEGIN
 END;
 $$;
 
--- Order the oversize names a statement wrote in one registry, including names
--- with no right yet: one by one, or by one ranking by name when they are more
+-- Order the oversize names a statement wrote in one registry, each without an
+-- ordinal, including names with no right yet: one by one, or by one ranking
+-- by name when they are more
 -- than 256 and than a quarter of the registry's oversize names, so each
 -- written name costs a bounded number of comparisons either way. Deleting or
 -- shortening a name leaves the other ordinals in place.
@@ -480,36 +488,27 @@ BEGIN
             RETURN;
         END IF;
     END IF;
-    UPDATE land_authz.token_name_rank SET long_order = NULL
-    WHERE token_address = registry AND token_id = ANY(ids);
     FOREACH id IN ARRAY ids LOOP
         PERFORM land_authz.place_long_name(registry, id);
     END LOOP;
 END;
 $$;
 
+-- The statement's batch: every key it wrote whose rank row holds an
+-- oversize name without an ordinal. The row trigger clears the ordinal of
+-- every name it changes, a key moved onto an equal name included.
 CREATE FUNCTION land_authz.order_long_names() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     batch record;
 BEGIN
-    IF TG_OP = 'UPDATE' THEN
-        FOR batch IN
-            SELECT n.token_address, array_agg(n.token_id ORDER BY n.token_id) AS ids
-            FROM written n LEFT JOIN previous p USING (token_address, token_id)
-            WHERE octet_length(n.name) > 2000 AND n.name IS DISTINCT FROM p.name
-            GROUP BY n.token_address ORDER BY n.token_address
-        LOOP
-            PERFORM land_authz.order_written_long_names(batch.token_address, batch.ids);
-        END LOOP;
-    ELSE
-        FOR batch IN
-            SELECT n.token_address, array_agg(n.token_id ORDER BY n.token_id) AS ids
-            FROM written n WHERE octet_length(n.name) > 2000
-            GROUP BY n.token_address ORDER BY n.token_address
-        LOOP
-            PERFORM land_authz.order_written_long_names(batch.token_address, batch.ids);
-        END LOOP;
-    END IF;
+    FOR batch IN
+        SELECT n.token_address, array_agg(n.token_id ORDER BY n.token_id) AS ids
+        FROM written n JOIN land_authz.token_name_rank r USING (token_address, token_id)
+        WHERE octet_length(r.name) > 2000 AND r.long_order IS NULL
+        GROUP BY n.token_address ORDER BY n.token_address
+    LOOP
+        PERFORM land_authz.order_written_long_names(batch.token_address, batch.ids);
+    END LOOP;
     RETURN NULL;
 END;
 $$;
@@ -528,7 +527,7 @@ CREATE TRIGGER clear_land_names AFTER TRUNCATE ON shop.land_data
 CREATE TRIGGER order_inserted_long_names AFTER INSERT ON shop.land_data
     REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION land_authz.order_long_names();
 CREATE TRIGGER order_updated_long_names AFTER UPDATE ON shop.land_data
-    REFERENCING OLD TABLE AS previous NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION land_authz.order_long_names();
+    REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION land_authz.order_long_names();
 
 -- Both source triggers are installed before seeding the new table. The migration
 -- holds their relation locks through commit, including the initial copy.
