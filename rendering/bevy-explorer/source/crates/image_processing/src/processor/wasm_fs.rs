@@ -9,12 +9,24 @@ use wasm_bindgen_futures::JsFuture;
 // The entry is the one read, by its key: looking the url up again can find a shared entry made
 // meanwhile, which the url's unchecked bytes must not overwrite.
 
-/// The entry's bytes, and its key.
-pub async fn read_file(filename: &str) -> Result<(Vec<u8>, String), anyhow::Error> {
-    read_file_internal(filename).await.map_err(|e| {
-        tracing::error!("{e:?}");
-        anyhow::anyhow!("{e:?}")
-    })
+/// The web cache as the processor reads and replaces it.
+pub(crate) struct CacheFiles;
+
+impl CacheFiles {
+    /// The entry's bytes, and its key.
+    pub async fn read_file(&self, filename: &str) -> Result<(Vec<u8>, String), anyhow::Error> {
+        read_file_internal(filename).await.map_err(|e| {
+            tracing::error!("{e:?}");
+            anyhow::anyhow!("{e:?}")
+        })
+    }
+
+    pub async fn write_file(&self, key: &str, data: &[u8]) -> Result<(), anyhow::Error> {
+        write_file_internal(key, data).await.map_err(|e| {
+            tracing::error!("{e:?}");
+            anyhow::anyhow!("{e:?}")
+        })
+    }
 }
 
 async fn read_file_internal(filename: &str) -> Result<(Vec<u8>, String), JsValue> {
@@ -30,13 +42,6 @@ async fn read_file_internal(filename: &str) -> Result<(Vec<u8>, String), JsValue
     let mut data = vec![0u8; type_array.length() as usize];
     type_array.copy_to(&mut data);
     Ok((data, key))
-}
-
-pub async fn write_file(key: &str, data: &[u8]) -> Result<(), anyhow::Error> {
-    write_file_internal(key, data).await.map_err(|e| {
-        tracing::error!("{e:?}");
-        anyhow::anyhow!("{e:?}")
-    })
 }
 
 pub async fn write_file_internal(key: &str, data: &[u8]) -> Result<(), JsValue> {

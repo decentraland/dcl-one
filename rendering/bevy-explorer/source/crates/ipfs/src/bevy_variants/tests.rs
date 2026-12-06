@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    ipfs_path::IpfsType, ContentMap, EndpointConfig, IpfsEntity, RealmConfig, ServerAbout,
+    cache_writer::tests::flush_cache_writes, ipfs_path::IpfsType, ContentMap, EndpointConfig,
+    IpfsEntity, RealmConfig, ServerAbout,
 };
 use bevy::asset::io::Reader;
 use common::sync::MutexExt;
@@ -570,6 +571,7 @@ async fn a_texture_variant_is_served_as_its_ktx2_and_cached_under_its_url() {
     assert!(io.served_bevy_variant(&path));
     // the KTX2 under a digest of its url, and nothing beside it, under the original's hash or
     // under the variant's path
+    flush_cache_writes(&io).await;
     let name = cache_name(&base, &served_path(&cid));
     assert_eq!(std::fs::read(dir.join(&name)).unwrap(), ktx2);
     assert!(!dir.join(format!("{name}.dds")).exists());
@@ -679,6 +681,7 @@ async fn reads_count_under_the_first_kind_asked_for() {
     read_all(&io, &path).await;
     assert_eq!(io.bevy_variants.load_counts()[0].1, counts(0, 0));
     assert_eq!(io.bevy_variants.load_counts()[1].1, counts(1, 1));
+    flush_cache_writes(&io).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -690,6 +693,7 @@ async fn a_file_read_again_counts_once() {
     read_all(&io, &path).await;
     read_all(&io, &path).await;
     assert_eq!(io.bevy_variants.load_counts()[0].1, counts(1, 1));
+    flush_cache_writes(&io).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -707,6 +711,7 @@ async fn a_failed_variant_counts_its_file_as_the_original() {
     assert_eq!(io.bevy_variants.load_counts()[0].1, counts(1, 0));
     assert_eq!(read_all(&io, &path).await, b"original png");
     assert_eq!(io.bevy_variants.load_counts()[0].1, counts(1, 0));
+    flush_cache_writes(&io).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -788,6 +793,7 @@ async fn a_wearable_entity_fetches_its_manifest_and_reads_its_variants() {
     assert!(io.served_bevy_variant(&path));
     assert_eq!(requests_for(&log, &manifest_route), 1);
     assert_eq!(requests_for(&log, &variant_route), 1);
+    flush_cache_writes(&io).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -811,6 +817,7 @@ async fn a_texture_variant_whose_header_names_no_bc_format_falls_back_to_the_ori
     assert_eq!(read_all(&io, &path).await, b"original png");
     assert!(!io.served_bevy_variant(&path));
     // the rejected copy is dropped from the cache, so a later session does not read it again
+    flush_cache_writes(&io).await;
     let name = cache_name(&base, &served_path(VARIANT_CID));
     assert!(!dir.join(&name).exists());
     assert!(!dir.join(ORIGINAL_CID).exists());
@@ -842,6 +849,7 @@ async fn a_variant_that_is_no_ktx2_falls_back_to_the_original() {
     let path = content_path("tex.png");
 
     assert_eq!(read_all(&io, &path).await, b"original png");
+    flush_cache_writes(&io).await;
     let name = cache_name(&base, &served_path(VARIANT_CID));
     assert!(!dir.join(&name).exists());
     {
@@ -896,6 +904,7 @@ async fn a_glb_variant_is_read_as_served() {
     // the loader reads the GLB as served, and the cache holds it under a digest of its url
     assert_eq!(read_all(&io, &path).await, served);
     assert!(io.served_bevy_variant(&path));
+    flush_cache_writes(&io).await;
     let name = cache_name(&base, &served_path_of("glb", &cid));
     assert_eq!(std::fs::read(dir.join(&name)).unwrap(), served);
     assert!(!dir.join(ORIGINAL_CID).exists());
@@ -928,6 +937,7 @@ async fn a_glb_variant_that_is_not_a_glb_falls_back_to_the_original() {
 
     assert_eq!(read_all(&io, &path).await, b"original glb");
     assert!(!io.served_bevy_variant(&path));
+    flush_cache_writes(&io).await;
     let name = cache_name(&base, &served_path_of("glb", &cid));
     assert!(!dir.join(&name).exists());
     {
@@ -1201,6 +1211,7 @@ async fn files_wait_for_a_pending_manifest_only_until_its_deadline() {
         parse_manifest(manifest.as_bytes()).unwrap(),
     )));
     assert_eq!(reading.await.unwrap(), ktx2);
+    flush_cache_writes(&io).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1318,6 +1329,7 @@ async fn files_wait_for_a_pending_base_then_for_the_manifest_deadline() {
     sender.send_replace(loaded);
     assert_eq!(reading.await.unwrap(), ktx2);
     assert_eq!(requests_for(&log, &variant_route), 1);
+    flush_cache_writes(&io).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
 

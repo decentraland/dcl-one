@@ -2115,6 +2115,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   downloaded again in every session. An entry under a content hash is never dropped this way: it
   was checked against the hash before it was written, so a bad one is the asset processor's
   output or disk damage, which belong to the processor and the disk, not to a retry.
+- **A native download returns before its disk cache file exists.** A bounded background writer
+  publishes the file, and a download the writer has no room for writes its entry itself. Cache
+  reads through `IpfsIo::read_cached` see the pending bytes; a reader that opens the cache file
+  itself can find it missing.
+  [ADR](../../../../docs/adr/2026-12-05-explorer-background-disk-cache.md).
 - **The service worker does not answer content requests from the content cache.** The engine
   reads `ipfs-path-cache-v2` itself before it queues a download (`crates/ipfs/src/lib.rs`, the
   variants client), so a lookup in the worker could only repeat that miss; the worker only trims

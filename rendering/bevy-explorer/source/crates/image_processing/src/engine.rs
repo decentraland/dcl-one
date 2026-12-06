@@ -42,8 +42,12 @@ impl Plugin for ImageProcessingPlugin {
             let (req_sx, req_rx) = unbounded_channel();
             let (resp_sx, resp_rx) = unbounded_channel();
             app.insert_resource(Channels { req_sx, resp_rx });
-            std::thread::spawn(|| {
-                bevy::tasks::block_on(crate::processor::process_events(req_rx, resp_sx))
+            // `IpfsIoPlugin` is added before this plugin
+            let files = crate::processor::CacheFiles::new(
+                app.world().resource::<IpfsResource>().inner.clone(),
+            );
+            std::thread::spawn(move || {
+                bevy::tasks::block_on(crate::processor::process_events(req_rx, resp_sx, files))
             });
         }
 

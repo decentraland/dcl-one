@@ -98,5 +98,5 @@ pub async fn image_processor_run() {
         .1
         .take()
         .unwrap();
-    processor::process_events(req_rx, resp_sx).await
+    processor::process_events(req_rx, resp_sx, processor::CacheFiles).await
 }

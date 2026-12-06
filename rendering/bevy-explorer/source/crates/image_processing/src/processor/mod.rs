@@ -16,16 +16,17 @@ use block_compression::BC7Settings;
 use ddsfile::{Caps2, Dds, DxgiFormat};
 use gltf::Glb;
 #[cfg(not(target_arch = "wasm32"))]
-use native_fs::{read_file, write_file};
+pub(crate) use native_fs::CacheFiles;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 #[cfg(target_arch = "wasm32")]
-use wasm_fs::{read_file, write_file};
+pub(crate) use wasm_fs::CacheFiles;
 
 use crate::{AssetForProcessing, ProcessingAssetType, ProcessorRequest, ProcessorResponse};
 
 pub(crate) async fn process_events(
     mut req_rx: UnboundedReceiver<ProcessorRequest>,
     resp_sx: UnboundedSender<ProcessorResponse>,
+    files: CacheFiles,
 ) {
     // requests taken from the channel, not yet processed
     let mut pending: VecDeque<AssetForProcessing> = VecDeque::new();
@@ -61,7 +62,7 @@ pub(crate) async fn process_events(
         let cache_write = matches!(req.ty, ProcessingAssetType::Ktx2Cache);
 
         // the read yields the entry's key (on web, the cache entry the url resolves to)
-        let Ok((raw_bytes, key)) = read_file(&req.cache_path).await else {
+        let Ok((raw_bytes, key)) = files.read_file(&req.cache_path).await else {
             error!("can't read {:?}", req.cache_path);
             if cache_write {
                 take_ktx2_result(&req);
@@ -100,7 +101,7 @@ pub(crate) async fn process_events(
             },
         };
 
-        let Ok(()) = write_file(&key, &data).await else {
+        let Ok(()) = files.write_file(&key, &data).await else {
             error!("can't write {:?}", req.base_path);
             let _ = resp_sx.send(Err(req));
             continue;

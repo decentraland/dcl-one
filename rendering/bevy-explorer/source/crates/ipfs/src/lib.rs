@@ -3,6 +3,8 @@
 mod batch_sizes;
 pub mod bevy_variants;
 pub mod cache_heal;
+#[cfg_attr(target_arch = "wasm32", path = "cache_writer_web.rs")]
+mod cache_writer;
 pub mod content_hash;
 mod debug_panel;
 mod download;
@@ -44,7 +46,6 @@ use futures_io::{AsyncRead, AsyncSeek};
 use web_time::{Duration, Instant};
 
 use anyhow::anyhow;
-use async_std::io::WriteExt;
 use bevy::{
     asset::{
         io::{
@@ -1214,7 +1215,7 @@ pub struct IpfsIo {
     is_preview: bool, // determines whether we always retry failed assets immediately
     default_io: Box<dyn ErasedAssetReader>,
     default_fs_path: Option<PathBuf>,
-    next_cache_part: AtomicU64,
+    cache_writer: Arc<cache_writer::CacheWriter>,
     realm_config_receiver: tokio::sync::watch::Receiver<Option<RealmConfig>>,
     realm_config_sender: tokio::sync::watch::Sender<Option<RealmConfig>>,
     pub context: AsyncRwLock<IpfsContext>,
@@ -1257,7 +1258,7 @@ impl IpfsIo {
             is_preview,
             default_io,
             default_fs_path,
-            next_cache_part: AtomicU64::new(0),
+            cache_writer: Default::default(),
             realm_config_receiver: receiver,
             realm_config_sender: sender,
             context: AsyncRwLock::new(IpfsContext {
@@ -1303,7 +1304,11 @@ impl IpfsIo {
         }
     }
 
+    /// The cache trim of the exit. It closes disk cache publication on this `IpfsIo` for good,
+    /// and removes the oldest files down to `max_size` without a wait for stalled writes.
     pub fn trim_cache(&self, max_size: u64) {
+        let _trim_guard = self.cache_writer.close_for_trim();
+
         let Some(cache_path) = self.cache_path() else {
             return;
         };
@@ -1315,6 +1320,12 @@ impl IpfsIo {
         let mut files = folder
             .filter_map(|f| {
                 let Ok(f) = f else { return None };
+
+                // the cache is closed, so no staging file of a write in progress is published
+                if self.cache_writer.is_own_staging(&f.file_name()) {
+                    let _ = std::fs::remove_file(f.path());
+                    return None;
+                }
 
                 let Ok(metadata) = f.metadata() else {
                     return None;
@@ -1631,24 +1642,18 @@ impl IpfsIo {
         }
     }
 
-    /// True if bytes for `hash` are already in the on-disk content cache.
-    pub fn is_cached(&self, hash: &str) -> bool {
-        self.cache_path()
-            .and_then(|p| p.join_relative(hash))
-            .map(|p| p.exists())
-            .unwrap_or(false)
-    }
-
     pub fn cache_path(&self) -> Option<&Path> {
         self.default_fs_path.as_deref()
     }
 
-    /// The cached bytes under `key` on native. Web reads go through `web_cache`.
-    async fn read_disk_cache(&self, key: &CacheKey) -> Result<Option<Vec<u8>>, std::io::Error> {
-        let Some(cached) = self
-            .cache_path()
-            .and_then(|root| root.join_relative(key.name()))
-        else {
+    /// The bytes cached under the name `key` on native: those of a download whose disk write is
+    /// still pending, else the cache file. A reader that opens the file itself misses the first.
+    /// Web reads go through `web_cache`.
+    pub async fn read_cached(&self, key: &str) -> Result<Option<Vec<u8>>, std::io::Error> {
+        if let Some(bytes) = self.cache_writer.pending_bytes(key) {
+            return Ok(Some(bytes.as_ref().to_vec()));
+        }
+        let Some(cached) = self.cache_path().and_then(|root| root.join_relative(key)) else {
             return Ok(None);
         };
         let Ok(mut reader) = self.default_io.read(&cached).await else {
@@ -1657,23 +1662,6 @@ impl IpfsIo {
         let mut buffer = Vec::default();
         reader.read_to_end(&mut buffer).await?;
         Ok(Some(buffer))
-    }
-
-    /// Drops the native cache entry under `key` and returns whether it existed. Web eviction
-    /// goes through `web_cache`.
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn forget_disk_cache(&self, key: &CacheKey) -> Result<bool, std::io::Error> {
-        let Some(cached) = self
-            .cache_path()
-            .and_then(|root| root.join_relative(key.name()))
-        else {
-            return Ok(false);
-        };
-        match async_fs::remove_file(&cached).await {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
     }
 
     // load entities from pointers and cache urls
@@ -1785,7 +1773,7 @@ impl IpfsIo {
             let url = url.ok_or(anyhow!("not connected"))?;
             let key = CacheKey::Url(active_scenes_cache_key(&url));
             let cached = io
-                .read_disk_cache(&key)
+                .read_cached(key.name())
                 .await
                 .ok()
                 .flatten()
@@ -2318,7 +2306,7 @@ impl IpfsIo {
             if let Some(key) = &cache_key {
                 debug!("hash: {}", key.name());
                 if let Some(cached) =
-                    ipfs_io_read_state.send_failure(self.read_disk_cache(key).await)?
+                    ipfs_io_read_state.send_failure(self.read_cached(key.name()).await)?
                 {
                     ipfs_io_read_state.send_cached(cached.len());
                     return Ok(Box::new(VecReader::new(prefix(cached))));
@@ -2509,6 +2497,14 @@ impl IpfsIo {
         })
         .await
     }
+}
+
+/// What the background writer of the native disk cache holds. Web has no such writer.
+#[derive(Default)]
+struct CacheWriterStats {
+    pending_jobs: usize,
+    pending_bytes: usize,
+    saturated_fallbacks: u64,
 }
 
 /// A download's bytes, shared with the readers that asked for the same key while it was in flight.

@@ -668,7 +668,9 @@ impl IpfsIo {
             .as_ref()
             .filter(|_| !no_cache && self.cache_path().is_some())
         {
-            if verified {
+            // a write the background writer has no room for is made before the bytes are
+            // returned; a write that fails is logged and the download still returns its bytes
+            if verified && !self.schedule_cache_write(key, data.clone(), &remote) {
                 if let Err(error) = self.cache_bytes(key.name(), &data).await {
                     warn!("failed to cache `{remote}`: {error}");
                 }
@@ -680,60 +682,6 @@ impl IpfsIo {
         self.failed_remotes.lock_ignore_poison().forget(&remote);
         ipfs_io_read_state.send_success(data.len());
         Ok(data)
-    }
-
-    /// Atomically publish bytes under a native cache key. Each writer owns its staging file.
-    pub async fn cache_bytes(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
-        let Some(root) = self.cache_path() else {
-            return Ok(());
-        };
-        let Some(destination) = root.join_relative(key) else {
-            anyhow::bail!("refusing to cache under `{key}`");
-        };
-        let pid = std::process::id();
-        let (path, file) = loop {
-            let sequence = self.next_cache_part.fetch_add(1, Ordering::Relaxed);
-            let Some(path) = root.join_relative(format!("{key}.part-{pid}-{sequence}")) else {
-                anyhow::bail!("refusing to cache under `{key}`");
-            };
-            match async_fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await
-            {
-                Ok(file) => break (path, file),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let mut staging = CacheTemp {
-            path,
-            published: false,
-        };
-        // On cancellation the file handle must close before the guard removes the staging file.
-        let mut file = file;
-        file.write_all(data).await?;
-        file.sync_all().await?;
-        drop(file);
-        async_fs::rename(&staging.path, destination).await?;
-        staging.published = true;
-        Ok(())
-    }
-}
-
-struct CacheTemp {
-    path: PathBuf,
-    published: bool,
-}
-
-// R14 exception: removes the staging file `cache_bytes` created. A cancelled caller is dropped
-// mid-await, so this is the only code of it that still runs, on the caller's own task.
-impl Drop for CacheTemp {
-    fn drop(&mut self) {
-        if !self.published {
-            let _ = std::fs::remove_file(&self.path);
-        }
     }
 }
 
@@ -852,8 +800,12 @@ fn skips_browser_cache(cache_key: Option<&CacheKey>) -> bool {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "download_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "in_flight_bench.rs"]
 mod in_flight_bench;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "disk_cache_bench.rs"]
+mod disk_cache_bench;

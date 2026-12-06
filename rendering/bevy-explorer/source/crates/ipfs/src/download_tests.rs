@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    failed_remotes::Repeat, ipfs_path::IpfsType, ContentMap, EndpointConfig, IpfsEntity,
-    RealmConfig, ServerAbout,
+    cache_writer::tests::flush_cache_writes, failed_remotes::Repeat, ipfs_path::IpfsType,
+    ContentMap, EndpointConfig, IpfsEntity, RealmConfig, ServerAbout,
 };
 use common::sync::MutexExt;
 use tokio::{
@@ -11,7 +11,7 @@ use tokio::{
     time::timeout,
 };
 
-const LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx";
 const BUSY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const UNAVAILABLE: &[u8] =
@@ -19,10 +19,10 @@ const UNAVAILABLE: &[u8] =
 /// A body that stops before the length its headers promise.
 const CUT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nxx";
 
-struct Server(TcpListener);
+pub(crate) struct Server(TcpListener);
 
 impl Server {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         Self(TcpListener::bind("127.0.0.1:0").await.unwrap())
     }
 
@@ -96,7 +96,7 @@ fn shared(io: &Arc<IpfsIo>, server: &Server, path: &str, owner: &str) -> SharedR
     reader
 }
 
-async fn until(condition: impl Fn() -> bool) {
+pub(crate) async fn until(condition: impl Fn() -> bool) {
     while !condition() {
         tokio::task::yield_now().await;
     }
@@ -489,7 +489,7 @@ async fn a_stale_upgrade_cannot_revive_a_download_after_its_last_reader_left() {
     }).await.expect("replacement did not get its own attempt");
 }
 
-fn cache_fixture(label: &str) -> (Arc<IpfsIo>, PathBuf) {
+pub(crate) fn cache_fixture(label: &str) -> (Arc<IpfsIo>, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "ipfs-{label}-{}-{}",
         std::process::id(),
@@ -1043,7 +1043,7 @@ async fn a_poisoned_failure_memory_keeps_answering() {
 }
 
 /// One shared download of `path` keyed by `key`, answered with [`OK`] (the byte `x`).
-async fn download_x(
+pub(crate) async fn download_x(
     io: &Arc<IpfsIo>,
     server: &Server,
     path: &str,
@@ -1120,6 +1120,7 @@ async fn a_download_that_matches_its_hash_is_read_and_cached() {
             .await
             .unwrap();
         assert_eq!(bytes.as_ref(), b"x");
+        flush_cache_writes(&io).await;
         assert_eq!(std::fs::read(dir.join(&hash)).unwrap(), b"x");
         std::fs::remove_file(dir.join(&hash)).unwrap();
         std::fs::remove_dir(dir).unwrap();

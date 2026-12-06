@@ -1346,7 +1346,7 @@ impl IpfsIo {
         };
 
         #[cfg(not(target_arch = "wasm32"))]
-        let cached = self.read_disk_cache(&key).await.ok().flatten();
+        let cached = self.read_cached(key.name()).await.ok().flatten();
         #[cfg(target_arch = "wasm32")]
         let cached = crate::web_cache::read(&url).await;
         let (fetched, from_cache) = match cached {
