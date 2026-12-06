@@ -440,7 +440,7 @@ async fn grant(
         &headers,
         "post",
         &SignedPath::at(&original.0, &route),
-        PayloadPolicy::V6ThenLegacy,
+        PayloadPolicy::V6Only,
         None,
     )
     .await

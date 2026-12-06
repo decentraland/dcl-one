@@ -6873,3 +6873,108 @@ fn scene_reward_freshness_covers_the_healthy_publication_gap() {
         "the reward freshness bound must cover every healthy publication gap"
     );
 }
+
+/// A cancelled live pass keeps committed ranges, releases server-side fold
+/// locks and permits a successor to publish, whether RPC or SQL stalls.
+#[tokio::test]
+async fn live_pass_timeouts_keep_progress_release_locks_and_resume_publication() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let chain = FakeChain::new(
+        START + 100,
+        vec![transfer(START + 10, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55)],
+        100,
+        1_000_000,
+    );
+    let url = serve(chain.clone()).await;
+    let settings = Settings {
+        rpc_url: Some(url),
+        index_enabled: true,
+        requests_per_pass: 100,
+        ..Settings::for_tests()
+    };
+    let state = state_over(db.pool.clone(), settings);
+    let (_jobs, ctx) = job_ctx().await;
+    // Bootstrap is allowed to exceed the live budget before its first fold.
+    sqlx::raw_sql("CREATE FUNCTION public.bootstrap_land_fold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.05); RETURN NEW; END $$;
+        CREATE TRIGGER bootstrap_land_fold BEFORE INSERT ON land_authz.token_right FOR EACH ROW EXECUTE FUNCTION public.bootstrap_land_fold();")
+        .execute(&db.pool).await.unwrap();
+    assert!(
+        indexer::run_pass_with_budget(&state, &ctx, std::time::Duration::from_millis(1))
+            .await
+            .unwrap()
+            .published
+    );
+    sqlx::raw_sql("DROP TRIGGER bootstrap_land_fold ON land_authz.token_right; DROP FUNCTION public.bootstrap_land_fold();")
+        .execute(&db.pool).await.unwrap();
+    for sql_stall in [false, true] {
+        let previous = cursor(&db.pool, NETWORK_MAINNET)
+            .await
+            .unwrap()
+            .unwrap()
+            .folded_block;
+        let next = chain.head.fetch_add(100, Ordering::SeqCst) + 50;
+        chain.push(transfer(
+            next,
+            0,
+            LAND,
+            ALICE,
+            if sql_stall { CARL } else { BOB },
+            TOKEN_37_55,
+        ));
+        if sql_stall {
+            sqlx::raw_sql("CREATE FUNCTION public.slow_land_fold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$;
+                CREATE TRIGGER slow_land_fold BEFORE INSERT OR UPDATE ON land_authz.token_right FOR EACH ROW EXECUTE FUNCTION public.slow_land_fold();")
+                .execute(&db.pool).await.unwrap();
+        } else {
+            // The second head request is after durable ingest and fold.
+            *chain.block_number_hold.lock() = Some(1);
+        }
+        let pass =
+            indexer::run_pass_with_budget(&state, &ctx, std::time::Duration::from_millis(800));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), pass)
+            .await
+            .unwrap();
+        let error = format!("{:#}", result.unwrap_err());
+        let row = cursor(&db.pool, NETWORK_MAINNET).await.unwrap().unwrap();
+        assert!(
+            row.last_block >= next as i64,
+            "ingest progress must survive"
+        );
+        assert_eq!(row.folded_block, previous, "timeout must not publish");
+        assert_eq!(event_count(&db.pool).await, if sql_stall { 3 } else { 2 });
+        // A server still executing the abandoned fold would retain this
+        // transaction lock (and prevent the next pass from folding).
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let mut tx = db.pool.begin().await.unwrap();
+                let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
+                    .bind(NETWORK_MAINNET).fetch_one(&mut *tx).await.unwrap();
+                tx.rollback().await.unwrap();
+                if free { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("abandoned SQL must release fold lock within the live budget");
+        if sql_stall {
+            assert!(error.contains("folding the log"), "{error}");
+        } else {
+            assert!(error.contains("publication deadline"), "{error}");
+        }
+        if sql_stall {
+            sqlx::raw_sql("DROP TRIGGER slow_land_fold ON land_authz.token_right; DROP FUNCTION public.slow_land_fold();").execute(&db.pool).await.unwrap();
+        } else {
+            chain.block_number_release.notify_one();
+        }
+        assert!(indexer::run_pass(&state, &ctx).await.unwrap().published);
+        assert!(
+            cursor(&db.pool, NETWORK_MAINNET)
+                .await
+                .unwrap()
+                .unwrap()
+                .folded_block
+                > previous
+        );
+    }
+    db.drop().await;
+}

@@ -831,6 +831,11 @@ async fn a_world_grant_is_paid_once_and_bounded_by_the_ceiling() {
     let body = json!({ "recipient": player, "outcomeId": "o1", "recipientConnected": true });
     let scope = ask("bafkscene1", "o1", player).claim;
     let path = format!("/credits/scene-rewards/programs/{id}/grants");
+    let legacy = delegated_grant_headers_with_legacy(&root, &scope, &path, &body, true);
+    let (status, _, refused) =
+        crate::outfits::testkit::send(&app, "POST", &path, legacy, Some(body.clone())).await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    assert_eq!(refused["code"], "NOT_AUTHORIZED");
     let headers = delegated_grant_headers(&root, &scope, &path, &body);
     let mut changed = body.clone();
     changed["recipient"] = json!("0x00000000000000000000000000000000000000a9");
@@ -984,6 +989,16 @@ fn delegated_grant_headers(
     path: &str,
     body: &Value,
 ) -> axum::http::HeaderMap {
+    delegated_grant_headers_with_legacy(root, scope, path, body, false)
+}
+
+fn delegated_grant_headers_with_legacy(
+    root: &crate::auth::wallet::Wallet,
+    scope: &DelegationScope,
+    path: &str,
+    body: &Value,
+    legacy: bool,
+) -> axum::http::HeaderMap {
     use crate::shared::authoritative_delegation::mint_credits_envelope;
     use crate::shared::signed_fetch::{
         AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER, AUTH_TIMESTAMP_HEADER, build_payload_v6,
@@ -1015,6 +1030,11 @@ fn delegated_grant_headers(
     })
     .to_string();
     let payload = build_payload_v6("post", path, &timestamp, &metadata);
+    let payload = if legacy {
+        payload.to_lowercase()
+    } else {
+        payload
+    };
     let chain = [
         crate::auth::AuthLink {
             link_type: crate::auth::AuthLinkType::SIGNER,

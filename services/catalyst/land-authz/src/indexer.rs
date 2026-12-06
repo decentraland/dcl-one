@@ -1412,6 +1412,31 @@ pub(crate) async fn fold_in_tx(
     settings: &Settings,
     since: Option<i64>,
 ) -> Result<FoldCounts, sqlx::Error> {
+    fold_in_tx_before(tx, settings, since, None).await
+}
+
+async fn fold_in_tx_before(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    settings: &Settings,
+    since: Option<i64>,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<FoldCounts, sqlx::Error> {
+    // Bound server work before taking any locks. The transaction deadline also
+    // releases locks if the client drops this future during a running statement.
+    if let Some(deadline) = deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(sqlx::Error::Protocol(
+                "LAND publication deadline elapsed".into(),
+            ));
+        }
+        let millis = remaining.as_millis().max(1);
+        sqlx::query("SELECT set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true)")
+            .bind(format!("{}ms", (millis * 9 / 10).max(1)))
+            .bind(format!("{millis}ms"))
+            .execute(&mut **tx)
+            .await?;
+    }
     let since = since.unwrap_or(-1);
     let bound: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM land_authz.index_cursor \
@@ -1428,7 +1453,7 @@ pub(crate) async fn fold_in_tx(
     // One fold of a network at a time. Two could only meet when a pass left
     // running by a lost lease overlaps its successor's, and both would write
     // the same rights rows from different reads of the log. The wait is under
-    // the pool's statement timeout; a fold that cannot start fails its pass,
+    // the transaction's statement timeout; a fold that cannot start fails its pass,
     // which retries.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || $1, 0))")
         .bind(&settings.network)
@@ -1445,15 +1470,17 @@ pub(crate) async fn fold_in_tx(
     .bind(&settings.network)
     .fetch_one(&mut **tx)
     .await?;
-    // A job, not a request: the pool's 60 s statement_timeout is for the
-    // routes. The rebuild fold (since = -1) over the whole registry history
+    // Bootstrap is a job, not a request: the pool's 60 s statement_timeout
+    // is for the routes. The rebuild fold (since = -1) over the whole registry history
     // is one statement per leg and may outlive it (the first live fold of
     // 34,034 events, 0.5 s warm, was cancelled at 60 s while the killed
     // node's orphaned fold still held the rows, 2026-09-25); a failed fold
     // retries with backoff, so the bound stays generous but finite.
-    sqlx::query("SET LOCAL statement_timeout = '1800s'")
-        .execute(&mut **tx)
-        .await?;
+    if deadline.is_none() {
+        sqlx::query("SET LOCAL statement_timeout = '1800s'")
+            .execute(&mut **tx)
+            .await?;
+    }
     // The fold follows the bulk insert of the same pass, before autoanalyze
     // has seen the rows: without column statistics the planner sizes the
     // `touched` CTE at 68 rows and nests loops over it (34,397 events: the
@@ -2072,6 +2099,7 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
 async fn run_pass_to_publication(
     state: &LandAuthzState,
     ctx: &JobContext,
+    deadline: Option<tokio::time::Instant>,
 ) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
@@ -2180,7 +2208,7 @@ async fn run_pass_to_publication(
     .context("the cursor's fold bound")?;
     let counts = async {
         let mut tx = pool.begin().await?;
-        let counts = fold_in_tx(&mut tx, settings, since).await?;
+        let counts = fold_in_tx_before(&mut tx, settings, since, deadline).await?;
         ctx.check_fence(&mut tx).await?;
         tx.commit().await?;
         Ok::<_, IndexError>(counts)
@@ -2242,11 +2270,19 @@ async fn publication_pass(
 /// Refresh a publication within its live deadline, then repair history.
 /// A first replay without a publication keeps the full bootstrap fold budget.
 pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
-    let deadline = tokio::time::Instant::now() + crate::LIVE_PASS_TIME_LIMIT;
+    run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
+}
+
+pub(crate) async fn run_pass_with_budget(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+    budget: std::time::Duration,
+) -> anyhow::Result<PassOutcome> {
+    let deadline = tokio::time::Instant::now() + budget;
     let refreshing = cursor(&state.pool, &state.settings.network)
         .await?
         .is_some_and(|cursor| cursor.folded_block.is_some());
-    let pass = run_pass_to_publication(state, ctx);
+    let pass = run_pass_to_publication(state, ctx, refreshing.then_some(deadline));
     // A first full replay can need the existing long fold budget. It cannot
     // supply financial evidence until it publishes. Live refreshes are bounded
     // so their publication gap has a finite freshness allowance.
