@@ -19,7 +19,7 @@ dcl_wasm = { workspace = true }
 system_bridge = { workspace = true }
 bevy = { workspace = true, features = ["web-worker", "webgpu"] }
 tokio = { workspace = true }
-rmp-serde = "1.3"
+rmp-serde = { workspace = true }
 wasm-bindgen = { workspace = true }
 console_error_panic_hook = "0.1.7"
 getrandom = { workspace = true, features = ["wasm_js"] }

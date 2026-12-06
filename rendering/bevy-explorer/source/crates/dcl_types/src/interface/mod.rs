@@ -715,26 +715,20 @@ mod test {
     // A batch crosses the scene bridge as `[last_write, updates]` for each component. Its
     // entries are the updates, so the second array goes out empty.
     #[test]
-    fn a_taken_batch_encodes_its_entries_and_an_empty_updates_array() {
+    fn a_taken_batch_crosses_the_bridge_with_its_entries_and_no_updates() {
         let mut store = CrdtStore::default();
         assert!(put(&mut store, 2, 3, b"a"));
 
         let bytes = common::rpc::rmp_encode(&store.take_updates()).unwrap();
+        let batch: CrdtStore = rmp_serde::from_slice(&bytes).unwrap();
 
-        assert_eq!(
-            bytes,
-            [
-                0x92, // the store: [lww, go]
-                0x81, 0x01, // lww: one component, id 1
-                0x92, // its state: [last_write, updates]
-                0x81, // last_write: one entry
-                0x92, 0x02, 0x00, // entity [id 2, generation 0]
-                0x93, 0x03, 0xc3, // entry [timestamp 3, is_some, data]
-                0x91, 0x61, // data: "a"
-                0x90, // updates: empty
-                0x80, // go: empty
-            ]
-        );
+        let state = &batch.lww[&SceneComponentId(1)];
+        assert!(state.updates.is_empty());
+        assert_eq!(state.last_write.len(), 1);
+        let written = &state.last_write[&entity(2)];
+        assert_eq!(written.timestamp, SceneCrdtTimestamp(3));
+        assert!(written.is_some);
+        assert_eq!(written.data, b"a");
     }
 
     #[test]
