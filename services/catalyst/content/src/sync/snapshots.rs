@@ -13,7 +13,7 @@ use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use futures::StreamExt;
 use reqwest::Client;
@@ -29,17 +29,19 @@ use crate::auth::{HashV1Writer, is_canonical_cid};
 use crate::batch_deployer::{BatchDeployer, DeploymentReport};
 use crate::deploy_remote_entity::{BodyStats, DecodedSink, stream_body};
 use crate::http::read_body_capped;
-use crate::storage::{Namespace, StagingGuard, Storage, create_staging_file};
+use crate::storage::upload_spool::{ClaimKind, ScratchClaim, sweep_unclaimed};
+use crate::storage::{Namespace, Storage};
 
-/// The file name stem of a spool in the scratch namespace: `peer-snapshot.<token>.<seq>.tmp`,
-/// the store's staging name ([`Storage::staging_path`]). The reclaim removes only these.
-const SPOOL_STEM: &str = "peer-snapshot";
-const SPOOL_SUFFIX: &str = ".tmp";
+/// The file name prefix of a spool in the scratch namespace, a claimed file named
+/// `peer-snapshot-<pid>-<uuid>` ([`ScratchClaim`]). The reclaim looks only at these.
+const SPOOL_PREFIX: &str = "peer-snapshot-";
 
-/// How old an unheld spool must be before a download reclaims it: the store's staging orphan
-/// age. A spool's guard sets its modified time to now every ten minutes for as long as its
-/// download and pass hold it ([`StagingGuard::keep_fresh`]), so only a spool whose process died
-/// grows this old.
+/// The route label of a spool that could not be removed.
+const SPOOL_ROUTE: &str = "peer-snapshots";
+
+/// How old an unheld spool must be before a download reclaims it. A download and its pass hold
+/// their spool's claim for as long as they read it, however long they pause, so this only
+/// spares a spool its process just left.
 const ABANDONED_SPOOL_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Cap on a snapshot body, wire and decoded, enforced as it streams to disk.
@@ -887,11 +889,11 @@ impl DecodedSink for SnapshotSpool {
 }
 
 /// A snapshot body streamed into a scratch spool and hashed as it is decoded.
-/// The guard keeps the file young from its creation until the pass and its
-/// reader let go, then unlinks it. A spool left by a process that died is
-/// reclaimed by a later download ([`reclaim_abandoned_spools`]).
+/// The claim holds the file from its creation until the pass and its reader
+/// let go, then unlinks it. A spool left by a process that died is reclaimed
+/// by a later download ([`reclaim_abandoned_spools`]).
 struct SpooledSnapshot {
-    guard: StagingGuard,
+    guard: ScratchClaim,
     stats: BodyStats,
     digest: String,
 }
@@ -904,15 +906,14 @@ async fn spool_snapshot(
     let hasher = CidHasher::for_cid(snapshot_hash)
         .ok_or_else(|| format!("{snapshot_hash} is not a canonical CID"))?;
     let dir = spool_dir(storage)?;
-    tokio::fs::create_dir_all(&dir)
+    // A stalled body, and on a first sync the pass that reads it, can outlast the reclaim's age:
+    // the claim, not the file's age, keeps the reclaim away.
+    let guard = ScratchClaim::create(&dir, SPOOL_PREFIX, ClaimKind::File, SPOOL_ROUTE)
         .await
-        .map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    let (file, mut guard) =
-        create_staging_file(storage.staging_path(&dir.join(SPOOL_STEM), SPOOL_STEM))
-            .await
-            .map_err(|e| e.to_string())?;
-    // A stalled body, and on a first sync the pass that reads it, can outlast the reclaim's age.
-    guard.keep_fresh();
+        .map_err(|e| format!("claiming a spool in {}: {e}", dir.display()))?;
+    let file = guard
+        .file()
+        .map_err(|e| format!("opening the spool in {}: {e}", dir.display()))?;
     let mut sink = SnapshotSpool { file, hasher };
     let stats = stream_body(resp, MAX_BODY_BYTES, &mut sink).await?;
     let SnapshotSpool { mut file, hasher } = sink;
@@ -935,40 +936,11 @@ fn spool_dir(storage: &Storage) -> Result<PathBuf, String> {
         .ok_or_else(|| "the storage layout binds no peer snapshot scratch directory".to_string())
 }
 
-/// Removes the spools in `dir` that no download or pass holds any more, those whose modified
-/// time is [`ABANDONED_SPOOL_AGE`] old, and answers how many. Only regular files named as
+/// Removes the spools in `dir` that no download or pass holds any more, once
+/// [`ABANDONED_SPOOL_AGE`] old, and answers how many. Only regular files named as
 /// [`spool_snapshot`] names them go; anything else in the directory stays. Best effort.
 async fn reclaim_abandoned_spools(dir: &Path) -> usize {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return 0;
-    };
-    let now = SystemTime::now();
-    let mut reclaimed = 0;
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !(name.starts_with(SPOOL_STEM)
-            && name[SPOOL_STEM.len()..].starts_with('.')
-            && name.ends_with(SPOOL_SUFFIX))
-        {
-            continue;
-        }
-        // Not followed: a link or directory under a spool name is not a spool.
-        let Ok(meta) = entry.metadata().await else {
-            continue;
-        };
-        let abandoned = meta.is_file()
-            && meta
-                .modified()
-                .ok()
-                .and_then(|modified| now.duration_since(modified).ok())
-                .is_some_and(|age| age >= ABANDONED_SPOOL_AGE);
-        if abandoned && tokio::fs::remove_file(entry.path()).await.is_ok() {
-            reclaimed += 1;
-        }
-    }
+    let reclaimed = sweep_unclaimed(dir, SPOOL_PREFIX, ClaimKind::File, ABANDONED_SPOOL_AGE).await;
     if reclaimed > 0 {
         info!(reclaimed, dir = %dir.display(), "Reclaimed abandoned peer snapshot spools");
     }
@@ -982,7 +954,7 @@ async fn download_snapshot_file(
     advertisers: &[(&str, &CancellationToken)],
     max_retries: u32,
     retry_wait_ms: u64,
-) -> Result<StagingGuard, SyncError> {
+) -> Result<ScratchClaim, SyncError> {
     if storage.withholds(snapshot_hash) {
         return Err(SyncError::EntityNotFound {
             entity_id: snapshot_hash.to_string(),
@@ -1049,7 +1021,7 @@ async fn download_snapshot_attempt(
     storage: &Storage,
     snapshot_hash: &str,
     server: &str,
-) -> Result<StagingGuard, SyncError> {
+) -> Result<ScratchClaim, SyncError> {
     let remote_server = metrics::remote_server(server);
     let started = std::time::Instant::now();
     let spooled = spool_snapshot_attempt(client, storage, snapshot_hash, server).await;
@@ -1134,7 +1106,11 @@ mod tests {
         match std::fs::read_dir(spool_dir(storage).unwrap()) {
             Ok(entries) => entries
                 .map(|entry| entry.unwrap().path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with(SPOOL_PREFIX))
+                })
                 .collect(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => panic!("could not read snapshot staging directory: {error}"),
@@ -1503,76 +1479,45 @@ mod tests {
     }
 
     /// A download reclaims the spools a dead process left, and only those: a spool its pass
-    /// still holds stays however long the pass runs, as do a young spool and every file or
-    /// directory that is not a spool.
-    #[tokio::test(start_paused = true)]
+    /// still holds stays however long the pass has been paused, as do a young spool and every
+    /// file or directory that is not a spool.
+    #[tokio::test]
     async fn abandoned_spools_are_reclaimed_and_held_ones_kept() {
+        use std::time::SystemTime;
         let (storage, tmp) = temp_storage("snap-reclaim").await;
         let _cleanup = crate::sync_test_support::RemoveOnDrop(tmp.clone());
         let dir = spool_dir(&storage).unwrap();
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let long_ago = SystemTime::now() - 2 * ABANDONED_SPOOL_AGE;
-        let age = |path: &Path, modified: SystemTime| {
-            std::fs::File::options()
-                .write(true)
-                .open(path)
+        let age = |path: &Path| {
+            std::fs::File::open(path)
                 .unwrap()
-                .set_modified(modified)
+                .set_modified(long_ago)
                 .unwrap();
         };
-        let abandoned = dir.join("peer-snapshot.dead.0.tmp");
-        let young = dir.join("peer-snapshot.live.1.tmp");
+        let spool_name = |n: u32| format!("{SPOOL_PREFIX}{n}-{}", uuid::Uuid::new_v4().simple());
+        let abandoned = dir.join(spool_name(1));
+        let young = dir.join(spool_name(2));
+        let legacy = dir.join("peer-snapshot.dead.0.tmp");
         let unknown = dir.join("operator-notes.tmp");
-        let lookalike = dir.join("peer-snapshots.tmp");
-        for file in [&abandoned, &young, &unknown, &lookalike] {
+        for file in [&abandoned, &young, &legacy, &unknown] {
             std::fs::write(file, b"bytes").unwrap();
         }
-        for file in [&abandoned, &unknown, &lookalike] {
-            age(file, long_ago);
-        }
-        let not_a_file = dir.join("peer-snapshot.dir.2.tmp");
+        let not_a_file = dir.join(spool_name(3));
         std::fs::create_dir(&not_a_file).unwrap();
 
-        // A spool its pass holds, with the modified time of one written long ago: the pass
-        // refreshes it within the age a reclaim waits for.
-        let (file, mut held) =
-            create_staging_file(storage.staging_path(&dir.join(SPOOL_STEM), SPOOL_STEM))
-                .await
-                .unwrap();
-        drop(file);
-        held.keep_fresh();
+        // A spool its pass holds, with the modified time of one written long ago and no refresh.
+        let held = ScratchClaim::create(&dir, SPOOL_PREFIX, ClaimKind::File, SPOOL_ROUTE)
+            .await
+            .unwrap();
         let held_path = held.path().to_path_buf();
-        age(&held_path, long_ago);
-        let is_old = || {
-            std::fs::metadata(&held_path)
-                .unwrap()
-                .modified()
-                .unwrap()
-                .elapsed()
-                .unwrap_or_default()
-                >= ABANDONED_SPOOL_AGE
-        };
-        tokio::task::yield_now().await;
-        let mut waited = Duration::ZERO;
-        while is_old() && waited < ABANDONED_SPOOL_AGE {
-            tokio::time::advance(Duration::from_secs(60)).await;
-            waited += Duration::from_secs(60);
-            for _ in 0..50 {
-                tokio::task::yield_now().await;
-                if !is_old() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
+        for path in [&abandoned, &legacy, &unknown, &not_a_file, &held_path] {
+            age(path);
         }
-        assert!(
-            !is_old(),
-            "the holder refreshed its spool within {waited:?}"
-        );
 
         assert_eq!(reclaim_abandoned_spools(&dir).await, 1);
         assert!(!abandoned.exists());
-        for kept in [&young, &unknown, &lookalike, &not_a_file, &held_path] {
+        for kept in [&young, &legacy, &unknown, &not_a_file, &held_path] {
             assert!(kept.exists(), "{} is kept", kept.display());
         }
 

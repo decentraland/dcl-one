@@ -1736,9 +1736,11 @@ async fn reclaim(
     let mut keys: Vec<String> = candidates.iter().map(|(_, k)| k.clone()).collect();
     keys.sort();
     keys.dedup();
-    let referenced = catalyst_storage::gc::referenced_rows_among_on(&mut lock, &keys)
-        .await
-        .map_err(|e| failed(&e))?;
+    // Only the references to this tree's copies keep them: an item-files row names its own copy.
+    let referenced =
+        catalyst_storage::gc::referenced_rows_among_in(&mut lock, state.storage.namespace(), &keys)
+            .await
+            .map_err(|e| failed(&e))?;
     let mut unlinked: HashMap<String, bool> = HashMap::new();
     let mut broken: HashSet<String> = HashSet::new();
     for (entity_id, key) in &candidates {

@@ -8,7 +8,8 @@
 //! [`Storage::from_layout`]); the [`namespace`] registry declares every file namespace of the node.
 //!
 //! Locally generated snapshots (`content::snapshot_gen`) are content-addressed
-//! and stored beside the other blobs. Peer snapshots use temporary staging files.
+//! and stored beside the other blobs. Peer snapshot downloads, like upload spools and Builder item
+//! videos, are local work their owner holds a claim on ([`upload_spool::ScratchClaim`]).
 //!
 //! Several processes may share one root. Staging names carry a random token per [`Storage`]
 //! ([`Storage::staging_path`]), and the staging sweep runs as the leased job
@@ -437,8 +438,9 @@ impl StagingGuard {
 
     /// Keeps the staging file younger than [`STAGING_ORPHAN_AGE`] for as long as this guard lives,
     /// so the sweep leaves it: for a file held open after its write, which no longer updates its
-    /// modified time (the peer-snapshot spool, read for as long as its pass runs). Calling it again
-    /// replaces the refresher rather than adding one.
+    /// modified time. Calling it again replaces the refresher rather than adding one. A refresh
+    /// is a heartbeat, not ownership: a holder paused past [`STAGING_ORPHAN_AGE`] loses its file.
+    /// Local work holds an [`upload_spool::ScratchClaim`] instead.
     pub fn keep_fresh(&mut self) {
         if let Some(previous) = self.refresh.take() {
             previous.abort();
@@ -745,7 +747,7 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(&root).await;
     }
 
-    /// A staging file held open past its write (the peer-snapshot spool) outlives the orphan age
+    /// A staging file held open past its write outlives the orphan age
     /// while its guard lives, so another process's sweep leaves it; once dropped, it is removed.
     #[tokio::test(start_paused = true)]
     async fn a_held_staging_file_stays_young_until_its_guard_drops() {
