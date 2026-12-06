@@ -263,10 +263,9 @@ there.
 Without a renderer (`NoRenderApp`) a pass of the scene loop sends to every scene a thread is
 free for, as [the scene loop](#the-scene-loop) describes. In server mode the headless binary
 also runs every main schedule, `First` and `PostUpdate` included, on the single-threaded
-executor, and fixes the sizes of the task pools (`src/bin/headless.rs`): with up to two scene
-threads 1 compute, 1 async compute and 2 IO threads, otherwise 2, 1 and 4.
-`--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size
-over that.
+executor (`src/bin/headless.rs`). The task pools keep Bevy's sizes, which follow the cores the
+process may use and so a container's CPU limit: with a limit of one CPU, one thread each.
+`--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size.
 
 Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
 (`common::util::headless_switch`):
@@ -276,7 +275,6 @@ Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
 | `BATCH_DISPATCH` | Sending to every free scene in a pass: one scene per pass again | every native run without a renderer. The server a web page runs has no environment, so it always batches |
 | `BLOCKING_REPLY_WAIT` | Ending the wait for replies on a reply: the native loop polls again | every native build, the client included |
 | `SINGLE_THREADED` | The single-threaded executor for the main schedules and the ones Bevy runs inside them (state transitions, the fixed timestep, transform propagation): Bevy's multi-threaded one runs them | `--server-mode` and `--orchestrated` |
-| `BOUNDED_POOLS` | The fixed task pool sizes: Bevy sizes the pools from the core count | `--server-mode` and `--orchestrated` |
 
 ## Content request scheduling
 
