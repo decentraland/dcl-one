@@ -1006,7 +1006,8 @@ CREATE INDEX nft_owner_idx ON shop.nft (owner) WHERE owner IS NOT NULL;
 -- those two statements state it: no other reader can use the index, so an
 -- owner's inventory and pages keep `nft_owner_idx`'s plans (with it, the
 -- planner probed this index once per catalogue item for a large owner).
--- On a large database, prebuild it concurrently before deploying (DATABASE.md).
+-- Migrate builds it concurrently after its transaction (CONCURRENT_INDEXES in
+-- schema_migrate.rs); a prebuild by hand is optional (DATABASE.md).
 CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
     INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
 -- The copies of an item: WHERE (network, contract_address, item_id) = ...

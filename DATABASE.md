@@ -10708,28 +10708,30 @@ text and stays on the heap): two `varchar(42)`, `network` under
 `nft_network_known`, two `numeric(78,0)`, a `bigint` and an `integer`, about
 211 bytes at most with ASCII addresses (each `varchar(42)` allows up to 168
 bytes of UTF-8), well inside the index tuple limit. On the dev deployment's
-5.4M tokens it takes about 800 MB. The object pass builds it in the migrate
-transaction, so the nft folds' writes to `shop.nft` wait for the build. On a
-large or busy database, run this in autocommit before deploying, with the
-definition of `schemas/30_shop.sql`:
+5.4M tokens it takes about 800 MB. It is listed in
+`schema_migrate::CONCURRENT_INDEXES`, so migrate builds it with `CREATE INDEX
+CONCURRENTLY` after its transaction, while the nft folds keep writing
+`shop.nft` (see "Bootstrap, schema versions and local writes"). A prebuild by hand is
+optional; to take the build out of the deploy, run this in autocommit
+beforehand, with the definition of `schemas/30_shop.sql`:
 
 ```sql
 CREATE INDEX CONCURRENTLY nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
     INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
 ```
 
-The object pass checks only the name, so it then skips the index. A failed
-concurrent build leaves an invalid index of that name, which the object pass
-would keep and the profile reads would plan without. Confirm it is valid
-before migrating:
+Migrate keeps a valid prebuild of this definition. It waits for a prebuild
+still running, and drops and builds again one that is invalid or of another
+definition (one without `transferred_block >= 0` would let an owner's
+inventory probe this index once per catalogue item). To check a prebuild:
 
 ```sql
 SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
 WHERE indexrelid = to_regclass('shop.nft_owner_items_idx');
 ```
 
-Drop an invalid one with `DROP INDEX CONCURRENTLY shop.nft_owner_items_idx`,
-then build it again.
+An invalid one is rebuilt by the next migrate, or by hand after `DROP INDEX
+CONCURRENTLY shop.nft_owner_items_idx`.
 
 A LAND or estate `/v1/nfts` page on a configured NFT walker reads the LAND
 publication and any required NFT publications in one repeatable-read snapshot.
