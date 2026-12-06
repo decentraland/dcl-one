@@ -245,7 +245,8 @@ pub struct PulseServer {
     /// authenticated wallet and is for embedded use only.
     pub scene_listener_wallets: Option<HashSet<String>>,
 
-    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption.
+    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption, which
+    /// a granted listener also gets.
     pub(super) authoritative_listener_wallets: HashSet<String>,
 
     /// Addresses (lowercase) whose signature a scene-listener grant may carry; empty refuses
@@ -690,7 +691,6 @@ impl PulseServer {
                 &admitted.session.to_ascii_lowercase(),
                 now_ms,
                 &self.encoder,
-                self.max_scene_listener_parcels,
             ) {
                 Ok(scope) => Some(Arc::new(scope)),
                 Err(error) => {
@@ -712,17 +712,18 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
         }
 
-        // as on updates: an exempt AoI still pays for the granted parcels it repeats
-        let max = crate::casts::len_i64(self.max_scene_listener_parcels);
+        // as on updates: the grant's area, not the parcel budget, bounds the work, so an AoI
+        // that repeats granted parcels past it is refused
         if scope
             .as_ref()
-            .is_some_and(|scope| scope.overlap(&req.aoi) > max)
+            .is_some_and(|scope| scope.overlap(&req.aoi) > scope.parcels())
         {
-            crate::pulse::metrics::handshake("legacy", "grant_overlap_over_budget");
+            crate::pulse::metrics::handshake("legacy", "grant_overlap_over_area");
             return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
         }
 
-        let enforce_budget = self.enforces_listener_budget(peer, Some(&admitted.wallet), &req.aoi);
+        let enforce_budget =
+            self.enforces_listener_budget(peer, Some(&admitted.wallet), scope.is_some(), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
@@ -785,14 +786,13 @@ impl PulseServer {
             ),
             None => (None, None),
         };
-        // a scoped session is never the host's, so only a trusted IP can exempt it
-        let enforce_budget = self.enforces_listener_budget(peer, wallet, &req.aoi);
+        let enforce_budget = self.enforces_listener_budget(peer, wallet, scope.is_some(), &req.aoi);
         let aoi = match &scope {
             Some(scope) => {
-                // an exempt AoI still pays for what it overlaps, which bounds the clipping
-                let max = crate::casts::len_i64(self.max_scene_listener_parcels);
+                // clipping costs what the AoI overlaps, which disjoint rects keep within the
+                // grant's area
                 if !self.listener_aoi_priced(&req.aoi, enforce_budget)
-                    || scope.overlap(&req.aoi) > max
+                    || scope.overlap(&req.aoi) > scope.parcels()
                 {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
                 }
@@ -950,13 +950,16 @@ impl PulseServer {
         true
     }
 
-    /// Both exemptions use the same encoded AoI ceiling. The handshake supplies its verified
+    /// Every exemption uses the same encoded AoI ceiling. The handshake supplies its verified
     /// root signer and updates use the same signer bound to the authenticated session.
     /// `signer_address` and the configured host addresses are both normalized to lowercase.
+    /// A granted session is exempt because the authoritative key signed its grant; its grant's
+    /// area bounds it instead (`ListenerScope::parcels`).
     fn enforces_listener_budget(
         &self,
         peer: u32,
         wallet: Option<&str>,
+        granted: bool,
         aoi: &[SceneListenerAoi],
     ) -> bool {
         let trusted_host = wallet.is_some_and(|wallet| {
@@ -968,7 +971,7 @@ impl PulseServer {
             .get(&peer)
             .and_then(|state| state.ip.as_deref())
             .is_some_and(|ip| self.ip_limiter_options.whitelist.contains(ip));
-        !(trusted_ip || trusted_host)
+        !(trusted_ip || trusted_host || granted)
             || aoi.iter().map(prost::Message::encoded_len).sum::<usize>()
                 > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES
     }
