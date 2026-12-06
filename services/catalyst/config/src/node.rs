@@ -66,19 +66,6 @@ pub struct NodeConfig {
     )]
     pub storage_root_folder: String,
 
-    /// `strict` runs the avatar renderer and the imposter baker confined
-    /// (`catalyst_shared::generator_work`): each in a fresh job directory on
-    /// its work volume (`PROFILE_IMAGES_RENDER_WORKDIR`,
-    /// `BVIMPOSTERS_BAKE_WORK_DIR`), with writes elsewhere refused by Landlock.
-    /// An enabled generator's work directory must exist on a block-backed
-    /// ext4 or xfs filesystem apart from the blob store, the upload spool,
-    /// the badge art and the asset-bundle and imposter caches, the kernel must
-    /// offer Landlock ABI 3, and no display wrapper or godot renderer is set,
-    /// or the node does not start. That the volume is fixed-size is the
-    /// deployment's to provide. `off`, the default, runs them unconfined.
-    #[arg(long, env = "GENERATOR_CONFINEMENT", default_value = "off", value_parser = ["off", "strict"])]
-    pub generator_confinement: String,
-
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     pub rust_log: String,
 

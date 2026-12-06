@@ -15,19 +15,10 @@
 //! failure of the godot backend, which has no such code. Pictures written by a
 //! non-zero exit are still served.
 //! Nothing here runs unless `PROFILE_IMAGES_RENDER_ENABLED=true` names a binary.
-//!
-//! With `GENERATOR_CONFINEMENT=strict` the renderer runs as a
-//! [`GeneratorJob`]: a fresh job directory on the verified work volume
-//! (`PROFILE_IMAGES_RENDER_WORKDIR`), every path it is given inside it, and
-//! writes confined to it by Landlock. Only the bevy backend runs so; the godot
-//! one, which needs an X display and its project directory, is refused.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
-
-use crate::shared::generator_work::{ChildOutput, GeneratorJob, GeneratorWorkVolume};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -98,26 +89,6 @@ pub struct RenderSettings {
     pub timeout_seconds: u64,
     pub max_concurrent: usize,
     pub workdir_root: String,
-    /// The verified work volume at `workdir_root` under
-    /// `GENERATOR_CONFINEMENT=strict`; `None` runs the renderer unconfined.
-    pub confined: Option<Arc<GeneratorWorkVolume>>,
-}
-
-/// Where one render works: a directory the renderer runs in unconfined, or
-/// a confined job whose directory holds everything the renderer writes.
-#[derive(Clone, Copy)]
-pub enum RenderWork<'a> {
-    Unconfined(&'a Path),
-    Confined(&'a GeneratorJob),
-}
-
-impl RenderWork<'_> {
-    pub fn dir(&self) -> &Path {
-        match self {
-            Self::Unconfined(dir) => dir,
-            Self::Confined(job) => job.path(),
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -126,8 +97,6 @@ pub enum RenderError {
     BinaryMissing(PathBuf),
     #[error("failed to spawn the avatar renderer: {0}")]
     Spawn(String),
-    #[error("the avatar renderer cannot run confined: {0}")]
-    Confinement(String),
     #[error("avatar render timed out after {0:?}")]
     Timeout(Duration),
     #[error("avatar renderer exited with status {status}: {tail}")]
@@ -159,27 +128,19 @@ impl AvatarRenderer {
         Self { cfg }
     }
 
-    /// The verified work volume a render job is created on, when confined.
-    pub fn confined(&self) -> Option<&Arc<GeneratorWorkVolume>> {
-        self.cfg.confined.as_ref()
-    }
-
     pub async fn render(
         &self,
         entity: &str,
         avatar: &Value,
         content_base: &str,
-        work: RenderWork<'_>,
+        workdir: &Path,
     ) -> Result<RenderOutputs, RenderError> {
         let bin = PathBuf::from(&self.cfg.bin);
         if !bin.is_file() {
             return Err(RenderError::BinaryMissing(bin));
         }
 
-        let workdir = work.dir();
-        if let RenderWork::Unconfined(dir) = work {
-            tokio::fs::create_dir_all(dir).await?;
-        }
+        tokio::fs::create_dir_all(workdir).await?;
         let body_path = workdir.join(format!("{entity}.png"));
         let face_path = workdir.join(format!("{entity}_face.png"));
         let payload_path = workdir.join("avatars.json");
@@ -218,38 +179,30 @@ impl AvatarRenderer {
         args.extend(self.cfg.extra_args.iter().cloned());
 
         let mut cmd = Command::new(&bin);
-        cmd.args(&args).kill_on_drop(true);
+        cmd.args(&args)
+            .current_dir(self.cfg.work_root.as_deref().map_or(workdir, Path::new))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
         if let Some(display) = &self.cfg.display {
             cmd.env("DISPLAY", display);
         }
+        if self.cfg.backend == RenderBackend::Bevy {
+            // the engine keeps its log, settings and asset cache under the XDG
+            // dirs; the job's own keep concurrent renders apart and go with it
+            let xdg = workdir.join("xdg");
+            cmd.env("XDG_DATA_HOME", xdg.join("data"))
+                .env("XDG_CACHE_HOME", xdg.join("cache"))
+                .env("XDG_CONFIG_HOME", xdg.join("config"));
+        }
         cmd.env("DCL_PEER_BASE", peer_base_of(content_base));
 
-        tracing::debug!(entity = %entity, backend = self.cfg.backend.label(), bin = %bin.display(), args = ?args, confined = matches!(work, RenderWork::Confined(_)), "spawning the avatar renderer");
+        tracing::debug!(entity = %entity, backend = self.cfg.backend.label(), bin = %bin.display(), args = ?args, "spawning the avatar renderer");
 
-        let child = match work {
-            RenderWork::Unconfined(_) => {
-                cmd.current_dir(self.cfg.work_root.as_deref().map_or(workdir, Path::new))
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                if self.cfg.backend == RenderBackend::Bevy {
-                    // the engine keeps its log, settings and asset cache under the XDG
-                    // dirs; the job's own keep concurrent renders apart and go with it
-                    let xdg = workdir.join("xdg");
-                    cmd.env("XDG_DATA_HOME", xdg.join("data"))
-                        .env("XDG_CACHE_HOME", xdg.join("cache"))
-                        .env("XDG_CONFIG_HOME", xdg.join("config"));
-                }
-                cmd.spawn().map_err(|e| RenderError::Spawn(e.to_string()))?
-            }
-            // The job runs it in its directory with stdin from /dev/null, its
-            // output piped and HOME, TMPDIR and the XDG dirs inside the job.
-            RenderWork::Confined(job) => job
-                .spawn(cmd, ChildOutput::Capture)
-                .map_err(|e| RenderError::Confinement(e.to_string()))?,
-        };
+        let child = cmd.spawn().map_err(|e| RenderError::Spawn(e.to_string()))?;
         let pgid = child.id();
 
         let timeout = Duration::from_secs(self.cfg.timeout_seconds);
@@ -325,10 +278,8 @@ fn kill_process_group(_pgid: u32) {}
 
 const BLANK_BYTES_THRESHOLD: u64 = 3000;
 
-/// A picture is a regular file of its own: a link the renderer left in its
-/// place is no output.
 async fn verify_output(path: &Path, kind: ImageKind) -> Result<(), RenderError> {
-    match tokio::fs::symlink_metadata(path).await {
+    match tokio::fs::metadata(path).await {
         Ok(m) if m.is_file() && m.len() >= BLANK_BYTES_THRESHOLD => Ok(()),
         _ => Err(RenderError::OutputMissing { kind: kind.label() }),
     }

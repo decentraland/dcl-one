@@ -13,9 +13,8 @@ use sqlx::PgPool;
 use tokio::sync::{Semaphore, broadcast};
 
 use super::cache::{ImageCache, ImageKind, ImageSource};
-use super::render::{AvatarRenderer, RenderError, RenderWork};
+use super::render::{AvatarRenderer, RenderError};
 use super::resolver::{ResolveResult, resolve_avatar};
-use crate::shared::generator_work::GpuAccess;
 
 #[derive(Clone, Debug)]
 pub enum RenderOutcome {
@@ -189,32 +188,12 @@ impl RenderQueue {
         // Unique per render: every pod runs as process 1 and the in-flight
         // guard is per process, so on a shared cache directory two processes
         // rendering one entity would otherwise share, and delete, one directory.
-        // Confined, the render is a fresh job on the verified work volume,
-        // held, with the permit and the in-flight guard, until its pictures
-        // are cached.
-        let job = match self.inner.renderer.confined() {
-            Some(volume) => match volume.create_job(&job_name(), GpuAccess::CharDevices) {
-                Ok(job) => Some(job),
-                Err(e) => {
-                    tracing::error!(entity = %entity, error = %e, "no confined render job");
-                    return RenderOutcome::Failed(format!("confined render job: {e}"));
-                }
-            },
-            None => None,
-        };
-        let workdir = match &job {
-            Some(job) => job.path().to_path_buf(),
-            None => workdir_for(&self.inner.workdir_root, entity),
-        };
-        let work = match &job {
-            Some(job) => RenderWork::Confined(job),
-            None => RenderWork::Unconfined(&workdir),
-        };
+        let workdir = workdir_for(&self.inner.workdir_root, entity);
 
         let result = self
             .inner
             .renderer
-            .render(entity, &avatar, &self.inner.content_base, work)
+            .render(entity, &avatar, &self.inner.content_base, &workdir)
             .await;
 
         let outcome = match result {
@@ -294,13 +273,6 @@ fn workdir_for(root: &std::path::Path, entity: &str) -> std::path::PathBuf {
     root.join(format!("render-{entity}-{}", uuid::Uuid::new_v4().simple()))
 }
 
-/// A confined render's job directory name: one path component of at most
-/// 64 characters, so the entity is left out; `render-` so the sweep below
-/// recognizes it.
-fn job_name() -> String {
-    format!("render-{}", uuid::Uuid::new_v4().simple())
-}
-
 /// Removes `render-*` work directories older than `max_age`, which a killed
 /// render left behind (a random name is never reused, so nothing else would).
 /// Age keeps a render still running in another process safe. Best effort.
@@ -358,16 +330,6 @@ mod tests {
             "{outcome:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A confined render's job name is one short path component the sweep
-    /// recognizes, whatever the entity.
-    #[test]
-    fn a_confined_job_name_is_short_unique_and_swept() {
-        let (a, b) = (job_name(), job_name());
-        assert_ne!(a, b);
-        assert!(a.starts_with("render-") && a.len() <= 64, "{a}");
-        assert!(a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
     }
 
     #[test]

@@ -673,7 +673,6 @@ pub(super) fn social_states(
         render_max_concurrent: config.social.profile_images_render_max_concurrent,
         render_workdir: config.social.profile_images_render_workdir.clone(),
         content_public_url: content_public_url.clone(),
-        confine: generator_confinement(config),
     })
     .context("PROFILE_IMAGES_* configuration")?;
     let faces = communities::profiles::FaceUrls::new(
