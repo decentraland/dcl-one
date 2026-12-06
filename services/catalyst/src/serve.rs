@@ -1763,20 +1763,38 @@ mod staging_sweep_tests {
             uuid::Uuid::new_v4().simple()
         ));
         let storage = Arc::new(storage::Storage::from_config(&dir).await.unwrap());
-        // An abandoned staging file in each tree the store binds.
-        let stale: Vec<std::path::PathBuf> = storage
+        let aged = |path: &std::path::Path| {
+            std::fs::File::create(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600))
+                .unwrap();
+        };
+        // In each tree the store binds: an abandoned staging file under the exact name its
+        // writer generates, with the owner file its crashed writer left unlocked, beside a legacy
+        // staging file without an owner and an aged unknown pair, which the sweep keeps.
+        let (stale, kept): (Vec<_>, Vec<_>) = storage
             .cid_trees()
             .map(|tree| {
-                let shard = tree.root().join("abcd");
+                let id = "bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa";
+                let target = storage::resolve_file_path(tree.root(), id).unwrap();
+                let shard = target.parent().unwrap().to_path_buf();
                 std::fs::create_dir_all(&shard).unwrap();
-                let path = shard.join("bafkreiabandoned.0123.tmp");
-                std::fs::File::create(&path)
-                    .unwrap()
-                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600))
-                    .unwrap();
-                path
+                let staging = tree.staging_path(&target, "content");
+                let name = staging.file_name().unwrap().to_str().unwrap();
+                let stem = name.strip_suffix(".tmp").unwrap();
+                let owner = shard.join(format!("{stem}{}", storage::STAGING_OWNER_SUFFIX));
+                let kept = [
+                    shard.join("bafkreiabandoned.0123.tmp"),
+                    shard.join(format!("{id}.4242.0.tmp")),
+                    shard.join("junk.own"),
+                    shard.join("junk.tmp"),
+                ];
+                for path in [&staging, &owner].into_iter().chain(&kept) {
+                    aged(path);
+                }
+                ([staging, owner], kept)
             })
-            .collect();
+            .unzip();
         assert_eq!(stale.len(), 2, "the content and item-files trees");
         let jobs = jobs::Jobs::new();
         spawn_staging_sweep(&jobs, storage);
@@ -1788,8 +1806,11 @@ mod staging_sweep_tests {
             crate::shared::test_wait::until(async || jobs.report()[0].passes >= 1).await,
             "the sweep never ran a pass"
         );
-        for path in &stale {
+        for path in stale.iter().flatten() {
             assert!(!path.exists(), "{} was not swept", path.display());
+        }
+        for path in kept.iter().flatten() {
+            assert!(path.exists(), "{} was swept", path.display());
         }
         jobs.shutdown(Duration::from_secs(1)).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;

@@ -1708,3 +1708,84 @@ async fn a_sweep_before_the_lock_fails_every_publication_before_it_stages() {
     }
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
+
+/// A writer that died with its staging exposed, on every CID tree and for both writers, leaves
+/// names the sweep recognizes and reclaims; `.own`/`.tmp` pairs, malformed names and links beside
+/// them that the generator does not make stay, however old and unlocked.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_reclaims_only_generated_names_on_every_tree() {
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-generated-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("report-evidence"))));
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part");
+    std::fs::write(&src, b"published").unwrap();
+    for tree in storage.cid_trees() {
+        for by_file in [false, true] {
+            let what = format!("{:?} by_file={by_file}", tree.namespace());
+            let _ = tree.delete(HASH).await;
+            let shard = shard_dir_of(tree, HASH);
+            // The names this writer exposed, recreated below as a crashed writer leaves them.
+            let exposed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let seen = exposed.clone();
+            let probe = shard.clone();
+            let hook: crate::StagingHook = Arc::new(move |step| {
+                if step == crate::StagingStep::Exposed {
+                    *seen.lock() = staging_entries(&probe);
+                }
+            });
+            if by_file {
+                tree.store_file_with(HASH, &src, hook).await.unwrap();
+            } else {
+                tree.store_with(HASH, Bytes::from_static(b"published"), hook)
+                    .await
+                    .unwrap();
+            }
+            assert!(wait_for_staging_cleanup(&shard).await.is_empty(), "{what}");
+            let crashed = exposed.lock().clone();
+            assert_eq!(crashed.len(), 2, "{what}: {crashed:?}");
+            let mut unknown: Vec<PathBuf> = [
+                format!("{HASH}.4242.0"),
+                "crashed".to_string(),
+                format!("{HASH}.{}.0", "A".repeat(32)),
+                format!("{OTHER}.{}.0", "a".repeat(32)),
+            ]
+            .iter()
+            .flat_map(|stem| {
+                [crate::STAGING_OWNER_SUFFIX, crate::STAGING_SUFFIX]
+                    .map(|suffix| shard.join(format!("{stem}{suffix}")))
+            })
+            .collect();
+            let linked = shard.join(format!("linked{}", crate::STAGING_OWNER_SUFFIX));
+            std::os::unix::fs::symlink(&src, &linked).unwrap();
+            for path in crashed.iter().chain(&unknown) {
+                std::fs::write(path, b"x").unwrap();
+                age_to_two_hours(path);
+            }
+            unknown.push(linked);
+            unknown.sort();
+
+            let sweep = crate::sweep_staging(tree.root(), std::time::Duration::ZERO);
+            assert_eq!(sweep.swept, 1, "{what}");
+            assert_eq!(sweep.unowned, 0, "{what}");
+            assert_eq!(sweep.unknown, unknown.len(), "{what}");
+            assert_eq!(staging_entries(&shard), unknown, "{what}");
+            assert_eq!(
+                std::fs::read(resolve_file_path(tree.root(), HASH).unwrap()).unwrap(),
+                b"published",
+                "{what}"
+            );
+            for path in &unknown {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+    assert_eq!(std::fs::read(&src).unwrap(), b"published");
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}

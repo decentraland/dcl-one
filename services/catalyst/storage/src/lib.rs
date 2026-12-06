@@ -396,22 +396,45 @@ impl StagingNames {
     }
 }
 
-/// The owner file of the staging file at `staging`, `None` for a name that is not a staging one.
-fn staging_owner(staging: &Path) -> Option<PathBuf> {
-    let stem = staging
-        .file_name()?
-        .to_str()?
-        .strip_suffix(STAGING_SUFFIX)?;
-    Some(staging.with_file_name(format!("{stem}{STAGING_OWNER_SUFFIX}")))
+/// The stem `<cid>.<token>.<seq>` of `name` with `suffix` stripped, only when
+/// [`StagingNames::next`] makes exactly that name in a shard directory named `shard`: a canonical
+/// id that shard holds, a 32-digit lowercase hex token and a decimal sequence without leading
+/// zeros. Any other name, a legacy one included, is not this protocol's to claim or sweep.
+fn generated_stem<'a>(shard: &str, name: &'a str, suffix: &str) -> Option<&'a str> {
+    let stem = name.strip_suffix(suffix)?;
+    let mut parts = stem.split('.');
+    let (base, token, seq) = (parts.next()?, parts.next()?, parts.next()?);
+    let token_ok = token.len() == 32
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let seq_ok = seq.parse::<u64>().is_ok_and(|n| n.to_string() == seq);
+    (parts.next().is_none()
+        && token_ok
+        && seq_ok
+        && is_canonical_cid(base)
+        && hex_prefix(base) == shard)
+        .then_some(stem)
 }
 
-/// The staging file the owner file at `owner` owns.
+/// The name beside `path` that shares its generated stem, `from` swapped for `to`; `None` unless
+/// [`generated_stem`] recognizes `path`.
+fn staging_pair(path: &Path, from: &str, to: &str) -> Option<PathBuf> {
+    let shard = path.parent()?.file_name()?.to_str()?;
+    let stem = generated_stem(shard, path.file_name()?.to_str()?, from)?;
+    Some(path.with_file_name(format!("{stem}{to}")))
+}
+
+/// The owner file of the staging file at `staging`, `None` for a name [`StagingNames`] does not
+/// make.
+fn staging_owner(staging: &Path) -> Option<PathBuf> {
+    staging_pair(staging, STAGING_SUFFIX, STAGING_OWNER_SUFFIX)
+}
+
+/// The staging file the owner file at `owner` owns, `None` for a name [`StagingNames`] does not
+/// make.
 fn owned_staging(owner: &Path) -> Option<PathBuf> {
-    let stem = owner
-        .file_name()?
-        .to_str()?
-        .strip_suffix(STAGING_OWNER_SUFFIX)?;
-    Some(owner.with_file_name(format!("{stem}{STAGING_SUFFIX}")))
+    staging_pair(owner, STAGING_OWNER_SUFFIX, STAGING_SUFFIX)
 }
 
 /// The steps of [`claim_staging`] and of the publications built on it, in order, after which a
@@ -452,6 +475,10 @@ pub(crate) fn no_staging_hook() -> StagingHook {
 /// first, then the owner. A held lock, a staging file without an owner file (a writer from
 /// before this protocol, or anything else), an entry of the wrong type and every error keep the
 /// entry. Age is only a second condition.
+///
+/// Both sides act only on the exact names [`StagingNames`] makes in the shard of their id
+/// ([`generated_stem`]): a claim of any other name fails before it creates anything, and the
+/// sweep keeps every other `.own` or `.tmp` entry, however old and whether or not it is locked.
 ///
 /// The lock lives on the owner file, never on the staged bytes: `store_file` hard-links a source
 /// that is often a locked [`upload_spool::ScratchClaim`] file, so the staging name and the claim
@@ -550,7 +577,9 @@ pub(crate) fn claim_staging(
     after: &dyn Fn(StagingStep),
 ) -> std::io::Result<StagingGuard> {
     let Some(owner) = staging_owner(&staging) else {
-        return Err(std::io::Error::other("not a staging name"));
+        return Err(std::io::Error::other(
+            "not a staging name this store generates",
+        ));
     };
     // A name already taken fails the claim and is left alone: it is another writer's.
     let lock = open_owner(&owner, true)?;
@@ -646,14 +675,15 @@ pub(crate) async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
     let Ok(sweep) = sweep else {
         return 0;
     };
-    if sweep.swept > 0 || sweep.unowned > 0 {
+    if sweep.swept > 0 || sweep.unowned > 0 || sweep.unknown > 0 {
         warn!(
             kind,
             root = %root.display(),
             swept = sweep.swept,
             unowned = sweep.unowned,
+            unknown = sweep.unknown,
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "staging sweep: removed abandoned staging files, kept the unowned ones"
+            "staging sweep: removed abandoned staging files, kept the unowned and unknown ones"
         );
     }
     sweep.swept
@@ -665,8 +695,10 @@ pub(crate) struct StagingSweep {
     /// Abandoned owner files removed, with their staging files.
     pub(crate) swept: usize,
     /// Staging files without an owner file, kept: a writer from before the owner protocol, live
-    /// or not, or anything else.
+    /// or not.
     pub(crate) unowned: usize,
+    /// `.own` and `.tmp` entries whose name [`StagingNames`] does not make, kept untouched.
+    pub(crate) unknown: usize,
 }
 
 /// [`sweep_stale_staging`] on the calling thread, with the owner age it waits for.
@@ -690,11 +722,17 @@ pub(crate) fn sweep_staging(root: &Path, min_age: std::time::Duration) -> Stagin
             };
             let path = entry.path();
             if name.ends_with(STAGING_SUFFIX) {
-                if is_unowned(&path) {
-                    sweep.unowned += 1;
+                match staging_owner(&path) {
+                    Some(owner) if is_unowned(&path, &owner) => sweep.unowned += 1,
+                    Some(_) => {}
+                    None => sweep.unknown += 1,
                 }
-            } else if name.ends_with(STAGING_OWNER_SUFFIX) && reclaim(&path, min_age) {
-                sweep.swept += 1;
+            } else if name.ends_with(STAGING_OWNER_SUFFIX) {
+                match owned_staging(&path) {
+                    Some(staging) if reclaim(&path, &staging, min_age) => sweep.swept += 1,
+                    Some(_) => {}
+                    None => sweep.unknown += 1,
+                }
             }
         }
     }
@@ -703,15 +741,14 @@ pub(crate) fn sweep_staging(root: &Path, min_age: std::time::Duration) -> Stagin
 
 /// Whether the staging file at `staging` is still there without an owner file: one this pass did
 /// not just remove with its owner.
-fn is_unowned(staging: &Path) -> bool {
-    let absent = |path: &Path| matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-    staging_owner(staging).is_some_and(|owner| absent(&owner))
+fn is_unowned(staging: &Path, owner: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(owner), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         && std::fs::symlink_metadata(staging).is_ok()
 }
 
-/// Removes the staging file the owner file at `owner` owns, then the owner file, while holding
-/// its lock; `true` once both are gone. Anything uncertain keeps both.
-fn reclaim(owner: &Path, min_age: std::time::Duration) -> bool {
+/// Removes `staging`, the staging file the owner file at `owner` owns, then the owner file, while
+/// holding its lock; `true` once both are gone. Anything uncertain keeps both.
+fn reclaim(owner: &Path, staging: &Path, min_age: std::time::Duration) -> bool {
     // Not followed: a link under an owner's name is not an owner.
     let Ok(meta) = std::fs::symlink_metadata(owner) else {
         return false;
@@ -724,9 +761,6 @@ fn reclaim(owner: &Path, min_age: std::time::Duration) -> bool {
     if !meta.is_file() || !aged {
         return false;
     }
-    let Some(staging) = owned_staging(owner) else {
-        return false;
-    };
     let Ok(lock) = open_owner(owner, false) else {
         return false;
     };
@@ -734,9 +768,9 @@ fn reclaim(owner: &Path, min_age: std::time::Duration) -> bool {
     if lock.try_lock().is_err() || !matches!(still_linked(&lock, owner), Ok(true)) {
         return false;
     }
-    match std::fs::symlink_metadata(&staging) {
+    match std::fs::symlink_metadata(staging) {
         Ok(meta) if meta.is_file() => {
-            if let Err(error) = std::fs::remove_file(&staging) {
+            if let Err(error) = std::fs::remove_file(staging) {
                 warn!(staging = %staging.display(), %error, "abandoned staging file stays");
                 return false;
             }
@@ -911,32 +945,148 @@ mod tests {
         shard.join(format!("{stem}{STAGING_SUFFIX}"))
     }
 
+    fn owner_in(shard: &Path, stem: &str) -> PathBuf {
+        shard.join(format!("{stem}{STAGING_OWNER_SUFFIX}"))
+    }
+
+    /// An id the `f049` shard of [`staging_root`] holds.
+    const CID: &str = "bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa";
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The stem [`StagingNames`] makes for [`CID`] with [`TOKEN`] at `seq`.
+    fn stem(seq: u64) -> String {
+        format!("{CID}.{TOKEN}.{seq}")
+    }
+
+    /// Stems that look like staging but that [`StagingNames`] never makes in the `f049` shard.
+    fn unknown_stems() -> Vec<String> {
+        vec![
+            "crashed".into(),
+            "bafkreiabandoned.0123".into(),
+            format!("{CID}.4242.0"),
+            format!("{CID}.{TOKEN}"),
+            format!("{CID}.{TOKEN}.1.2"),
+            format!("{CID}.{TOKEN}.01"),
+            format!("{CID}.{TOKEN}.+1"),
+            format!("{CID}.{TOKEN}.-1"),
+            format!("{CID}.{TOKEN}."),
+            format!("{CID}.{TOKEN}.18446744073709551616"),
+            format!("{CID}.{}.1", TOKEN.to_uppercase()),
+            format!("{CID}.{}.1", &TOKEN[1..]),
+            format!("{CID}.{TOKEN}0.1"),
+            format!("{CID}.{}g.1", &TOKEN[1..]),
+            format!("{}.{TOKEN}.1", CID.to_uppercase()),
+            format!("content.{TOKEN}.1"),
+            format!(".{TOKEN}.1"),
+            // A canonical id of another shard.
+            format!("QmaozNR7DZHQK1ZcU9p7QdrshMvXqWK6gpu5rmrkPdT3L4.{TOKEN}.1"),
+        ]
+    }
+
+    /// Only the exact names the generator makes are paired, both ways, and only in the shard of
+    /// their id.
+    #[test]
+    fn only_generated_staging_names_are_recognized() {
+        let shard = PathBuf::from("/store/f049");
+        assert_eq!(hex_prefix(CID), "f049");
+        let names = StagingNames::new();
+        for _ in 0..3 {
+            let staging = names.next(&shard.join(CID), "content");
+            let owner = staging_owner(&staging).expect("a generated name is recognized");
+            assert_eq!(owned_staging(&owner).as_deref(), Some(staging.as_path()));
+        }
+        assert_eq!(
+            staging_owner(&staging_in(&shard, &stem(u64::MAX))),
+            Some(owner_in(&shard, &stem(u64::MAX)))
+        );
+        for stem in unknown_stems() {
+            assert_eq!(staging_owner(&staging_in(&shard, &stem)), None, "{stem}");
+            assert_eq!(owned_staging(&owner_in(&shard, &stem)), None, "{stem}");
+        }
+        for elsewhere in ["/store/abcd", "/store/F049"] {
+            let other = PathBuf::from(elsewhere);
+            assert_eq!(
+                staging_owner(&staging_in(&other, &stem(0))),
+                None,
+                "{elsewhere}"
+            );
+            assert_eq!(
+                owned_staging(&owner_in(&other, &stem(0))),
+                None,
+                "{elsewhere}"
+            );
+        }
+        assert_eq!(staging_owner(Path::new(&format!("{}.tmp", stem(0)))), None);
+        assert_eq!(staging_owner(&shard.join(stem(0))), None, "no suffix");
+        assert_eq!(staging_owner(&owner_in(&shard, &stem(0))), None);
+        assert_eq!(owned_staging(&staging_in(&shard, &stem(0))), None);
+    }
+
+    /// A claim of a name the generator does not make fails before it creates anything; so does a
+    /// generated name whose owner file another writer already made, which stays as it was.
+    #[test]
+    fn a_claim_fails_closed_on_names_it_does_not_own() {
+        let (root, shard) = staging_root("claim-names");
+        for stem in unknown_stems() {
+            assert!(
+                claim_staging(staging_in(&shard, &stem), &|_| {}).is_err(),
+                "{stem}"
+            );
+        }
+        // The fallback stem stands in for a final name that is not UTF-8: not a generated name.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = shard.join(std::ffi::OsStr::from_bytes(b"\xff"));
+            let staging = StagingNames::new().next(&odd, "content");
+            assert!(claim_staging(staging, &|_| {}).is_err());
+        }
+        assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
+
+        std::fs::write(owner_in(&shard, &stem(1)), b"theirs").unwrap();
+        let taken = claim_staging(staging_in(&shard, &stem(1)), &|_| {});
+        assert_eq!(
+            taken.err().map(|e| e.kind()),
+            Some(std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(
+            std::fs::read(owner_in(&shard, &stem(1))).unwrap(),
+            b"theirs"
+        );
+        assert_eq!(entries(&shard), [format!("{}.own", stem(1))]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A guard removes the staging file it made, then its owner file; one that never made its
     /// staging file leaves whatever holds that name.
     #[test]
     fn a_guard_removes_its_staging_file_before_its_owner() {
         let (root, shard) = staging_root("guard");
-        let staged = staging_in(&shard, "made");
+        let staged = staging_in(&shard, &stem(1));
         let mut guard = claim_staging(staged.clone(), &|_| {}).unwrap();
         std::fs::write(&staged, b"x").unwrap();
         guard.made();
         drop(guard);
         assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
 
-        let foreign = staging_in(&shard, "foreign");
+        let foreign = staging_in(&shard, &stem(2));
         let guard = claim_staging(foreign.clone(), &|_| {}).unwrap();
         std::fs::write(&foreign, b"someone else's").unwrap();
         drop(guard);
-        assert_eq!(entries(&shard), ["foreign.tmp"], "not made, not removed");
+        assert_eq!(
+            entries(&shard),
+            [format!("{}.tmp", stem(2))],
+            "not made, not removed"
+        );
 
         // A staging file the guard cannot remove keeps its owner, for the sweep to retry.
-        let stuck = staging_in(&shard, "stuck");
+        let stuck = staging_in(&shard, &stem(3));
         let mut guard = claim_staging(stuck.clone(), &|_| {}).unwrap();
         std::fs::create_dir(&stuck).unwrap();
         std::fs::write(stuck.join("inner"), b"x").unwrap();
         guard.made();
         drop(guard);
-        assert!(shard.join("stuck.own").exists());
+        assert!(owner_in(&shard, &stem(3)).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -945,7 +1095,7 @@ mod tests {
     #[test]
     fn a_sweep_before_the_writers_lock_fails_the_claim() {
         let (root, shard) = staging_root("steps");
-        let staged = staging_in(&shard, "a");
+        let staged = staging_in(&shard, &stem(1));
         let swept_first = claim_staging(staged.clone(), &|step| {
             if step == StagingStep::OwnerCreated {
                 assert_eq!(sweep_staging(&root, std::time::Duration::ZERO).swept, 1);
@@ -963,8 +1113,8 @@ mod tests {
     #[test]
     fn a_held_owner_fails_the_claim_and_the_sweep_finishes_it() {
         let (root, shard) = staging_root("held");
-        let staged = staging_in(&shard, "c");
-        let owner = shard.join("c.own");
+        let staged = staging_in(&shard, &stem(1));
+        let owner = owner_in(&shard, &stem(1));
         let held = std::sync::Mutex::new(None);
         let contested = claim_staging(staged.clone(), &|step| {
             if step == StagingStep::OwnerCreated {
@@ -1001,75 +1151,100 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// What the sweep removes and what it keeps: only owner files whose lock it takes, with their
-    /// regular staging files; never a staging file without an owner, an entry of the wrong type,
-    /// or a young owner at the real threshold.
+    /// What the sweep removes and what it keeps: only generated owner files whose lock it takes,
+    /// with their regular staging files; never a staging file without an owner, an entry of the
+    /// wrong type, a young owner at the real threshold, or any `.own`/`.tmp` pair, malformed name
+    /// or link whose name the generator does not make, however old and unlocked.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_sweep_takes_only_abandoned_owned_staging() {
         let (root, shard) = staging_root("sweep");
-        let content = shard.join("bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa");
+        let content = shard.join(CID);
         std::fs::write(&content, b"blob").unwrap();
         age(&content);
-        let plant = |stem: &str, owner: bool, staging: bool| {
+        let plant = |dir: &Path, stem: &str, owner: bool, staging: bool| {
             if owner {
-                std::fs::write(shard.join(format!("{stem}.own")), b"").unwrap();
-                age(&shard.join(format!("{stem}.own")));
+                std::fs::write(owner_in(dir, stem), b"").unwrap();
+                age(&owner_in(dir, stem));
             }
             if staging {
-                std::fs::write(staging_in(&shard, stem), b"x").unwrap();
-                age(&staging_in(&shard, stem));
+                std::fs::write(staging_in(dir, stem), b"x").unwrap();
+                age(&staging_in(dir, stem));
             }
         };
+        let [
+            crashed,
+            owner_only,
+            unowned,
+            dir_owner,
+            linked_owner,
+            dir_staging,
+            linked_staging,
+        ] = [1, 2, 3, 4, 5, 6, 7].map(stem);
         // A writer that crashed: its process released the lock with it.
-        plant("crashed", true, true);
+        plant(&shard, &crashed, true, true);
         let status = std::process::Command::new("flock")
             .arg("--nonblock")
-            .arg(shard.join("crashed.own"))
+            .arg(owner_in(&shard, &crashed))
             .arg("true")
             .status();
         if let Ok(status) = status {
             assert!(status.success(), "the dead writer could not take its lock");
         }
-        plant("owner-only", true, false);
-        plant("unowned", false, true);
-        std::fs::create_dir(shard.join("dir-owner.own")).unwrap();
-        plant("dir-owner", false, true);
-        std::os::unix::fs::symlink(&content, shard.join("linked-owner.own")).unwrap();
-        plant("linked-owner", false, true);
-        plant("dir-staging", true, false);
-        std::fs::create_dir(staging_in(&shard, "dir-staging")).unwrap();
-        plant("linked-staging", true, false);
-        std::os::unix::fs::symlink(&content, staging_in(&shard, "linked-staging")).unwrap();
-        let live = staging_in(&shard, "live");
+        plant(&shard, &owner_only, true, false);
+        plant(&shard, &unowned, false, true);
+        std::fs::create_dir(owner_in(&shard, &dir_owner)).unwrap();
+        plant(&shard, &dir_owner, false, true);
+        std::os::unix::fs::symlink(&content, owner_in(&shard, &linked_owner)).unwrap();
+        plant(&shard, &linked_owner, false, true);
+        plant(&shard, &dir_staging, true, false);
+        std::fs::create_dir(staging_in(&shard, &dir_staging)).unwrap();
+        plant(&shard, &linked_staging, true, false);
+        std::os::unix::fs::symlink(&content, staging_in(&shard, &linked_staging)).unwrap();
+        let live = staging_in(&shard, &stem(8));
         let mut guard = claim_staging(live.clone(), &|_| {}).unwrap();
         std::fs::write(&live, b"x").unwrap();
         guard.made();
         age(&live);
-        age(&shard.join("live.own"));
-        let young = staging_in(&shard, "young");
-        std::fs::write(shard.join("young.own"), b"").unwrap();
-        std::fs::write(&young, b"x").unwrap();
+        age(&owner_in(&shard, &stem(8)));
+        let young = stem(9);
+        std::fs::write(owner_in(&shard, &young), b"").unwrap();
+        std::fs::write(staging_in(&shard, &young), b"x").unwrap();
+        // Abandoned, aged and unlocked, but not names the generator makes here.
+        let unknown = unknown_stems();
+        for stem in &unknown {
+            plant(&shard, stem, true, true);
+        }
+        let other_shard = root.join("abcd");
+        std::fs::create_dir(&other_shard).unwrap();
+        plant(&other_shard, &crashed, true, true);
+        std::os::unix::fs::symlink(&content, owner_in(&shard, "linked-unknown")).unwrap();
+        plant(&shard, "linked-unknown", false, true);
+        let mut kept: Vec<String> = [&unowned, &dir_owner, &linked_owner, &young]
+            .into_iter()
+            .chain(unknown.iter())
+            .flat_map(|stem| [format!("{stem}.own"), format!("{stem}.tmp")])
+            .filter(|name| *name != format!("{unowned}.own"))
+            .chain([
+                CID.to_string(),
+                format!("{dir_staging}.own"),
+                format!("{dir_staging}.tmp"),
+                format!("{linked_staging}.own"),
+                format!("{linked_staging}.tmp"),
+                format!("{}.own", stem(8)),
+                format!("{}.tmp", stem(8)),
+                "linked-unknown.own".into(),
+                "linked-unknown.tmp".into(),
+            ])
+            .collect();
+        kept.sort();
 
         assert_eq!(sweep_stale_staging(&root, "test").await, 2);
+        assert_eq!(entries(&shard), kept);
         assert_eq!(
-            entries(&shard),
-            [
-                "bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa",
-                "dir-owner.own",
-                "dir-owner.tmp",
-                "dir-staging.own",
-                "dir-staging.tmp",
-                "linked-owner.own",
-                "linked-owner.tmp",
-                "linked-staging.own",
-                "linked-staging.tmp",
-                "live.own",
-                "live.tmp",
-                "unowned.tmp",
-                "young.own",
-                "young.tmp",
-            ]
+            entries(&other_shard),
+            [format!("{crashed}.own"), format!("{crashed}.tmp")],
+            "a generated name in another id's shard is not one"
         );
         assert_eq!(
             std::fs::read(&content).unwrap(),
@@ -1083,8 +1258,15 @@ mod tests {
         );
         assert_eq!(
             again.unowned, 1,
-            "only the staging file without an owner counts"
+            "only the generated staging file without an owner counts"
         );
+        assert_eq!(
+            again.unknown,
+            2 * unknown.len() + 2 + 2,
+            "every unknown name, in either shard, is counted and kept"
+        );
+        kept.retain(|name| !name.starts_with(&young));
+        assert_eq!(entries(&shard), kept);
         drop(guard);
         assert!(!live.exists());
         let _ = std::fs::remove_dir_all(&root);
