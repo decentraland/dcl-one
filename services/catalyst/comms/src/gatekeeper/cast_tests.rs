@@ -4900,6 +4900,10 @@ async fn a_platform_banned_admin_cannot_read_or_change_presenters() {
 async fn extended_holders_manage_stream_access_and_cast_presenters() {
     use crate::gatekeeper::streaming::NOT_AUTHORIZED_TO_STREAM_MSG;
     use crate::gatekeeper::streaming::cast::{NOT_PRESENTER_ADMIN_MSG, NOT_STREAM_LINK_ADMIN_MSG};
+    // A 500 or 503 from the presenter routes names its cause only in the
+    // log, so a failure prints the warnings logged until then.
+    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
+    let _print = logs.print_on_panic();
     // Own database: a revocation whose delivery fails leaves a cleanup row another test's drain would pick up.
     let Some(database) =
         crate::db::scratch::OwnedDatabase::new("castholders", crate::db::scratch::Schema::Full, 8)
