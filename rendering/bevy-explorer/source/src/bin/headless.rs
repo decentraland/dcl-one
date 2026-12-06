@@ -43,9 +43,8 @@ use wallet::{
     sign_request, Wallet,
 };
 
-// On linux-gnu the engine runs on glibc's malloc: with mimalloc it held about twice its live heap
-// and kept the load-time peak. The choice is per build, so every run there has it; the settings
-// that go with it on a server are `tune_for_server`'s.
+// A linux-gnu build runs on glibc's malloc, whose arenas a server limits and trims
+// (`tune_for_server`); the choice is per build, so every run of that build has it.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -504,7 +503,8 @@ fn main() -> AppExit {
         ..default()
     });
 
-    // Bevy sizes the pools from the cores this process may use, which follows a pod's CPU limit
+    // Bevy sizes the pools from the cores this process may use, which follows a container's CPU
+    // limit when one is set
     let mut task_pools = TaskPoolPlugin::default();
     if let Some(threads) = args.launch.compute_threads {
         let threads = threads.max(1);
@@ -555,37 +555,8 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
-    // a server's systems are small: running them in order beats handing each to a compute thread
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("SINGLE_THREADED") {
-        use bevy::{
-            app::{
-                FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate,
-                RunFixedMainLoop, SpawnScene,
-            },
-            ecs::schedule::ExecutorKind,
-            state::state::StateTransition,
-            transform::plugins::PropagateTransforms,
-        };
-        let in_order = |schedule: &mut Schedule| {
-            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
-        };
-        // the schedules bevy runs inside these count too: state transitions once a frame, the
-        // fixed timestep 64 times a second, transform propagation twice a frame. Their plugins
-        // are added by now, so each schedule exists with its systems
-        app.edit_schedule(First, in_order)
-            .edit_schedule(PreUpdate, in_order)
-            .edit_schedule(StateTransition, in_order)
-            .edit_schedule(RunFixedMainLoop, in_order)
-            .edit_schedule(FixedFirst, in_order)
-            .edit_schedule(FixedPreUpdate, in_order)
-            .edit_schedule(FixedUpdate, in_order)
-            .edit_schedule(FixedPostUpdate, in_order)
-            .edit_schedule(FixedLast, in_order)
-            .edit_schedule(Update, in_order)
-            .edit_schedule(SpawnScene, in_order)
-            .edit_schedule(PostUpdate, in_order)
-            .edit_schedule(PropagateTransforms, in_order)
-            .edit_schedule(Last, in_order);
+        webgpu_build::run_schedules_in_order(&mut app, webgpu_build::InOrderSchedules::All);
     }
     if !args.server_mode {
         // a test client answers `/world_state` (and, from the comms plugin, `/chat_history` and

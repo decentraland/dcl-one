@@ -857,21 +857,35 @@ impl DecentralandApp {
         });
         app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
 
-        run_small_schedules_in_order(&mut app);
+        run_schedules_in_order(&mut app, InOrderSchedules::Small);
 
         app
     }
 }
 
-/// Runs the main schedules other than `PostUpdate` one system after another, on the thread that
-/// runs the schedule (the engine worker on the web). Most of their systems take microseconds, and
-/// handing each to a compute thread and waiting for it costs more than running it. `PostUpdate`
-/// stays multi-threaded: its systems (transform propagation, visibility) are large enough to gain
-/// from the compute threads.
-fn run_small_schedules_in_order(app: &mut App) {
+/// The schedules [`run_schedules_in_order`] runs one system after another.
+pub enum InOrderSchedules {
+    /// The main schedules other than `First` and `PostUpdate`: `PostUpdate`'s systems (transform
+    /// propagation, visibility) are large enough to gain from the compute threads.
+    Small,
+    /// Every main schedule, and the ones Bevy runs inside them (state transitions, the fixed
+    /// timestep, transform propagation): a server's systems are all small.
+    All,
+}
+
+/// Runs `schedules` one system after another, on the thread that runs the schedule (the engine
+/// worker on the web). Most of their systems take microseconds, and handing each to a compute
+/// thread and waiting for it costs more than running it. Called once the plugins are added, so
+/// each schedule exists with its systems.
+pub fn run_schedules_in_order(app: &mut App, schedules: InOrderSchedules) {
     use bevy::{
-        app::{RunFixedMainLoop, SpawnScene},
+        app::{
+            FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate, RunFixedMainLoop,
+            SpawnScene,
+        },
         ecs::schedule::{ExecutorKind, Schedule},
+        state::state::StateTransition,
+        transform::plugins::PropagateTransforms,
     };
 
     let in_order = |schedule: &mut Schedule| {
@@ -882,6 +896,17 @@ fn run_small_schedules_in_order(app: &mut App) {
         .edit_schedule(Update, in_order)
         .edit_schedule(SpawnScene, in_order)
         .edit_schedule(Last, in_order);
+    if let InOrderSchedules::All = schedules {
+        app.edit_schedule(First, in_order)
+            .edit_schedule(StateTransition, in_order)
+            .edit_schedule(FixedFirst, in_order)
+            .edit_schedule(FixedPreUpdate, in_order)
+            .edit_schedule(FixedUpdate, in_order)
+            .edit_schedule(FixedPostUpdate, in_order)
+            .edit_schedule(FixedLast, in_order)
+            .edit_schedule(PostUpdate, in_order)
+            .edit_schedule(PropagateTransforms, in_order);
+    }
 }
 
 fn save_fresh_user_id(config: Res<AppConfig>) {
