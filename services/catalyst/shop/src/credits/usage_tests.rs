@@ -25,8 +25,8 @@ use sqlx::PgPool;
 use super::errors::ApiError;
 use super::store::Credits;
 use super::tests::{
-    MockBroker, OwnDatabase, app, assert_reconciles, available, call, scratch_wallet, seed_wallet,
-    send, signed_headers,
+    MockPayments, OwnDatabase, app, assert_reconciles, available, call, scratch_wallet,
+    seed_wallet, send, signed_headers,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::http::Outbound;
@@ -492,7 +492,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
             Outbound::for_tests(),
             settings,
             Arc::new(market),
-            Arc::new(MockBroker::configured()),
+            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(super::settlement::FixedGate(Ok(())))),
@@ -778,9 +778,7 @@ async fn the_usage_index_resumes_after_a_kill_folds_each_credit_once_and_gates_t
 
 #[test]
 fn the_tick_and_the_sweep_share_one_expiry_bound() {
-    assert!(
-        super::fulfillment::OUTBOX_TICK_SQL.contains(&super::usage::expiry_bound_sql("$1", "$4"))
-    );
+    assert!(super::maintenance::TICK_SQL.contains(&super::usage::expiry_bound_sql("$1", "$4")));
 }
 
 /// `cargo test --lib credits::tests::live -- --ignored`: the CreditUsed
@@ -1227,7 +1225,7 @@ async fn the_credits_jobs_carry_the_usage_index_when_it_is_configured() {
                 Outbound::for_tests(),
                 settings,
                 Arc::new(super::tests::FakeMarket::default()),
-                Arc::new(MockBroker::configured()),
+                Arc::new(MockPayments::default()),
                 None,
             ));
             let jobs = crate::jobs::Jobs::new();

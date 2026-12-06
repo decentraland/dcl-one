@@ -929,7 +929,7 @@ pub(super) type TradeReads<'a> = &'a dyn Fn(super::shop::ShopListingType) -> Str
 /// statement rather than once per trade.
 const TRADE_CURSORS: &str = "unified_trade_cursors";
 
-fn trade_cursors_cte_sql(now_p: &str) -> String {
+pub(super) fn trade_cursors_cte_sql(now_p: &str) -> String {
     format!(
         "{TRADE_CURSORS} AS MATERIALIZED ({})",
         super::trade_events::trade_cursors_sql(now_p)
