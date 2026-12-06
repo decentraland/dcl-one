@@ -12,7 +12,7 @@ publish = false
 
 [dependencies]
 # The Explorer's LiveKit pin (rendering/bevy-explorer/source/Cargo.toml).
-livekit = { git = "https://github.com/decentraland/dcl-one", rev = "1cf735ff9275a167df8193b12a002f7d161e91cf", features = ["rustls-tls-native-roots"] }
+livekit = { git = "https://github.com/decentraland/dcl-one", rev = "82d5908c83d28eb5bb60394ddabd9409163215c0", features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -20,7 +20,7 @@ base64 = "0.22"
 anyhow = "1"
 
 [dev-dependencies]
-livekit-api = { git = "https://github.com/decentraland/dcl-one", rev = "1cf735ff9275a167df8193b12a002f7d161e91cf", default-features = false, features = ["access-token"] }
+livekit-api = { git = "https://github.com/decentraland/dcl-one", rev = "82d5908c83d28eb5bb60394ddabd9409163215c0", default-features = false, features = ["access-token"] }
 
 [lints.clippy]
 unwrap_used = "deny"

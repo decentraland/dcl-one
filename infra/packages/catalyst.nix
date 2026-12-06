@@ -57,8 +57,8 @@ let
   # vendors the same lock with these arguments.
   patchedSource = import ./patched-source.nix { inherit pkgs; };
   vendorGit = {
-    outputHashes."git+https://github.com/decentraland/dcl-one?rev=1cf735ff9275a167df8193b12a002f7d161e91cf#1cf735ff9275a167df8193b12a002f7d161e91cf" =
-      "sha256-OxPcPZWeTZHCFWFd84zBuLmxnGvulwyKL62vLPmxes0=";
+    outputHashes."git+https://github.com/decentraland/dcl-one?rev=82d5908c83d28eb5bb60394ddabd9409163215c0#82d5908c83d28eb5bb60394ddabd9409163215c0" =
+      "sha256-n+waK3OuGRXHKVFqaPiPOAgwNSRoMOPdp5OGP+c4zh8=";
     overrideVendorGitCheckout = crates: fetched:
       patchedSource.vendoredCrates craneLib.craneUtils fetched fetched.src crates;
   };

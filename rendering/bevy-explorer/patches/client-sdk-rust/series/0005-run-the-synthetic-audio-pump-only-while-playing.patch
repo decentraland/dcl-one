@@ -4,14 +4,16 @@ Date: 2026-12-05T17:26:48+00:00
 
 ---
 diff --git a/webrtc-sys/include/livekit/synthetic_audio_device.h b/webrtc-sys/include/livekit/synthetic_audio_device.h
-index 0d0bb8db4752939071804afd58cef3a754e63eb7..55f845b6c05316ee72bec9f88a8120d205651854 100644
+index 0d0bb8db4752939071804afd58cef3a754e63eb7..c0d8a477f9c447f09dbb865c1d9c6122a51f2a87 100644
 --- a/webrtc-sys/include/livekit/synthetic_audio_device.h
 +++ b/webrtc-sys/include/livekit/synthetic_audio_device.h
-@@ -117,11 +117,15 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
+@@ -117,11 +117,17 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
    int32_t SetObserver(webrtc::AudioDeviceObserver* sink) override;
  
   private:
-+  // Both are called with mutex_ held and audio_queue_ set.
++  // Both are called with mutex_ held and audio_queue_ set. Every call to the
++  // device comes from AdmProxy's worker thread, so Terminate may reset
++  // audio_queue_ and audio_task_ without mutex_.
 +  void StartPump();
 +  void StopPump();
 +

@@ -26,8 +26,8 @@ paths      = [
     "webrtc-sys",
 ]
 base_tree  = "e07982aad9eebd1d8a25c4765328ca91224f753f"
-tree       = "519e65c24f1d48bccc37f4f4dafb44bcea7856dc"
-rev        = "1cf735ff9275a167df8193b12a002f7d161e91cf"
+tree       = "7b08badcc2f18a8df27af7ff3d171199073cb98c"
+rev        = "82d5908c83d28eb5bb60394ddabd9409163215c0"
 nix_hash   = "sha256-6GqUYgbYZTZjeYcO/w8EV+jCLt5YsubCI4G7ha7NX2Q="
 
 [[submodule]]
