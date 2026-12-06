@@ -708,6 +708,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         println!("  {o}");
                     }
                 }
+                if !done.built_concurrently.is_empty() {
+                    println!(
+                        "schema migrate: built {} index(es) concurrently:",
+                        done.built_concurrently.len()
+                    );
+                    for o in &done.built_concurrently {
+                        println!("  {o}");
+                    }
+                }
             }
             Ok(())
         }
