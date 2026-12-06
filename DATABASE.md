@@ -6754,7 +6754,9 @@ recorded, not by testing every trade of the network:
   - when the verdicts are truncated (an offline reset), every trade, under its
     network: a TRUNCATE fires no DELETE trigger. Its exclusive lock holds the
     drains back until it commits. A TRUNCATE of the queue itself queues the
-    object pass's seed again.
+    object pass's seed again. Both resets run at READ COMMITTED, where the
+    reseed's read sees what the writers the TRUNCATE waited for committed;
+    at REPEATABLE READ or SERIALIZABLE the reset is refused and rolled back.
 
   Only the digest step drains it. After its pass, in the fold's transaction,
   one statement deletes the network's rows its snapshot shows need no step:

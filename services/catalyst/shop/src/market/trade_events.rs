@@ -3276,6 +3276,162 @@ ON CONFLICT (id) DO UPDATE
         db.drop().await;
     }
 
+    /// Each reset, the offline TRUNCATE of the verdicts and a TRUNCATE of the
+    /// queue, waits for a writer holding a Polygon V3 trade: settled, and its
+    /// queue row drained, for the verdicts' reset; unsettled and queued for
+    /// the queue's. At REPEATABLE READ the reset is refused and rolls back,
+    /// leaving the writer's work. At READ COMMITTED its reseed reads the
+    /// writer's commit. Main's candidates and these agree after each, and
+    /// after a full fold.
+    #[tokio::test]
+    async fn a_reset_reads_the_writers_it_waited_for_or_is_refused() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_digest_reset").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let m = ChainNet::Matic;
+        let v3 = v3_contracts(m.chain_id())[0].clone();
+        let same = async |step: &str| {
+            let main = candidates(pool, m, MAIN_DIGEST_CANDIDATES_SQL).await;
+            assert_eq!(
+                candidates(pool, m, &digest_candidates_sql()).await,
+                main,
+                "{step}: the candidates"
+            );
+            main
+        };
+        let waiting = async || {
+            let wait = async {
+                loop {
+                    let n: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    )
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    if n > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+                .await
+                .expect("the reset waits on the writer");
+        };
+        let mut n = 0u32;
+        let mut block = 20i64;
+        for table in ["shop.trade_chain_state", "shop.trade_digest_queue"] {
+            for isolation in ["repeatable read", "read committed"] {
+                n += 1;
+                let step = format!("{table} at {isolation}");
+                let mut writer = pool.begin().await.unwrap();
+                let x: String = sqlx::query_scalar(
+                    "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                         expires_at, effective_since, contract) \
+                     VALUES ('matic', 137, $1, $1, jsonb_build_object('uses', 1), \
+                         '0x00000000000000000000000000000000000000a1', 'public_nft_order', \
+                         timezone('UTC', now()) + interval '1 day', timezone('UTC', now()) - interval '1 day', $2) \
+                     RETURNING id::text",
+                )
+                .bind(format!("0x{n:064x}"))
+                .bind(&v3)
+                .fetch_one(&mut *writer)
+                .await
+                .unwrap();
+                if table == "shop.trade_chain_state" {
+                    sqlx::query(
+                        "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+                         VALUES ($1::uuid, 'matic', '0x' || repeat('d', 64), 'open', 10)",
+                    )
+                    .bind(&x)
+                    .execute(&mut *writer)
+                    .await
+                    .unwrap();
+                    sqlx::query(DIGEST_QUEUE_DRAIN_SQL)
+                        .bind(m.db_name())
+                        .bind(v3_contracts(m.chain_id()))
+                        .execute(&mut *writer)
+                        .await
+                        .unwrap();
+                }
+                let resetter = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(
+                        (*pool.connect_options())
+                            .clone()
+                            .options([("default_transaction_isolation", isolation)]),
+                    )
+                    .await
+                    .unwrap();
+                let reset = tokio::spawn({
+                    let resetter = resetter.clone();
+                    async move {
+                        let mut tx = resetter.begin().await.unwrap();
+                        sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+                            .execute(&mut *tx)
+                            .await
+                            .unwrap();
+                        match sqlx::raw_sql(sqlx::AssertSqlSafe(format!("TRUNCATE {table}")))
+                            .execute(&mut *tx)
+                            .await
+                        {
+                            Ok(_) => tx.commit().await,
+                            Err(e) => Err(e),
+                        }
+                    }
+                });
+                waiting().await;
+                writer.commit().await.unwrap();
+                let done = reset.await.unwrap();
+                resetter.close().await;
+                let owed = if isolation == "repeatable read" {
+                    let err = done.unwrap_err();
+                    assert!(format!("{err}").contains("READ COMMITTED"), "{step}: {err}");
+                    let kept: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT EXISTS (SELECT 1 FROM {table} WHERE trade_id = $1::uuid)"
+                    )))
+                    .bind(&x)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                    assert!(kept, "{step}: the refused reset left the writer's row");
+                    same(&format!("{step}, refused")).await
+                } else {
+                    done.unwrap();
+                    let owed = same(&format!("{step}, reseeded")).await;
+                    assert!(owed.contains(&x), "{step}: {owed:?}");
+                    owed
+                };
+                assert_eq!(
+                    owed.contains(&x),
+                    table == "shop.trade_digest_queue" || isolation == "read committed",
+                    "{step}: {owed:?}"
+                );
+                drain(pool, m).await;
+                block += 1;
+                fold_both(pool, m, -1, block).await;
+                assert_eq!(same(&format!("{step}, after a full fold")).await, owed);
+                sqlx::query(
+                    "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+                     SELECT u, 'matic', '0x' || repeat('e', 64), 'open', -1 FROM unnest($1::uuid[]) AS u \
+                     ON CONFLICT (trade_id) DO UPDATE SET digest = EXCLUDED.digest, folded_block = -1",
+                )
+                .bind(&owed)
+                .execute(pool)
+                .await
+                .unwrap();
+                drain(pool, m).await;
+                assert_eq!(
+                    same(&format!("{step}, settled")).await,
+                    Vec::<String>::new()
+                );
+            }
+        }
+        db.drop().await;
+    }
+
     /// Every statement that inserts trades queues each of them, under its
     /// network in lower case: one row, many rows, a COPY. A conflicting
     /// insert queues nothing, a rolled-back one leaves nothing, and a deleted

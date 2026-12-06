@@ -17130,6 +17130,22 @@ AFTER DELETE ON shop.trade_chain_state
 REFERENCING OLD TABLE AS removed
 FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_unfolded();
 
+-- The two reseeds below read `shop.trades` after their TRUNCATE has waited
+-- for every open writer of the table. Only at READ COMMITTED does that read
+-- see what those writers committed: a snapshot taken before the wait (at
+-- REPEATABLE READ or SERIALIZABLE) would miss a trade whose rows the
+-- TRUNCATE removed. So a reset at another isolation is refused, and rolled
+-- back whole.
+CREATE FUNCTION shop.require_read_committed_reset() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'a TRUNCATE that reseeds shop.trade_digest_queue runs at READ COMMITTED (this transaction is %): retry it in a fresh READ COMMITTED transaction',
+            current_setting('transaction_isolation');
+    END IF;
+END;
+$$;
+
 -- An offline TRUNCATE of the verdicts (`refuse_online_truncate` refuses it
 -- online) fires no DELETE trigger: every trade is queued again, under the
 -- network it is on. The TRUNCATE holds its exclusive lock until it commits
@@ -17138,6 +17154,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_unfolded();
 CREATE FUNCTION shop.queue_trade_digest_reset() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    PERFORM shop.require_read_committed_reset();
     INSERT INTO shop.trade_digest_queue (trade_id, network)
     SELECT id, lower(network) FROM shop.trades;
     RETURN NULL;
@@ -17154,6 +17171,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_reset();
 CREATE FUNCTION shop.reseed_trade_digest_queue() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    PERFORM shop.require_read_committed_reset();
     INSERT INTO shop.trade_digest_queue (trade_id, network)
     SELECT t.id, lower(t.network) FROM shop.trades t
     LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
