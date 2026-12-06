@@ -1,0 +1,320 @@
+use super::*;
+use common::sync::MutexExt;
+use dcl_types::SceneId;
+use deno_core::{ascii_str, JsRuntime};
+use std::sync::{Arc, Mutex};
+use tokio::{io::AsyncReadExt, net::TcpListener};
+
+const STORAGE: &str = "https://storage.example";
+
+fn runtime(is_server: bool, preview: bool, storage: Option<&str>) -> JsRuntime {
+    let (runtime, _) =
+        crate::js::create_runtime(false, false, "test-storage-route", Default::default());
+    {
+        let state = runtime.op_state();
+        let mut state = state.borrow_mut();
+        let mut context = CrdtContext::new(
+            SceneId(bevy::prelude::Entity::from_raw(0)),
+            "hash".into(),
+            "title".into(),
+            false,
+            preview,
+            is_server,
+        );
+        context.storage_service = storage.map(str::to_owned);
+        state.put(context);
+        state.put(SceneResourceCounters::default());
+        state.put(RpcCalls::default());
+        state.put(Vec::<dcl_types::SceneLogMessage>::default());
+        state.put(dcl_types::SceneElapsedTime(0.0));
+    }
+    runtime
+}
+
+fn global_string(runtime: &mut JsRuntime, name: &'static str) -> String {
+    let value = runtime
+        .execute_script("<test>", format!("String(globalThis.{name})"))
+        .unwrap();
+    deno_core::scope!(scope, runtime);
+    deno_core::v8::Local::new(scope, value).to_rust_string_lossy(scope)
+}
+
+/// A built but unsent request: where it goes, what the scene asked, whether it counts as storage,
+/// and the URL of the request the client would send.
+#[derive(Debug, PartialEq)]
+struct Built {
+    url: String,
+    requested_url: String,
+    is_storage: bool,
+    request_url: String,
+}
+
+fn build(
+    is_server: bool,
+    storage: Option<&str>,
+    url: &str,
+) -> (Result<Built, String>, SceneResourceCounters) {
+    let mut runtime = runtime(is_server, false, storage);
+    runtime
+        .execute_script(
+            "<test>",
+            format!(
+                r#"try {{
+                    globalThis.__rid = Deno.core.ops.op_fetch("GET", {url:?}, [], null, false, null, null).requestRid;
+                }} catch (e) {{
+                    globalThis.__error = String(e);
+                }}"#
+            ),
+        )
+        .unwrap();
+    let state = runtime.op_state();
+    let counters = state.borrow().borrow::<SceneResourceCounters>().clone();
+    let rid = global_string(&mut runtime, "__rid");
+    let Ok(rid) = rid.parse::<ResourceId>() else {
+        return (Err(global_string(&mut runtime, "__error")), counters);
+    };
+    let state = state.borrow();
+    let resource = state
+        .resource_table
+        .get::<FetchRequestResource>(rid)
+        .unwrap();
+    let request = resource.request.try_clone().unwrap().build().unwrap();
+    let built = Built {
+        url: resource.url.clone(),
+        requested_url: resource.requested_url.clone(),
+        is_storage: resource.is_storage,
+        request_url: request.url().to_string(),
+    };
+    (Ok(built), counters)
+}
+
+#[tokio::test]
+async fn server_builds_the_rerouted_request() {
+    let asked = "https://storage.decentraland.org/values/k?x=1";
+    let (built, counters) = build(true, Some(STORAGE), asked);
+    assert_eq!(
+        built.unwrap(),
+        Built {
+            url: "https://storage.example/values/k?x=1".into(),
+            requested_url: asked.into(),
+            is_storage: true,
+            request_url: "https://storage.example/values/k?x=1".into(),
+        }
+    );
+    assert_eq!(counters.storage_requests, 1);
+
+    let (built, _) = build(
+        true,
+        Some(STORAGE),
+        "https://storage.decentraland.zone/players/0xabc/values/a%2Fb",
+    );
+    assert_eq!(
+        built.unwrap().request_url,
+        "https://storage.example/players/0xabc/values/a%2Fb"
+    );
+}
+
+#[tokio::test]
+async fn lookalikes_are_sent_unchanged_and_not_counted_as_storage() {
+    for (url, host) in [
+        (
+            "https://storage.decentraland.org.evil.example/values/k",
+            "storage.decentraland.org.evil.example",
+        ),
+        (
+            "https://evilstorage.decentraland.org/values/k",
+            "evilstorage.decentraland.org",
+        ),
+        (
+            "https://storage.decentraland.org@evil.example/values/k",
+            "evil.example",
+        ),
+    ] {
+        let (built, counters) = build(true, Some(STORAGE), url);
+        let built = built.unwrap();
+        assert_eq!(built.url, url);
+        let request_url = deno_core::url::Url::parse(&built.request_url).unwrap();
+        assert_eq!(request_url.host_str(), Some(host));
+        assert!(!built.is_storage, "{url}");
+        assert_eq!(counters.storage_requests, 0, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn server_refuses_hardcoded_hosts_it_cannot_reroute() {
+    for (storage, url) in [
+        (Some(STORAGE), "http://storage.decentraland.org/values/k"),
+        (
+            Some(STORAGE),
+            "https://storage.decentraland.org:8443/values/k",
+        ),
+        (
+            Some(STORAGE),
+            "https://user@storage.decentraland.org/values/k",
+        ),
+        (
+            Some("http://storage.example"),
+            "https://storage.decentraland.org/values/k",
+        ),
+        (None, "https://storage.decentraland.org/values/k"),
+    ] {
+        let (built, counters) = build(true, storage, url);
+        let error = built.unwrap_err();
+        assert!(error.contains("storage request refused"), "{url}: {error}");
+        // a misconfigured server shows its refusals as failed storage requests
+        assert_eq!(
+            (
+                counters.fetch_started,
+                counters.fetch_failed,
+                counters.storage_requests,
+                counters.storage_failed,
+            ),
+            (1, 1, 1, 1),
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rerouting_server_counts_only_its_storage_origin_as_storage() {
+    for (url, is_storage) in [
+        ("https://storage.decentraland.org/values/k", true),
+        ("https://storage.example/values/k", true),
+        ("https://STORAGE.example:443/values/k", true),
+        ("https://storage.example:8443/values/k", false),
+        ("http://storage.example/values/k", false),
+        ("https://storage.decentraland.today/values/k", false),
+        ("https://storage.other.example/values/k", false),
+    ] {
+        let (built, counters) = build(true, Some(STORAGE), url);
+        assert_eq!(built.unwrap().is_storage, is_storage, "{url}");
+        assert_eq!(counters.storage_requests, u64::from(is_storage), "{url}");
+        assert_eq!(counters.fetch_failed, 0, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn client_and_hardcoded_storage_service_keep_todays_request() {
+    for (is_server, storage) in [
+        (false, None),
+        (false, Some(STORAGE)),
+        (true, Some("https://storage.decentraland.org")),
+        (true, Some("https://storage.decentraland.zone")),
+    ] {
+        for (url, is_storage) in [
+            ("https://storage.decentraland.org/values/k", true),
+            ("http://storage.decentraland.org/values/k", true),
+            ("https://storage.decentraland.zone:8443/values/k", true),
+            ("https://storage.decentraland.today/values/k", true),
+            ("https://storage.example/values/k", false),
+        ] {
+            let (built, counters) = build(is_server, storage, url);
+            let built = built.unwrap();
+            assert_eq!(built.url, url);
+            assert_eq!(built.request_url, url);
+            assert_eq!(built.is_storage, is_storage, "{storage:?} {url}");
+            assert_eq!(counters.storage_requests, u64::from(is_storage));
+        }
+    }
+}
+
+/// One scene `fetch` of a hardcoded storage URL on a server whose storage service is `storage`.
+/// Only a Fetch permission for `storage` is granted, so a request that was not rerouted never
+/// leaves. Returns the outcome and the origins the permission was asked for.
+async fn fetch_rerouted(preview: bool, storage: &str) -> (String, Vec<String>) {
+    let mut runtime = runtime(true, preview, Some(storage));
+    let allowed = common::util::prompt_origin(&deno_core::url::Url::parse(storage).unwrap());
+    runtime
+        .execute_script(
+            "<test>",
+            ascii_str!(
+                r#"fetch("https://storage.decentraland.org/values/k")
+                .then((r) => `status ${r.status}`, (e) => `error ${e}`)
+                .then((s) => globalThis.__outcome = s);"#
+            ),
+        )
+        .unwrap();
+    let op_state = runtime.op_state();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let answer = {
+        let asked = asked.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let calls = std::mem::take(&mut **op_state.borrow_mut().borrow_mut::<RpcCalls>());
+                for call in calls {
+                    if let RpcCall::RequestGenericPermission {
+                        message, response, ..
+                    } = call
+                    {
+                        let grant = message == allowed;
+                        asked.lock_ignore_poison().extend(message);
+                        // `send` blocks until the receiver takes it
+                        tokio::task::spawn_blocking(move || response.send(grant));
+                    }
+                }
+            }
+        }
+    };
+    tokio::select! {
+        r = tokio::time::timeout(
+            Duration::from_secs(10),
+            runtime.run_event_loop(deno_core::PollEventLoopOptions::default()),
+        ) => r.expect("fetch did not settle").unwrap(),
+        _ = answer => unreachable!(),
+    }
+    let outcome = global_string(&mut runtime, "__outcome");
+    let asked = asked.lock_ignore_poison().clone();
+    (outcome, asked)
+}
+
+/// Accepts one connection and records its first byte.
+fn first_byte(listener: TcpListener) -> Arc<Mutex<Option<u8>>> {
+    let first = Arc::new(Mutex::new(None));
+    let record = first.clone();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut byte = [0u8];
+            if socket.read_exact(&mut byte).await.is_ok() {
+                *record.lock_ignore_poison() = Some(byte[0]);
+            }
+        }
+    });
+    first
+}
+
+#[tokio::test]
+async fn rerouted_request_dials_the_storage_service_only_when_its_address_is_allowed() {
+    // preview allows loopback: the TLS handshake for the hardcoded URL reaches the storage service
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let storage = format!(
+        "https://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let first = first_byte(listener);
+    let (outcome, asked) = fetch_rerouted(true, &storage).await;
+    assert_eq!(asked, vec![storage.clone()]);
+    assert!(outcome.starts_with("error "), "{outcome}");
+    // a TLS handshake record
+    assert_eq!(*first.lock_ignore_poison(), Some(0x16));
+
+    // a production server: the loopback storage service is refused before any connection
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let storage = format!(
+        "https://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let first = first_byte(listener);
+    let (outcome, asked) = fetch_rerouted(false, &storage).await;
+    assert_eq!(asked, vec![storage]);
+    assert!(outcome.starts_with("error "), "{outcome}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(*first.lock_ignore_poison(), None);
+}
+
+#[tokio::test]
+async fn rerouted_request_to_a_private_storage_service_is_refused() {
+    let (outcome, asked) = fetch_rerouted(false, "https://10.0.0.5").await;
+    assert_eq!(asked, vec!["https://10.0.0.5:443".to_owned()]);
+    assert!(outcome.starts_with("error "), "{outcome}");
+}

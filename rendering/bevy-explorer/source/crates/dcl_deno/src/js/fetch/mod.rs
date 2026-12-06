@@ -5,6 +5,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 mod cancel_tests;
 mod fetch_response_body_resource;
 mod request_budget;
+#[cfg(test)]
+mod storage_route_tests;
 
 use bevy::{asset::AsyncReadExt, prelude::debug};
 use common::rpc::{RpcCall, RpcResultSender};
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use fetch_response_body_resource::FetchResponseBodyResource;
 use request_budget::SceneRequestBudget;
 
+use common::storage_route::{route_scene_request, SceneRequest};
 use dcl_types::{interface::crdt_context::CrdtContext, RpcCalls, SceneResourceCounters};
 
 /// The cancel handle `op_fetch` returns alongside the request.
@@ -66,8 +69,11 @@ struct FetchRequestResource {
     request: reqwest::RequestBuilder,
     request_body: Option<ResourceToBodyAdapter>,
     body_bytes: Option<Vec<u8>>,
+    /// Where the request goes, after the storage route.
     url: String,
-    /// URL host is the world-storage service (`storage.decentraland.*`).
+    /// What the scene asked for, reported back as the response URL.
+    requested_url: String,
+    /// It counts as a storage request (`common::storage_route::route_scene_request`).
     is_storage: bool,
     range_request: bool,
 }
@@ -95,15 +101,26 @@ pub fn op_fetch(
     debug!("op_fetch");
     // TODO scene permissions
 
-    let is_storage = deno_core::url::Url::parse(&url)
-        .ok()
-        .and_then(|u| {
-            u.host_str().map(|h| {
-                h.strip_prefix("storage.decentraland.")
-                    .is_some_and(|tld| !tld.contains('.'))
-            })
-        })
-        .unwrap_or(false);
+    let (storage_service, is_server) = storage_route_inputs(state);
+    // the engine signs the same final URL (restricted_actions `validate_signed_fetch`), and
+    // everything below (permission, address checks, the request) reads only this one
+    let requested_url = url;
+    let routed = match deno_core::url::Url::parse(&requested_url) {
+        Ok(parsed) => route_scene_request(storage_service.as_deref(), is_server, &parsed),
+        Err(_) => Ok(SceneRequest {
+            rewritten: None,
+            storage: false,
+        }),
+    };
+    // a refused request counts as a failed storage request
+    let (url, is_storage, refused) = match routed {
+        Ok(SceneRequest { rewritten, storage }) => (
+            rewritten.map_or_else(|| requested_url.clone(), String::from),
+            storage,
+            None,
+        ),
+        Err(why) => (requested_url.clone(), true, Some(why)),
+    };
 
     {
         let counters = state.borrow_mut::<SceneResourceCounters>();
@@ -124,12 +141,17 @@ pub fn op_fetch(
         }
         (true, None, None) => return Err(type_error("missing fetch body").into()),
     };
+    if let Some(why) = refused {
+        let counters = state.borrow_mut::<SceneResourceCounters>();
+        counters.fetch_failed += 1;
+        counters.storage_failed += 1;
+        return Err(type_error(format!("storage request refused: {why}")).into());
+    }
 
     // On the authoritative server redirects are never auto-followed, so a 3xx onto a private
     // host can't bypass the per-request SSRF check or leak signed headers. The desktop/web
     // client still follows them, but under the public-only redirect policy (see
     // `build_scene_client` / `public_only_redirect`).
-    let is_server = state.borrow::<CrdtContext>().is_server;
     let allow_private = allow_private_network(state);
     let client = if let Some(rid) = client_rid {
         let r = state.resource_table.get::<ClientResource>(rid)?;
@@ -191,6 +213,7 @@ pub fn op_fetch(
         request_body,
         request,
         url,
+        requested_url,
         is_storage,
         range_request,
     });
@@ -338,6 +361,7 @@ async fn send_request(
         body_bytes,
         request_body,
         url,
+        requested_url,
         range_request,
         ..
     } = resource;
@@ -425,7 +449,7 @@ async fn send_request(
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or("").to_string(),
         headers,
-        url,
+        url: requested_url,
         response_rid,
         content_length,
         body_decoded: false,
@@ -465,6 +489,12 @@ impl deno_core::Resource for ClientResource {}
 /// connections follow the scene's private-network allowance (see [`PublicOnlyResolver`]);
 /// on the server, redirects are disabled too.
 struct SceneHttpClient(reqwest::Client);
+
+/// The scene's storage service and server flag, which the storage route reads.
+pub(super) fn storage_route_inputs(state: &OpState) -> (Option<String>, bool) {
+    let context = state.borrow::<CrdtContext>();
+    (context.storage_service.clone(), context.is_server)
+}
 
 pub(super) fn allow_private_network(state: &OpState) -> bool {
     // The renderer gives this sender only to its bundled HUD or an operator-selected

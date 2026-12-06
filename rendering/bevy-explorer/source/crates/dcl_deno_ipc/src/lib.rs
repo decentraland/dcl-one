@@ -469,3 +469,29 @@ mod endpoint_tests {
         assert_eq!(names.len(), 16 * 128);
     }
 }
+
+#[cfg(test)]
+mod scene_context_tests {
+    use dcl_types::{interface::crdt_context::CrdtContext, SceneId};
+
+    // the scene runtime refuses the hardcoded storage hosts on a server without it
+    #[test]
+    fn storage_service_reaches_the_scene_runtime() {
+        let mut context = CrdtContext::new(
+            SceneId(bevy::prelude::Entity::from_raw(0)),
+            "hash".to_owned(),
+            "title".to_owned(),
+            false,
+            false,
+            true,
+        );
+        context.storage_service = Some("https://storage.example".to_owned());
+        let bytes = common::rpc::rmp_encode(&context).unwrap();
+        let received: CrdtContext = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(received.is_server);
+        assert_eq!(
+            received.storage_service.as_deref(),
+            Some("https://storage.example")
+        );
+    }
+}
