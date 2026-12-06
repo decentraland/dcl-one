@@ -228,18 +228,31 @@ function getWorldTransformInternal(
   }
 }
 
-function* genEntityTree<T>(entity: Entity, entities: Map<Entity, T & { parent?: Entity }>): Generator<Entity> {
-  // This avoid infinite loop when there is a cyclic parenting
-  if (!entities.has(entity)) return
-  entities.delete(entity)
+function* emptyEntityGenerator(): Generator<Entity> {
+  // Empty generator returned when the root entity does not carry the component.
+}
 
-  for (const [_entity, value] of entities) {
-    if (value.parent === entity) {
-      yield* genEntityTree(_entity, entities)
+function* genEntityTree(root: Entity, childrenByParent: Map<Entity, Entity[]>): Generator<Entity> {
+  // Mark visited before descending so cyclic parenting terminates without revisiting ancestors.
+  const visited = new Set<Entity>([root])
+  const stack: { entity: Entity; children: Entity[] | undefined; index: number }[] = [
+    { entity: root, children: childrenByParent.get(root), index: 0 }
+  ]
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]
+    const { children } = frame
+    if (children && frame.index < children.length) {
+      const child = children[frame.index++]
+      if (!visited.has(child)) {
+        visited.add(child)
+        stack.push({ entity: child, children: childrenByParent.get(child), index: 0 })
+      }
+    } else {
+      stack.pop()
+      yield frame.entity
     }
   }
-
-  yield entity
 }
 
 /**
@@ -267,11 +280,34 @@ export function getComponentEntityTree<T>(
   entity: Entity,
   component: ComponentDefinition<T & { parent?: Entity }>
 ): Generator<Entity> {
-  const entities = new Map(engine.getEntitiesWith(component))
-  return genEntityTree(entity, entities)
+  let hasRoot = false
+  const childrenByParent = new Map<Entity, Entity[]>()
+
+  for (const [ent, value] of engine.getEntitiesWith(component)) {
+    if (ent === entity) {
+      hasRoot = true
+    }
+    const parent =
+      typeof value === 'object' && value !== null && 'parent' in value
+        ? (value as { parent?: Entity }).parent
+        : undefined
+    if (parent !== undefined && parent !== null) {
+      let children = childrenByParent.get(parent)
+      if (!children) {
+        children = []
+        childrenByParent.set(parent, children)
+      }
+      children.push(ent)
+    }
+  }
+
+  if (!hasRoot) {
+    return emptyEntityGenerator()
+  }
+
+  return genEntityTree(entity, childrenByParent)
 }
 
-// I swear by all the gods that this is being tested on test/sdk/network/sync-engines.spec.ts
 /* istanbul ignore next */
 function removeNetworkEntityChildrens(
   engine: Pick<IEngine, 'getEntitiesWith' | 'defineComponentFromSchema' | 'removeEntity' | 'defineComponent'>,
@@ -280,19 +316,51 @@ function removeNetworkEntityChildrens(
   const NetworkParent = components.NetworkParent(engine)
   const NetworkEntity = components.NetworkEntity(engine)
 
-  // Remove parent
-  engine.removeEntity(parent)
+  const rootNetwork = NetworkEntity.getOrNull(parent)
+  if (!rootNetwork) {
+    engine.removeEntity(parent)
+    return
+  }
 
-  // Remove childs
-  const network = NetworkEntity.getOrNull(parent)
-  if (network) {
-    for (const [entity, parent] of engine.getEntitiesWith(NetworkParent)) {
-      if (parent.entityId === network.entityId && parent.networkId === network.networkId) {
-        removeNetworkEntityChildrens(engine, entity)
+  // Index children by (networkId, entityId) in one pass instead of rescanning NetworkParent per node.
+  const childrenByNetworkParent = new Map<number, Map<Entity, Entity[]>>()
+  for (const [entity, networkParent] of engine.getEntitiesWith(NetworkParent)) {
+    let byEntity = childrenByNetworkParent.get(networkParent.networkId)
+    if (!byEntity) {
+      byEntity = new Map()
+      childrenByNetworkParent.set(networkParent.networkId, byEntity)
+    }
+    let children = byEntity.get(networkParent.entityId)
+    if (!children) {
+      children = []
+      byEntity.set(networkParent.entityId, children)
+    }
+    children.push(entity)
+  }
+
+  const visited = new Set<Entity>()
+  const stack: Entity[] = [parent]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    if (visited.has(current)) continue
+    visited.add(current)
+
+    // Remove parent before descendants to preserve preorder deletion semantics.
+    engine.removeEntity(current)
+
+    const network = NetworkEntity.getOrNull(current)
+    if (!network) continue
+
+    const children = childrenByNetworkParent.get(network.networkId)?.get(network.entityId)
+    if (children) {
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i]
+        if (!visited.has(child)) {
+          stack.push(child)
+        }
       }
     }
   }
-  return
 }
 
 /**

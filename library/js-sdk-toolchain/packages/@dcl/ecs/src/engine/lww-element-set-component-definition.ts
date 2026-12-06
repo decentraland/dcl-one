@@ -21,6 +21,8 @@ import type { Entity } from './entity'
 import type { DeepReadonly } from './readonly'
 import { deepReadonly } from './readonly'
 
+const MAX_RETAINED_SCRATCH_BYTES = 16 * 1024
+
 export function incrementTimestamp(entity: Entity, timestamps: Map<Entity, number>): number {
   const newTimestamp = (timestamps.get(entity) || 0) + 1
   timestamps.set(entity, newTimestamp)
@@ -34,19 +36,27 @@ export function createDumpLwwFunctionFromCrdt(
   data: Map<Entity, unknown>
 ) {
   return function dumpCrdtState(buffer: ByteBuffer, filterEntity?: (entity: Entity) => boolean) {
+    let scratch: ReadWriteByteBuffer | undefined
     for (const [entity, timestamp] of timestamps) {
       /* istanbul ignore if */
       if (filterEntity) {
-        // I swear that this is being tested on state-to-crdt.spec but jest is trolling me
         /* istanbul ignore next */
         if (!filterEntity(entity)) continue
       }
       /* istanbul ignore else */
       if (data.has(entity)) {
         const it = data.get(entity)!
-        const buf = new ReadWriteByteBuffer()
-        schema.serialize(it, buf)
-        PutComponentOperation.write(entity, timestamp, componentId, buf.toBinary(), buffer)
+        if (!scratch) {
+          scratch = new ReadWriteByteBuffer()
+        } else {
+          scratch.buffer().fill(0)
+          scratch.resetBuffer()
+        }
+        schema.serialize(it, scratch)
+        PutComponentOperation.write(entity, timestamp, componentId, scratch.toBinary(), buffer)
+        if (scratch.buffer().byteLength > MAX_RETAINED_SCRATCH_BYTES) {
+          scratch = undefined
+        }
       } else {
         DeleteComponent.write(entity, componentId, timestamp, buffer)
       }
