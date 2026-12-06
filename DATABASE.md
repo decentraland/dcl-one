@@ -8199,9 +8199,9 @@ call over both, so two such writers never wait on each other in opposite
 orders. Readers take nothing: the set and its sources are read in one
 snapshot.
 
-Neither table is truncated online. A BEFORE TRUNCATE trigger on each refuses
-it, since TRUNCATE fires no row or statement trigger: delete the rows
-instead. Truncating one during drained maintenance needs its triggers
+Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
+that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
+the rows instead. Truncating one during drained maintenance needs its triggers
 disabled and the set rebuilt afterwards from the anti-join:
 
 ```sql
