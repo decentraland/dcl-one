@@ -1464,6 +1464,46 @@ After the steps, the object pass creates every object of `schemas/` the
 database lacks and re-creates each view it has in place, so a column a step
 adds reaches the view; a view change that drops, renames or retypes a column
 is a release, because the replacement refuses it.
+The object pass runs in the migrate transaction, under the pool's statement
+timeout, and a deploy stops the writers only for a release. So an index of a
+large table that the writers keep writing is listed in
+`schema_migrate::CONCURRENT_INDEXES`: when its table was there before the run,
+the migration builds it with `CREATE INDEX CONCURRENTLY` after the transaction
+commits. Its SHARE UPDATE EXCLUSIVE lock lets the table's readers and writers
+go on. The build runs on a connection of its own, with no statement or lock
+timeout, under an advisory lock shared by every migration, and never beside a
+step of the same run.
+- **What is kept.** A listed index that is valid and has the layout's
+  definition (`pg_get_indexdef`, compared against the layout's statement run on
+  an empty copy of the table) is kept, for example a prebuild by hand. Any
+  other index of that name is dropped first: invalid, or another predicate,
+  columns or method. A build of it that another session still runs is waited
+  for first, then its result is checked the same way.
+- **What is never listed.** A unique index (between dropping a stale one and
+  the end of the build, nothing would enforce it) and an `ON ONLY` index
+  (PostgreSQL never builds one concurrently); a migration whose list names one
+  fails before applying anything.
+- **Failure.** A listed index that ends invalid is dropped, and the migration
+  fails saying the steps and the other objects are committed; the next run
+  builds it again.
+- **Waits.** A concurrent build waits for every transaction older than each of
+  its phases, and for an anti-wraparound autovacuum of the table (an ordinary
+  one yields). A migration waiting for another's build lock, or for a build,
+  logs every 30 s who holds it and where the build is
+  (`pg_stat_progress_create_index`, the transaction it waits for).
+- **A dead process.** The build session checks its client every 10 s
+  (`client_connection_check_interval`), so the build of a migration whose
+  process died stops. It leaves an invalid index, which the next run drops and
+  builds again.
+
+An index only counts as present when it is valid, so status reports an invalid
+one as missing; serve starts and warns, as for a missing index. An invalid
+index that is not listed (a concurrent build by hand that failed or still
+runs) is left as it is: dropping it in the transaction would hold ACCESS
+EXCLUSIVE on its table until the commit. Migrate reports it; once it is
+dropped with `DROP INDEX CONCURRENTLY`, the next run creates it. The object
+pass compares an unlisted valid index by name, not by definition. A fresh
+`catalyst schema apply` builds every index in its one transaction.
 
 The binary requires schema version 3. Stop all writers, pollers and administrative
 write paths, and verify a backup restore before a release. A version-1 database
@@ -3413,12 +3453,12 @@ CREATE INDEX CONCURRENTLY place_metadata_creator_idx ON explore.place (LOWER(raw
 CREATE INDEX CONCURRENTLY place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
 ```
 
-The object pass checks the schema-qualified index name only and creates only
-the objects the database lacks, so it then skips the three. Before migrating,
+The object pass keeps a valid index of the schema-qualified name without
+comparing its definition, so it then skips the three. Before migrating,
 verify `pg_index.indisvalid` for each and compare
 `pg_get_indexdef(indexrelid)` with the schema. A failed concurrent build
-leaves an invalid index of that name: drop it and rebuild it before running
-migrate.
+leaves an invalid index of that name, which migrate leaves as it is: drop it
+and rebuild it before running migrate.
 
 ## Community place ids
 
@@ -3720,7 +3760,7 @@ The object pass builds missing wallet indexes in the migration transaction,
 blocking writes to the indexed tables until the transaction commits. To build
 ahead, run each definition from `schemas/40_social.sql` with `CREATE INDEX
 CONCURRENTLY` outside a transaction. Migration, bootstrap and schema status
-check the index name only. Before migrating, verify `pg_index.indisvalid` and
+check the index name and validity, not its definition. Before migrating, verify `pg_index.indisvalid` and
 compare `pg_get_indexdef(indexrelid)` with the schema. Drop and rebuild an
 invalid or mismatched index before relying on it.
 
@@ -4853,7 +4893,7 @@ CREATE INDEX CONCURRENTLY nft_event_receipt_to_idx
     WHERE kind IN ('issue_v1', 'name_registered');
 ```
 
-Before deploying, confirm that the following query returns one row with `indisvalid` true and the keys and predicate shown above. The object pass checks the schema-qualified index name, so it skips the prebuilt index. An interrupted concurrent build can leave an invalid index with that name.
+Before deploying, confirm that the following query returns one row with `indisvalid` true and the keys and predicate shown above. The object pass keeps a valid index of the schema-qualified name without comparing its definition, so it skips the prebuilt index. An interrupted concurrent build can leave an invalid index with that name, which migrate leaves as it is until it is dropped.
 
 ```sql
 SELECT indisvalid, pg_get_indexdef(indexrelid)
@@ -5744,7 +5784,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS checkouts_reversing_idx
     ON credits.checkouts (id) WHERE status = 'reversing';
 ```
 
-Check each schema-qualified index before migrating. The schema object pass recognizes indexes by name. An interrupted concurrent build can leave an invalid index under that name.
+Check each schema-qualified index before migrating. The schema object pass keeps a valid index by name, without comparing its definition. An interrupted concurrent build can leave an invalid index under that name, which migrate leaves as it is until it is dropped.
 
 ```sql
 SELECT indexrelid::regclass, indisvalid, pg_get_indexdef(indexrelid)
@@ -10471,7 +10511,8 @@ CREATE INDEX CONCURRENTLY revocations_chain_hash_idx ON credits.revocations
 ```
 
 Verify the definition and `pg_index.indisvalid` before running migrate.
-The object pass checks its name. Drop an invalid index before retrying.
+The object pass keeps a valid index by name and leaves an invalid one as it
+is. Drop an invalid index before retrying.
 
 ### Credit revocation sends
 
