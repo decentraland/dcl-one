@@ -827,9 +827,7 @@ def relayer_env(config, refuse_exposed_relayer=True):
 
     The key is then the stack's direct signer elsewhere too, though little of it acts on Amoy, where the node knows
     no Decentraland MANA or store contracts (DclContracts::for_chain is Polygon's alone): /v1/payments/config names
-    its address as `payTo` but answers disabled, with no MANA token; the broker buy refuses the chain before it
-    signs; the escrow release and reclaim also need the admin token and LANDILER_ESCROW_ADDRESS, which this profile
-    doesn't set. The broker reconciler starts, with no broker buys to reconcile.
+    its address as `payTo` but answers disabled, with no MANA token.
 
     Its spend is bounded per transaction by the fee cap, and per day by TESTNET_RELAYER_FREE_CALLS_PER_DAY for free
     calls but only by the per-address quota for sales and credits purchases, and addresses cost nothing to make.

@@ -110,6 +110,12 @@ pub struct Caches {
     m5: TtlMap<String, Arc<Value>>,
     m10: TtlMap<String, Arc<Value>>,
     m15: TtlMap<String, Arc<Value>>,
+    /// Briefly shares a completed ranked profile page with overlapping callers.
+    pub(super) ranked_profiles: super::search::RankedProfilePages,
+    /// At most one ranked profile SQL read per node, including distinct pages.
+    pub(super) ranked_profile_reader: Arc<tokio::sync::Mutex<()>>,
+    /// Wake queued callers when their ranked page may now be in the memo.
+    pub(super) ranked_profile_ready: tokio::sync::watch::Sender<()>,
     /// The keys a background read is refreshing, or whose last refresh failed
     /// ([`Caches::begin_refresh`]).
     refreshing: parking_lot::Mutex<HashMap<String, Refresh>>,
@@ -140,6 +146,15 @@ enum Refresh {
     FailedAt(Instant),
 }
 
+impl Refresh {
+    fn blocks(&self, backoff: Duration) -> bool {
+        match self {
+            Self::Running(_) => true,
+            Self::FailedAt(at) => at.elapsed() < backoff,
+        }
+    }
+}
+
 /// One claim on a key's refresh ([`Caches::begin_refresh`]). Its release acts only while the key
 /// still runs under it, so a claim that outlives a reset ([`Caches::clear`]) never releases or
 /// fails a newer one.
@@ -154,6 +169,9 @@ impl Default for Caches {
             m5: TtlMap::bounded(Ttl::M5.duration(), MAX_ENTRIES),
             m10: TtlMap::bounded(Ttl::M10.duration(), MAX_ENTRIES),
             m15: TtlMap::bounded(Ttl::M15.duration(), MAX_ENTRIES),
+            ranked_profile_reader: Arc::default(),
+            ranked_profile_ready: tokio::sync::watch::Sender::new(()),
+            ranked_profiles: TtlMap::bounded(Duration::from_secs(2), 64),
             refreshing: parking_lot::Mutex::default(),
             next_claim: AtomicU64::new(0),
             kept: parking_lot::Mutex::default(),
@@ -213,17 +231,20 @@ impl Caches {
             .map(|held| Arc::clone(&held.value))
     }
 
+    /// Whether a caller should serve the kept value while a refresh runs or backs off.
+    pub(super) fn refresh_blocked(&self, key: &str, backoff: Duration) -> bool {
+        self.refreshing
+            .lock()
+            .get(key)
+            .is_some_and(|r| r.blocks(backoff))
+    }
+
     /// Claims `key`'s background refresh: the claim for the one caller that is to run it and
     /// release it with [`Caches::end_refresh`]. None while another runs, nor within `backoff` of a
     /// failed one, so a failing source is retried at most once per `backoff`.
     pub fn begin_refresh(&self, key: &str, backoff: Duration) -> Option<ClaimId> {
         let mut claims = self.refreshing.lock();
-        let blocked = match claims.get(key) {
-            Some(Refresh::Running(_)) => true,
-            Some(Refresh::FailedAt(at)) => at.elapsed() < backoff,
-            None => false,
-        };
-        if blocked {
+        if claims.get(key).is_some_and(|r| r.blocks(backoff)) {
             return None;
         }
         let claim = ClaimId(self.next_claim.fetch_add(1, Ordering::Relaxed));
@@ -270,6 +291,7 @@ impl Caches {
         for m in [&self.s30, &self.s60, &self.m5, &self.m10, &self.m15] {
             m.clear();
         }
+        self.ranked_profiles.clear();
         self.refreshing.lock().clear();
         self.kept.lock().clear();
     }

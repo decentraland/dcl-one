@@ -122,7 +122,7 @@ fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
         crate::http::Outbound::for_tests(),
         settings,
         Arc::new(crate::credits::tests::FakeMarket::default()),
-        Arc::new(crate::credits::tests::MockBroker::configured()),
+        Arc::new(crate::credits::tests::MockPayments::default()),
         None,
     ));
     state.goal_flags.set_documents(
@@ -453,7 +453,7 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
         crate::http::Outbound::for_tests(),
         settings,
         Arc::new(crate::credits::tests::FakeMarket::default()),
-        Arc::new(crate::credits::tests::MockBroker::configured()),
+        Arc::new(crate::credits::tests::MockPayments::default()),
         None,
     ));
     state.goal_flags.set_documents(

@@ -20,11 +20,15 @@
 //! index once its factory's `ProxyCreated` is walked.
 //!
 //! `initialize` sets the name, symbol, creator, approval and editability
-//! without an event. The gate reads them once per walked collection at the
-//! walk's own cursor block, by the hash the walk stored for it
+//! without an event. They are read once per walked collection at the walk's
+//! own cursor block, by the hash the walk stored for it
 //! (`shop.collection_seed`, with that block), for the projection to take a
 //! value from the last walked event that sets it, and from that read only
-//! when no event does and the read is at or below the block it folds to.
+//! when no event does and the read is at or below the block it folds to. The
+//! pass that walks a collection reads it before it publishes, and a fold
+//! that would leave a walked collection without its read is not published:
+//! the standing publication stays until a later pass has it. The gate reads
+//! any still missing before each attempt.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -82,9 +86,14 @@ pub const READS_LOCK: i32 = 0x7265_6164;
 /// Calls per JSON-RPC batch the gate sends (one HTTP request each).
 pub const CALLS_PER_BATCH: usize = 100;
 
-/// Collections whose creation state one gate reads at most; the rest wait
-/// for the next attempt, so a fresh node's first gates stay short.
+/// Collections whose creation state one gate (or one pass, before it
+/// publishes) reads at most; the rest wait for the next attempt, so a fresh
+/// node's first gates stay short.
 pub const SEEDS_PER_GATE: usize = 500;
+
+/// How long a pass's creation reads may take before its publication waits
+/// for a later pass ([`CollectionsIndex::reading`]).
+pub const CREATION_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Heights of final factory list rows one gate asks the endpoint for at
 /// most ([`revalidate_reads`]); the rest wait for the next attempts, in turn.
@@ -495,6 +504,17 @@ pub struct CollectionsIndex {
     /// and `shop.items` (a process that runs no collections mirror);
     /// otherwise it keeps the log alone.
     project: bool,
+    /// Where a projecting pass takes the creation reads of what it walked
+    /// before it publishes; without it only the gate reads them.
+    reads: Option<CreationReads>,
+}
+
+/// The endpoint a pass takes its creation reads from, and how long it waits
+/// for them.
+struct CreationReads {
+    http: crate::http::Outbound,
+    url: String,
+    timeout: std::time::Duration,
 }
 
 impl CollectionsIndex {
@@ -509,6 +529,27 @@ impl CollectionsIndex {
             project,
             ..Self::default()
         }
+    }
+
+    /// The walk, each projecting pass taking the creation reads of the
+    /// collections it walked from `url` before it publishes, within
+    /// [`CREATION_READ_TIMEOUT`] ([`ChainIndex::fold`]).
+    pub fn reading(mut self, http: crate::http::Outbound, url: String) -> Self {
+        self.reads = Some(CreationReads {
+            http,
+            url,
+            timeout: CREATION_READ_TIMEOUT,
+        });
+        self
+    }
+
+    /// [`CollectionsIndex::reading`]'s reads, waited for `timeout` at most.
+    #[cfg(test)]
+    fn reading_within(mut self, timeout: std::time::Duration) -> Self {
+        if let Some(reads) = &mut self.reads {
+            reads.timeout = timeout;
+        }
+        self
     }
 
     /// The hinted and walked collections, read once per pass.
@@ -704,14 +745,42 @@ impl ChainIndex for CollectionsIndex {
     }
 
     /// The log is the fold: the catalogue is projected from it when the
-    /// fold is published ([`ChainIndex::publish`]).
+    /// fold is published ([`ChainIndex::publish`]). A projecting pass first
+    /// takes the creation reads of the collections walked since the standing
+    /// publication, at the block it reached ([`read_seeds`] with
+    /// [`Unread::SincePublication`]), within the reads' timeout, so the
+    /// publication finds them. A read that fails or times out is logged and
+    /// fails nothing: the publication waits for it.
     async fn fold(
         &self,
-        _pool: &PgPool,
+        pool: &PgPool,
         _since: Option<i64>,
-        _upto: i64,
+        upto: i64,
         _owner: &Owner,
     ) -> anyhow::Result<bool> {
+        let Some(reads) = self.reads.as_ref().filter(|_| self.project) else {
+            return Ok(true);
+        };
+        let rpc = Rpc::at(&reads.http, &reads.url);
+        let read = read_seeds(pool, &rpc, Unread::SincePublication);
+        match tokio::time::timeout(reads.timeout, read).await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(seeded)) => tracing::info!(
+                upto,
+                seeded,
+                "collections matic: creation state read before the publication"
+            ),
+            Ok(Err(e)) => tracing::warn!(
+                upto,
+                error = %format!("{e:#}"),
+                "collections matic: reading creation state before the publication failed; the publication waits for a later pass"
+            ),
+            Err(_) => tracing::warn!(
+                upto,
+                timeout_ms = casts::millis(reads.timeout),
+                "collections matic: reading creation state before the publication timed out; the publication waits for a later pass"
+            ),
+        }
         Ok(true)
     }
 
@@ -719,21 +788,29 @@ impl ChainIndex for CollectionsIndex {
     /// ([`super::collections_projection::project_in`]), in the transaction
     /// that publishes the fold at `upto`: a reader's snapshot sees the rows,
     /// the block they stand at and the publication together, so the
-    /// projection and the publication never disagree.
-    async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<()> {
-        if self.project {
-            let out =
-                super::collections_projection::project_in(conn, ChainNet::Matic, upto).await?;
-            tracing::info!(
-                upto,
-                rebuilt = out.rebuilt,
-                collections = out.collections,
-                replayed = out.replayed,
-                waiting = out.waiting,
-                "collections matic: projected"
-            );
+    /// projection and the publication never disagree. A projection that
+    /// leaves a walked collection waiting for its creation read is not
+    /// published: its transaction rolls back and the standing publication,
+    /// whose catalogue is complete, keeps serving.
+    async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<Option<String>> {
+        if !self.project {
+            return Ok(None);
         }
-        Ok(())
+        let out = super::collections_projection::project_in(conn, ChainNet::Matic, upto).await?;
+        if out.waiting > 0 {
+            return Ok(Some(format!(
+                "{} walked matic collections wait for their creation read",
+                out.waiting
+            )));
+        }
+        tracing::info!(
+            upto,
+            rebuilt = out.rebuilt,
+            collections = out.collections,
+            replayed = out.replayed,
+            "collections matic: projected"
+        );
+        Ok(None)
     }
 }
 
@@ -1108,16 +1185,34 @@ pub fn seed_of(contract: &str, answers: &[Answer], read_block: u64) -> Option<Se
     })
 }
 
+/// The walk as [`read_seeds`] reads it, in one snapshot: its owner
+/// generation and epoch (the [`ReadsToken`]), its cursor block and that
+/// block's hash, and its published fold.
+type WalkReads = (i64, i64, i64, Option<String>, Option<i64>);
+
+/// Which walked collections [`read_seeds`] takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Every one without a proven read: the gate's, before each attempt.
+    All,
+    /// Those walked past the standing publication (every one when there is
+    /// none): a pass's, before it publishes. A range of the primary key, so
+    /// it costs what was walked since that publication, not every
+    /// collection ever walked.
+    SincePublication,
+}
+
 /// Reads the creation state of up to [`SEEDS_PER_GATE`] walked collections
-/// without a proven one, oldest first, at the walk's own cursor block, named
-/// by the hash the walk stored for it ([`at_block`]), into
-/// `shop.collection_seed`. The cursor and the walk's [`ReadsToken`] are read
-/// in one snapshot and the write is fenced by that token, so every read is
-/// of the walked branch and is written proven (`verified`); a rewind below
-/// it deletes it in the cursor's own transaction. No header proves
-/// anything here: the hash is the walk's. An endpoint that no longer holds
-/// that block canonical, or does not serve its state, refuses the read, and
-/// the collection waits for the next gate. Returns the reads written.
+/// without a proven one (those `which` names), oldest first, at the walk's
+/// own cursor block, named by the hash the walk stored for it
+/// ([`at_block`]), into `shop.collection_seed`. The cursor and the walk's
+/// [`ReadsToken`] are read in one snapshot and the write is fenced by that
+/// token, so every read is of the walked branch and is written proven
+/// (`verified`); a rewind below it deletes it in the cursor's own
+/// transaction. No header proves anything here: the hash is the walk's. An
+/// endpoint that no longer holds that block canonical, or does not serve its
+/// state, refuses the read, and the collection waits for the next attempt.
+/// Returns the reads written.
 ///
 /// The gate takes no part in the walk's ownership and needs none. The token
 /// is the walk's as stored, not this process's generation, so a process whose
@@ -1125,10 +1220,10 @@ pub fn seed_of(contract: &str, answers: &[Answer], read_block: u64) -> Option<Se
 /// the block hash it read under that token, not by anything it remembers: the
 /// reads are the same whichever process makes them, and a proven row is never
 /// replaced.
-pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
+pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>, which: Unread) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
-    let walk: Option<(i64, i64, i64, Option<String>)> = sqlx::query_as(
-        "SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.last_block_hash \
+    let walk: Option<WalkReads> = sqlx::query_as(
+        "SELECT c.owner_generation, COALESCE(w.epoch, 0), c.last_block, c.last_block_hash, c.folded_block \
          FROM shop.chain_cursor c LEFT JOIN shop.collection_walk w ON w.network = c.network \
          WHERE c.indexer = $1 AND c.network = $2",
     )
@@ -1136,24 +1231,48 @@ pub async fn read_seeds(pool: &PgPool, rpc: &Rpc<'_>) -> anyhow::Result<usize> {
     .bind(net.db_name())
     .fetch_optional(pool)
     .await?;
-    let Some((generation, epoch, walked, Some(hash))) = walk else {
+    let Some((generation, epoch, walked, Some(hash), published)) = walk else {
         return Ok(0);
     };
     let Ok(at) = u64::try_from(walked) else {
         return Ok(0);
     };
-    let pending: Vec<String> = sqlx::query_scalar(
-        "SELECT e.contract_address FROM shop.collection_event e \
-         WHERE e.network = $1 AND e.kind = 'proxy_created' AND e.block_number <= $2 \
-           AND NOT EXISTS (SELECT 1 FROM shop.collection_seed s \
-                           WHERE s.network = $1 AND s.contract_address = e.contract_address AND s.verified) \
-         ORDER BY e.block_number, e.log_index LIMIT $3",
-    )
-    .bind(net.db_name())
-    .bind(walked)
-    .bind(casts::len_i64(SEEDS_PER_GATE))
-    .fetch_all(pool)
-    .await?;
+    let past = published.filter(|_| which == Unread::SincePublication);
+    let pending: Vec<String> = match past {
+        None => sqlx::query_scalar(
+            "SELECT e.contract_address FROM shop.collection_event e \
+             WHERE e.network = $1 AND e.kind = 'proxy_created' AND e.block_number <= $2 \
+               AND NOT EXISTS (SELECT 1 FROM shop.collection_seed s \
+                               WHERE s.network = $1 AND s.contract_address = e.contract_address AND s.verified) \
+             ORDER BY e.block_number, e.log_index LIMIT $3",
+        )
+        .bind(net.db_name())
+        .bind(walked)
+        .bind(casts::len_i64(SEEDS_PER_GATE))
+        .fetch_all(pool)
+        .await?,
+        // The range names no `kind`, so none of the events' partial indexes
+        // fits it and the primary key is its only index, for the generic
+        // plan too: it reads the blocks walked since the publication,
+        // nothing older.
+        Some(past) => sqlx::query_scalar(
+            "WITH walked AS MATERIALIZED ( \
+                 SELECT kind, contract_address, block_number, log_index FROM shop.collection_event \
+                 WHERE network = $1 AND block_number > $2 AND block_number <= $3 \
+             ) \
+             SELECT w.contract_address FROM walked w \
+             WHERE w.kind = 'proxy_created' \
+               AND NOT EXISTS (SELECT 1 FROM shop.collection_seed s \
+                               WHERE s.network = $1 AND s.contract_address = w.contract_address AND s.verified) \
+             ORDER BY w.block_number, w.log_index LIMIT $4",
+        )
+        .bind(net.db_name())
+        .bind(past)
+        .bind(walked)
+        .bind(casts::len_i64(SEEDS_PER_GATE))
+        .fetch_all(pool)
+        .await?,
+    };
     if pending.is_empty() {
         return Ok(0);
     }
@@ -1409,13 +1528,24 @@ pub async fn revalidate_reads(
              SET finalized = false, read_block = NULL, read_hash = NULL, verified = false "
         };
     }
-    // The walk's log, against the cursor as it stands in the same statement.
+    macro_rules! legacy {
+        () => {
+            "(h.read_hash IS NULL OR h.read_block IS NULL)"
+        };
+    }
     macro_rules! walked_through {
         () => {
-            "FROM shop.chain_cursor c \
-             WHERE h.network = $1 AND h.finalized AND NOT h.verified AND h.read_hash IS NOT NULL \
-               AND c.indexer = $2 AND c.network = h.network AND c.full_history \
-               AND h.read_block <= c.last_block "
+            "h.read_hash IS NOT NULL AND h.read_block <= c.last_block"
+        };
+    }
+    // Both the pending-hint guard and the update use the same cursor snapshot.
+    macro_rules! pending {
+        ($read:expr) => {
+            concat!(
+                "h.network = $1 AND h.finalized AND NOT h.verified \
+                 AND c.indexer = $2 AND c.network = h.network AND c.full_history AND ",
+                $read
+            )
         };
     }
     // A factory's list grows by one push per `createCollection`, right after
@@ -1423,14 +1553,18 @@ pub async fn revalidate_reads(
     // the factory's i-th `ProxyCreated` in the walk's log. With CREATE2 an
     // address may keep its identity on a branch that created it in another
     // order, so the row's exact slot is checked, not the address alone.
-    // Every factory's slots, ranked once for the statement.
+    // Keep the one-time guard above the whole window, including sort startup.
     macro_rules! slots {
-        () => {
-            "WITH slots AS MATERIALIZED ( \
-                 SELECT e.account AS factory, e.contract_address AS address, e.block_number, \
-                        row_number() OVER (PARTITION BY e.account ORDER BY e.block_number, e.log_index) - 1 AS slot \
-                 FROM shop.collection_event e WHERE e.network = $1 AND e.kind = 'proxy_created' \
-             ) "
+        ($read:expr) => {
+            concat!(
+                "WITH slots AS MATERIALIZED (SELECT ranked.* FROM ( \
+                    SELECT e.account AS factory, e.contract_address AS address, e.block_number, \
+                           row_number() OVER (PARTITION BY e.account ORDER BY e.block_number, e.log_index) - 1 AS slot \
+                    FROM shop.collection_event e WHERE e.network = $1 AND e.kind = 'proxy_created' OFFSET 0 \
+                 ) ranked WHERE EXISTS (SELECT FROM shop.collection_hint h, shop.chain_cursor c WHERE ",
+                pending!($read),
+                ")) "
+            )
         };
     }
     macro_rules! created {
@@ -1440,18 +1574,17 @@ pub async fn revalidate_reads(
                AND s.block_number <= h.read_block)"
         };
     }
+
     // A row written before reads kept their block (an index already
     // published) needs no read where the walk holds its slot: proven there,
     // with the creation's block as its height, so a rewind below the
     // creation undoes it.
     sqlx::query(concat!(
-        slots!(),
+        slots!(legacy!()),
         "UPDATE shop.collection_hint h SET verified = true, read_block = s.block_number \
-         FROM shop.chain_cursor c, slots s \
-         WHERE h.network = $1 AND h.finalized AND NOT h.verified \
-           AND (h.read_hash IS NULL OR h.read_block IS NULL) \
-           AND c.indexer = $2 AND c.network = h.network AND c.full_history \
-           AND s.factory = h.factory AND s.slot = h.idx AND s.address = h.address"
+         FROM shop.chain_cursor c, slots s WHERE ",
+        pending!(legacy!()),
+        " AND s.factory = h.factory AND s.slot = h.idx AND s.address = h.address"
     ))
     .bind(net.db_name())
     .bind(INDEXER_COLLECTIONS)
@@ -1459,18 +1592,19 @@ pub async fn revalidate_reads(
     .await?;
     let mut undone = sqlx::query(concat!(
         demote!(),
-        "WHERE h.network = $1 AND h.finalized AND NOT h.verified \
-           AND (h.read_hash IS NULL OR h.read_block IS NULL)"
+        "WHERE h.network = $1 AND h.finalized AND NOT h.verified AND ",
+        legacy!()
     ))
     .bind(net.db_name())
     .execute(&mut *tx)
     .await?
     .rows_usize();
     sqlx::query(concat!(
-        slots!(),
+        slots!(walked_through!()),
         "UPDATE shop.collection_hint h SET verified = true ",
-        walked_through!(),
-        "AND ",
+        "FROM shop.chain_cursor c WHERE ",
+        pending!(walked_through!()),
+        " AND ",
         created!()
     ))
     .bind(net.db_name())
@@ -1478,10 +1612,11 @@ pub async fn revalidate_reads(
     .execute(&mut *tx)
     .await?;
     undone += sqlx::query(concat!(
-        slots!(),
+        slots!(walked_through!()),
         demote!(),
-        walked_through!(),
-        "AND NOT ",
+        "FROM shop.chain_cursor c WHERE ",
+        pending!(walked_through!()),
+        " AND NOT ",
         created!()
     ))
     .bind(net.db_name())
@@ -1524,7 +1659,10 @@ pub async fn revalidate_reads(
 /// filter without the newest collections would fail the windows that walk
 /// them); then the creation reads of the walked collections at the walk's
 /// own block ([`read_seeds`]; a failure is only logged: the walk does not
-/// need them). While the lists are not read whole up to the
+/// need them, and a projecting pass takes the reads of what it walked
+/// itself before it publishes, publishing only once every walked collection
+/// has its read).
+/// While the lists are not read whole up to the
 /// finalized sizes (a fresh node's take several attempts), the attempt
 /// waits for the next interval; provisional indexes past them never hold
 /// it back (a window that walks a collection the filter lacks still fails).
@@ -1571,7 +1709,7 @@ pub async fn gate(
             hinted.remaining
         )));
     }
-    match read_seeds(pool, rpc).await {
+    match read_seeds(pool, rpc, Unread::All).await {
         Ok(0) => {}
         Ok(seeded) => tracing::info!(seeded, "collections matic: creation state read"),
         Err(e) => {
@@ -4601,6 +4739,365 @@ mod tests {
             (Some(97_705_000), Some(97_705_000)),
             "published together"
         );
+    }
+
+    /// A projecting walk with its whole history, published at 97,700,000:
+    /// short of the collection the fixture creates at 97,707,994, whose
+    /// factory list row is read, so the next pass walks the creation.
+    async fn published_before_the_creation(
+        pool: &PgPool,
+        ix: &CollectionsIndex,
+        settings: &chain_walk::IndexSettings,
+        owner: &Owner,
+    ) {
+        let below = header(97_000_000).hash;
+        hint_read(pool, 0, OLDER, 97_000_000, &below).await;
+        hint_read(pool, 1, CREATED, 97_000_000, &below).await;
+        // The walk starts late (`start_block_matic`): it is given its whole
+        // history, so its passes publish.
+        for (finalized, publishes) in [(97_600_000, false), (97_700_000, true)] {
+            if publishes {
+                whole_history(pool).await;
+            }
+            let chain = Chain {
+                logs: fixture(),
+                finalized,
+            };
+            let out = chain_walk::run_pass(pool, &chain, ix, settings, owner, None, &|_| {})
+                .await
+                .unwrap();
+            assert_eq!(out.published, publishes, "{out:?}");
+        }
+    }
+
+    /// The projection's block and pending count, the published fold and the
+    /// walked block.
+    async fn standing(pool: &PgPool) -> (Option<i64>, i32, Option<i64>, i64) {
+        sqlx::query_as(
+            "SELECT p.projected_through, p.pending, c.folded_block, c.last_block \
+             FROM shop.collection_projection p \
+             JOIN shop.chain_cursor c ON c.indexer = 'collections' AND c.network = p.network \
+             WHERE p.network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A priced read of Polygon's catalogue through the shop's gate, as the
+    /// in-world feeds open it: the publication it is served, or the status
+    /// of the answer it is refused with.
+    async fn priced_read(pool: &PgPool) -> Result<String, u16> {
+        use crate::market::catalogue::{self, Access, Purpose};
+        use crate::market::graph::Network;
+        use crate::market::mirrors::Mirror;
+        let state =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        catalogue::begin(
+            &state,
+            Purpose::Priced,
+            &[Mirror::Items],
+            Some(Network::Matic),
+            Access::ReadOnly,
+        )
+        .await
+        .map(|r| r.key())
+        .map_err(|r| r.status().as_u16())
+    }
+
+    /// The pass that walks a collection's `ProxyCreated` takes its creation
+    /// read before it publishes: the publication carries no pending
+    /// collection, the catalogue has the collection's row, and a priced read
+    /// right after the pass is served, with no refusal in between.
+    #[tokio::test]
+    async fn a_pass_that_walks_a_creation_publishes_it_with_its_read() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            seen.clone(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "nothing walked to read before the creation"
+        );
+        let standing_key = priced_read(&pool)
+            .await
+            .expect("the first publication serves");
+        assert!(
+            standing_key.contains("matic:index@97700000#"),
+            "{standing_key}"
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            seen.load(std::sync::atomic::Ordering::SeqCst),
+            5,
+            "the creation's five calls, read once by the pass"
+        );
+        assert_eq!(
+            standing(&pool).await,
+            (Some(97_895_000), 0, Some(97_895_000), 97_895_000),
+            "published with the creation read: nothing pending"
+        );
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let key = priced_read(&pool)
+            .await
+            .expect("the new publication serves");
+        assert!(key.contains("matic:index@97895000#"), "{key}");
+    }
+
+    /// An endpoint that takes connections and never answers.
+    async fn silent_rpc() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// A creation read that fails or times out inside the pass withdraws
+    /// nothing: the fold is not published, the standing publication (and the
+    /// catalogue it projected) keeps serving priced reads, and the next pass
+    /// whose read succeeds publishes the collection with nothing pending.
+    #[tokio::test]
+    async fn a_creation_read_that_fails_keeps_the_standing_publication() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let at = format!("0x{:x}", 97_895_000);
+        let mut refusing = HashMap::new();
+        for call in [
+            Collection::nameCall {}.abi_encode(),
+            Collection::symbolCall {}.abi_encode(),
+            Collection::creatorCall {}.abi_encode(),
+            Collection::isApprovedCall {}.abi_encode(),
+            Collection::isEditableCall {}.abi_encode(),
+        ] {
+            refusing.insert(call_key(CREATED, call, &at), "error:-32000".to_string());
+        }
+        let answers = Arc::new(std::sync::Mutex::new(refusing));
+        let url = fake_rpc(answers.clone(), Batches::Upto(100), Arc::default()).await;
+        let http = crate::http::Outbound::for_tests();
+        let settings = walk_settings();
+        let ix = CollectionsIndex::projecting(true).reading(http.clone(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let standing_key = priced_read(&pool)
+            .await
+            .expect("the first publication serves");
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let kept = (Some(97_700_000), 0, Some(97_700_000), 97_895_000);
+
+        let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        assert_eq!(
+            standing(&pool).await,
+            kept,
+            "refused: walked on, the standing publication kept"
+        );
+        assert_eq!(projected_name(&pool, CREATED).await, None);
+        assert_eq!(
+            priced_read(&pool).await,
+            Ok(standing_key.clone()),
+            "the standing publication serves"
+        );
+
+        let silent = CollectionsIndex::projecting(true)
+            .reading(http.clone(), silent_rpc().await)
+            .reading_within(std::time::Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            chain_walk::run_pass(&pool, &chain, &silent, &settings, &owner, None, &|_| {}),
+        )
+        .await
+        .expect("a read that never answers is cut at its timeout")
+        .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!out.published, "{out:?}");
+        assert_eq!(standing(&pool).await, kept, "timed out: kept");
+        assert_eq!(priced_read(&pool).await, Ok(standing_key));
+
+        creation_answers(&mut answers.lock().unwrap(), CREATED, &at, "Kept");
+        let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            standing(&pool).await,
+            (Some(97_895_000), 0, Some(97_895_000), 97_895_000)
+        );
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let key = priced_read(&pool)
+            .await
+            .expect("the new publication serves");
+        assert!(key.contains("matic:index@97895000#"), "{key}");
+    }
+
+    #[tokio::test]
+    async fn pending_factory_hint_index_upgrades_without_changing_hints() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "DROP INDEX shop.collection_hint_pending_idx;
+             INSERT INTO shop.collection_hint(network, factory, idx, address, finalized, verified)
+             VALUES ('matic','f',0,'a',true,false), ('matic','f',1,'b',true,true)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let read_hints = "SELECT to_jsonb(h) FROM shop.collection_hint h ORDER BY network, address";
+        let before: Vec<Value> = sqlx::query_scalar(read_hints)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let index =
+            crate::db::schema_migrate::Object::Index("shop.collection_hint_pending_idx".into());
+        for should_create in [true, false] {
+            let migration = crate::db::schema_migrate::migrate(
+                &pool,
+                crate::db::SCHEMA_SQL,
+                crate::db::MIGRATIONS_SQL,
+            )
+            .await
+            .unwrap();
+            assert_eq!(migration.created.contains(&index), should_create);
+            let (valid, keys, predicate): (bool, String, String) = sqlx::query_as(
+                "SELECT indisvalid, pg_get_indexdef(indexrelid), pg_get_expr(indpred, indrelid)
+                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_idx'::regclass",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(valid && keys.contains("(network, read_block)"));
+            assert_eq!(predicate, "(finalized AND (NOT verified))");
+            let after: Vec<Value> = sqlx::query_scalar(read_hints)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(before, after);
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_factory_hint_proofs_match_the_ranked_log() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
+             VALUES ('matic',10,1,1,'proxy_created','f','a'), ('matic',20,1,1,'proxy_created','f','b'),
+                    ('matic',20,2,1,'proxy_created','f','c'), ('matic',40,1,1,'proxy_created','f','d'),
+                    ('matic',50,1,1,'proxy_created','f','e'), ('matic',10,2,1,'proxy_created','g','other')",
+        ).execute(&pool).await.unwrap();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(revalidate_reads(&pool, &rpc, 0).await.unwrap(), 0);
+        for full in [None, Some(false), Some(true)] {
+            if let Some(full) = full {
+                sqlx::query("INSERT INTO shop.chain_cursor(indexer, network, start_block, last_block, full_history)
+                             VALUES ('collections','matic',0,100,$1) ON CONFLICT (indexer,network)
+                             DO UPDATE SET full_history=EXCLUDED.full_history")
+                    .bind(full).execute(&pool).await.unwrap();
+            }
+            sqlx::raw_sql(
+                "DELETE FROM shop.collection_hint;
+                 INSERT INTO shop.collection_hint(network,factory,idx,address,finalized,verified,read_block,read_hash)
+                 VALUES ('matic','f',0,'a',true,false,NULL,NULL), ('matic','f',1,'b',true,false,20,'seen'),
+                        ('matic','f',2,'c',true,false,19,'early'), ('matic','f',3,'d',true,false,40,NULL),
+                        ('matic','f',4,'e',true,false,NULL,'kept'), ('matic','g',0,'wrong',true,false,30,'seen'),
+                        ('matic','f',5,'later',true,false,101,'future'), ('matic','f',6,'missing',true,false,NULL,NULL),
+                        ('matic','f',7,'provisional',false,false,NULL,NULL), ('matic','f',8,'verified',true,true,15,'seen'),
+                        ('ethereum','f',0,'a',true,false,NULL,NULL)",
+            ).execute(&pool).await.unwrap();
+            let mut reference = pool.begin().await.unwrap();
+            // Rank the whole log without a pending-hint guard, as the original proof did.
+            sqlx::raw_sql(
+                "CREATE TEMP TABLE expected ON COMMIT DROP AS
+                 WITH slots AS (
+                     SELECT network, account AS factory, contract_address AS address, block_number,
+                            row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index)-1 AS idx
+                     FROM shop.collection_event WHERE kind='proxy_created'),
+                 proofs AS (
+                     SELECT h.*, h.read_hash IS NULL OR h.read_block IS NULL AS legacy,
+                            c.last_block AS walked, s.block_number AS created
+                     FROM shop.collection_hint h
+                     LEFT JOIN shop.chain_cursor c ON c.network=h.network AND c.indexer='collections' AND c.full_history
+                     LEFT JOIN slots s ON (s.network,s.factory,s.address,s.idx)=(h.network,h.factory,h.address,h.idx)),
+                 decisions AS (
+                     SELECT *, network='matic' AND finalized AND NOT verified
+                                  AND (legacy OR COALESCE(read_block<=walked,false)) AS pending,
+                            walked IS NOT NULL AND created IS NOT NULL AND (legacy OR created<=read_block) AS proven
+                     FROM proofs)
+                 SELECT network, factory, idx, address, CASE WHEN pending THEN proven ELSE finalized END AS finalized,
+                        CASE WHEN pending AND NOT proven THEN NULL WHEN pending AND legacy THEN created ELSE read_block END AS read_block,
+                        CASE WHEN pending AND NOT proven THEN NULL ELSE read_hash END AS read_hash,
+                        CASE WHEN pending THEN proven ELSE verified END AS verified
+                 FROM decisions",
+            ).execute(&mut *reference).await.unwrap();
+            let demoted: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM expected e JOIN shop.collection_hint h USING(network,address)
+                                                   WHERE h.finalized AND NOT e.finalized",
+            )
+            .fetch_one(&mut *reference)
+            .await
+            .unwrap();
+            assert_eq!(
+                revalidate_reads(&pool, &rpc, 0).await.unwrap(),
+                usize::try_from(demoted).unwrap()
+            );
+            let differences: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM ((TABLE expected EXCEPT ALL TABLE shop.collection_hint)
+                          UNION ALL (TABLE shop.collection_hint EXCEPT ALL TABLE expected)) diff",
+            )
+            .fetch_one(&mut *reference)
+            .await
+            .unwrap();
+            assert_eq!(differences, 0);
+            reference.commit().await.unwrap();
+            assert_eq!(revalidate_reads(&pool, &rpc, 0).await.unwrap(), 0);
+        }
     }
 
     /// A list row at or below the cursor of a walk with its full history is
