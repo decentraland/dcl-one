@@ -117,9 +117,10 @@ fn the_legacy_layout_keeps_storage_root_folder_paths() {
     );
     assert_eq!(
         layout.scratch_dir_of(Namespace::PeerSnapshots),
-        None,
-        "peer snapshots still stage in the content shard"
+        Some(root.join("tmp/peer-snapshots")),
+        "peer snapshot downloads stay out of the content tree"
     );
+    assert_eq!(layout.scratch_dir_of(Namespace::AvatarRenders), None);
     assert_eq!(layout.scratch_dir_of(Namespace::Content), None);
 }
 
@@ -144,6 +145,10 @@ async fn directory_overrides_keep_legacy_spool_names() {
     assert_eq!(
         storage.scratch_dir_of(Namespace::WorldSceneUploads),
         Some(base.join("local/scratch/worlds-uploads"))
+    );
+    assert_eq!(
+        storage.scratch_dir_of(Namespace::PeerSnapshots),
+        Some(base.join("local/scratch/peer-snapshots"))
     );
     assert!(!base.join("legacy").exists());
     let _ = tokio::fs::remove_dir_all(base).await;
@@ -305,6 +310,13 @@ async fn explicit_roots_are_independent_of_each_others_parents() {
     );
     let stored = storage.file_path(&file.hash).await.unwrap().unwrap();
     assert!(stored.starts_with(&content));
+    let info = storage.file_info(&file.hash).await.unwrap().unwrap();
+    assert_eq!(info.size, 14);
+    assert_eq!(
+        info.modified,
+        Some(std::fs::metadata(&stored).unwrap().modified().unwrap()),
+        "the handle reports the stored file's time"
+    );
     assert!(!items.exist(&file.hash).await.unwrap());
 
     #[cfg(unix)]

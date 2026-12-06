@@ -386,12 +386,15 @@ impl Namespace {
         self.spec().cleanup == Cleanup::CidCollector
     }
 
-    /// The spool directory name under `<STORAGE_ROOT_FOLDER>/tmp` that the legacy layout keeps.
+    /// The scratch directory name under `<STORAGE_ROOT_FOLDER>/tmp` that the legacy layout uses:
+    /// the upload spools keep their current names, and peer snapshot downloads, which had no
+    /// scratch directory before, take their namespace's name.
     fn legacy_spool_name(self) -> Option<&'static str> {
         match self {
             Self::EntityUploads => Some("content-uploads"),
             Self::WorldSceneUploads => Some("worlds-uploads"),
             Self::ItemVideoUploads => Some("item-videos"),
+            Self::PeerSnapshots => Some("peer-snapshots"),
             _ => None,
         }
     }
@@ -530,8 +533,9 @@ impl StorageLayout {
     }
 
     /// The scratch directory of a `/local/scratch` namespace. The legacy layout answers only
-    /// for the upload spools it already places under `<root>/tmp`; the others keep their own
-    /// settings there. `None` for a namespace outside scratch.
+    /// for the upload spools it already places under `<root>/tmp` and for peer snapshot
+    /// downloads; the others keep their own settings there. `None` for a namespace outside
+    /// scratch.
     pub fn scratch_dir_of(&self, namespace: Namespace) -> Option<PathBuf> {
         if namespace.spec().placement != Placement::LocalScratch {
             return None;
