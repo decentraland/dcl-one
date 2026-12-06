@@ -221,8 +221,7 @@ Every command that opens the node's content tree selects it the same way: the
 blob copies and their `--verify`, Camera's publication check, the check at the
 end of `run`, and the community thumbnail and event poster copies.
 `--content-dir DIR`, else the `STORAGE_CONTENT_DIR` variable, names the tree
-itself (`<dir>/<sha1 shard>/<cid>`), as the node reads that setting
-(`services/catalyst/docs/storage.md`). The directory must be absolute and
+itself (`<dir>/<sha1 shard>/<cid>`). The directory must be absolute and
 already exist: the copy creates only shard directories inside it, and a
 missing directory stops the command instead of falling back to
 `STORAGE_ROOT_FOLDER` or creating it. Without either, the tree is
