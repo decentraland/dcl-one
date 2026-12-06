@@ -9034,11 +9034,19 @@ builds it from its own indexes.
     the second at which the build next drops one of the two registries'
     live orders (expiry compared in seconds rounded half up, as the build
     compares it); the newest order write and the newest name document, each
-    one maximum over both registries; and the SHA-256 of the open MANA trades and of the open rental
-    listings exactly as the build reads them at the clock. The trade digest
-    uses the published open verdicts and the signer's published LAND/Estate
-    ownership. It drops trades with same-token transfers past that
-    publication. Orders and names leave, or take an older position, only in
+    one maximum over both registries; the trades' mark; and the SHA-256 of the open rental
+    listings exactly as the build reads them at the clock. The trades' mark
+    names the path the pass reads them on (below, "The trades"): on the LAND
+    offers, `L.` and what that read depends on
+    (`land_listing::map_marks_sql`), the offers' generation and base
+    generation, the earliest expiry and effective time after the clock, the
+    earliest mirrored time at or after the trades floor and the earliest
+    verdict height past the trade-events cursor, each over the offers the
+    map prices and one seek of a partial index (`land_listing_map_*_idx`),
+    and whether the LAND fold is fresh; live, `T.` and the SHA-256 of the
+    open MANA trades exactly as the build reads them at the clock (the
+    published open verdicts, the signer's published LAND/Estate ownership,
+    no same-token transfer past that publication). Orders and names leave, or take an older position, only in
     a rewind, the rebuild's clear or the estate repair's refold, each of
     which raises a counter above in its transaction; otherwise the fold
     stamps every row it writes with a newer event, so the newest positions
@@ -9170,12 +9178,21 @@ builds it from its own indexes.
   are one backward seek per registry of the same indexes. A row changes
   only with a newer position or a raised counter, as the marks above rely
   on (with their one edge, an estate repair's refold after a crash), and an order's expiry is the build's to apply, so no order is read
-  for the clock alone. The trades and rentals are read whole every pass. The open `public_nft_order` trades that sell a token of
-  either registry (`catalog::unified_trades_cte_of` scoped to the two
-  contracts, `idx_trade_assets_sent_contract`), priced in MANA: received
+  for the clock alone. The trades and rentals are read whole every pass. The trades: the open `public_nft_order` trades that sell a token of
+  either registry, priced in MANA: received
   as an ERC-20 (asset type 1) whose token is the chain's MANA
   (`listings::mana_token`); another token or a USD-pegged price is not a
-  MANA amount. The open, unexpired
+  MANA amount. While the LAND offers' gate passes on the snapshot at its
+  clock and the grid's chain and registries are the offers' (below, "The
+  LAND on-sale offers"), they are the served offers the map prices
+  (`land_listing::map_offers_sql`, `map_mana`), which on such a snapshot
+  are the live read's rows; otherwise they are read live
+  (`catalog::unified_trades_cte_of` scoped to the two contracts,
+  `idx_trade_assets_sent_contract`). `catalyst_shop_land_listing_map_reads_total{path}`
+  counts the passes by path (`offers`, the gate clause, or `network`).
+  The grid applies them oldest first, the smaller id first at equal
+  creation, and one trade's legs from the lowest amount up, so the tiles
+  depend on the set of rows, not on the order a read returns them. The open, unexpired
   `signatures.rentals` rows of both registries signed for the grid's chain
   and its Rentals contract, with their periods.
 - **Readiness:** the land-authz index published for the configured
@@ -10750,7 +10767,7 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
 
-**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+**The shapes ranked**, each "all" status, newest first or by name, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
 
 | Shape | Rows |
 | --- | --- |
@@ -10759,6 +10776,16 @@ The first transfer's block then orders as its time, and a block's tokens order b
 | `category=estate` | owned estates with members |
 
 **The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Name order.** The same default sections and publication gate serve `sortBy=name`.
+`land_authz.token_name_rank` joins two independently written facts by registry and numeric token ID.
+The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
+
+Each registry seeks its eligible keys in name order, NULLs last. All LAND merges the parcel and nonempty-estate windows, with registry address and numeric token ID breaking ties. The reader applies the offset once and fetches details for the winning keys. Metadata names can exceed the B-tree key-size limit. The regular indexes accept up to 2,000 bytes. Longer names have a separate ordered index per eligible section, on an ordinal the metadata writer keeps for every oversize name of a registry, including names waiting for a right. Ordinals start 2^32 apart and equal names share one. The writer places a new or changed oversize name by binary search over its registry's ordinals: at most 63 index probes, each comparing the original names in the database collation. It then takes an equal name's ordinal, or one between the neighbours. When no integer is left in a gap, the registry's ordinals are respaced in their current order without comparing names. A statement that writes more than 256 oversize names in a registry, and more than a quarter of the registry's, ranks that registry by name once instead. A rank row whose name changes loses its ordinal in the same row trigger. Each statement then places every key it wrote whose oversize name has no ordinal, a key moved onto an equal name included, so an upsert's INSERT and UPDATE batches each place names only against ordinals that still follow their names. Writers placing oversized names also update the marker row, so a repeatable-read writer whose snapshot misses a newer writer's placement fails with a serialization error and retries on a fresh snapshot. Removing or shortening a name leaves the other ordinals in place. The read takes at most one window from each index and compares the original names when merging them.
+
+**Writer cost.** The rank maintenance is per changed row: an upsert of the token's rank row, and a delete when the row no longer carries a right or a name. A transfer between owners changes no eligibility and returns early. An oversize name adds its placement. Neither the rights fold nor the metadata fold holds the advisory lock across network calls: each takes it at its first source statement and releases it at commit. The figures are in `METRICS.md` ("LAND sorted by name"). Returned member coordinates scale with the number of parcels in the selected estates.
+
+The schema object pass installs the source triggers and seeds the new table from both sources in a READ COMMITTED transaction, even if the session default is REPEATABLE READ. The seed then sees writers that committed while trigger installation waited for them. Source writes wait while it installs and seeds the rank. It requires no numbered migration.
 
 **Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
 
@@ -11148,6 +11175,7 @@ The LAND page's on-sale reads verified every open LAND listing per request: its 
 - `legacy`: the owner's open `nft_order` of an owned LAND or Estate token, one per token.
 - `v3`: one row per candidate (trade, sent leg, received leg) of an open NFT trade the owner signed. Keyed by both legs' ids, so two payment legs of one trade stay two offers.
 - Each row also holds the token's category, its estate size, the clock inputs (expiry, `effective_since`, `mirrored_from`, `mirrored_at`), the verdict's height (`verdict_block`) and the trade's chain.
+- `map_mana` (v3, from version 2): the explorer map prices the offer, received as an ERC-20 of the served Ethereum chain's MANA token. It is part of the row, so a refresh that finds it changed (a received leg's token or type edited in place, which journals the leg) publishes a new generation.
 - The state names the decision's version, the LAND registries and served Ethereum chain, the LAND cursor's `rewrites` and published `folded_block` (`land_stamp`), and `cutoff`: offers expired at or before it were left out. `refreshed_at` is the last pass of that version's refresh, idle or not.
 - `generation`, from the sequence `shop.land_listing_generation`, so it never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row. `shop.land_listing_removed` holds each token that lost a row (removed or rewritten) with the latest generation that did. So the rows past L and the removed tokens past L, both indexed, are every token touched since generation L. That's a superset of the tokens whose offers differ: an offer changed and restored before the latest generation is still there. Recomputing each returned token is sound. A consumer that read before `base_generation` reads the whole set.
 
@@ -11186,7 +11214,7 @@ A failure rolls everything back, the consumed entries included.
 | `legs_journal` | no visible Ethereum entry of `trade_listing_dirty` matters, at most 256 resolved |
 | `clock` | the request's clock is at or after `cutoff` |
 
-`catalyst_shop_land_listing_reads_total{path}` counts reads by path (`offers`, or the clause). `catalyst_shop_land_listing_refreshes_total{reason}` counts the refreshes that built (by reason), cleared or stood down. `catalyst_shop_land_listing_copied_total{kind}` counts the drain's copies.
+`catalyst_shop_land_listing_reads_total{path}` counts the LAND page's reads by path (`offers`, or the clause). `catalyst_shop_land_listing_refreshes_total{reason}` counts the refreshes that built (by reason), cleared or stood down. `catalyst_shop_land_listing_copied_total{kind}` counts the drain's copies.
 
 **The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts and pages those winners, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. The price histogram reads the winners' prices.
 
@@ -11211,7 +11239,11 @@ A failure rolls everything back, the consumed entries included.
 
 `the_offers_read_like_the_live_read` compares every shape's page, total and histogram with today's SQL from a fresh build and after a new listing, expiry, an effective time passing, a cancellation, a sold verdict, legacy orders, a removed payment leg, a LAND transfer, an emptied estate, the trades floor and stale cursors, with a rebuild during each stale cursor.
 
+**The explorer map** reads the same offers behind the same gate (above, the map's "The trades"): every served v3 offer with `map_mana`, without taking a winner, since the grid applies every trade itself. Four partial indexes over those offers, `WHERE kind = 'v3' AND map_mana`, serve it: `land_listing_map_expires_idx` (`expires_at`), `land_listing_map_effective_idx` (`effective_since`), `land_listing_map_mirrored_idx` (`mirrored_at`, mirrored offers only) and `land_listing_map_verdict_idx` (`verdict_block`). The read examines the eligible offers only, a range of the first (or of the last, as a generic plan), and each of its marks' four minima is one seek.
+
 **Migration.** New objects only, in the object pass: the sequence, the four tables, the trigger functions and the triggers. The legs' predicate version moves to 2, so each network's legs rebuild once after deploy. Until the first refresh after deploy, readers read live.
+
+Version 2 adds `map_mana`: step `0121_shop_land_listing_map_mana` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, nullable, no backfill; a database that predates the table gets it from the object pass), then the four map indexes in the object pass. The first version-2 refresh rebuilds every row; until then the LAND page and the map read live. A version-1 binary still running during a rollout leaves `map_mana` NULL and writes its version on the state, so version-2 readers read live again until a version-2 refresh publishes.
 
 ### Fold-written projections and their publication
 
