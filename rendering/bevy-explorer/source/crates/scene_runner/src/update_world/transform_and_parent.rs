@@ -1,6 +1,7 @@
 use std::marker::PhantomData;
 
 use bevy::{
+    app::Propagate,
     ecs::system::SystemParam,
     platform::{
         collections::{hash_map::Entry, HashMap, HashSet},
@@ -19,7 +20,11 @@ use dcl_types::{
 use crate::{
     initialize_scene::process_scene_lifecycle,
     primary_entities::PrimaryEntities,
-    update_world::{gltf_container::GltfLinkSet, visibility::VisibilityComponent},
+    update_world::{
+        avatar_modifier_area::AvatarHiddenByAreas,
+        gltf_container::GltfLinkSet,
+        visibility::{AncestorVisibility, VisibilityComponent},
+    },
     DeletedSceneEntities, RendererSceneContext, SceneEntity, SceneLoopSchedule, TargetParent,
 };
 use common::sets::SceneLoopSets;
@@ -318,7 +323,10 @@ impl ParentPositionSyncStage for AvatarAttachStage {}
 pub struct SceneProxyStage;
 impl ParentPositionSyncStage for SceneProxyStage {}
 
-pub fn parent_position_sync<T: ParentPositionSyncStage>(
+/// The frames a scene's own-area exemption outlasts the areas, see `parent_position_sync`.
+const EXEMPTION_HOLD_FRAMES: u8 = 2;
+
+pub(crate) fn parent_position_sync<T: ParentPositionSyncStage>(
     mut commands: Commands,
     syncees: Query<(
         Entity,
@@ -326,14 +334,27 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
         &ChildOf,
         Option<&VisibilityComponent>,
         Option<&SceneEntity>,
+        Option<&Propagate<AncestorVisibility>>,
     )>,
     globals: Query<&GlobalTransform>,
     gt_helper: TransformHelperPub,
     inherited_visibility: Query<&InheritedVisibility>,
+    visibilities: Query<&Visibility>,
+    hidden_by_areas: AvatarHiddenByAreas,
     mut contexts: Query<&mut RendererSceneContext>,
     mut buf: Local<Vec<u8>>,
+    mut exemptions: Local<HashMap<Entity, u8>>,
 ) {
-    for (ent, sync, parent, maybe_explicit_visibility, maybe_scene_entity) in syncees.iter() {
+    let previous_exemptions = std::mem::take(&mut *exemptions);
+    for (
+        ent,
+        sync,
+        parent,
+        maybe_explicit_visibility,
+        maybe_scene_entity,
+        maybe_visibility_source,
+    ) in syncees.iter()
+    {
         let Ok(parent_transform) = globals.get(parent.parent()) else {
             continue;
         };
@@ -399,13 +420,47 @@ pub fn parent_position_sync<T: ParentPositionSyncStage>(
         let maybe_override_visibility = if maybe_explicit_visibility.is_some() {
             None
         } else {
-            let inherited_visibility = inherited_visibility.get(sync.sync_to).unwrap();
+            // a scene's own avatar modifier areas do not hide what it attaches to the avatar,
+            // unless the anchor is hidden itself, as a hidden nametag is
+            let player = sync.translation_target.unwrap_or(sync.sync_to);
+            let anchor_hidden = sync.sync_to != player
+                && visibilities
+                    .get(sync.sync_to)
+                    .is_ok_and(|visibility| *visibility == Visibility::Hidden);
+            let own_areas_only = !anchor_hidden
+                && maybe_scene_entity.is_some_and(|scene_entity| {
+                    hidden_by_areas.by_scene_areas_only(player, scene_entity.root)
+                });
+            // the sync reads the avatar's visibility from the previous frame, and the local
+            // player's visibility system runs unordered with the areas: the avatar shows up to
+            // two frames after its last area ends, so the exemption holds that long
+            let exempt = if own_areas_only {
+                exemptions.insert(ent, EXEMPTION_HOLD_FRAMES);
+                true
+            } else if let Some(&frames) = previous_exemptions.get(&ent) {
+                if frames > 1 {
+                    exemptions.insert(ent, frames - 1);
+                }
+                true
+            } else {
+                false
+            };
+            let shown = exempt || inherited_visibility.get(sync.sync_to).unwrap().get();
 
-            Some(match inherited_visibility.get() {
+            Some(match shown {
                 true => Visibility::Visible,
                 false => Visibility::Hidden,
             })
         };
+
+        // scene descendants without their own VisibilityComponent follow the sync target, not
+        // the scene root
+        if let Some(override_visibility) = maybe_override_visibility {
+            let source = Propagate(AncestorVisibility(override_visibility));
+            if maybe_visibility_source != Some(&source) {
+                commands.entity(ent).try_insert(source);
+            }
+        }
 
         commands
             .entity(ent)
@@ -540,5 +595,311 @@ impl TransformHelperPub<'_, '_> {
         }
 
         Ok(transform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::render::view::VisibilityPlugin;
+    use common::structs::PlayerModifiers;
+    use dcl_component::proto_components::sdk::components::PbVisibilityComponent;
+    use dcl_types::SceneId;
+
+    use super::*;
+    use crate::update_world::{visibility::VisibilityComponentPlugin, CrdtExtractors};
+
+    /// An avatar, and a scene whose PLAYER proxy and one attachment follow it, each with a scene
+    /// child of its own.
+    struct Scene {
+        root: Entity,
+        avatar: Entity,
+        attach_point: Entity,
+        proxy: Entity,
+        attachment: Entity,
+        proxy_child: Entity,
+        attachment_child: Entity,
+    }
+
+    fn app() -> (App, Scene) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            TransformPlugin,
+            VisibilityPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_resource::<CrdtExtractors>()
+        .init_resource::<SceneLoopSchedule>()
+        .add_plugins((
+            TransformAndParentPlugin,
+            VisibilityComponentPlugin {
+                setup_crdt_lww: false,
+            },
+        ));
+
+        let world = app.world_mut();
+        let avatar = world
+            .spawn((Transform::default(), Visibility::Visible))
+            .id();
+        let attach_point = world
+            .spawn((Transform::default(), Visibility::Inherited, ChildOf(avatar)))
+            .id();
+
+        let root = world.spawn(Transform::default()).id();
+        world.entity_mut(root).insert((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId::ROOT,
+            },
+            VisibilityComponent(PbVisibilityComponent {
+                visible: Some(true),
+                propagate_to_children: Some(true),
+            }),
+        ));
+        let proxy = spawn_scene_entity(world, root, SceneEntityId::PLAYER, root);
+        world
+            .entity_mut(proxy)
+            .insert(ParentPositionSync::<SceneProxyStage>::new(avatar));
+        let attachment = spawn_scene_entity(world, root, SceneEntityId::new(512, 0), root);
+        world.entity_mut(attachment).insert(
+            ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(attach_point, avatar),
+        );
+        let proxy_child = spawn_scene_entity(world, root, SceneEntityId::new(513, 0), proxy);
+        let attachment_child =
+            spawn_scene_entity(world, root, SceneEntityId::new(514, 0), attachment);
+
+        let scene = Scene {
+            root,
+            avatar,
+            attach_point,
+            proxy,
+            attachment,
+            proxy_child,
+            attachment_child,
+        };
+        settle(&mut app);
+        (app, scene)
+    }
+
+    fn spawn_scene_entity(
+        world: &mut World,
+        root: Entity,
+        id: SceneEntityId,
+        parent: Entity,
+    ) -> Entity {
+        world
+            .spawn((
+                Transform::default(),
+                Visibility::default(),
+                SceneEntity {
+                    root,
+                    scene_id: SceneId(root),
+                    id,
+                },
+                ChildOf(parent),
+            ))
+            .id()
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..5 {
+            app.update();
+        }
+    }
+
+    fn shown(app: &App, entity: Entity) -> bool {
+        app.world()
+            .get::<InheritedVisibility>(entity)
+            .unwrap()
+            .get()
+    }
+
+    fn set_avatar(app: &mut App, scene: &Scene, visibility: Visibility) {
+        app.world_mut().entity_mut(scene.avatar).insert(visibility);
+        settle(app);
+    }
+
+    #[test]
+    fn scene_children_of_synced_entities_hide_and_show_with_the_avatar() {
+        let (mut app, scene) = app();
+        assert!(shown(&app, scene.proxy_child));
+        assert!(shown(&app, scene.attachment_child));
+
+        set_avatar(&mut app, &scene, Visibility::Hidden);
+        assert!(!shown(&app, scene.proxy));
+        assert!(!shown(&app, scene.proxy_child));
+        assert!(!shown(&app, scene.attachment));
+        assert!(!shown(&app, scene.attachment_child));
+
+        set_avatar(&mut app, &scene, Visibility::Visible);
+        assert!(shown(&app, scene.proxy_child));
+        assert!(shown(&app, scene.attachment_child));
+    }
+
+    /// Runs one frame and returns whether the synced entities show, then whether their scene
+    /// children do.
+    fn update_once(app: &mut App, scene: &Scene) -> (bool, bool) {
+        app.update();
+        let synced = shown(app, scene.proxy);
+        let children = shown(app, scene.proxy_child);
+        assert_eq!(shown(app, scene.attachment), synced);
+        assert_eq!(shown(app, scene.attachment_child), children);
+        (synced, children)
+    }
+
+    #[test]
+    fn scene_children_follow_a_synced_entity_one_frame_later() {
+        let (mut app, scene) = app();
+
+        // the sync in `PostUpdate` reads the avatar's visibility from the previous frame, and
+        // passes it to the children through the propagation in the next frame's `Update`
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(Visibility::Hidden);
+        assert_eq!(update_once(&mut app, &scene), (true, true));
+        assert_eq!(update_once(&mut app, &scene), (false, true));
+        assert_eq!(update_once(&mut app, &scene), (false, false));
+
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(Visibility::Visible);
+        assert_eq!(update_once(&mut app, &scene), (false, false));
+        assert_eq!(update_once(&mut app, &scene), (true, false));
+        assert_eq!(update_once(&mut app, &scene), (true, true));
+    }
+
+    /// Hides the avatar by the avatar modifier areas of `area_scenes` alone.
+    fn hide_by_areas_of(app: &mut App, scene: &Scene, area_scenes: &[Entity]) {
+        app.world_mut().entity_mut(scene.avatar).insert((
+            PlayerModifiers {
+                hide: true,
+                hide_avatar_scenes: area_scenes.to_vec(),
+                ..Default::default()
+            },
+            Visibility::Hidden,
+        ));
+        settle(app);
+    }
+
+    fn assert_attachments_shown(app: &App, scene: &Scene) {
+        assert!(shown(app, scene.proxy));
+        assert!(shown(app, scene.proxy_child));
+        assert!(shown(app, scene.attachment));
+        assert!(shown(app, scene.attachment_child));
+    }
+
+    fn assert_attachments_hidden(app: &App, scene: &Scene) {
+        assert!(!shown(app, scene.proxy));
+        assert!(!shown(app, scene.proxy_child));
+        assert!(!shown(app, scene.attachment));
+        assert!(!shown(app, scene.attachment_child));
+    }
+
+    #[test]
+    fn a_scene_keeps_its_attachments_shown_through_its_own_hiding_area_only() {
+        let (mut app, scene) = app();
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+        assert!(!shown(&app, scene.avatar));
+        assert!(shown(&app, scene.proxy));
+        assert!(shown(&app, scene.proxy_child));
+        assert!(shown(&app, scene.attachment));
+        assert!(shown(&app, scene.attachment_child));
+
+        // the avatar shows a frame after leaving the area: its attachments never blink
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert((PlayerModifiers::default(), Visibility::Visible));
+        for _ in 0..3 {
+            app.update();
+            assert!(shown(&app, scene.proxy_child));
+            assert!(shown(&app, scene.attachment_child));
+        }
+
+        let other_scene = app.world_mut().spawn_empty().id();
+        hide_by_areas_of(&mut app, &scene, &[other_scene]);
+        assert_attachments_hidden(&app, &scene);
+
+        // its own area and another scene's at once: the other scene's hides them
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+        assert_attachments_shown(&app, &scene);
+        hide_by_areas_of(&mut app, &scene, &[scene.root, other_scene]);
+        assert_attachments_hidden(&app, &scene);
+    }
+
+    #[test]
+    fn attachments_stay_shown_until_the_avatar_shows_two_frames_after_its_own_area() {
+        let (mut app, scene) = app();
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+
+        // the area ends a frame before the local player's visibility system shows the avatar,
+        // and the sync reads that a frame later still
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(PlayerModifiers::default());
+        app.update();
+        assert_attachments_shown(&app, &scene);
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(Visibility::Visible);
+        for _ in 0..4 {
+            app.update();
+            assert_attachments_shown(&app, &scene);
+        }
+    }
+
+    #[test]
+    fn an_attachment_on_a_hidden_anchor_hides_in_its_own_scenes_area() {
+        let (mut app, scene) = app();
+        // the anchor hidden itself, as a nametag area hides the nametag anchor
+        app.world_mut()
+            .entity_mut(scene.attach_point)
+            .insert(Visibility::Hidden);
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+
+        assert!(shown(&app, scene.proxy));
+        assert!(shown(&app, scene.proxy_child));
+        assert!(!shown(&app, scene.attachment));
+        assert!(!shown(&app, scene.attachment_child));
+    }
+
+    #[test]
+    fn scene_children_of_a_detached_entity_follow_the_scene_root_again() {
+        let (mut app, scene) = app();
+        set_avatar(&mut app, &scene, Visibility::Hidden);
+        assert!(!shown(&app, scene.attachment_child));
+
+        app.world_mut()
+            .entity_mut(scene.attachment)
+            .remove::<ParentPositionSync<AvatarAttachStage>>();
+        settle(&mut app);
+
+        assert!(shown(&app, scene.attachment));
+        assert!(shown(&app, scene.attachment_child));
+        assert!(!shown(&app, scene.proxy_child));
+    }
+
+    #[test]
+    fn a_non_propagating_visibility_component_hands_the_children_back_to_the_scene_root() {
+        let (mut app, scene) = app();
+        set_avatar(&mut app, &scene, Visibility::Hidden);
+        assert!(!shown(&app, scene.attachment_child));
+
+        app.world_mut()
+            .entity_mut(scene.attachment)
+            .insert(VisibilityComponent(PbVisibilityComponent {
+                visible: Some(false),
+                propagate_to_children: Some(false),
+            }));
+        // the component hands them back as it arrives, so the scene root's value reaches them in
+        // the next frame's propagation
+        app.update();
+        assert!(!shown(&app, scene.attachment));
+        assert!(shown(&app, scene.attachment_child));
+
+        settle(&mut app);
+        assert!(!shown(&app, scene.attachment));
+        assert!(shown(&app, scene.attachment_child));
     }
 }
