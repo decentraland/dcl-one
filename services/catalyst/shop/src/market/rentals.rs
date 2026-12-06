@@ -20,7 +20,6 @@ use crate::rentals::types::RentalListing;
 pub(super) async fn unclaimed_land(
     land: &mut crate::land_authz::indexer::ReadySnapshot,
     owner: &str,
-    account_generation: Option<i64>,
 ) -> Result<Vec<String>, axum::response::Response> {
     use super::chain_walk::{self, ChainNet};
     use super::{Source, unavailable};
@@ -45,34 +44,21 @@ pub(super) async fn unclaimed_land(
         ));
     };
     let registries = chain.registries();
-    let behind: bool = if let Some(active) = account_generation {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM shop.account_listing_custody
-            WHERE generation=$1 AND arrival_block>$2 AND arrival_block<=$3)",
-        )
-        .bind(active)
-        .bind(head)
-        .bind(land_head)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(super::readers::index_read_error)?
-    } else {
-        sqlx::query_scalar(
-            "SELECT EXISTS (
+    let behind: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
             SELECT 1 FROM land_authz.authz_event e
             JOIN land_authz.token_right t USING (token_address,token_id)
             WHERE e.block_number > $1 AND e.block_number <= $4 AND e.kind='transfer'
               AND e.token_address=ANY($2) AND t.owner=$3
         )",
-        )
-        .bind(head)
-        .bind(registries.as_slice())
-        .bind(chain.venue())
-        .bind(land_head)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(super::readers::index_read_error)?
-    };
+    )
+    .bind(head)
+    .bind(registries.as_slice())
+    .bind(chain.venue())
+    .bind(land_head)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(super::readers::index_read_error)?;
     if behind {
         tracing::debug!(
             rentals_folded_block = head,
@@ -82,10 +68,6 @@ pub(super) async fn unclaimed_land(
             Source::RentalsIndex,
             "The rentals index has not reached the transfer into custody",
         ));
-    }
-    if account_generation.is_some() {
-        // Seller attribution is included in the admitted Account rank.
-        return Ok(Vec::new());
     }
     sqlx::query_scalar(
         "WITH candidates AS (

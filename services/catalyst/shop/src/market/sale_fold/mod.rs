@@ -1186,7 +1186,7 @@ mod undiscovered_tests {
             .await
             .unwrap();
         assert!(matches!(
-            mode(&mut reader, None).await.unwrap(),
+            mode(&mut reader, chrono::Utc::now()).await.unwrap(),
             Mode::Exact("pre_cutover")
         ));
 

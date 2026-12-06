@@ -11947,15 +11947,8 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     assert_eq!(exact["total"], 1, "{exact}");
     assert_eq!(exact["data"][0]["nft"]["owner"], VENUE);
     assert_eq!(exact["data"][0]["order"]["id"], "venue-order");
-    let generation = super::account_listing::build(
-        &db.pool,
-        Some(super::trades::max_age(state.settings.trades_sync_interval)),
-    )
-    .await
-    .unwrap();
-    sqlx::query("SELECT shop.account_listing_activate($1)")
-        .bind(generation)
-        .execute(&db.pool)
+    let generation = super::account_listing::build(&db.pool).await.unwrap();
+    super::account_listing::activate(&db.pool, generation)
         .await
         .unwrap();
     let (status, fast) = get(app.clone(), &account_url).await;
@@ -12165,7 +12158,7 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
         INSERT INTO shop.trade_chain_state(trade_id,network,status,folded_block)
         VALUES (md5('overlap')::uuid,'ethereum','open',0)")).await;
     republish_nft(&db.pool).await;
-    run("UPDATE shop.account_listing_state SET serving=false,version=version+1".into()).await;
+    super::account_listing::deactivate(&db.pool).await.unwrap();
     let (status, overlap) = get(app.clone(), &account_url).await;
     assert_eq!(status, StatusCode::OK, "{overlap}");
     assert_eq!(overlap["total"], 2, "{overlap}");

@@ -63,10 +63,9 @@ pub struct NftFilters {
     pub ids: Vec<String>,
     /// LAND held by the venue for this owner, resolved on the catalogue snapshot.
     pub(crate) unclaimed_land: Vec<String>,
-    /// The published Account generation on this response's snapshot, and
-    /// whether that snapshot admitted venue-held LAND for a lessor.
+    /// The served Account listing epoch on this response's snapshot
+    /// (`account_listing::mode`).
     pub(crate) account_generation: Option<i64>,
-    pub(crate) account_custody: bool,
     pub include_social_emotes: Option<bool>,
 }
 
@@ -342,7 +341,6 @@ pub fn parse_filters(pairs: &[(String, String)]) -> Result<NftFilters, ApiError>
         ids: p.get_list("id", &[]),
         unclaimed_land: Vec::new(),
         account_generation: None,
-        account_custody: false,
         include_social_emotes: Some(
             p.get_string("includeSocialEmotes", None).as_deref() != Some("false"),
         ),
@@ -773,8 +771,8 @@ pub async fn list_nfts(
     let mut generation = None;
     let mut _fallback = None;
     if account && let Some((conn, _)) = snapshot.as_mut() {
-        use super::account_listing::{Fallback, Mode, mirror_age, mode};
-        match mode(conn, mirror_age(&state.settings))
+        use super::account_listing::{Fallback, Mode, mode};
+        match mode(conn, now)
             .await
             .map_err(super::readers::index_read_error)?
         {
@@ -791,14 +789,13 @@ pub async fn list_nfts(
             let Some((super::nft_reads::ReadConn::Land(land), _)) = snapshot.as_mut() else {
                 return Err(super::nft_reads::land_unavailable());
             };
-            super::rentals::unclaimed_land(land, owner, generation).await?
+            super::rentals::unclaimed_land(land, owner).await?
         } else {
             Vec::new()
         };
         owner_filters = NftFilters {
             unclaimed_land,
             account_generation: generation,
-            account_custody: strict_land && generation.is_some(),
             ..f.clone()
         };
         f = &owner_filters;
@@ -885,11 +882,11 @@ pub async fn list_nfts(
                     if !super::nft_reads::needs_orders(f) {
                         super::trades::ready_on(state, conn, now).await?;
                     }
-                    if let Some(active) = generation {
+                    if generation.is_some() {
                         return super::account_listing::trade_orders(
                             conn,
-                            active,
                             now.naive_utc(),
+                            super::trades::mirrored_since(&state.settings, now.naive_utc()),
                             &unlisted,
                         )
                         .await

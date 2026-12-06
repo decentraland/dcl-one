@@ -109,26 +109,32 @@ enum PostureCommand {
 
 #[derive(Subcommand)]
 enum ShopCommand {
-    /// Build a hidden Account on-sale generation with the reader's mirror policy.
+    /// Build the Account on-sale rows (the first build turns capture on) and
+    /// print the build's epoch. Reads keep using the exact reader until it is
+    /// activated.
     AccountListingsBuild {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(long, env = "TRADES_SYNC_UPSTREAM_URL", hide_env_values = true)]
-        trades_sync_upstream_url: Option<String>,
-        #[arg(long, env = "TRADES_SYNC_INTERVAL_SECS", default_value_t = 900)]
-        trades_sync_interval_secs: u64,
     },
-    /// Publish a completed Account generation after applying its captured changes.
+    /// Serve Account on-sale pages from the rows of a finished build.
     AccountListingsActivate {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         #[arg(long)]
-        generation: i64,
+        epoch: i64,
     },
-    /// Switch Account reads back to the exact reader.
+    /// Switch Account reads back to the exact reader; capture continues.
     AccountListingsRollback {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
+    },
+    /// Drop Account rows and offers expired before `now - margin`; reads at an
+    /// older clock use the exact reader.
+    AccountListingsPrune {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long, default_value_t = 3600)]
+        margin_secs: i64,
     },
     /// Move a chain notification producer's cursor (`shop.notification_cursor`)
     /// back, with its replay floor, so its next passes announce every sale,
@@ -894,40 +900,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Shop {
-            command:
-                ShopCommand::AccountListingsBuild {
-                    database_url,
-                    trades_sync_upstream_url,
-                    trades_sync_interval_secs,
-                },
+            command: ShopCommand::AccountListingsBuild { database_url },
         } => {
             let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
                 .await
                 .context("connecting to DATABASE_URL")?;
-            let age = trades_sync_upstream_url
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .is_none()
-                .then(|| {
-                    catalyst::shop::market::trades::max_age(std::time::Duration::from_secs(
-                        trades_sync_interval_secs.max(60),
-                    ))
-                });
-            let generation = catalyst::shop::market::account_listing::build(&pool, age).await?;
-            println!("{generation}");
+            let epoch = catalyst::shop::market::account_listing::build(&pool).await?;
+            println!("{epoch}");
             Ok(())
         }
         Command::Shop {
             command:
                 ShopCommand::AccountListingsActivate {
                     database_url,
-                    generation,
+                    epoch,
                 },
         } => {
             let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
                 .await
                 .context("connecting to DATABASE_URL")?;
-            catalyst::shop::market::account_listing::activate(&pool, generation).await?;
+            catalyst::shop::market::account_listing::activate(&pool, epoch).await?;
             Ok(())
         }
         Command::Shop {
@@ -936,7 +928,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
                 .await
                 .context("connecting to DATABASE_URL")?;
-            sqlx::query("UPDATE shop.account_listing_state SET version=version+1,serving=false WHERE singleton").execute(&pool).await?;
+            catalyst::shop::market::account_listing::deactivate(&pool).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsPrune {
+                    database_url,
+                    margin_secs,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let before =
+                chrono::Utc::now().naive_utc() - chrono::Duration::seconds(margin_secs.max(0));
+            let pruned = catalyst::shop::market::account_listing::prune(&pool, before).await?;
+            println!("{pruned}");
             Ok(())
         }
         Command::Shop {

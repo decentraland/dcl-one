@@ -1284,7 +1284,6 @@ pub(super) fn account_on_sale_page(
                 include_social_emotes: f.include_social_emotes,
                 unclaimed_land: f.unclaimed_land.clone(),
                 account_generation: f.account_generation,
-                account_custody: f.account_custody,
                 ..NftFilters::default()
             }
 }
@@ -1301,21 +1300,21 @@ const ACCOUNT_PAGE_ORDER: &str = "ORDER BY c.created_at DESC, c.contract_address
 /// Hydrate only the selected keys and retain their original positions.
 async fn account_page(
     conn: &mut PgConnection,
-    gen_id: i64,
     f: &NftFilters,
     sources: Sources,
     land: Option<LandNetwork>,
     now: chrono::DateTime<Utc>,
+    since: Option<chrono::NaiveDateTime>,
     last_sale: LastSale,
 ) -> sqlx::Result<(Vec<sqlx::postgres::PgRow>, i64)> {
     let owner = f.owner.as_deref().expect("Account page has an owner");
     let (keys, total) = super::account_listing::page_keys(
         conn,
-        gen_id,
         &owner.to_ascii_lowercase(),
         sources,
-        f.account_custody,
+        &f.unclaimed_land,
         now,
+        since,
     )
     .await?;
     #[derive(Default)]
@@ -2189,7 +2188,6 @@ pub(super) fn ranked_land_shape(f: &NftFilters) -> Option<RankedLand> {
         unclaimed_land,
         include_social_emotes: _,
         account_generation: _,
-        account_custody: _,
     } = f;
     let default_read = matches!(sort_by, None | Some(NftSortBy::Newest | NftSortBy::Name))
         && owner.is_none()
@@ -2461,7 +2459,6 @@ pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
         include_social_emotes: _,
         // Set only with an owner, which this shape refuses.
         account_generation: _,
-        account_custody: _,
     } = f;
     let on_sale = *is_on_sale == Some(true)
         && owner.is_none()
@@ -3308,8 +3305,8 @@ pub(super) async fn list_page_at(
             .then_some(net),
         None => None,
     };
-    let (rows, total) = if let Some(active) = f.account_generation {
-        account_page(conn, active, f, sources, land, now, last_sale)
+    let (rows, total) = if f.account_generation.is_some() {
+        account_page(conn, f, sources, land, now, since, last_sale)
             .await
             .map_err(index_read_error)?
     } else if let Some(net) = offers {
@@ -5353,14 +5350,8 @@ mod tests {
         );
         assert_eq!(rows[23].get::<String, _>("network"), "ethereum");
         assert_eq!(rows[23].get::<String, _>("token_text"), "124");
-        let age = super::super::account_listing::mirror_age(&state.settings)
-            .map(|s| std::time::Duration::from_secs(u64::try_from(s).unwrap()));
-        let generation = super::super::account_listing::build(&pool, age)
-            .await
-            .unwrap();
-        sqlx::query("SELECT shop.account_listing_activate($1)")
-            .bind(generation)
-            .execute(&pool)
+        let generation = super::super::account_listing::build(&pool).await.unwrap();
+        super::super::account_listing::activate(&pool, generation)
             .await
             .unwrap();
         let utc = chrono::DateTime::from_timestamp_millis(now).unwrap();
@@ -5404,11 +5395,11 @@ mod tests {
                         )
                     })
                     .collect();
-                let mut orders = if let Some(active) = published {
+                let mut orders = if published.is_some() {
                     super::super::account_listing::trade_orders(
                         &mut snapshot,
-                        active,
                         utc.naive_utc(),
+                        super::super::trades::mirrored_since(&state.settings, utc.naive_utc()),
                         &wanted,
                     )
                     .await
@@ -5530,11 +5521,11 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(total, expected_total);
-                let orders = if let Some(active) = published {
+                let orders = if published.is_some() {
                     super::super::account_listing::trade_orders(
                         &mut connection,
-                        active,
                         instant.naive_utc(),
+                        super::super::trades::mirrored_since(&state.settings, instant.naive_utc()),
                         &wanted,
                     )
                     .await

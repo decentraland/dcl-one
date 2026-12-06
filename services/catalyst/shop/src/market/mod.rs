@@ -967,7 +967,7 @@ impl MarketplaceState {
     /// (`mirrors`): one pass per network per tick, the cursor persisted per
     /// page, the pass marker the mirror-served routes require. Then the chain
     /// index supervisors, one per network ([`chain_jobs`]); `rentals` is the
-    /// rentals index's switch.
+    /// rentals index's switch. The Account listing pruner runs here too.
     pub fn spawn_index_jobs(self: &Arc<Self>, jobs: &Jobs, rentals: Option<bool>) {
         match self.settings.trades_sync_upstream_url.clone() {
             Some(upstream) => {
@@ -992,6 +992,7 @@ impl MarketplaceState {
         chain_jobs::spawn_jobs(self, jobs, rentals);
         crate::mana::history::spawn(self, jobs);
         neighbours::spawn_job(self, jobs);
+        account_listing::spawn_prune(self, jobs);
     }
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {

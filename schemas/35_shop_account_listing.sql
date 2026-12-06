@@ -1,860 +1,1156 @@
--- Account on-sale pages rank source rows by mint time within each seller.
--- A generation can be built while readers continue to use the previous one.
--- The variant selects the admitted trade/ownership sources on the reader's
--- snapshot. Periods belonging to a token in the same variant are disjoint.
-CREATE TABLE shop.account_listing_member (
-    generation bigint NOT NULL,
-    seller text NOT NULL,
-    chain_id bigint NOT NULL,
-    source_kind text COLLATE "C" NOT NULL,
-    variant smallint NOT NULL,
-    shard smallint NOT NULL CHECK (shard BETWEEN 0 AND 3),
-    contract_address text NOT NULL,
-    token_id numeric(78,0) NOT NULL,
-    minted_at bigint NOT NULL,
-    starts_at timestamp NOT NULL,
-    ends_at timestamp NOT NULL CHECK (ends_at > starts_at),
-    legacy_sold_at bigint,
-    PRIMARY KEY (generation,seller,chain_id,source_kind,variant,shard,contract_address,token_id,starts_at)
-);
+-- The default Account on-sale page (an owner's on-sale NFTs, newest first).
+--
+-- One row per (seller, token, page kind) and one per (seller, token, v3
+-- trade, received leg), keyed by the seller's address bytes. The rows hold
+-- facts of source rows only: no clock, cursor or global flag. The reader
+-- applies those on its own snapshot, walks the seller's rows in page order
+-- and stops at the page and at the capped total.
+--
+-- Row triggers on the sources record what a transaction touched
+-- (account_listing_capture). One deferred trigger per transaction expands
+-- that into identities (collection < token < sig < item), takes them in that
+-- global order (account_listing_fence), and recomputes the touched rows
+-- from current sources and the existing rows.
 
-CREATE TABLE shop.account_listing_head (
-    generation bigint NOT NULL,
-    seller text NOT NULL,
-    chain_id bigint NOT NULL,
-    source_kind text COLLATE "C" NOT NULL,
-    variant smallint NOT NULL,
-    shard smallint NOT NULL CHECK (shard BETWEEN 0 AND 3),
-    starts_at timestamp NOT NULL,
-    members bigint NOT NULL CHECK (members >= 0),
-    first_keys jsonb NOT NULL,
-    PRIMARY KEY (generation,seller,chain_id,source_kind,variant,shard,starts_at)
-);
-
--- Sweep a changed shard in boundary order. The working index holds exactly
--- the live tokens at a boundary; its first 24 keys and the uncapped count
--- are sufficient to merge an Account page. Expiries precede activations at
--- the same instant, including a change to the mint time of the same token.
-CREATE FUNCTION shop.account_listing_rank(
-    gen bigint, holder text, chain bigint, kind text, admitted smallint, bucket smallint
-) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE
-    edge record;
-    previous_at timestamp;
-    balance bigint := 0;
-BEGIN
-    IF to_regclass('pg_temp.account_listing_rank_live') IS NULL THEN
-        CREATE TEMP TABLE account_listing_rank_live (
-        contract_address text NOT NULL, token_id numeric NOT NULL, minted_at bigint NOT NULL, legacy_sold_at bigint,
-        PRIMARY KEY (contract_address, token_id)
-    ) ON COMMIT DROP;
-        CREATE INDEX account_listing_rank_live_order ON pg_temp.account_listing_rank_live
-        (minted_at DESC,contract_address,token_id);
-    ELSE
-        DELETE FROM pg_temp.account_listing_rank_live;
-    END IF;
-    -- Edges that disappeared must also disappear from predecessor lookups.
-    WITH edges AS MATERIALIZED (
-        SELECT DISTINCT t.at
-        FROM shop.account_listing_member m
-        CROSS JOIN LATERAL (VALUES (m.starts_at),(m.ends_at)) t(at)
-        WHERE (m.generation,m.seller,m.chain_id,m.source_kind,m.variant,m.shard)
-            = (gen,holder,chain,kind,admitted,bucket)
-    )
-    DELETE FROM shop.account_listing_head h
-    WHERE (h.generation,h.seller,h.chain_id,h.source_kind,h.variant,h.shard)
-        = (gen,holder,chain,kind,admitted,bucket)
-      AND NOT EXISTS (SELECT FROM edges e WHERE e.at = h.starts_at);
-
-    FOR edge IN
-        SELECT e.at,e.delta,m.contract_address,m.token_id,m.minted_at,m.legacy_sold_at
-        FROM shop.account_listing_member m
-        CROSS JOIN LATERAL (VALUES (m.starts_at,1),(m.ends_at,-1)) e(at,delta)
-        WHERE (m.generation,m.seller,m.chain_id,m.source_kind,m.variant,m.shard)
-            = (gen,holder,chain,kind,admitted,bucket)
-          AND e.at < 'infinity'::timestamp
-        UNION ALL SELECT 'infinity'::timestamp,0,NULL,NULL,NULL,NULL
-        ORDER BY 1,2,3,4
-    LOOP
-        IF previous_at IS NOT NULL AND previous_at <> edge.at THEN
-            INSERT INTO shop.account_listing_head AS h
-            SELECT gen,holder,chain,kind,admitted,bucket,previous_at,balance,
-                   coalesce(jsonb_agg(jsonb_build_array(k.minted_at,k.contract_address,k.token_id::text,k.legacy_sold_at)
-                       ORDER BY k.minted_at DESC,k.contract_address,k.token_id),'[]'::jsonb)
-            FROM (SELECT * FROM pg_temp.account_listing_rank_live
-                  ORDER BY minted_at DESC,contract_address,token_id LIMIT 24) k
-            ON CONFLICT (generation,seller,chain_id,source_kind,variant,shard,starts_at)
-            DO UPDATE SET members=excluded.members,first_keys=excluded.first_keys
-            WHERE (h.members,h.first_keys) IS DISTINCT FROM (excluded.members,excluded.first_keys);
-        END IF;
-        IF edge.delta = 1 THEN
-            INSERT INTO pg_temp.account_listing_rank_live VALUES (edge.contract_address,edge.token_id,edge.minted_at,edge.legacy_sold_at);
-        ELSIF edge.delta = -1 THEN
-            DELETE FROM pg_temp.account_listing_rank_live
-            WHERE contract_address=edge.contract_address AND token_id=edge.token_id;
-        END IF;
-        balance := balance + edge.delta;
-        previous_at := edge.at;
-    END LOOP;
-END
+-- A lowercase address as its 20 bytes, whose order is the text's; any other
+-- text as a zero byte, its UTF-8 bytes and zero padding to at least 21 bytes,
+-- so it never equals an address and inverts exactly (text holds no NUL).
+-- Not STRICT, so that it inlines (NULL in, NULL out through the CASE).
+CREATE FUNCTION shop.account_listing_address(a text) RETURNS bytea
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE WHEN a ~ '^0x[0-9a-f]{40}$' THEN decode(substr(a, 3), 'hex')
+                ELSE '\x00'::bytea || convert_to(a, 'UTF8')
+                     || decode(repeat('00', greatest(0, 20 - octet_length(convert_to(a, 'UTF8')))), 'hex') END
 $$;
 
--- Deployment constants and the local mirror age are pinned to a publication.
--- An absent mirror age admits every mirrored copy (the mirror pass gates reads).
-CREATE TABLE shop.account_listing_generation (
-    generation bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    registrar text NOT NULL,
-    land_registry text NOT NULL,
-    estate_registry text NOT NULL,
-    rentals_venue text NOT NULL,
-    mirror_age interval CHECK (mirror_age >= interval '0'),
-    baseline_complete boolean NOT NULL DEFAULT false,
-    copied_tokens bigint NOT NULL DEFAULT 0,
-    created_at timestamptz NOT NULL DEFAULT transaction_timestamp()
+CREATE FUNCTION shop.account_listing_address_text(b bytea) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE WHEN length(b) = 20 THEN '0x' || encode(b, 'hex')
+                ELSE convert_from(rtrim(substr(b, 2), '\x00'::bytea), 'UTF8') END
+$$;
+
+CREATE FUNCTION shop.account_listing_key(net text, contract text, token numeric) RETURNS text
+LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT net || ':' || contract || ':' || token::text
+$$;
+
+-- Build state and the deployment constants the writer reads. Capture is off
+-- until the first build starts; starting a build conflicts with every
+-- in-flight source writer (account_listing_begin).
+CREATE TABLE shop.account_listing_state (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    capturing boolean NOT NULL DEFAULT false,
+    registrar text,
+    land_registry text,
+    estate_registry text,
+    -- The LAND and Estate registries of both Ethereum chains: a v3 trade
+    -- selling from one of them is backed by its LAND right.
+    land_backed text[],
+    -- The served chain of each network.
+    eth_chain bigint,
+    matic_chain bigint,
+    build_id bigint NOT NULL DEFAULT 0,
+    epoch bigint NOT NULL DEFAULT 0,
+    cursor text,
+    built boolean NOT NULL DEFAULT false,
+    serving boolean NOT NULL DEFAULT false,
+    CHECK (NOT built OR capturing)
 );
+INSERT INTO shop.account_listing_state (singleton) VALUES (true);
+
+-- The watched off-chain marketplaces of the served chains, one bit each.
 CREATE TABLE shop.account_listing_venue (
-    generation bigint NOT NULL REFERENCES shop.account_listing_generation ON DELETE CASCADE,
+    network text NOT NULL,
     chain_id bigint NOT NULL,
     address text NOT NULL,
     requires_digest boolean NOT NULL,
-    PRIMARY KEY (generation,chain_id,address)
+    bit smallint NOT NULL UNIQUE CHECK (bit > 0 AND (bit & (bit - 1)) = 0),
+    PRIMARY KEY (chain_id, address)
 );
 
-CREATE TABLE shop.account_listing_state (
+-- Rows expired at or before `before` may be gone; a reader whose clock is
+-- below it reads the exact page instead.
+CREATE TABLE shop.account_listing_pruned (
     singleton boolean PRIMARY KEY CHECK (singleton),
-    active_generation bigint REFERENCES shop.account_listing_generation,
-    building_generation bigint REFERENCES shop.account_listing_generation,
-    serving boolean NOT NULL DEFAULT false,
-    version bigint NOT NULL DEFAULT 0,
-    CHECK (NOT serving OR active_generation IS NOT NULL)
+    before timestamp(3) NOT NULL
 );
 
--- A writer with an older repeatable-read snapshot must see a row to lock
--- or be aborted when capture is first enabled.
-INSERT INTO shop.account_listing_state (singleton) VALUES (true) ON CONFLICT DO NOTHING;
+-- Identities, taken in (rank, key) order: 1 collection, 2 token, 3 sig. A
+-- collection is taken shared by a commit that may write a row of one of its
+-- tokens, and exclusively by one that changed its catalogue rows.
+CREATE TABLE shop.account_listing_fence (
+    rank smallint NOT NULL,
+    key text NOT NULL,
+    gen bigint NOT NULL DEFAULT 1,
+    PRIMARY KEY (rank, key)
+);
+CREATE TYPE shop.account_listing_ident AS (rank smallint, key text, shared boolean);
 
--- OPEN v3 winners. Membership combines these spans with legacy eligibility;
--- wire enrichment reads them at the original request timestamp, which can
--- differ from the millisecond clock used to select the page.
-CREATE TABLE shop.account_listing_winner (
-    generation bigint NOT NULL,
+-- What the open transaction touched: kind in (token, identity, order, trade,
+-- asset, sig, item_raw, collection, collection_urn, tighten); `who` names the
+-- seller of a (seller, token) row the change can affect.
+CREATE TABLE shop.account_listing_capture (
+    txid bigint NOT NULL,
+    kind text NOT NULL,
+    key text NOT NULL,
+    who text
+);
+CREATE INDEX account_listing_capture_tx ON shop.account_listing_capture (txid, kind, key);
+CREATE TABLE shop.account_listing_commit_marker (txid bigint PRIMARY KEY);
+
+CREATE TABLE shop.account_listing_token (
+    seller bytea NOT NULL,
     network text NOT NULL,
-    contract_address text NOT NULL,
+    contract text NOT NULL,
     token_id numeric(78,0) NOT NULL,
-    signer text NOT NULL,
-    starts_at timestamp NOT NULL,
-    ends_at timestamp NOT NULL CHECK (ends_at > starts_at),
+    kind text COLLATE "C" NOT NULL CHECK (kind IN ('collection', 'land', 'name')),
+    chain_id integer NOT NULL,
+    -- The page row's owner is the seller.
+    owner_match boolean NOT NULL,
+    minted bigint,
+    -- A collection row's catalogue key (account_listing_missing).
+    item_key text,
+    -- The v3 backing proof's facts (the sent asset's NFT row, or its LAND
+    -- right on a LAND or Estate registry), set when the seller owns it.
+    transferred_block bigint,
+    max_transfer_block bigint,
+    backing_owner_match boolean NOT NULL,
+    -- The seller's open legacy order on the token (its expiry, ms).
+    legacy_expires_ms bigint,
+    -- The latest expiry of the seller's v3 offers on the token, exact.
+    v3_max_expires timestamp(3),
+    -- Upper bounds over those offers: raised by writers, lowered only by a
+    -- full recompute under the token identity.
+    v3_max_effective timestamp(3),
+    v3_max_verdict bigint,
+    v3_max_excl bigint,
+    v3_any_mirrored boolean NOT NULL DEFAULT false,
+    v3_venue_mask smallint NOT NULL DEFAULT 0,
+    -- The page order's kind (collection < land < name, as COLLATE "C") and
+    -- contract (an address's bytes order as its hex).
+    kind_code smallint GENERATED ALWAYS AS (CASE kind WHEN 'collection' THEN 0 WHEN 'land' THEN 1 ELSE 2 END) STORED,
+    contract_key bytea GENERATED ALWAYS AS (shop.account_listing_address(contract)) STORED,
+    PRIMARY KEY (seller, network, contract, token_id, kind)
+);
+-- The page walk and the total walk: the seller's owned rows in page order,
+-- and in any order, each deciding from the index tuple alone.
+CREATE INDEX account_listing_token_page ON shop.account_listing_token
+    (seller, minted DESC NULLS LAST, contract_key, token_id, chain_id, kind_code)
+    INCLUDE (legacy_expires_ms, v3_max_expires, v3_max_effective, v3_max_verdict, v3_max_excl,
+             transferred_block, max_transfer_block, v3_any_mirrored, v3_venue_mask, backing_owner_match)
+    WHERE owner_match;
+CREATE INDEX account_listing_token_total ON shop.account_listing_token (seller)
+    INCLUDE (chain_id, kind_code, contract_key, token_id, legacy_expires_ms, v3_max_expires, v3_max_effective,
+             v3_max_verdict, v3_max_excl, transferred_block, max_transfer_block, v3_any_mirrored, v3_venue_mask,
+             backing_owner_match)
+    WHERE owner_match;
+-- The page walk while a contract is flagged or a catalogue key is missing.
+CREATE INDEX account_listing_token_wide ON shop.account_listing_token
+    (seller, minted DESC NULLS LAST, contract_key, token_id, chain_id, kind_code)
+    INCLUDE (network, contract, item_key, legacy_expires_ms, v3_max_expires, v3_max_effective, v3_max_verdict,
+             v3_max_excl, transferred_block, max_transfer_block, v3_any_mirrored, v3_venue_mask, backing_owner_match)
+    WHERE owner_match;
+CREATE INDEX account_listing_token_key ON shop.account_listing_token (network, contract, token_id);
+CREATE INDEX account_listing_token_item ON shop.account_listing_token (item_key)
+    WHERE kind = 'collection' AND item_key IS NOT NULL;
+
+-- One static-live v3 offer leg: a public NFT order of one ERC-721 with a
+-- numeric token, an ERC-20 received leg, an open uncancelled verdict on a
+-- watched venue.
+CREATE TABLE shop.account_listing_offer (
+    seller bytea NOT NULL,
+    network text NOT NULL,
+    contract text NOT NULL,
+    token_id numeric(78,0) NOT NULL,
     trade_id uuid NOT NULL,
-    marketplace_address text NOT NULL,
-    price numeric(78,0) NOT NULL,
-    payee text,
-    created_at timestamp NOT NULL,
-    expires_at timestamp NOT NULL,
-    PRIMARY KEY (generation,network,contract_address,token_id,signer,starts_at)
+    recv_id uuid NOT NULL,
+    sent_id uuid NOT NULL,
+    hashed_signature text NOT NULL,
+    digest text,
+    chain_id integer NOT NULL,
+    -- The trade's marketplace as stored (the order payload's), and its bit.
+    marketplace text NOT NULL,
+    venue_bit smallint NOT NULL,
+    created_at timestamp(3) NOT NULL,
+    expires_at timestamp(3) NOT NULL,
+    effective_since timestamp(3) NOT NULL,
+    verdict_block bigint NOT NULL,
+    -- The newest traded or signature_cancelled event by the signer for the
+    -- trade's signature or digest on its venue: excluding while above the fold.
+    excl_block bigint,
+    mirrored_from text,
+    mirrored_at timestamp,
+    amount numeric(78,0) NOT NULL,
+    beneficiary text,
+    -- The token row's packed keys, for the probe index.
+    contract_key bytea GENERATED ALWAYS AS (shop.account_listing_address(contract)) STORED,
+    mirrored boolean GENERATED ALWAYS AS (mirrored_from IS NOT NULL) STORED,
+    PRIMARY KEY (seller, network, contract, token_id, trade_id, recv_id)
 );
+-- The winner order (latest_trade_order_sql): a probe streams in it.
+CREATE INDEX account_listing_offer_winner ON shop.account_listing_offer
+    (seller, network, contract, token_id, created_at DESC, (trade_id::text), amount, beneficiary)
+    INCLUDE (expires_at, effective_since, verdict_block, excl_block, mirrored_from, mirrored_at, chain_id, venue_bit);
+-- The reader's probe (does any offer pass the clocks?) and the latest
+-- expiry: packed keys, the clauses in the tuple.
+CREATE INDEX account_listing_offer_probe ON shop.account_listing_offer (seller, chain_id, contract_key, token_id, expires_at DESC)
+    INCLUDE (effective_since, verdict_block, excl_block, venue_bit, mirrored, mirrored_at);
+CREATE INDEX account_listing_offer_trade ON shop.account_listing_offer (trade_id);
+CREATE INDEX account_listing_offer_sent ON shop.account_listing_offer (sent_id);
+CREATE INDEX account_listing_offer_recv ON shop.account_listing_offer (recv_id);
+CREATE INDEX account_listing_offer_sig ON shop.account_listing_offer (hashed_signature);
+CREATE INDEX account_listing_offer_digest ON shop.account_listing_offer (digest) WHERE digest IS NOT NULL;
+-- The pruner's expired legs.
+CREATE INDEX account_listing_offer_expired ON shop.account_listing_offer (expires_at);
 
-CREATE FUNCTION shop.account_listing_expiry(ms bigint) RETURNS timestamp
-LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$
-BEGIN
-    RETURN timestamp 'epoch' + (ms / 86400000)::integer * interval '1 day'
-        + (ms % 86400000)::integer * interval '1 millisecond';
-EXCEPTION WHEN datetime_field_overflow OR numeric_value_out_of_range THEN
-    RETURN CASE WHEN ms < 0 THEN '-infinity'::timestamp ELSE 'infinity'::timestamp END;
-END
-$$;
+-- Catalogue keys the catalogue lacks: every one a collection row references
+-- (exact), and at most also absent keys a catalogue writer at REPEATABLE READ
+-- or SERIALIZABLE could not prove unreferenced (inert; they turn the narrow
+-- reader off until the pruner recomputes them).
+CREATE TABLE shop.account_listing_missing (item_key text PRIMARY KEY);
 
--- Trade activation and expiry columns use timestamp(3). Their boundaries
--- already fall on whole milliseconds for both clocks. The inclusive mirror
--- cutoff uses the original request timestamp and can fall between them.
--- Evaluate the structural listing rules for one token. Freshness of the
--- trade and ownership cursors selects a variant on the reader's snapshot.
--- Verify all three kinds of tail event even when the tail is empty.
-CREATE FUNCTION shop.account_listing_offers(gen bigint, net text, addr text, tok numeric)
-RETURNS TABLE (signer text,starts_at timestamp,ends_at timestamp,trade_id uuid,
-               marketplace_address text,price numeric,payee text,created_at timestamp,expires_at timestamp)
-LANGUAGE sql STABLE AS $$
-    SELECT t.signer::text,t.effective_since,
-           least(t.expires_at, CASE WHEN t.mirrored_from IS NOT NULL AND g.mirror_age IS NOT NULL
-                                    THEN t.mirrored_at + g.mirror_age + interval '1 microsecond' END),
-           t.id,t.contract::text,p.amount,recv.beneficiary::text,t.created_at,t.expires_at
-    FROM shop.account_listing_generation g
-    JOIN shop.trade_assets sent ON sent.contract_address=addr AND sent.direction='sent' AND sent.asset_type=3
-    JOIN shop.trade_assets_erc721 nft ON nft.asset_id=sent.id AND nft.token_id=tok::text
-    JOIN shop.trades t ON t.id=sent.trade_id AND lower(t.network)=net AND t.type='public_nft_order'
-    JOIN shop.account_listing_venue v ON v.generation=g.generation AND v.chain_id=t.chain_id AND v.address=lower(t.contract)
-    JOIN shop.chain_cursor tc ON tc.indexer='trade_events' AND tc.network=net AND tc.chain_id=t.chain_id
-    JOIN shop.trade_chain_state st ON st.trade_id=t.id AND st.network=net
-    JOIN shop.trade_assets recv ON recv.trade_id=t.id AND recv.direction='received' AND recv.asset_type IN (1,2)
-    JOIN shop.trade_assets_erc20 p ON p.asset_id=recv.id
-    WHERE g.generation=gen AND net IN ('matic','ethereum') AND t.chain_id=CASE net WHEN 'ethereum' THEN 1 ELSE 137 END
-      AND (t.mirrored_from IS NULL OR g.mirror_age IS NULL OR t.mirrored_at IS NOT NULL)
-      AND tok >= 0 AND NOT EXISTS (SELECT FROM shop.trade_assets a WHERE a.trade_id=t.id
-                                    AND a.direction='sent' AND a.id<>sent.id)
-      AND NOT EXISTS (SELECT FROM shop.trade_assets_item i WHERE i.asset_id=sent.id
-                       AND i.item_id !~ '^(0|[1-9][0-9]{0,77})$')
-      AND st.status='open' AND st.digest_failed_at IS NULL AND (NOT v.requires_digest OR st.digest IS NOT NULL)
-      AND st.folded_block BETWEEN 0 AND tc.folded_block
-      AND NOT EXISTS (SELECT FROM shop.trade_cancellations c WHERE c.target_hashed_signature=t.hashed_signature)
-      AND NOT EXISTS (SELECT FROM shop.trade_event e WHERE e.network=net AND e.marketplace_address=v.address
-          AND e.block_number>tc.folded_block AND e.hashed_signature IN (t.hashed_signature,st.digest)
-          AND ((e.kind='traded' AND e.signer=t.signer) OR (e.kind='signature_cancelled' AND e.caller=t.signer)))
-      AND NOT EXISTS (SELECT FROM shop.trade_event e WHERE e.network=net AND e.marketplace_address=v.address
-          AND e.block_number>tc.folded_block AND e.kind='signer_index_increased' AND e.new_index IS NOT NULL AND e.caller=t.signer)
-      AND NOT EXISTS (SELECT FROM shop.trade_event e WHERE e.network=net AND e.marketplace_address=v.address
-          AND e.block_number>tc.folded_block AND e.kind='contract_index_increased' AND e.new_index IS NOT NULL)
-      AND CASE WHEN net='ethereum' AND addr IN (g.land_registry,g.estate_registry) THEN
-          EXISTS (SELECT FROM land_authz.index_cursor c JOIN land_authz.token_right n
-                    ON n.token_address=addr AND n.token_id=tok AND n.owner=lower(t.signer)
-                  WHERE c.network='ethereum-mainnet' AND c.land_registry=g.land_registry AND c.estate_registry=g.estate_registry
-                    AND n.updated_block<=c.folded_block AND NOT EXISTS (SELECT FROM land_authz.authz_event e
-                        WHERE e.token_address=addr AND e.token_id=tok AND e.kind='transfer' AND e.block_number>c.folded_block))
-      ELSE
-          -- Testnet LAND registries are reserved by the common listing
-          -- predicate, and cannot be backed by the mainnet LAND fold.
-          (net<>'ethereum' OR addr NOT IN ('0x42f4ba48791e2de32f5fbf553441c2672864bb33','0x369a7fbe718c870c79f99fb423882e8dd8b20486'))
-          AND EXISTS (SELECT FROM shop.chain_cursor c JOIN shop.nft n
-                      ON n.network=c.network AND n.contract_address=addr AND n.token_id=tok AND n.owner=lower(t.signer)
-                      WHERE c.indexer='nft' AND c.network=net AND n.transferred_block<=c.folded_block
-                        AND NOT EXISTS (SELECT FROM shop.nft_event e WHERE e.network=net AND e.contract_address=addr
-                                        AND e.token_id=tok AND e.kind='transfer' AND e.block_number>c.folded_block)
-                        AND NOT EXISTS (SELECT FROM shop.nft_contract w WHERE w.network=net AND w.contract_address=addr
-                           AND (w.refold_owed OR (w.backfill_from_block IS NOT NULL AND
-                               coalesce(w.backfilled_to_block,w.backfill_from_block-1)<w.walked_from_block-1))))
-      END
-$$;
+-- The flagged contracts the reader reads per request: those with a backfill
+-- set come from nft_contract_backfill_owed_idx; this one holds the rest.
+CREATE INDEX nft_contract_refold_owed_idx ON shop.nft_contract (network)
+    WHERE refold_owed AND backfill_from_block IS NULL;
 
-CREATE FUNCTION shop.account_listing_refresh_winners(gen bigint, net text, addr text, tok numeric)
-RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-    DELETE FROM shop.account_listing_winner w WHERE
-        (w.generation,w.network,w.contract_address,w.token_id)=(gen,net,addr,tok);
-    INSERT INTO shop.account_listing_winner
-    WITH offers AS MATERIALIZED (
-        SELECT * FROM shop.account_listing_offers(gen,net,addr,tok) WHERE ends_at>starts_at
-    ), edges AS (
-        SELECT signer,starts_at AS at FROM offers UNION SELECT signer,ends_at FROM offers
-    ), spans AS (
-        SELECT signer,at,lead(at) OVER (PARTITION BY signer ORDER BY at) AS until FROM edges
-    )
-    SELECT gen,net,addr,tok,s.signer,s.at,s.until,w.trade_id,w.marketplace_address,w.price,w.payee,w.created_at,w.expires_at
-    FROM spans s CROSS JOIN LATERAL (
-        SELECT o.* FROM offers o WHERE o.signer=s.signer AND o.starts_at<=s.at AND o.ends_at>s.at
-        ORDER BY o.created_at DESC,o.trade_id::text,o.price,o.payee LIMIT 1
-    ) w WHERE s.until IS NOT NULL;
-END
-$$;
-
--- An arrival contributes to the global custody lag check even when its
--- parcel has never been rented and has no listing. lessor is present only
--- for a currently attributable, folded rental.
-CREATE TABLE shop.account_listing_custody (
-    generation bigint NOT NULL, contract_address text NOT NULL, token_id numeric(78,0) NOT NULL,
-    arrival_block bigint NOT NULL, lessor text,
-    PRIMARY KEY (generation,contract_address,token_id)
-);
-CREATE INDEX account_listing_latest_arrival ON shop.account_listing_custody (generation,arrival_block DESC);
-
-CREATE FUNCTION shop.account_listing_refresh_custody(gen bigint, addr text, tok numeric)
-RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-    DELETE FROM shop.account_listing_custody c
-    WHERE (c.generation,c.contract_address,c.token_id)=(gen,addr,tok);
-    INSERT INTO shop.account_listing_custody
-    SELECT gen,addr,tok,a.block_number,
-           CASE WHEN e.kind='rented' AND (e.block_number,e.log_index)>=(a.block_number,a.log_index)
-                THEN e.signer END
-    FROM shop.account_listing_generation g
-    JOIN land_authz.token_right tr ON tr.token_address=addr AND tr.token_id=tok AND tr.owner=g.rentals_venue
-    JOIN land_authz.index_cursor lc ON lc.network='ethereum-mainnet'
-    CROSS JOIN LATERAL (
-        SELECT l.block_number,l.log_index FROM land_authz.authz_event l
-        WHERE l.token_address=addr AND l.token_id=tok AND l.kind='transfer' AND l.block_number<=lc.folded_block
-        ORDER BY l.block_number DESC,l.log_index DESC LIMIT 1
-    ) a
-    LEFT JOIN LATERAL (
-        SELECT r.kind,r.signer,r.block_number,r.log_index FROM shop.rental_event r
-        JOIN shop.chain_cursor rc ON rc.indexer='rentals' AND rc.network='ethereum' AND r.block_number<=rc.folded_block
-        WHERE r.network='ethereum' AND r.rentals_address=g.rentals_venue AND r.contract_address=addr AND r.token_id=tok
-          AND r.kind IN ('rented','claimed') ORDER BY r.block_number DESC,r.log_index DESC LIMIT 1
-    ) e ON true
-    WHERE g.generation=gen AND addr IN (g.land_registry,g.estate_registry);
-END
-$$;
-
-CREATE FUNCTION shop.account_listing_candidates(gen bigint, net text, addr text, tok numeric)
-RETURNS TABLE(source_kind text,owner_key text,minted_at bigint)
-LANGUAGE sql STABLE AS $$
-    SELECT 'collection',n.owner::text,n.minted_at FROM shop.nft n
-    JOIN shop.collections c USING(network,contract_address)
-    JOIN shop.items i ON i.network=n.network AND i.contract_address=n.contract_address AND i.item_id=n.item_id
-    JOIN shop.account_listing_generation g ON g.generation=gen AND n.contract_address<>g.registrar
-    WHERE net='matic' AND n.network=net AND n.contract_address=addr AND n.token_id=tok AND n.owner IS NOT NULL
-    UNION ALL
-    SELECT 'collection',n.owner::text,n.minted_at FROM shop.nft n
-    JOIN shop.collections c USING(network,contract_address)
-    JOIN shop.items i ON i.urn=c.urn||':'||n.wearable_id
-    JOIN shop.account_listing_generation g ON g.generation=gen AND n.contract_address<>g.registrar
-    WHERE net='ethereum' AND n.network=net AND n.contract_address=addr AND n.token_id=tok AND n.owner IS NOT NULL
-    UNION ALL
-    SELECT 'name',n.owner::text,n.minted_at FROM shop.nft n JOIN shop.account_listing_generation g
-         ON g.generation=gen AND n.contract_address=g.registrar
-    WHERE net='ethereum' AND n.network=net AND n.contract_address=addr AND n.token_id=tok AND n.owner IS NOT NULL
-    UNION ALL
-    SELECT 'land',tr.owner::text,coalesce(m.block_time,0) FROM land_authz.token_right tr
-    JOIN shop.account_listing_generation g ON g.generation=gen AND tr.token_address IN (g.land_registry,g.estate_registry)
-    LEFT JOIN LATERAL (SELECT e.block_time FROM land_authz.authz_event e
-                       WHERE e.token_address=addr AND e.token_id=tok AND e.kind='transfer'
-                       ORDER BY e.block_number,e.log_index LIMIT 1) m ON true
-    WHERE net='ethereum' AND tr.token_address=addr AND tr.token_id=tok AND tr.owner IS NOT NULL
-$$;
-
-CREATE TABLE shop.account_listing_rank_queue (
-    generation bigint NOT NULL, seller text NOT NULL, chain_id bigint NOT NULL,
-    source_kind text COLLATE "C" NOT NULL, variant smallint NOT NULL, shard smallint NOT NULL,
-    PRIMARY KEY(generation,seller,chain_id,source_kind,variant,shard)
-);
-CREATE INDEX account_listing_member_token ON shop.account_listing_member(generation,chain_id,contract_address,token_id);
-
--- Variant bits are NFT-backed v3 (1), LAND-backed v3 (2), and the admitted
--- lessor attribution (4). A token always has the same backing class, even
--- when two source rows identify it. Each reader selects one variant.
-CREATE FUNCTION shop.account_listing_refresh_member(gen bigint, net text, addr text, tok numeric, enqueue boolean DEFAULT true)
-RETURNS void LANGUAGE plpgsql AS $$
-DECLARE
-    chain bigint := CASE net WHEN 'matic' THEN 137 WHEN 'ethereum' THEN 1 END;
-    bucket smallint := ((hashtextextended(addr||'/'||tok::text,0) & 3)::smallint);
-BEGIN
-    WITH owners AS MATERIALIZED (
-        SELECT source_kind,owner_key,minted_at FROM shop.account_listing_candidates(gen,net,addr,tok)
-    ), periods AS (
-        SELECT o.seller AS signer,tsrange('-infinity',shop.account_listing_expiry(o.expires_at),'[)') AS span,0 AS backing
-        FROM shop.nft_order o WHERE o.network=net AND o.contract_address=addr AND o.token_id=tok AND o.status='open'
-        UNION ALL
-        SELECT w.signer,tsrange(w.starts_at,w.ends_at,'[)'),
-               CASE WHEN net='ethereum' AND addr IN (g.land_registry,g.estate_registry) THEN 2 ELSE 1 END
-        FROM shop.account_listing_winner w JOIN shop.account_listing_generation g ON g.generation=w.generation
-        WHERE (w.generation,w.network,w.contract_address,w.token_id)=(gen,net,addr,tok)
-    ), per_owner AS (
-        SELECT o.source_kind,o.owner_key,o.minted_at,v.n::smallint AS variant,range_agg(p.span) AS spans
-        FROM owners o JOIN periods p ON p.signer=o.owner_key
-        CROSS JOIN LATERAL unnest(CASE
-            WHEN o.source_kind='land' THEN ARRAY[0,2,4,6]
-            WHEN net='ethereum' AND o.source_kind='collection' THEN ARRAY[0,1,2,3]
-            ELSE ARRAY[0,1] END) v(n)
-        WHERE p.backing=0 OR (v.n & p.backing)<>0
-        GROUP BY o.source_kind,o.owner_key,o.minted_at,v.n
-    ), attributed AS (
-        SELECT source_kind,owner_key AS seller,minted_at,variant,spans FROM per_owner
-        UNION ALL
-        SELECT o.source_kind,c.lessor,o.minted_at,o.variant,o.spans FROM per_owner o
-        JOIN shop.account_listing_custody c ON (c.generation,c.contract_address,c.token_id)=(gen,addr,tok)
-        WHERE o.source_kind='land' AND (o.variant & 4)<>0 AND c.lessor<>o.owner_key
-    ), desired AS MATERIALIZED (
-        SELECT gen AS generation,seller,chain AS chain_id,source_kind,variant,bucket AS shard,addr AS contract_address,
-               tok AS token_id,minted_at,lower(span) AS starts_at,upper(span) AS ends_at,
-               CASE WHEN source_kind='land' THEN (SELECT max(e.block_time) FROM shop.nft_event e
-                   WHERE e.network='ethereum' AND e.contract_address=addr AND e.token_id=tok
-                     AND e.kind='order_successful') END AS legacy_sold_at
-        FROM attributed CROSS JOIN LATERAL unnest(spans) span
-    ), removed AS (
-        DELETE FROM shop.account_listing_member m
-        WHERE (m.generation,m.chain_id,m.contract_address,m.token_id)=(gen,chain,addr,tok)
-          AND NOT EXISTS (SELECT FROM desired d
-              WHERE (d.seller,d.source_kind,d.variant,d.starts_at)=(m.seller,m.source_kind,m.variant,m.starts_at))
-        RETURNING generation,seller,chain_id,source_kind,variant,shard
-    ), changed AS (
-        INSERT INTO shop.account_listing_member AS m SELECT * FROM desired
-        ON CONFLICT (generation,seller,chain_id,source_kind,variant,shard,contract_address,token_id,starts_at)
-        DO UPDATE SET ends_at=excluded.ends_at,minted_at=excluded.minted_at,legacy_sold_at=excluded.legacy_sold_at
-        WHERE (m.ends_at,m.minted_at,m.legacy_sold_at) IS DISTINCT FROM
-              (excluded.ends_at,excluded.minted_at,excluded.legacy_sold_at)
-        RETURNING generation,seller,chain_id,source_kind,variant,shard
-    )
-    INSERT INTO shop.account_listing_rank_queue SELECT * FROM removed WHERE enqueue UNION SELECT * FROM changed WHERE enqueue
-    ON CONFLICT DO NOTHING;
-END
-$$;
-
--- Source identities survive moves and deletes, including trades that
--- currently fail an eligibility check. Read both the old dependency and the
--- current source under the same publication fence.
-CREATE TABLE shop.account_listing_reference (
-    generation bigint NOT NULL, kind text NOT NULL, dependency jsonb NOT NULL,
-    network text NOT NULL, contract_address text NOT NULL, token_id numeric(78,0) NOT NULL,
-    PRIMARY KEY (generation,kind,dependency,network,contract_address,token_id)
-);
-CREATE INDEX account_listing_reference_token ON shop.account_listing_reference(generation,network,contract_address,token_id);
-
-CREATE VIEW shop.account_listing_trade_token AS
-SELECT t.id AS trade_id,lower(t.network) AS network,s.contract_address::text AS contract_address,
-       CASE WHEN n.token_id ~ '^(0|[1-9][0-9]{0,77})$' THEN n.token_id::numeric END AS token_id,
-       n.token_id AS token_text,t.hashed_signature,t.signer,t.contract
-FROM shop.trades t JOIN shop.trade_assets s ON s.trade_id=t.id AND s.direction='sent'
-JOIN shop.trade_assets_erc721 n ON n.asset_id=s.id
-WHERE t.type='public_nft_order' AND lower(t.network) IN ('ethereum','matic');
-
--- Only currently relevant tokens need a crossing proof when a fold moves.
--- The frontier is sought by network and height even on an otherwise empty
--- block; full network enumeration is reserved for replacement/reset.
-CREATE TABLE shop.account_listing_height (
-    generation bigint NOT NULL, indexer text NOT NULL, network text NOT NULL, height bigint NOT NULL,
-    contract_address text NOT NULL, token_id numeric(78,0) NOT NULL,
-    PRIMARY KEY (generation,indexer,network,height,contract_address,token_id)
-);
-CREATE INDEX account_listing_height_token ON shop.account_listing_height(generation,network,contract_address,token_id);
-
-CREATE FUNCTION shop.account_listing_refresh_references(gen bigint, net text, addr text, tok numeric)
-RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-    DELETE FROM shop.account_listing_reference r
-    WHERE (r.generation,r.network,r.contract_address,r.token_id)=(gen,net,addr,tok);
-    INSERT INTO shop.account_listing_reference
-    WITH trades AS MATERIALIZED (
-        SELECT k.trade_id AS id,k.hashed_signature,k.signer,k.contract,s.digest
-        FROM shop.account_listing_trade_token k
-        LEFT JOIN shop.trade_chain_state s ON s.trade_id=k.trade_id AND s.network=net
-        -- Seek the ERC-721 text index. Keep only canonical source IDs and
-        -- normalize the numeric lookup key so that 7.0 also finds 7.
-        WHERE (k.network,k.contract_address,k.token_text)=(net,addr,trim_scale(tok)::text)
-          AND k.token_id IS NOT NULL
-    ), refs(kind,dependency) AS (
-        SELECT 'trade',to_jsonb(id) FROM trades
-        UNION ALL SELECT 'asset',to_jsonb(a.id) FROM trades t JOIN shop.trade_assets a ON a.trade_id=t.id
-        UNION ALL SELECT 'signature',to_jsonb(hashed_signature) FROM trades
-        UNION ALL SELECT 'signature',to_jsonb(digest) FROM trades WHERE digest IS NOT NULL
-        UNION ALL SELECT 'venue',jsonb_build_array(net,lower(contract)) FROM trades
-        UNION ALL SELECT 'signer',jsonb_build_array(net,lower(contract),signer) FROM trades
-        UNION ALL SELECT 'collection',jsonb_build_array(net,addr) WHERE EXISTS(SELECT FROM trades)
-            OR EXISTS(SELECT FROM shop.nft_order o WHERE (o.network,o.contract_address,o.token_id)=(net,addr,tok)
-                      AND o.status='open')
-        UNION ALL SELECT 'urn',to_jsonb(c.urn||':'||n.wearable_id) FROM shop.nft n
-            JOIN shop.collections c USING(network,contract_address)
-            WHERE net='ethereum' AND (n.network,n.contract_address,n.token_id)=(net,addr,tok)
-              AND c.urn IS NOT NULL AND n.wearable_id IS NOT NULL
-              AND (EXISTS(SELECT FROM trades) OR EXISTS(SELECT FROM shop.nft_order o
-                  WHERE (o.network,o.contract_address,o.token_id)=(net,addr,tok) AND o.status='open'))
-    )
-    SELECT DISTINCT gen,kind,dependency,net,addr,tok FROM refs;
-    DELETE FROM shop.account_listing_height h
-    WHERE (h.generation,h.network,h.contract_address,h.token_id)=(gen,net,addr,tok);
-    INSERT INTO shop.account_listing_height
-    WITH watched AS (
-        SELECT FROM shop.account_listing_reference r WHERE r.generation=gen AND r.network=net
-          AND r.contract_address=addr AND r.token_id=tok AND r.kind='trade' LIMIT 1
-    ), custody AS (
-        SELECT FROM land_authz.token_right tr JOIN shop.account_listing_generation g
-        ON g.generation=gen AND tr.owner=g.rentals_venue AND addr IN (g.land_registry,g.estate_registry)
-        WHERE net='ethereum' AND tr.token_address=addr AND tr.token_id=tok
-    ), edges(idx,h) AS (
-        SELECT 'nft',n.transferred_block FROM shop.nft n WHERE n.network=net AND n.contract_address=addr AND n.token_id=tok
-            AND EXISTS(SELECT FROM watched)
-        UNION ALL SELECT 'nft',max(e.block_number) FROM shop.nft_event e WHERE e.network=net
-            AND e.contract_address=addr AND e.token_id=tok AND e.kind='transfer' AND EXISTS(SELECT FROM watched)
-        UNION ALL SELECT 'land',tr.updated_block FROM land_authz.token_right tr WHERE net='ethereum' AND
-            tr.token_address=addr AND tr.token_id=tok AND EXISTS(SELECT FROM watched)
-        UNION ALL SELECT 'land',e.block_number FROM land_authz.authz_event e WHERE net='ethereum'
-            AND e.token_address=addr AND e.token_id=tok AND e.kind='transfer'
-            AND (EXISTS(SELECT FROM watched) OR EXISTS(SELECT FROM custody))
-        UNION ALL SELECT 'rentals',e.block_number FROM shop.rental_event e WHERE e.network=net AND e.contract_address=addr
-            AND e.token_id=tok AND e.kind IN ('rented','claimed') AND EXISTS(SELECT FROM custody)
-        UNION ALL SELECT 'trade_events',st.folded_block FROM shop.account_listing_reference r
-            JOIN shop.trade_chain_state st ON st.trade_id=CASE WHEN r.kind='trade' THEN (r.dependency#>>'{}')::uuid END
-            WHERE (r.generation,r.network,r.contract_address,r.token_id,r.kind)=(gen,net,addr,tok,'trade')
-    )
-    SELECT DISTINCT gen,idx,net,h,addr,tok FROM edges WHERE h IS NOT NULL;
-END
-$$;
-
-CREATE TABLE shop.account_listing_change (
-    writer xid8 NOT NULL, kind text NOT NULL, dependency jsonb NOT NULL,
-    PRIMARY KEY(writer,kind,dependency)
-);
-CREATE TABLE shop.account_listing_backfill_delta (
-    generation bigint NOT NULL, kind text NOT NULL, dependency jsonb NOT NULL,
-    PRIMARY KEY(generation,kind,dependency)
-);
-
--- Enumerate only listing or escrow keys. Source changes can create a newly
--- eligible candidate that has no stored reference, so backfills and fenced
--- dependency expansion also read these live keys.
-CREATE FUNCTION shop.account_listing_keys(gen bigint, net text, addr text DEFAULT NULL)
-RETURNS TABLE(network text,contract_address text,token_id numeric)
-LANGUAGE sql STABLE AS $$
-    SELECT o.network,o.contract_address::text,o.token_id FROM shop.nft_order o WHERE o.network=net
-        AND o.status='open' AND (addr IS NULL OR o.contract_address=addr)
-    UNION
-    SELECT k.network,k.contract_address,k.token_id FROM shop.account_listing_trade_token k WHERE k.network=net
-        AND k.token_id IS NOT NULL AND (addr IS NULL OR k.contract_address=addr)
-    UNION
-    SELECT net,t.token_address::text,t.token_id FROM land_authz.token_right t JOIN shop.account_listing_generation g
-        ON g.generation=gen AND t.owner=g.rentals_venue AND t.token_address IN (g.land_registry,g.estate_registry)
-        WHERE net='ethereum' AND (addr IS NULL OR t.token_address=addr)
-    UNION
-    SELECT r.network,r.contract_address,r.token_id FROM shop.account_listing_reference r WHERE r.generation=gen
-        AND r.network=net AND r.kind='collection' AND (addr IS NULL OR r.contract_address=addr)
-    UNION
-    SELECT net,c.contract_address,c.token_id FROM shop.account_listing_custody c
-        WHERE c.generation=gen AND net='ethereum' AND (addr IS NULL OR c.contract_address=addr)
-$$;
-
-CREATE FUNCTION shop.account_listing_trade_keys(dep_kind text, dep jsonb)
-RETURNS TABLE(network text,contract_address text,token_id numeric)
-LANGUAGE sql STABLE AS $$
-    WITH trades(id) AS (
-        SELECT CASE WHEN dep_kind='trade' THEN (dep#>>'{}')::uuid END WHERE dep_kind='trade'
-        UNION ALL SELECT a.trade_id FROM shop.trade_assets a WHERE a.id=CASE WHEN dep_kind='asset' THEN (dep#>>'{}')::uuid END
-        UNION ALL SELECT t.id FROM shop.trades t WHERE dep_kind='signature' AND t.hashed_signature=dep#>>'{}'
-        UNION ALL SELECT s.trade_id FROM shop.trade_chain_state s WHERE dep_kind='signature' AND s.digest=dep#>>'{}'
-        UNION ALL SELECT t.id FROM shop.trades t WHERE dep_kind IN ('signer','venue') AND lower(t.network)=dep->>0
-                AND lower(t.contract)=dep->>1 AND (dep_kind='venue' OR t.signer=dep->>2)
-    )
-    SELECT k.network,k.contract_address,k.token_id FROM trades t JOIN shop.account_listing_trade_token k ON k.trade_id=t.id
-    WHERE k.token_id IS NOT NULL
-$$;
-
--- A folded cursor change affects identities whose proof crossed that height,
--- irrespective of the order in which the source and cursor writes committed.
-CREATE FUNCTION shop.account_listing_height_keys(gen bigint, dep jsonb)
-RETURNS TABLE(network text,contract_address text,token_id numeric)
-LANGUAGE plpgsql STABLE AS $$
-DECLARE
-    idx text := dep->>0;
-    net text := dep->>1;
-    lo bigint := least((dep->>2)::bigint,(dep->>3)::bigint);
-    hi bigint := greatest((dep->>2)::bigint,(dep->>3)::bigint);
-BEGIN
-    IF dep->>2 IS NULL OR dep->>3 IS NULL OR hi-lo>8192 THEN
-        RETURN QUERY SELECT k.* FROM shop.account_listing_keys(gen,net) k;
-    ELSE
-        RETURN QUERY SELECT h.network,h.contract_address,h.token_id FROM shop.account_listing_height h
-            WHERE (h.generation,h.indexer,h.network)=(gen,idx,net) AND h.height>lo AND h.height<=hi;
-        IF idx='trade_events' THEN
-            RETURN QUERY
-                WITH events(kind,dependency) AS (
-                    SELECT DISTINCT CASE e.kind WHEN 'contract_index_increased' THEN 'venue'
-                        WHEN 'signer_index_increased' THEN 'signer' ELSE 'signature' END,
-                        CASE e.kind WHEN 'contract_index_increased' THEN jsonb_build_array(net,e.marketplace_address)
-                        WHEN 'signer_index_increased' THEN jsonb_build_array(net,e.marketplace_address,e.caller)
-                        ELSE to_jsonb(e.hashed_signature) END
-                    FROM shop.trade_event e WHERE e.network=net AND e.block_number>lo AND e.block_number<=hi
-                ) SELECT r.network,r.contract_address,r.token_id FROM events e JOIN shop.account_listing_reference r
-                  ON (r.generation,r.kind,r.dependency)=(gen,e.kind,e.dependency);
-        END IF;
-    END IF;
-END
-$$;
-
-CREATE FUNCTION shop.account_listing_affected(gen bigint, dep_kind text, dep jsonb)
-RETURNS TABLE(network text,contract_address text,token_id numeric)
-LANGUAGE plpgsql STABLE AS $$
-BEGIN
-    IF dep_kind='token' THEN
-        RETURN QUERY SELECT dep->>0,dep->>1,(dep->>2)::numeric;
-        RETURN;
-    END IF;
-    RETURN QUERY SELECT r.network,r.contract_address,r.token_id FROM shop.account_listing_reference r
-                 WHERE (r.generation,r.kind,r.dependency)=(gen,dep_kind,dep);
-    IF dep_kind='collection' THEN
-        RETURN QUERY SELECT k.* FROM shop.account_listing_keys(gen,dep->>0,dep->>1) k;
-    ELSIF dep_kind='urn' THEN
-        RETURN QUERY SELECT k.* FROM shop.collections c
-        CROSS JOIN LATERAL shop.account_listing_keys(gen,'ethereum',c.contract_address) k
-        WHERE c.network='ethereum' AND starts_with(dep#>>'{}',c.urn||':');
-    ELSIF dep_kind='height' THEN
-        RETURN QUERY SELECT k.* FROM shop.account_listing_height_keys(gen,dep) k;
-    ELSE
-        RETURN QUERY SELECT k.* FROM shop.account_listing_trade_keys(dep_kind,dep) k;
-    END IF;
-END
-$$;
-
-CREATE FUNCTION shop.account_listing_apply_keys(gen bigint, baseline boolean DEFAULT false) RETURNS void
-LANGUAGE plpgsql AS $$
-DECLARE
-    k record;
-BEGIN
-    FOR k IN SELECT DISTINCT network,contract_address,token_id FROM pg_temp.account_listing_dirty_tokens
-             WHERE network IN ('ethereum','matic') AND contract_address IS NOT NULL AND token_id IS NOT NULL
-             ORDER BY 1,2,3
-    LOOP
-        PERFORM shop.account_listing_refresh_references(gen,k.network,k.contract_address,k.token_id);
-        PERFORM shop.account_listing_refresh_winners(gen,k.network,k.contract_address,k.token_id);
-        IF k.network='ethereum' THEN
-            PERFORM shop.account_listing_refresh_custody(gen,k.contract_address,k.token_id);
-        END IF;
-        PERFORM shop.account_listing_refresh_member(gen,k.network,k.contract_address,k.token_id,NOT baseline);
-    END LOOP;
-    IF baseline THEN RETURN; END IF;
-    FOR k IN SELECT * FROM shop.account_listing_rank_queue WHERE generation=gen ORDER BY seller,chain_id,source_kind,variant,shard
-    LOOP
-        PERFORM shop.account_listing_rank(gen,k.seller,k.chain_id,k.source_kind,k.variant,k.shard);
-    END LOOP;
-    DELETE FROM shop.account_listing_rank_queue WHERE generation=gen;
-END
-$$;
-
-CREATE FUNCTION shop.account_listing_worktable() RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-    IF to_regclass('pg_temp.account_listing_dirty_tokens') IS NULL THEN
-        CREATE TEMP TABLE account_listing_dirty_tokens(network text,contract_address text,token_id numeric)
-        ON COMMIT DROP;
-    ELSE
-        DELETE FROM pg_temp.account_listing_dirty_tokens;
-    END IF;
-END
-$$;
-
--- Take relation locks before serializing publication. Waiting on relation
--- DDL after taking the singleton could invert the source writer lock order.
-CREATE FUNCTION shop.account_listing_lock_sources() RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-    LOCK TABLE land_authz.authz_event,land_authz.index_cursor,land_authz.token_right,
-        shop.chain_cursor,shop.collections,shop.items,shop.nft,shop.nft_contract,shop.nft_event,shop.nft_order,
-        shop.rental_event,shop.trade_assets,shop.trade_assets_erc20,shop.trade_assets_erc721,shop.trade_assets_item,
-        shop.trade_cancellations,shop.trade_chain_state,shop.trade_event,shop.trades IN ACCESS SHARE MODE;
-END
-$$;
-
-CREATE FUNCTION shop.account_listing_flush() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    control shop.account_listing_state;
-BEGIN
-    IF NOT EXISTS (SELECT FROM shop.account_listing_change WHERE writer=NEW.writer) THEN RETURN NULL; END IF;
-    PERFORM shop.account_listing_lock_sources();
-    UPDATE shop.account_listing_state SET version=version+1 WHERE singleton RETURNING * INTO STRICT control;
-    IF control.building_generation IS NOT NULL THEN
-        INSERT INTO shop.account_listing_backfill_delta
-        SELECT control.building_generation,kind,dependency FROM shop.account_listing_change WHERE writer=NEW.writer
-        ON CONFLICT DO NOTHING;
-    END IF;
-    IF control.active_generation IS NOT NULL THEN
-        PERFORM shop.account_listing_worktable();
-        INSERT INTO pg_temp.account_listing_dirty_tokens
-        SELECT k.* FROM shop.account_listing_change d
-        CROSS JOIN LATERAL shop.account_listing_affected(control.active_generation,d.kind,d.dependency) k
-        WHERE d.writer=NEW.writer;
-        PERFORM shop.account_listing_apply_keys(control.active_generation);
-    END IF;
-    DELETE FROM shop.account_listing_change WHERE writer=NEW.writer;
-    RETURN NULL;
-END
-$$;
-CREATE CONSTRAINT TRIGGER account_listing_flush AFTER INSERT ON shop.account_listing_change
-DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.account_listing_flush();
-
+-- Whether source writes are captured. A repeatable-read writer whose
+-- snapshot predates the first build start locks the state row, which that
+-- start updated, and fails to serialize.
 CREATE FUNCTION shop.account_listing_capturing() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
-    capturing boolean;
+    on_ boolean;
 BEGIN
-    SELECT active_generation IS NOT NULL OR building_generation IS NOT NULL INTO STRICT capturing
-    FROM shop.account_listing_state WHERE singleton;
-    IF NOT capturing AND current_setting('transaction_isolation') IN ('repeatable read','serializable') THEN
-        SELECT active_generation IS NOT NULL OR building_generation IS NOT NULL INTO STRICT capturing
-        FROM shop.account_listing_state WHERE singleton FOR SHARE;
+    SELECT capturing INTO STRICT on_ FROM shop.account_listing_state WHERE singleton;
+    IF NOT on_ AND current_setting('transaction_isolation') IN ('repeatable read', 'serializable') THEN
+        SELECT capturing INTO STRICT on_ FROM shop.account_listing_state WHERE singleton FOR SHARE;
     END IF;
-    RETURN capturing;
+    RETURN on_;
 END
 $$;
 
-CREATE FUNCTION shop.account_listing_note() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    rows_sql text;
-    keys_sql text;
+-- ---------------------------------------------------------------- derivations
+
+-- The static-live legs of one trade (unified_trades_live_kind_sql's clauses
+-- that read no clock, cursor or served chain), with the excluding event block.
+CREATE FUNCTION shop.account_listing_trade_offers(p_trade uuid, p_before timestamp)
+RETURNS TABLE (seller bytea, network text, contract text, token_id numeric, trade_id uuid, recv_id uuid, sent_id uuid,
+               hashed_signature text, digest text, chain_id integer, marketplace text, venue_bit smallint,
+               created_at timestamp(3), expires_at timestamp(3), effective_since timestamp(3), verdict_block bigint,
+               excl_block bigint, mirrored_from text, mirrored_at timestamp, amount numeric, beneficiary text)
+LANGUAGE sql STABLE AS $$
+SELECT shop.account_listing_address(t.signer), lower(t.network), sent.contract_address::text, tok.num, t.id, recv.id,
+       sent.id, t.hashed_signature, s.digest, t.chain_id, t.contract, v.bit, t.created_at, t.expires_at,
+       t.effective_since, s.folded_block,
+       (SELECT max(e.block_number) FROM shop.trade_event e
+         WHERE e.network = s.network AND e.marketplace_address = v.address
+           AND e.hashed_signature IN (t.hashed_signature, s.digest)
+           AND ((e.kind = 'traded' AND e.signer = t.signer) OR (e.kind = 'signature_cancelled' AND e.caller = t.signer))),
+       t.mirrored_from, t.mirrored_at, recv_erc20.amount, recv.beneficiary::text
+FROM shop.trades t
+JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' AND sent.asset_type = 3
+JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id
+LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id
+CROSS JOIN LATERAL (SELECT CASE WHEN sent_erc721.token_id ~ '^(0|[1-9][0-9]{0,77})$'
+                                THEN sent_erc721.token_id::numeric END AS num) tok
+JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2)
+JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id
+JOIN shop.trade_chain_state s ON s.trade_id = t.id AND s.network = lower(t.network)
+-- A watched venue on the served chain of the trade's network.
+JOIN shop.account_listing_venue v ON v.network = lower(t.network) AND v.chain_id = t.chain_id AND v.address = lower(t.contract)
+WHERE t.id = p_trade AND t.type = 'public_nft_order'
+  AND tok.num IS NOT NULL
+  AND (sent_item.asset_id IS NULL OR sent_item.item_id ~ '^(0|[1-9][0-9]{0,77})$')
+  AND NOT EXISTS (SELECT FROM shop.trade_assets other
+                  WHERE other.trade_id = t.id AND other.direction = 'sent' AND other.id <> sent.id)
+  AND NOT EXISTS (SELECT FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature)
+  AND s.status = 'open' AND s.digest_failed_at IS NULL AND s.folded_block >= 0
+  AND (NOT v.requires_digest OR s.digest IS NOT NULL)
+  AND (p_before IS NULL OR t.expires_at > p_before)
+$$;
+
+-- The page identities of one token key now: kind, chain, owner, mint time,
+-- catalogue key, and the facts of the v3 backing proof with its owner.
+CREATE FUNCTION shop.account_listing_identities(p_net text, p_contract text, p_token numeric, st shop.account_listing_state)
+RETURNS TABLE (kind text, chain_id integer, owner text, minted bigint, item_key text,
+               transferred_block bigint, max_transfer_block bigint, backing_owner text)
+LANGUAGE sql STABLE AS $$
+SELECT CASE WHEN n.network = 'ethereum' AND n.contract_address = st.registrar THEN 'name' ELSE 'collection' END,
+       CASE n.network WHEN 'ethereum' THEN 1 ELSE 137 END, n.owner::text, n.minted_at,
+       CASE WHEN n.network = 'ethereum' AND n.contract_address = st.registrar THEN NULL
+            WHEN n.network = 'matic' THEN 'matic:' || n.contract_address || coalesce(':' || n.item_id::text, '')
+            ELSE 'ethereum:' || n.contract_address || coalesce(':' || n.wearable_id, '') END,
+       CASE WHEN lb.land THEN tr.updated_block ELSE n.transferred_block END,
+       CASE WHEN lb.land
+            THEN (SELECT max(e.block_number) FROM land_authz.authz_event e
+                  WHERE e.token_address = n.contract_address AND e.token_id = n.token_id AND e.kind = 'transfer')
+            ELSE (SELECT max(e.block_number) FROM shop.nft_event e
+                  WHERE e.network = n.network AND e.contract_address = n.contract_address
+                    AND e.token_id = n.token_id AND e.kind = 'transfer') END,
+       CASE WHEN lb.land THEN tr.owner ELSE n.owner END::text
+FROM shop.nft n
+CROSS JOIN LATERAL (SELECT n.network = 'ethereum' AND n.contract_address = ANY (st.land_backed) AS land) lb
+LEFT JOIN land_authz.token_right tr ON lb.land AND tr.token_address = n.contract_address AND tr.token_id = n.token_id
+WHERE n.network = p_net AND n.contract_address = p_contract AND n.token_id = p_token AND n.owner IS NOT NULL
+UNION ALL
+SELECT 'land', 1, tr.owner::text,
+       coalesce((SELECT e.block_time FROM land_authz.authz_event e
+                 WHERE e.token_address = tr.token_address AND e.token_id = tr.token_id AND e.kind = 'transfer'
+                 ORDER BY e.block_number, e.log_index LIMIT 1), 0),
+       NULL, tr.updated_block,
+       (SELECT max(e.block_number) FROM land_authz.authz_event e
+        WHERE e.token_address = tr.token_address AND e.token_id = tr.token_id AND e.kind = 'transfer'),
+       tr.owner::text
+FROM land_authz.token_right tr
+WHERE p_net = 'ethereum' AND tr.token_address = p_contract AND tr.token_id = p_token AND tr.owner IS NOT NULL
+  AND tr.token_address IN (st.land_registry, st.estate_registry)
+$$;
+
+-- A catalogue key's item part: what follows its network and contract (a
+-- wearable id may hold colons).
+CREATE FUNCTION shop.account_listing_item_part(p_key text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT substr(p_key, length(split_part(p_key, ':', 1)) + length(split_part(p_key, ':', 2)) + 3)
+$$;
+
+-- Whether a catalogue key has no item and collection now (collection_source's
+-- inner joins). A key without an item part never joins.
+CREATE FUNCTION shop.account_listing_item_absent(p_key text) RETURNS boolean LANGUAGE sql STABLE AS $$
+SELECT CASE
+  WHEN p_key NOT LIKE '%:%:%' THEN true
+  WHEN split_part(p_key, ':', 1) = 'matic' THEN NOT EXISTS (
+       SELECT FROM shop.items i JOIN shop.collections c ON c.network = i.network AND c.contract_address = i.contract_address
+       WHERE i.network = 'matic' AND i.contract_address = split_part(p_key, ':', 2)
+         AND i.item_id::text = split_part(p_key, ':', 3))
+  ELSE NOT EXISTS (
+       SELECT FROM shop.collections c
+       JOIN shop.items i ON i.urn = c.urn || ':' || shop.account_listing_item_part(p_key)
+       WHERE c.network = 'ethereum' AND c.contract_address = split_part(p_key, ':', 2)) END
+$$;
+
+-- ---------------------------------------------------------------- capture
+-- Row triggers record raw keys only; they read no other relation.
+
+CREATE FUNCTION shop.account_listing_capture_keys(kinds text[], keys text[], whos text[] DEFAULT NULL)
+RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
-    IF NOT shop.account_listing_capturing() THEN
+    IF coalesce(cardinality(kinds), 0) = 0 OR NOT shop.account_listing_capturing() THEN RETURN; END IF;
+    INSERT INTO shop.account_listing_capture (txid, kind, key, who)
+    SELECT txid_current(), k, v, w
+    FROM unnest(kinds, keys, coalesce(whos, array_fill(NULL::text, ARRAY[cardinality(kinds)]))) AS x(k, v, w)
+    WHERE v IS NOT NULL;
+    INSERT INTO shop.account_listing_commit_marker VALUES (txid_current()) ON CONFLICT DO NOTHING;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_nft() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    old_key text;
+    new_key text;
+    kinds text[] := '{}';
+    keys text[] := '{}';
+    whos text[] := '{}';
+BEGIN
+    IF TG_OP <> 'INSERT' THEN old_key := shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id); END IF;
+    IF TG_OP <> 'DELETE' THEN new_key := shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id); END IF;
+    IF old_key IS NOT NULL THEN
+        kinds := kinds || 'token'::text; keys := keys || old_key; whos := whos || OLD.owner::text;
+    END IF;
+    IF new_key IS NOT NULL AND (old_key IS DISTINCT FROM new_key OR OLD.owner IS DISTINCT FROM NEW.owner) THEN
+        kinds := kinds || 'token'::text; keys := keys || new_key; whos := whos || NEW.owner::text;
+    END IF;
+    -- A row that appears or disappears changes every offering seller's row.
+    IF old_key IS DISTINCT FROM new_key THEN
+        IF old_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || old_key; whos := whos || NULL::text; END IF;
+        IF new_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || new_key; whos := whos || NULL::text; END IF;
+    END IF;
+    PERFORM shop.account_listing_capture_keys(kinds, keys, whos);
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_nft_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.kind = 'transfer' THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['token'],
+            ARRAY[shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id)]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.kind = 'transfer' THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['token'],
+            ARRAY[shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id)]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_order() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    old_key text;
+    new_key text;
+    kinds text[] := '{}';
+    keys text[] := '{}';
+    whos text[] := '{}';
+BEGIN
+    IF TG_OP <> 'INSERT' THEN old_key := shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id); END IF;
+    IF TG_OP <> 'DELETE' THEN new_key := shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id); END IF;
+    IF old_key IS NOT NULL THEN
+        kinds := kinds || ARRAY['token', 'order']; keys := keys || ARRAY[old_key, old_key]; whos := whos || ARRAY[OLD.seller::text, NULL];
+    END IF;
+    IF new_key IS NOT NULL AND (old_key IS DISTINCT FROM new_key OR OLD.seller IS DISTINCT FROM NEW.seller) THEN
+        kinds := kinds || ARRAY['token', 'order']; keys := keys || ARRAY[new_key, new_key]; whos := whos || ARRAY[NEW.seller::text, NULL];
+    END IF;
+    PERFORM shop.account_listing_capture_keys(kinds, keys, whos);
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_trade() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[OLD.id::text, OLD.hashed_signature]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[NEW.id::text, NEW.hashed_signature]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_asset() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'asset'], ARRAY[OLD.trade_id::text, OLD.id::text]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'asset'], ARRAY[NEW.trade_id::text, NEW.id::text]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_asset_detail() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['asset'], ARRAY[OLD.asset_id::text]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['asset'], ARRAY[NEW.asset_id::text]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_chain_state() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[OLD.trade_id::text, OLD.digest]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[NEW.trade_id::text, NEW.digest]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_cancellation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[OLD.target_hashed_signature]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[NEW.target_hashed_signature]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_trade_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.hashed_signature IS NOT NULL THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[OLD.hashed_signature]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.hashed_signature IS NOT NULL THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[NEW.hashed_signature]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_token_right() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    old_key text;
+    new_key text;
+    kinds text[] := '{}';
+    keys text[] := '{}';
+    whos text[] := '{}';
+BEGIN
+    IF TG_OP <> 'INSERT' THEN old_key := shop.account_listing_key('ethereum', OLD.token_address, OLD.token_id); END IF;
+    IF TG_OP <> 'DELETE' THEN new_key := shop.account_listing_key('ethereum', NEW.token_address, NEW.token_id); END IF;
+    IF old_key IS NOT NULL THEN
+        kinds := kinds || 'token'::text; keys := keys || old_key; whos := whos || OLD.owner::text;
+    END IF;
+    IF new_key IS NOT NULL AND (old_key IS DISTINCT FROM new_key OR OLD.owner IS DISTINCT FROM NEW.owner) THEN
+        kinds := kinds || 'token'::text; keys := keys || new_key; whos := whos || NEW.owner::text;
+    END IF;
+    IF old_key IS DISTINCT FROM new_key THEN
+        IF old_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || old_key; whos := whos || NULL::text; END IF;
+        IF new_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || new_key; whos := whos || NULL::text; END IF;
+    END IF;
+    PERFORM shop.account_listing_capture_keys(kinds, keys, whos);
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_authz_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.kind = 'transfer' AND OLD.token_id IS NOT NULL THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['token'],
+            ARRAY[shop.account_listing_key('ethereum', OLD.token_address, OLD.token_id)]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.kind = 'transfer' AND NEW.token_id IS NOT NULL THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['token'],
+            ARRAY[shop.account_listing_key('ethereum', NEW.token_address, NEW.token_id)]);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_item() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- Display fields cannot change a join.
+    IF TG_OP = 'UPDATE' AND (OLD.network, OLD.contract_address, OLD.item_id, OLD.urn)
+                            IS NOT DISTINCT FROM (NEW.network, NEW.contract_address, NEW.item_id, NEW.urn) THEN
         RETURN NULL;
     END IF;
-    rows_sql := CASE TG_OP WHEN 'INSERT' THEN 'SELECT * FROM new_rows' WHEN 'DELETE' THEN 'SELECT * FROM old_rows'
-                ELSE 'SELECT * FROM old_rows UNION ALL SELECT * FROM new_rows' END;
-    -- Item and collection metadata is hydrated from live rows. Updates to
-    -- their display fields cannot change membership. Compare the join keys
-    -- as multisets so moves, swaps and duplicate input rows stay exact.
-    IF TG_OP='UPDATE' AND TG_TABLE_NAME IN ('items','collections') THEN
-        DECLARE
-            fields text := CASE TG_TABLE_NAME WHEN 'items' THEN 'network,contract_address,item_id,urn'
-                                               ELSE 'network,contract_address,urn' END;
-        BEGIN
-            rows_sql := format('(SELECT %1$s FROM old_rows EXCEPT ALL SELECT %1$s FROM new_rows)
-                      UNION ALL (SELECT %1$s FROM new_rows EXCEPT ALL SELECT %1$s FROM old_rows)',fields);
-        END;
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['item_raw'],
+            ARRAY[OLD.network || '|' || OLD.contract_address || '|' || OLD.item_id::text || '|' || coalesce(OLD.urn, '')]);
     END IF;
-    CASE TG_TABLE_NAME
-    WHEN 'chain_cursor','index_cursor' THEN
-        -- A pure heartbeat only changes the reader's clock selector. Keep
-        -- both sides of a cursor move, including a network/registry change.
-        IF TG_OP='UPDATE' THEN
-            IF TG_TABLE_NAME='chain_cursor' THEN
-                keys_sql := 'SELECT ''height'',jsonb_build_array(coalesce(n.indexer,o.indexer),coalesce(n.network,o.network),
-                    CASE WHEN n.chain_id IS NOT DISTINCT FROM o.chain_id THEN o.folded_block END,n.folded_block)
-                    FROM old_rows o FULL JOIN new_rows n USING(indexer,network)
-                    WHERE coalesce(n.indexer,o.indexer) IN (''nft'',''trade_events'',''rentals'')
-                      AND (n.folded_block,n.chain_id) IS DISTINCT FROM (o.folded_block,o.chain_id)';
-            ELSE
-                keys_sql := 'SELECT ''height'',jsonb_build_array(''land'',''ethereum'',
-                    CASE WHEN (n.land_registry,n.estate_registry) IS NOT DISTINCT FROM (o.land_registry,o.estate_registry) THEN o.folded_block END,n.folded_block)
-                    FROM old_rows o FULL JOIN new_rows n USING(network) WHERE coalesce(n.network,o.network)=''ethereum-mainnet''
-                    AND (n.folded_block,n.land_registry,n.estate_registry) IS DISTINCT FROM (o.folded_block,o.land_registry,o.estate_registry)';
-            END IF;
-        ELSIF TG_TABLE_NAME='chain_cursor' THEN
-            keys_sql := 'SELECT ''height'',jsonb_build_array(indexer,network,NULL,folded_block) FROM r WHERE indexer IN (''nft'',''trade_events'',''rentals'')';
-        ELSE
-            keys_sql := 'SELECT ''height'',jsonb_build_array(''land'',''ethereum'',NULL,folded_block) FROM r WHERE network=''ethereum-mainnet''';
-        END IF;
-    WHEN 'nft','nft_order','nft_event','rental_event' THEN
-        keys_sql := 'SELECT ''token'',jsonb_build_array(network,contract_address,token_id) FROM r WHERE token_id IS NOT NULL';
-    WHEN 'token_right','authz_event' THEN
-        keys_sql := 'SELECT ''token'',jsonb_build_array(''ethereum'',token_address,token_id) FROM r WHERE token_id IS NOT NULL';
-    WHEN 'items' THEN
-        keys_sql := 'SELECT ''collection'',jsonb_build_array(network,contract_address) FROM r UNION ALL SELECT ''urn'',to_jsonb(urn) FROM r WHERE urn IS NOT NULL';
-    WHEN 'collections','nft_contract' THEN
-        keys_sql := 'SELECT ''collection'',jsonb_build_array(network,contract_address) FROM r';
-    WHEN 'trades' THEN
-        keys_sql := 'SELECT ''trade'',to_jsonb(id) FROM r';
-    WHEN 'trade_assets' THEN
-        keys_sql := 'SELECT ''trade'',to_jsonb(trade_id) FROM r UNION ALL SELECT ''asset'',to_jsonb(id) FROM r';
-    WHEN 'trade_assets_item','trade_assets_erc721','trade_assets_erc20' THEN
-        keys_sql := 'SELECT ''asset'',to_jsonb(asset_id) FROM r';
-    WHEN 'trade_chain_state' THEN
-        keys_sql := 'SELECT ''trade'',to_jsonb(trade_id) FROM r';
-    WHEN 'trade_cancellations' THEN
-        keys_sql := 'SELECT ''signature'',to_jsonb(target_hashed_signature) FROM r WHERE target_hashed_signature IS NOT NULL';
-    WHEN 'trade_event' THEN
-        keys_sql := 'SELECT ''signature'',to_jsonb(hashed_signature) FROM r WHERE hashed_signature IS NOT NULL
-            UNION ALL SELECT ''signer'',jsonb_build_array(network,marketplace_address,caller) FROM r WHERE kind=''signer_index_increased''
-            UNION ALL SELECT ''venue'',jsonb_build_array(network,marketplace_address) FROM r WHERE kind=''contract_index_increased''';
-    END CASE;
-    EXECUTE 'WITH r AS ('||rows_sql||'), keys(kind,dependency) AS ('||keys_sql||')
-        INSERT INTO shop.account_listing_change SELECT DISTINCT pg_current_xact_id(),kind,dependency FROM keys
-        ON CONFLICT DO NOTHING';
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['item_raw'],
+            ARRAY[NEW.network || '|' || NEW.contract_address || '|' || NEW.item_id::text || '|' || coalesce(NEW.urn, '')]);
+    END IF;
     RETURN NULL;
 END
 $$;
 
-CREATE FUNCTION shop.account_listing_guard_reset() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION shop.account_listing_capture_collection() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    -- A pre-build exact reader can take its snapshot before it opens a detail table.
-    IF current_setting('shop.account_listing_offline_reset',true) IS DISTINCT FROM 'on'
-       OR shop.account_listing_capturing() THEN
-        RAISE EXCEPTION 'physical reset of % requires drained Account readers, retired generations and an offline reset',TG_RELID::regclass
-            USING ERRCODE='55000';
+    IF TG_OP = 'UPDATE' AND (OLD.network, OLD.contract_address, OLD.urn)
+                            IS NOT DISTINCT FROM (NEW.network, NEW.contract_address, NEW.urn) THEN
+        RETURN NULL;
+    END IF;
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['collection', 'collection_urn'],
+            ARRAY[OLD.network || ':' || OLD.contract_address,
+                  OLD.network || '|' || OLD.contract_address || '|' || coalesce(OLD.urn, '')]);
+    END IF;
+    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['collection', 'collection_urn'],
+            ARRAY[NEW.network || ':' || NEW.contract_address,
+                  NEW.network || '|' || NEW.contract_address || '|' || coalesce(NEW.urn, '')]);
     END IF;
     RETURN NULL;
 END
 $$;
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.nft
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.nft
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.nft
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.nft_order
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.nft_order
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.nft_order
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.nft_event
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.nft_event
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.nft_event
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.nft_contract
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.nft_contract
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.nft_contract
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.collections
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.collections
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.collections
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.items
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.items
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.items
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.chain_cursor
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.chain_cursor
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.chain_cursor
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trades
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trades
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trades
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_assets
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_assets
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_assets
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_assets_erc721
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_assets_erc721
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_assets_erc721
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_assets_erc20
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_assets_erc20
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_assets_erc20
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_assets_item
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_assets_item
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_assets_item
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_chain_state
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_chain_state
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_chain_state
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_event
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_event
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_event
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.trade_cancellations
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.trade_cancellations
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.trade_cancellations
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON shop.rental_event
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON shop.rental_event
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON shop.rental_event
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON land_authz.index_cursor
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON land_authz.index_cursor
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON land_authz.index_cursor
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON land_authz.token_right
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON land_authz.token_right
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON land_authz.token_right
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_insert AFTER INSERT ON land_authz.authz_event
-REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_update AFTER UPDATE ON land_authz.authz_event
-REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
-CREATE TRIGGER account_listing_delete AFTER DELETE ON land_authz.authz_event
-REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_note();
+
+-- ---------------------------------------------------------------- commit phase
+
+-- The trades a capture set names: by id, by asset (now or as published), by
+-- signature or digest (now or as published).
+CREATE FUNCTION shop.account_listing_trades(p_txid bigint) RETURNS TABLE (id uuid) LANGUAGE sql STABLE AS $$
+WITH cap AS (SELECT kind, key FROM shop.account_listing_capture WHERE txid = p_txid)
+SELECT key::uuid FROM cap WHERE kind = 'trade'
+UNION SELECT a.trade_id FROM cap JOIN shop.trade_assets a ON cap.kind = 'asset' AND a.id = cap.key::uuid
+UNION SELECT o.trade_id FROM cap JOIN shop.account_listing_offer o ON cap.kind = 'asset' AND o.sent_id = cap.key::uuid
+UNION SELECT o.trade_id FROM cap JOIN shop.account_listing_offer o ON cap.kind = 'asset' AND o.recv_id = cap.key::uuid
+UNION SELECT t.id FROM cap JOIN shop.trades t ON cap.kind = 'sig' AND t.hashed_signature = cap.key
+UNION SELECT s.trade_id FROM cap JOIN shop.trade_chain_state s ON cap.kind = 'sig' AND s.digest = cap.key
+UNION SELECT o.trade_id FROM cap JOIN shop.account_listing_offer o ON cap.kind = 'sig' AND o.hashed_signature = cap.key
+UNION SELECT o.trade_id FROM cap JOIN shop.account_listing_offer o ON cap.kind = 'sig' AND o.digest = cap.key
+$$;
+
+-- The identity closure of a capture set, from current sources and the
+-- existing rows, with each identity's mode.
+CREATE FUNCTION shop.account_listing_closure(p_txid bigint, st shop.account_listing_state)
+RETURNS TABLE (rank smallint, key text, shared boolean) LANGUAGE sql STABLE AS $$
+WITH cap AS (SELECT kind, key FROM shop.account_listing_capture WHERE txid = p_txid),
+trades AS (SELECT id FROM shop.account_listing_trades(p_txid)),
+tokens AS (
+  SELECT key FROM cap WHERE kind IN ('token', 'tighten', 'identity')
+  UNION SELECT shop.account_listing_key(lower(t.network), a.contract_address, e.token_id::numeric)
+        FROM trades x JOIN shop.trades t ON t.id = x.id
+        JOIN shop.trade_assets a ON a.trade_id = t.id AND a.direction = 'sent'
+        JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id
+        WHERE e.token_id ~ '^(0|[1-9][0-9]{0,77})$'
+  UNION SELECT shop.account_listing_key(o.network, o.contract, o.token_id)
+        FROM trades x JOIN shop.account_listing_offer o ON o.trade_id = x.id),
+sigs AS (
+  SELECT key FROM cap WHERE kind = 'sig'
+  UNION SELECT t.hashed_signature FROM trades x JOIN shop.trades t ON t.id = x.id
+  UNION SELECT s.digest FROM trades x JOIN shop.trade_chain_state s ON s.trade_id = x.id
+  UNION SELECT o.hashed_signature FROM trades x JOIN shop.account_listing_offer o ON o.trade_id = x.id
+  UNION SELECT o.digest FROM trades x JOIN shop.account_listing_offer o ON o.trade_id = x.id),
+-- Collections whose catalogue join changed: a collection row, or an item of
+-- it (a Polygon item by contract, an Ethereum item by every collection whose
+-- URN prefixes its URN). Exclusive.
+excl AS (
+  SELECT key FROM cap WHERE kind = 'collection'
+  UNION SELECT 'matic:' || split_part(cap.key, '|', 2)
+        FROM cap WHERE cap.kind = 'item_raw' AND split_part(cap.key, '|', 1) = 'matic'
+  UNION SELECT 'ethereum:' || c.contract_address
+        FROM cap JOIN shop.collections c ON cap.kind = 'item_raw' AND split_part(cap.key, '|', 1) = 'ethereum'
+         AND c.network = 'ethereum' AND starts_with(split_part(cap.key, '|', 4), c.urn || ':')),
+-- The collection of every token key a row may be written for: a row's
+-- catalogue key is under its token's contract. NAME rows have none. Shared.
+shared AS (
+  SELECT DISTINCT split_part(key, ':', 1) || ':' || split_part(key, ':', 2) AS key FROM tokens
+  WHERE (split_part(key, ':', 1), split_part(key, ':', 2)) IS DISTINCT FROM ('ethereum', st.registrar))
+SELECT 1::smallint, key, false FROM excl
+UNION SELECT 1::smallint, s.key, true FROM shared s WHERE s.key NOT IN (SELECT x.key FROM excl x)
+UNION SELECT 2::smallint, key, false FROM tokens
+UNION SELECT 3::smallint, key, false FROM sigs WHERE key IS NOT NULL
+$$;
+
+-- One run of identities of one mode, in (rank, key) order: exclusive by an
+-- upsert, shared by an insert-if-absent and FOR SHARE. Shared holders never
+-- wait on each other; an exclusive holder waits for every one of them.
+CREATE FUNCTION shop.account_listing_take_run(p shop.account_listing_ident[], p_shared boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_shared THEN
+        INSERT INTO shop.account_listing_fence (rank, key)
+        SELECT f.rank, f.key FROM unnest(p) f ORDER BY f.rank, f.key ON CONFLICT DO NOTHING;
+        PERFORM FROM shop.account_listing_fence x JOIN unnest(p) f ON (x.rank, x.key) = (f.rank, f.key)
+        ORDER BY x.rank, x.key FOR SHARE OF x;
+    ELSE
+        INSERT INTO shop.account_listing_fence (rank, key)
+        SELECT f.rank, f.key FROM unnest(p) f ORDER BY f.rank, f.key
+        ON CONFLICT (rank, key) DO UPDATE SET gen = shop.account_listing_fence.gen + 1;
+    END IF;
+END
+$$;
+
+-- Take identities in order. Collections first pass the lock manager's queue
+-- (transaction advisory locks, in lock-object order), which is fair: a new
+-- shared request waits behind a waiting exclusive one, where a row's share
+-- lock held by several transactions would admit it at once. The fence rows
+-- follow, for the serialization check of older snapshots.
+CREATE FUNCTION shop.account_listing_take(p_ids shop.account_listing_ident[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    run shop.account_listing_ident[] := '{}';
+    r shop.account_listing_ident;
+    mode boolean;
+    c record;
+BEGIN
+    FOR c IN SELECT hashtext(u.key) AS h, bool_and(u.shared) AS shared FROM unnest(p_ids) u
+             WHERE u.rank = 1 GROUP BY 1 ORDER BY 1 LOOP
+        IF c.shared THEN
+            PERFORM pg_advisory_xact_lock_shared(hashtext('shop.account_listing_fence'), c.h);
+        ELSE
+            PERFORM pg_advisory_xact_lock(hashtext('shop.account_listing_fence'), c.h);
+        END IF;
+    END LOOP;
+    FOR r IN SELECT * FROM unnest(p_ids) u ORDER BY u.rank, u.key LOOP
+        IF cardinality(run) > 0 AND r.shared IS DISTINCT FROM mode THEN
+            PERFORM shop.account_listing_take_run(run, mode);
+            run := '{}';
+        END IF;
+        mode := r.shared;
+        run := run || r;
+    END LOOP;
+    IF cardinality(run) > 0 THEN PERFORM shop.account_listing_take_run(run, mode); END IF;
+END
+$$;
+
+-- The row key a refresh works on.
+CREATE TYPE shop.account_listing_rowkey AS (seller bytea, network text, contract text, token_id numeric);
+
+-- Recompute the (seller, token) rows of `p_keys` from current sources and
+-- offers. A row exists while its seller has an open legacy order (not
+-- expired by `p_before`) or an offer on the key. A new row starts with
+-- exact bounds; an existing row keeps its own, which only rise here.
+CREATE FUNCTION shop.account_listing_refresh(p_keys shop.account_listing_rowkey[], st shop.account_listing_state,
+                                             p_before timestamp)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    before_ms bigint := (extract(epoch FROM p_before) * 1000)::bigint;
+BEGIN
+    IF coalesce(cardinality(p_keys), 0) = 0 THEN RETURN; END IF;
+    CREATE TEMP TABLE IF NOT EXISTS account_listing_keys (seller bytea, network text, contract text, token_id numeric)
+        ON COMMIT DELETE ROWS;
+    DELETE FROM pg_temp.account_listing_keys;
+    INSERT INTO pg_temp.account_listing_keys SELECT DISTINCT k.seller, k.network, k.contract, k.token_id FROM unnest(p_keys) k;
+    -- Without statistics a large set is planned as hash joins over whole tables.
+    IF cardinality(p_keys) > 100 THEN ANALYZE pg_temp.account_listing_keys; END IF;
+    WITH idn AS (
+        SELECT k.seller, k.network, k.contract, k.token_id, i.kind, i.chain_id, i.owner, i.minted, i.item_key,
+               i.transferred_block AS tb, i.max_transfer_block AS mb, i.backing_owner
+        FROM pg_temp.account_listing_keys k
+        CROSS JOIN LATERAL shop.account_listing_identities(k.network, k.contract, k.token_id, st) i),
+    live AS (
+        SELECT i.*, lo.expires_at AS legacy,
+               (SELECT o.expires_at FROM shop.account_listing_offer o
+                WHERE (o.seller, o.chain_id, o.contract_key, o.token_id)
+                    = (i.seller, CASE i.network WHEN 'ethereum' THEN st.eth_chain ELSE st.matic_chain END,
+                       shop.account_listing_address(i.contract), i.token_id)
+                ORDER BY o.expires_at DESC LIMIT 1) AS v3_exp
+        FROM idn i
+        -- A probe per key: joined, it was planned as a hash over every open order.
+        LEFT JOIN LATERAL (SELECT o.expires_at FROM shop.nft_order o
+             WHERE (o.network, o.contract_address, o.token_id) = (i.network, i.contract, i.token_id)
+               AND o.status = 'open' AND shop.account_listing_address(o.seller) = i.seller
+               AND (before_ms IS NULL OR o.expires_at > before_ms) OFFSET 0) lo ON true),
+    gone AS (
+        -- The keys' rows (a probe per key) less those that stay.
+        DELETE FROM shop.account_listing_token t WHERE t.ctid IN (
+            SELECT x.ctid FROM pg_temp.account_listing_keys k CROSS JOIN LATERAL (
+                SELECT r.ctid, r.kind FROM shop.account_listing_token r
+                WHERE (r.seller, r.network, r.contract, r.token_id) = (k.seller, k.network, k.contract, k.token_id) OFFSET 0) x
+            WHERE (k.seller, k.network, k.contract, k.token_id, x.kind) NOT IN (
+                SELECT l.seller, l.network, l.contract, l.token_id, l.kind FROM live l
+                WHERE l.legacy IS NOT NULL OR l.v3_exp IS NOT NULL))
+        RETURNING 1)
+    INSERT INTO shop.account_listing_token AS t (seller, network, contract, token_id, kind, chain_id, owner_match, minted,
+        item_key, transferred_block, max_transfer_block, backing_owner_match, legacy_expires_ms, v3_max_expires,
+        v3_max_effective, v3_max_verdict, v3_max_excl, v3_any_mirrored, v3_venue_mask)
+    SELECT l.seller, l.network, l.contract, l.token_id, l.kind, l.chain_id,
+           coalesce(shop.account_listing_address(l.owner) = l.seller, false), l.minted, l.item_key,
+           CASE WHEN shop.account_listing_address(l.backing_owner) = l.seller THEN l.tb END,
+           CASE WHEN shop.account_listing_address(l.backing_owner) = l.seller THEN l.mb END,
+           coalesce(shop.account_listing_address(l.backing_owner) = l.seller, false),
+           l.legacy, l.v3_exp, b.eff, b.verdict, b.excl, coalesce(b.mirrored, false), coalesce(b.venues, 0)
+    FROM live l
+    -- Exact bounds, used only by a new row.
+    LEFT JOIN LATERAL (SELECT max(o.effective_since) AS eff, max(o.verdict_block) AS verdict, max(o.excl_block) AS excl,
+                              bool_or(o.mirrored_from IS NOT NULL) AS mirrored, bit_or(o.venue_bit)::smallint AS venues
+                       FROM shop.account_listing_offer o
+                       WHERE (o.seller, o.network, o.contract, o.token_id) = (l.seller, l.network, l.contract, l.token_id)
+                         AND NOT EXISTS (SELECT FROM shop.account_listing_token x
+                                         WHERE (x.seller, x.network, x.contract, x.token_id, x.kind)
+                                             = (l.seller, l.network, l.contract, l.token_id, l.kind))) b ON true
+    WHERE l.legacy IS NOT NULL OR l.v3_exp IS NOT NULL
+    ON CONFLICT (seller, network, contract, token_id, kind) DO UPDATE SET
+        chain_id = EXCLUDED.chain_id, owner_match = EXCLUDED.owner_match, minted = EXCLUDED.minted,
+        item_key = EXCLUDED.item_key, transferred_block = EXCLUDED.transferred_block,
+        max_transfer_block = EXCLUDED.max_transfer_block, backing_owner_match = EXCLUDED.backing_owner_match,
+        legacy_expires_ms = EXCLUDED.legacy_expires_ms, v3_max_expires = EXCLUDED.v3_max_expires;
+END
+$$;
+
+-- Raise the bounds of the rows the trades' offers sit on (never lowers).
+CREATE FUNCTION shop.account_listing_raise(p_trades uuid[]) RETURNS void LANGUAGE sql AS $$
+    UPDATE shop.account_listing_token t SET
+        v3_max_effective = GREATEST(t.v3_max_effective, x.eff), v3_max_verdict = GREATEST(t.v3_max_verdict, x.verdict),
+        v3_max_excl = GREATEST(t.v3_max_excl, x.excl), v3_any_mirrored = t.v3_any_mirrored OR x.mirrored,
+        v3_venue_mask = t.v3_venue_mask | x.venues
+    FROM (SELECT o.seller, o.network, o.contract, o.token_id, max(o.effective_since) AS eff,
+                 max(o.verdict_block) AS verdict, max(o.excl_block) AS excl,
+                 bool_or(o.mirrored_from IS NOT NULL) AS mirrored, bit_or(o.venue_bit)::smallint AS venues
+          FROM shop.account_listing_offer o WHERE o.trade_id = ANY (p_trades) GROUP BY 1, 2, 3, 4) x
+    WHERE (t.seller, t.network, t.contract, t.token_id) = (x.seller, x.network, x.contract, x.token_id)
+$$;
+
+-- The exact recompute of a token key's rows' bounds, under its identity.
+CREATE FUNCTION shop.account_listing_tighten(p_net text, p_contract text, p_token numeric) RETURNS void LANGUAGE sql AS $$
+    UPDATE shop.account_listing_token t SET
+        v3_max_expires = x.exp, v3_max_effective = x.eff, v3_max_verdict = x.verdict, v3_max_excl = x.excl,
+        v3_any_mirrored = coalesce(x.mirrored, false), v3_venue_mask = coalesce(x.venues, 0)
+    FROM shop.account_listing_token r
+    CROSS JOIN LATERAL (SELECT max(o.expires_at) AS exp, max(o.effective_since) AS eff, max(o.verdict_block) AS verdict,
+                               max(o.excl_block) AS excl, bool_or(o.mirrored_from IS NOT NULL) AS mirrored,
+                               bit_or(o.venue_bit)::smallint AS venues
+                        FROM shop.account_listing_offer o
+                        WHERE (o.seller, o.network, o.contract, o.token_id) = (r.seller, r.network, r.contract, r.token_id)) x
+    WHERE (r.network, r.contract, r.token_id) = (p_net, p_contract, p_token)
+      AND (t.seller, t.network, t.contract, t.token_id, t.kind) = (r.seller, r.network, r.contract, r.token_id, r.kind)
+$$;
+
+-- The missing-set entries under exclusively held collections (`net:contract`):
+-- the keys of this transaction's item changes, the referenced keys under each,
+-- its entries, and with `p_rr` the catalogue's own keys under each (its items,
+-- or its items under the old and new URN). With `p_rr` false (READ COMMITTED,
+-- every shared holder committed and visible): exact. Otherwise a reference
+-- committed after this snapshot is invisible: every candidate first gets an
+-- entry (over an invisible one that fails to serialize), then present keys
+-- lose theirs.
+CREATE FUNCTION shop.account_listing_recompute_missing(p_collections text[], p_tx bigint, p_rr boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    candidates text[];
+BEGIN
+    IF coalesce(cardinality(p_collections), 0) = 0 THEN RETURN; END IF;
+    SELECT array_agg(DISTINCT k) INTO candidates FROM (
+        SELECT 'matic:' || split_part(c.key, '|', 2) || ':' || split_part(c.key, '|', 3) AS k
+        FROM shop.account_listing_capture c
+        WHERE c.txid = p_tx AND c.kind = 'item_raw' AND split_part(c.key, '|', 1) = 'matic'
+        UNION ALL SELECT 'ethereum:' || o.contract_address || ':' || substr(split_part(c.key, '|', 4), length(o.urn) + 2)
+        FROM shop.account_listing_capture c
+        JOIN shop.collections o ON c.txid = p_tx AND c.kind = 'item_raw' AND split_part(c.key, '|', 1) = 'ethereum'
+         AND o.network = 'ethereum' AND starts_with(split_part(c.key, '|', 4), o.urn || ':')
+        UNION ALL SELECT t.item_key FROM unnest(p_collections) x(key)
+        JOIN shop.account_listing_token t ON t.network = split_part(x.key, ':', 1) AND t.contract = split_part(x.key, ':', 2)
+        WHERE t.kind = 'collection' AND t.item_key IS NOT NULL
+        UNION ALL SELECT m.item_key FROM unnest(p_collections) x(key)
+        JOIN shop.account_listing_missing m ON m.item_key = x.key OR starts_with(m.item_key, x.key || ':')
+        UNION ALL SELECT 'matic:' || i.contract_address || ':' || i.item_id::text FROM unnest(p_collections) x(key)
+        JOIN shop.items i ON p_rr AND split_part(x.key, ':', 1) = 'matic' AND i.network = 'matic'
+         AND i.contract_address = split_part(x.key, ':', 2)
+        UNION ALL SELECT 'ethereum:' || split_part(c.key, '|', 2) || ':' || substr(i.urn, length(split_part(c.key, '|', 3)) + 2)
+        FROM shop.account_listing_capture c
+        JOIN shop.items i ON p_rr AND c.txid = p_tx AND c.kind = 'collection_urn' AND split_part(c.key, '|', 1) = 'ethereum'
+         AND split_part(c.key, '|', 3) <> '' AND starts_with(i.urn, split_part(c.key, '|', 3) || ':')) x;
+    IF candidates IS NULL THEN RETURN; END IF;
+    IF p_rr THEN
+        INSERT INTO shop.account_listing_missing SELECT k FROM unnest(candidates) k ON CONFLICT DO NOTHING;
+        DELETE FROM shop.account_listing_missing m
+        WHERE m.item_key = ANY (candidates) AND NOT shop.account_listing_item_absent(m.item_key);
+    ELSE
+        DELETE FROM shop.account_listing_missing m WHERE m.item_key = ANY (candidates);
+        INSERT INTO shop.account_listing_missing
+        SELECT k FROM unnest(candidates) k
+        WHERE shop.account_listing_item_absent(k)
+          AND EXISTS (SELECT FROM shop.account_listing_token t WHERE t.item_key = k AND t.kind = 'collection')
+        ON CONFLICT DO NOTHING;
+    END IF;
+END
+$$;
+
+-- The commit phase of transaction `tx`: take its identities in order, then
+-- recompute what they name.
+CREATE FUNCTION shop.account_listing_commit(tx bigint) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    st shop.account_listing_state;
+    before timestamp;
+    held shop.account_listing_ident[];
+    more shop.account_listing_ident[];
+    top shop.account_listing_ident;
+    rr boolean := current_setting('transaction_isolation') IN ('repeatable read', 'serializable');
+    trade_ids uuid[];
+    touched shop.account_listing_rowkey[] := '{}';
+BEGIN
+    IF NOT EXISTS (SELECT FROM shop.account_listing_installed) THEN
+        RAISE EXCEPTION 'Account listing capture installed after this transaction began; retry' USING ERRCODE = '40001';
+    END IF;
+    SELECT * INTO STRICT st FROM shop.account_listing_state WHERE singleton;
+    IF NOT st.capturing THEN
+        DELETE FROM shop.account_listing_capture WHERE txid = tx;
+        DELETE FROM shop.account_listing_commit_marker WHERE txid = tx;
+        RETURN;
+    END IF;
+    SELECT p.before INTO before FROM shop.account_listing_pruned p WHERE p.singleton;
+    SELECT array_agg(ROW(c.rank, c.key, c.shared)::shop.account_listing_ident ORDER BY c.rank, c.key) INTO held
+    FROM shop.account_listing_closure(tx, st) c;
+    IF held IS NOT NULL THEN
+        PERFORM shop.account_listing_take(held);
+        -- Under the fences: an identity sorting below the held ones, or a held
+        -- shared one now needed exclusively, retries the transaction (an
+        -- upgrade could deadlock with another shared holder); one above is taken.
+        LOOP
+            SELECT array_agg(ROW(x.rank, x.key, x.shared)::shop.account_listing_ident ORDER BY x.rank, x.key) INTO more
+            FROM (SELECT c.rank, c.key, c.shared FROM shop.account_listing_closure(tx, st) c
+                  EXCEPT SELECT h.rank, h.key, h.shared FROM unnest(held) h
+                  EXCEPT SELECT h.rank, h.key, true FROM unnest(held) h WHERE NOT h.shared) x;
+            EXIT WHEN more IS NULL;
+            IF EXISTS (SELECT FROM unnest(more) m JOIN unnest(held) h ON (h.rank, h.key) = (m.rank, m.key)) THEN
+                RAISE EXCEPTION 'Account listing identity needed exclusively after it was taken shared; retry'
+                    USING ERRCODE = '40001';
+            END IF;
+            -- A collection's lock comes before every fence row.
+            IF EXISTS (SELECT FROM unnest(more) m WHERE m.rank = 1) THEN
+                RAISE EXCEPTION 'Account listing collection identity appeared after the fences; retry'
+                    USING ERRCODE = '40001';
+            END IF;
+            SELECT h.* INTO top FROM unnest(held) h ORDER BY h.rank DESC, h.key DESC LIMIT 1;
+            IF (more[1].rank, more[1].key) < (top.rank, top.key) THEN
+                RAISE EXCEPTION 'Account listing identity % % appeared below the held ones; retry', more[1].rank, more[1].key
+                    USING ERRCODE = '40001';
+            END IF;
+            PERFORM shop.account_listing_take(more);
+            held := held || more;
+        END LOOP;
+    END IF;
+    -- The pruner's keys: their offers expired by the watermark go, under the
+    -- token identities, before anything is recomputed.
+    IF before IS NOT NULL THEN
+        DELETE FROM shop.account_listing_offer o
+        USING (SELECT DISTINCT split_part(c.key, ':', 1) AS net, split_part(c.key, ':', 2) AS contract,
+                              split_part(c.key, ':', 3)::numeric AS token
+               FROM shop.account_listing_capture c WHERE c.txid = tx AND c.kind = 'tighten') k
+        WHERE (o.network, o.contract, o.token_id) = (k.net, k.contract, k.token) AND o.expires_at <= before;
+    END IF;
+    SELECT array_agg(x.id) INTO trade_ids FROM shop.account_listing_trades(tx) x;
+    -- The rows of the trades' offers before and after, the sellers the
+    -- capture names, and the rows of keys whose page identity changed.
+    touched := ARRAY(SELECT DISTINCT ROW(o.seller, o.network, o.contract, o.token_id)::shop.account_listing_rowkey
+                     FROM shop.account_listing_offer o WHERE o.trade_id = ANY (trade_ids));
+    IF trade_ids IS NOT NULL THEN
+        DELETE FROM shop.account_listing_offer o WHERE o.trade_id = ANY (trade_ids);
+        INSERT INTO shop.account_listing_offer (seller, network, contract, token_id, trade_id, recv_id, sent_id,
+            hashed_signature, digest, chain_id, marketplace, venue_bit, created_at, expires_at, effective_since,
+            verdict_block, excl_block, mirrored_from, mirrored_at, amount, beneficiary)
+        SELECT l.* FROM unnest(trade_ids) t(id) CROSS JOIN LATERAL shop.account_listing_trade_offers(t.id, before) l;
+        touched := touched || ARRAY(SELECT DISTINCT ROW(o.seller, o.network, o.contract, o.token_id)::shop.account_listing_rowkey
+                                    FROM shop.account_listing_offer o WHERE o.trade_id = ANY (trade_ids));
+    END IF;
+    touched := touched || ARRAY(
+        -- Each captured key's parts and seller bytes, once.
+        WITH cap AS MATERIALIZED (
+            SELECT c.kind, c.key, c.who, shop.account_listing_address(c.who) AS who_key,
+                   split_part(c.key, ':', 1) AS net, split_part(c.key, ':', 2) AS contract,
+                   split_part(c.key, ':', 3)::numeric AS token
+            FROM shop.account_listing_capture c
+            WHERE c.txid = tx AND c.kind IN ('token', 'identity', 'tighten')),
+        orders AS (SELECT o.key FROM shop.account_listing_capture o WHERE o.txid = tx AND o.kind = 'order')
+        -- An order's seller; an old or new owner only where it has a row, an
+        -- offer or an open order on the key (a transfer creates none).
+        SELECT ROW(c.who_key, c.net, c.contract, c.token)::shop.account_listing_rowkey
+        FROM cap c
+        WHERE c.kind = 'token' AND c.who IS NOT NULL
+          AND (c.key IN (SELECT key FROM orders)
+               OR EXISTS (SELECT FROM shop.account_listing_token t
+                          WHERE (t.seller, t.network, t.contract, t.token_id) = (c.who_key, c.net, c.contract, c.token))
+               OR EXISTS (SELECT FROM shop.account_listing_offer o
+                          WHERE (o.seller, o.network, o.contract, o.token_id) = (c.who_key, c.net, c.contract, c.token))
+               OR EXISTS (SELECT FROM shop.nft_order n
+                          WHERE (n.network, n.contract_address, n.token_id) = (c.net, c.contract, c.token)
+                            AND n.status = 'open' AND n.seller = c.who))
+        UNION ALL
+        -- A key whose NFT or LAND row appeared or disappeared, or that the
+        -- pruner names: every seller with an offer, an open order or a row.
+        SELECT ROW(o.seller, o.network, o.contract, o.token_id)::shop.account_listing_rowkey
+        FROM cap c JOIN shop.account_listing_offer o
+          ON c.kind IN ('identity', 'tighten') AND (o.network, o.contract, o.token_id) = (c.net, c.contract, c.token)
+        UNION ALL
+        SELECT ROW(shop.account_listing_address(n.seller), n.network, n.contract_address, n.token_id)::shop.account_listing_rowkey
+        FROM cap c JOIN shop.nft_order n
+          ON c.kind IN ('identity', 'tighten') AND (n.network, n.contract_address, n.token_id) = (c.net, c.contract, c.token)
+         AND n.status = 'open'
+        UNION ALL
+        SELECT ROW(t.seller, t.network, t.contract, t.token_id)::shop.account_listing_rowkey
+        FROM cap c JOIN shop.account_listing_token t
+          ON (c.kind = 'tighten' OR (c.kind = 'token' AND (t.owner_match OR t.backing_owner_match)))
+         AND (t.network, t.contract, t.token_id) = (c.net, c.contract, c.token));
+    PERFORM shop.account_listing_refresh(touched, st, before);
+    IF trade_ids IS NOT NULL THEN PERFORM shop.account_listing_raise(trade_ids); END IF;
+    -- The pruner's tightening, under the same token identities as every
+    -- change of the key's offers.
+    PERFORM shop.account_listing_tighten(k.net, k.contract, k.token)
+    FROM (SELECT DISTINCT split_part(c.key, ':', 1) AS net, split_part(c.key, ':', 2) AS contract,
+                          split_part(c.key, ':', 3)::numeric AS token
+          FROM shop.account_listing_capture c WHERE c.txid = tx AND c.kind = 'tighten') k;
+    -- The missing set. Under the shared collections: an entry for every absent
+    -- key the written rows reference, never a delete (another holder's
+    -- reference may be in flight). Under the exclusive ones: the recompute.
+    INSERT INTO shop.account_listing_missing
+    SELECT DISTINCT t.item_key FROM (SELECT DISTINCT * FROM unnest(touched)) k
+    JOIN shop.account_listing_token t
+      ON (t.seller, t.network, t.contract, t.token_id) = (k.seller, k.network, k.contract, k.token_id)
+    WHERE t.kind = 'collection' AND t.item_key IS NOT NULL AND shop.account_listing_item_absent(t.item_key)
+    ON CONFLICT DO NOTHING;
+    PERFORM shop.account_listing_recompute_missing(array_agg(h.key), tx, rr)
+    FROM unnest(held) h WHERE h.rank = 1 AND NOT h.shared;
+    DELETE FROM shop.account_listing_capture WHERE txid = tx;
+    DELETE FROM shop.account_listing_commit_marker WHERE txid = tx;
+END
+$$;
+
+CREATE FUNCTION shop.account_listing_commit_phase() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.account_listing_commit(NEW.txid);
+    RETURN NULL;
+END
+$$;
+CREATE CONSTRAINT TRIGGER account_listing_commit_phase AFTER INSERT ON shop.account_listing_commit_marker
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.account_listing_commit_phase();
+
+-- ---------------------------------------------------------------- build and pruning
+
+-- Start a build: conflicts with every in-flight source writer (NOWAIT lets
+-- the operator retry), turns capture on, invalidates any earlier build and
+-- returns its (build id, epoch). Rows left from before capture are cleared.
+CREATE FUNCTION shop.account_listing_begin(p_registrar text, p_land text, p_estate text, p_land_backed text[],
+                                           p_eth_chain bigint, p_matic_chain bigint)
+RETURNS TABLE (build_id bigint, epoch bigint) LANGUAGE plpgsql AS $$
+DECLARE
+    was_capturing boolean;
+BEGIN
+    LOCK TABLE land_authz.authz_event, land_authz.token_right, shop.collections, shop.items, shop.nft, shop.nft_event,
+        shop.nft_order, shop.trade_assets, shop.trade_assets_erc20, shop.trade_assets_erc721, shop.trade_assets_item,
+        shop.trade_cancellations, shop.trade_chain_state, shop.trade_event, shop.trades IN SHARE MODE NOWAIT;
+    SELECT s.capturing INTO STRICT was_capturing FROM shop.account_listing_state s WHERE s.singleton FOR UPDATE;
+    IF NOT was_capturing THEN
+        DELETE FROM shop.account_listing_offer;
+        DELETE FROM shop.account_listing_token;
+        DELETE FROM shop.account_listing_missing;
+    END IF;
+    RETURN QUERY
+    UPDATE shop.account_listing_state s SET capturing = true, registrar = p_registrar, land_registry = p_land,
+        estate_registry = p_estate, land_backed = p_land_backed, eth_chain = p_eth_chain, matic_chain = p_matic_chain,
+        build_id = s.build_id + 1, epoch = s.epoch + 1,
+        built = false, cursor = ''
+    WHERE s.singleton RETURNING s.build_id, s.epoch;
+END
+$$;
+
+-- One build page: up to `p_n` token keys after the cursor, from the open
+-- orders and the NFT orders' sent legs, captured so that this transaction's
+-- commit phase recomputes them under their identities. Moves the cursor of
+-- this build only.
+CREATE FUNCTION shop.account_listing_build_page(p_build bigint, p_epoch bigint, p_cursor text, p_n integer)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    keys text[];
+    last_key text;
+BEGIN
+    PERFORM FROM shop.account_listing_state
+    WHERE singleton AND build_id = p_build AND epoch = p_epoch AND cursor = p_cursor FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'superseded Account listing build page' USING ERRCODE = '40001';
+    END IF;
+    SELECT array_agg(k ORDER BY k) INTO keys FROM (
+        SELECT k FROM (
+            SELECT shop.account_listing_key(o.network, o.contract_address, o.token_id) AS k
+            FROM shop.nft_order o WHERE o.status = 'open'
+            UNION
+            SELECT shop.account_listing_key(lower(t.network), a.contract_address, e.token_id::numeric)
+            FROM shop.trades t
+            JOIN shop.trade_assets a ON a.trade_id = t.id AND a.direction = 'sent'
+            JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id
+            WHERE t.type = 'public_nft_order' AND e.token_id ~ '^(0|[1-9][0-9]{0,77})$') x
+        WHERE k > p_cursor ORDER BY k LIMIT p_n) y;
+    IF keys IS NULL THEN
+        UPDATE shop.account_listing_state SET cursor = NULL WHERE singleton AND build_id = p_build AND epoch = p_epoch;
+        RETURN NULL;
+    END IF;
+    PERFORM shop.account_listing_capture_keys(array_fill('token'::text, ARRAY[cardinality(keys)]), keys);
+    -- The keys' trades and legacy sellers.
+    PERFORM shop.account_listing_capture_keys(array_agg('trade'::text), array_agg(DISTINCT t.id::text))
+    FROM unnest(keys) k(key)
+    JOIN shop.trade_assets a ON a.direction = 'sent'
+    JOIN shop.trades t ON t.id = a.trade_id AND t.type = 'public_nft_order'
+    JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id AND e.token_id ~ '^(0|[1-9][0-9]{0,77})$'
+    WHERE (lower(t.network), a.contract_address, e.token_id::numeric)
+        = (split_part(k.key, ':', 1), split_part(k.key, ':', 2), split_part(k.key, ':', 3)::numeric);
+    PERFORM shop.account_listing_capture_keys(array_agg(x.kind), array_agg(x.key), array_agg(x.who))
+    FROM (SELECT v.kind, k.key, CASE WHEN v.kind = 'token' THEN o.seller::text END AS who
+          FROM unnest(keys) k(key)
+          JOIN shop.nft_order o ON (o.network, o.contract_address, o.token_id)
+              = (split_part(k.key, ':', 1), split_part(k.key, ':', 2), split_part(k.key, ':', 3)::numeric)
+             AND o.status = 'open'
+          CROSS JOIN (VALUES ('token'), ('order')) v(kind)) x;
+    last_key := keys[cardinality(keys)];
+    UPDATE shop.account_listing_state SET cursor = last_key WHERE singleton AND build_id = p_build AND epoch = p_epoch;
+    RETURN last_key;
+END
+$$;
+
+-- Finish a build: only this build's, only past its last page.
+CREATE FUNCTION shop.account_listing_build_finish(p_build bigint, p_epoch bigint) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE shop.account_listing_state SET built = true
+    WHERE singleton AND build_id = p_build AND epoch = p_epoch AND cursor IS NULL AND capturing;
+    RETURN FOUND;
+END
+$$;
+
+-- Prune: raise the watermark to `p_before`, then name up to `p_n` token keys
+-- whose rows and offers are all expired by it. This transaction's commit
+-- phase recomputes them under their identities without those rows.
+CREATE FUNCTION shop.account_listing_prune(p_before timestamp, p_n integer) RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    keys text[];
+    before_ms bigint;
+BEGIN
+    INSERT INTO shop.account_listing_pruned AS p VALUES (true, p_before)
+    ON CONFLICT (singleton) DO UPDATE SET before = GREATEST(p.before, EXCLUDED.before)
+    RETURNING p.before INTO p_before;
+    before_ms := (extract(epoch FROM p_before) * 1000)::bigint;
+    SELECT array_agg(DISTINCT k) INTO keys FROM (
+        SELECT shop.account_listing_key(o.network, o.contract, o.token_id) AS k
+        FROM shop.account_listing_offer o WHERE o.expires_at <= p_before
+        UNION
+        SELECT shop.account_listing_key(t.network, t.contract, t.token_id)
+        FROM shop.account_listing_token t
+        WHERE (t.legacy_expires_ms IS NULL OR t.legacy_expires_ms <= before_ms)
+          AND (t.v3_max_expires IS NULL OR t.v3_max_expires <= p_before)
+        LIMIT p_n) x;
+    IF keys IS NULL THEN RETURN 0; END IF;
+    -- The commit phase deletes their expired offers under the token identities.
+    PERFORM shop.account_listing_capture_keys(array_fill('tighten'::text, ARRAY[cardinality(keys)]), keys);
+    RETURN cardinality(keys);
+END
+$$;
+
+-- Recompute the missing entries no row references (left by a catalogue
+-- writer at REPEATABLE READ or SERIALIZABLE): their collections are captured
+-- as changed, so this transaction's commit phase takes them exclusively and,
+-- at READ COMMITTED, recomputes them exactly. Returns the collections.
+CREATE FUNCTION shop.account_listing_gc_missing() RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    collections text[];
+BEGIN
+    SELECT array_agg(DISTINCT split_part(m.item_key, ':', 1) || ':' || split_part(m.item_key, ':', 2)) INTO collections
+    FROM shop.account_listing_missing m
+    WHERE NOT EXISTS (SELECT FROM shop.account_listing_token t WHERE t.item_key = m.item_key AND t.kind = 'collection');
+    IF collections IS NULL THEN RETURN 0; END IF;
+    PERFORM shop.account_listing_capture_keys(array_fill('collection'::text, ARRAY[cardinality(collections)]), collections);
+    RETURN cardinality(collections);
+END
+$$;
+
+-- ---------------------------------------------------------------- triggers
+
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_nft();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft_event
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_nft_event();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft_order
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_order();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trades
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_trade();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_erc721
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_erc20
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_item
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_chain_state
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_chain_state();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_cancellations
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_cancellation();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_event
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_trade_event();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON land_authz.token_right
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_token_right();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON land_authz.authz_event
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_authz_event();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.items
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_item();
+CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.collections
+FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_collection();
+
+-- Seeded in the transaction that installs the triggers above: a commit
+-- phase whose snapshot predates it fails to serialize.
+CREATE TABLE shop.account_listing_installed (singleton boolean PRIMARY KEY CHECK (singleton));
+INSERT INTO shop.account_listing_installed VALUES (true);
+
+-- Online TRUNCATE would lose an open reader's rows and skip capture. An
+-- offline reset drains readers and writers, stops capture in its own
+-- transaction (account_listing_state.capturing), then truncates with
+-- shop.account_listing_offline_reset on; a new build follows.
+CREATE FUNCTION shop.account_listing_guard_reset() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('shop.account_listing_offline_reset', true) IS DISTINCT FROM 'on'
+       OR shop.account_listing_capturing() THEN
+        RAISE EXCEPTION '% is not truncated online: a physical reset requires drained Account readers and writers, capture off and an offline reset',
+            TG_RELID::regclass USING ERRCODE = '55000';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_order
@@ -895,6 +1191,8 @@ CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.token_
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.authz_event
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.estate_land
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_last_sale
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.land_data
@@ -915,8 +1213,6 @@ CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collection_e
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.store_sale_line
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.estate_land
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rentals
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_listings
@@ -925,85 +1221,23 @@ CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_periods
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_head
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_winner
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_member
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_custody
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_state
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_generation
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_reference
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_backfill_delta
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_change
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_venue
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_rank_queue
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_pruned
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-
--- Starting capture must conflict with every in-flight source mutation,
--- including ones issued before a generation was assigned. NOWAIT lets the
--- operator retry acquisition without holding part of the relation set.
-CREATE FUNCTION shop.account_listing_begin(registrar text, land text, estate text, rentals text, age interval)
-RETURNS bigint LANGUAGE plpgsql AS $$
-DECLARE
-    gen bigint;
-BEGIN
-    LOCK TABLE land_authz.authz_event,land_authz.index_cursor,land_authz.token_right,
-        shop.chain_cursor,shop.collections,shop.items,shop.nft,shop.nft_contract,shop.nft_event,shop.nft_order,
-        shop.rental_event,shop.trade_assets,shop.trade_assets_erc20,shop.trade_assets_erc721,shop.trade_assets_item,
-        shop.trade_cancellations,shop.trade_chain_state,shop.trade_event,shop.trades IN SHARE MODE NOWAIT;
-    INSERT INTO shop.account_listing_state (singleton) VALUES (true) ON CONFLICT DO NOTHING;
-    INSERT INTO shop.account_listing_generation(registrar,land_registry,estate_registry,rentals_venue,mirror_age)
-    VALUES(registrar,land,estate,rentals,age) RETURNING generation INTO gen;
-    UPDATE shop.account_listing_state SET version=version+1, building_generation=gen WHERE singleton;
-    RETURN gen;
-END
-$$;
-
-CREATE FUNCTION shop.account_listing_activate(gen bigint) RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE
-    st shop.account_listing_state;
-    pending boolean;
-BEGIN
-    PERFORM shop.account_listing_lock_sources();
-    UPDATE shop.account_listing_state SET version=version+1 WHERE singleton RETURNING * INTO STRICT st;
-    IF st.active_generation=gen THEN
-        -- Active capture continues during rollback, so the operator can
-        -- re-enable this same generation without taking another snapshot.
-        UPDATE shop.account_listing_state SET serving=true WHERE singleton AND NOT serving;
-        RETURN true;
-    END IF;
-    IF st.building_generation IS DISTINCT FROM gen OR NOT EXISTS
-        (SELECT FROM shop.account_listing_generation WHERE generation=gen AND baseline_complete)
-    THEN RAISE EXCEPTION 'Account generation % has no completed baseline',gen; END IF;
-    PERFORM shop.account_listing_worktable();
-    -- Each invocation commits its own batch. The last one switches mode
-    -- under precisely the same fence as a source transaction.
-    WITH batch AS (
-        SELECT kind,dependency FROM shop.account_listing_backfill_delta
-        WHERE generation=gen ORDER BY kind,dependency LIMIT 64
-    ), consumed AS (
-        DELETE FROM shop.account_listing_backfill_delta d USING batch b
-        WHERE (d.generation,d.kind,d.dependency)=(gen,b.kind,b.dependency)
-        RETURNING d.kind,d.dependency
-    )
-    INSERT INTO pg_temp.account_listing_dirty_tokens
-    SELECT k.* FROM consumed d CROSS JOIN LATERAL shop.account_listing_affected(gen,d.kind,d.dependency) k;
-    PERFORM shop.account_listing_apply_keys(gen);
-    SELECT EXISTS (SELECT FROM shop.account_listing_backfill_delta WHERE generation=gen) INTO pending;
-    IF pending THEN RETURN false; END IF;
-    UPDATE shop.account_listing_state SET active_generation=gen,building_generation=NULL,serving=true WHERE singleton;
-    RETURN true;
-END
-$$;
-
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_height
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_fence
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_capture
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_commit_marker
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_token
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_offer
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_missing
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_installed
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
