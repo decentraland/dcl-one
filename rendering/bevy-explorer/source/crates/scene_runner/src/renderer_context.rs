@@ -32,8 +32,7 @@ use crate::{
 // the process_lifecycle system enlivens them.
 // Bevy entities are only created on a PUT of a component we care about in the renderer,
 // or if they are required for hierarchy parenting
-// TODO - consider Vec<Option<page>>
-// one slot per u16 id, so indexing with an id is always in bounds
+// TODO - consider pages (Vec<Option<page>>) in place of one table grown to the highest id
 /// Indexed by scene entity id; ids past its end are never-seen entities. The first write past
 /// its end builds the whole table, or with `lazy_entity_table` grows it to that id.
 type LiveEntityTable = Vec<(u16, Option<Entity>)>;

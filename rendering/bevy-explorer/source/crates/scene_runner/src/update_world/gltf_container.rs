@@ -72,7 +72,7 @@ use scene_material::{
 use super::{
     animation::{Clips, PlaysOnce},
     lights::LightEntity,
-    mesh_collider::{MeshCollider, MeshColliderShape, MeshShape, SingleColliderCopy},
+    mesh_collider::{ColliderShapes, MeshCollider, MeshColliderShape, MeshShape},
     transform_and_parent::TransformHelperPub,
     AddCrdtInterfaceExt, ComponentTracker,
 };
@@ -183,6 +183,16 @@ fn clip_table(
 #[derive(Resource, Default)]
 pub struct GltfNameCache(HashMap<AssetId<Gltf>, GltfNames>);
 
+impl GltfNameCache {
+    /// Caches the names in `gltf`'s source, which the caller then releases: from then on only the
+    /// cache has them.
+    fn read_from_source(&mut self, id: AssetId<Gltf>, gltf: &Gltf) -> GltfNames {
+        let names = GltfNames::extract(gltf);
+        self.0.insert(id, names.clone());
+        names
+    }
+}
+
 /// Keep the name cache honest across asset lifetime changes. `Modified` needs care: dropping
 /// the source is itself a mutation and fires it, so only a reload — which repopulates
 /// `source` — invalidates the entry.
@@ -228,7 +238,7 @@ fn release_gltf_sources(
         let Some(gltf) = gltfs.get_mut(*id) else {
             continue;
         };
-        cache.0.insert(*id, GltfNames::extract(gltf));
+        cache.read_from_source(*id, gltf);
         gltf.source = None;
     }
 }
@@ -1040,7 +1050,7 @@ pub(crate) struct NodeProcessing<'w, 's> {
     shared_meshes: ResMut<'w, SharedMeshes>,
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
-    collider_shapes: ResMut<'w, SingleColliderCopy>,
+    collider_shapes: ResMut<'w, ColliderShapes>,
 }
 
 /// The model a node belongs to.
@@ -1383,7 +1393,7 @@ impl NodeProcessing<'_, '_> {
                 .then(|| collider_shapes.unscaled_shape(h_mesh.id(), meshes))
                 .flatten();
             if shape.is_none() && (makes_collider || makes_trigger) {
-                warn!("mesh for colliders is gone from the assets; its colliders are dropped");
+                warn!("mesh for colliders is gone or has no main-world data; its colliders are dropped");
             }
             if let (true, Some(shape)) = (makes_collider, &shape) {
                 let collider_bits = collider_bits
@@ -1619,10 +1629,8 @@ pub(crate) fn update_ready_gltfs(
             let names = match name_cache.0.get(&id) {
                 Some(names) => names.clone(),
                 None => {
-                    let names = GltfNames::extract(gltf);
-                    name_cache.0.insert(id, names.clone());
                     drop_sources.push(id);
-                    names
+                    name_cache.read_from_source(id, gltf)
                 }
             };
             let GltfNames {
