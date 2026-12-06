@@ -11221,8 +11221,9 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
     let (status, body) = import().await;
     assert_eq!(refused(status, &body), index, "a rewind: import: {body}");
 
-    // The creator directory: filed under the index serving Polygon, then
-    // anew under the mirrors once Polygon is handed back.
+    // The creator directory, which creator search reads: filed under the
+    // index serving Polygon, then anew under the mirrors once Polygon is
+    // handed back.
     sqlx::query("UPDATE shop.chain_cursor SET folded_block = 100, folded_at = timezone('UTC', now()) WHERE indexer = 'collections'")
         .execute(&pool)
         .await
@@ -11240,7 +11241,7 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
             .is_ok()
         }
     };
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
+    let (status, body) = get(app(), "/v3/catalog/creators/search?search=cc").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(filed("mirror|index:matic").await);
     assert!(
@@ -11261,7 +11262,7 @@ async fn every_gated_route_follows_an_owned_networks_publication() {
     .execute(&pool)
     .await
     .unwrap();
-    let (status, body) = get(app(), "/v3/catalog/unified?groupBy=item&first=3").await;
+    let (status, body) = get(app(), "/v3/catalog/creators/search?search=cc").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         filed("mirror").await,
