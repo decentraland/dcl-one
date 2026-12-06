@@ -879,6 +879,29 @@ Each statement made 63,102 `trades_pkey` probes before. After, a primary read ma
 
 **Size.** `idx_trades_type_expires` is 952 kB and built in 61 ms with the heap cached; `idx_trade_assets_received_usd` is 40 kB and built in 8 ms.
 
+## Trade verdict fold (2026-12-05)
+
+**The fault.** Each trade-events pass on the dev database, about four a minute per network, tested every trade of the network against its verdict to find the ones never folded. On December 5 that arm found none, yet it read 274,481 buffers on Polygon (186 ms) and 66,553 on Ethereum. All 81,420 verdicts were folded, and the trades without one name no walked network. The signature arm, a join, also hashed every trade when the planner expected many events past the cursor: 7,670 buffers on Ethereum with a custom plan, and 12,265 on each network with a generic plan (189 ms on Polygon, 4,600 blocks read from disk).
+
+**The fix.** The fold reads the trades never folded from `shop.trade_fold_queue`, which a trigger fills on insert, and the verdicts waiting for a refold from `trade_chain_state_unfolded_idx`. The signature arm looks up each event's trade by its unique hash. See [DATABASE.md](DATABASE.md#shop-trade-verdicts).
+
+**Method.**
+- **Dev database.** Read-only: the arms other than the never-folded one, before and after, as SELECTs with the cursor's `since`. The queue and the new index don't exist there yet.
+- **Local copy.** The whole statement, before and after, inside a rolled-back transaction, on a copy of the dev database's trade tables (December 4 snapshot, 81,255 trades) built from `schemas/`.
+
+| Statement | Plan | Polygon before | Polygon after | Ethereum before | Ethereum after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Other arms (dev database) | custom | 13 | 8 | 7,670 | 13 |
+| Other arms (dev database) | generic | 12,265 | 13 | 12,265 | 13 |
+| Whole fold (local copy) | custom | 273,615 | 11 | 66,282 | 17 |
+| Whole fold (local copy) | generic | 273,618 | 17 | 66,282 | 17 |
+
+An idle pass on the local copy ran in under 1 ms after, against 20–250 ms before across runs. With 100 new Polygon trades queued in a rolled-back transaction, both statements folded all 100; main's read 276,352 buffers and this one 2,814, about 28 per new trade.
+
+**Results didn't change.** A test runs main's statement and this one on the same database, rolling back main's. It covers new trades, an idle pass, new events, a new digest, a rewind, a rebuild and deleted trades, on both networks. Both statements write the same rows and leave the same verdicts.
+
+**Not measured.** The whole statement on the dev database, which needs the deploy. The trigger's cost on a bulk trade import, which is one extra INSERT per statement.
+
 ## Latest sale per token
 
 The fixtures below are synthetic, measured on a laptop with PostgreSQL 17.6 while other builds were running. Treat the ranges as an order of magnitude.
