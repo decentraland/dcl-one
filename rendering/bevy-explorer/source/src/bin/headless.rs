@@ -108,6 +108,17 @@ struct Args {
     )]
     scene_threads: Option<usize>,
 
+    /// Per-scene JS heap cap in MiB, 16 to 4096; absent = 512. Takes the place of
+    /// DCL_SCENE_HEAP_MB
+    #[arg(
+        long,
+        value_name = "mb",
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new()
+            .range(dcl_deno::MIN_SCENE_HEAP_MB as u64..=dcl_deno::MAX_SCENE_HEAP_MB as u64),
+        help_heading = HEADLESS
+    )]
+    scene_heap_mb: Option<usize>,
+
     /// Scene tick rate
     #[arg(
         long,
@@ -495,6 +506,12 @@ fn main() -> AppExit {
     // locally with the heap it has there
     if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
         std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
+    }
+    if let Some(mb) = args.scene_heap_mb {
+        std::env::set_var(dcl_deno::SCENE_HEAP_MB_ENV, mb.to_string());
+    }
+    if std::env::var_os(dcl_deno::SCENE_DROP_SOURCE_ENV).is_none() {
+        std::env::set_var(dcl_deno::SCENE_DROP_SOURCE_ENV, "1");
     }
     init_runtime().unwrap();
 

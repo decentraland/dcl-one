@@ -249,13 +249,49 @@ const SCENE_LIMITS: SceneLimits = SceneLimits {
     array_buffers: MAX_SCENE_ARRAY_BUFFER_BYTES,
 };
 
+/// The heap cap in bytes for `setting`, the value of `DCL_SCENE_HEAP_MB` (the headless server's
+/// `--scene-heap-mb`) in MiB: 512 MiB when it is absent, and within [`crate::MIN_SCENE_HEAP_MB`]
+/// and [`crate::MAX_SCENE_HEAP_MB`]. An error when it is not a whole number of MiB.
+fn scene_heap_bytes(setting: Option<&str>) -> Result<usize, std::num::ParseIntError> {
+    let Some(setting) = setting else {
+        return Ok(MAX_SCENE_HEAP_BYTES);
+    };
+    let mb = setting.trim().parse::<usize>()?;
+    Ok(mb.clamp(crate::MIN_SCENE_HEAP_MB, crate::MAX_SCENE_HEAP_MB) * 1024 * 1024)
+}
+
+/// The least a scene's heap limit rises past its cap while the scene is being terminated, the
+/// room an allocation in flight has to fit in.
+const TERMINATION_HEADROOM: usize = 1024 * 1024 * 1024;
+
+/// The heap limit after a near-limit trip at `current`, for a scene capped at `max_heap`: the cap
+/// plus the larger of the cap and [`TERMINATION_HEADROOM`], at once. V8 stops the process when
+/// an allocation in flight does not fit under the limit, and it calls back only a few times for
+/// one allocation, so the whole room is granted on the first trip.
+fn raised_heap_limit(current: usize, max_heap: usize) -> usize {
+    max_heap
+        .saturating_add(max_heap.max(TERMINATION_HEADROOM))
+        .max(current)
+}
+
 pub fn create_runtime(
     inspect: bool,
     super_user: bool,
     storage_root: &str,
     kill_flag: KillFlag,
 ) -> (JsRuntime, Option<InspectorServer>) {
-    create_runtime_with_limits(inspect, super_user, storage_root, kill_flag, SCENE_LIMITS)
+    let heap_setting = std::env::var(crate::SCENE_HEAP_MB_ENV).ok();
+    let limits = SceneLimits {
+        heap: scene_heap_bytes(heap_setting.as_deref()).unwrap_or_else(|_| {
+            bevy::log::warn!(
+                "{} is not a whole number of MiB: {heap_setting:?}; the cap is 512 MiB",
+                crate::SCENE_HEAP_MB_ENV
+            );
+            MAX_SCENE_HEAP_BYTES
+        }),
+        ..SCENE_LIMITS
+    };
+    create_runtime_with_limits(inspect, super_user, storage_root, kill_flag, limits)
 }
 
 fn create_runtime_with_limits(
@@ -300,9 +336,6 @@ fn create_runtime_with_limits(
         })),
         ..Default::default()
     };
-
-    // granted on each near-limit trip while the scene is being terminated
-    const HEAP_LIMIT_MARGIN: usize = 128 * 1024 * 1024;
 
     let array_buffers = array_buffers::ArrayBufferBudget::new(limits.array_buffers);
 
@@ -357,13 +390,10 @@ fn create_runtime_with_limits(
         let logged = std::sync::atomic::AtomicBool::new(false);
         runtime.add_near_heap_limit_callback(move |current, _initial| {
             end_over_limit(&logged, &format_args!("{max_heap}-byte heap cap"));
-            // V8 aborts the process if an allocation in flight still does not fit, and the
-            // termination only runs once it does, so every trip grants a margin. The ceiling
-            // bounds what a scene that keeps allocating through termination can reach.
-            current
-                .saturating_add(HEAP_LIMIT_MARGIN)
-                .min(max_heap.saturating_mul(2))
-                .max(current)
+            // V8 stops the process if an allocation in flight still does not fit, and the
+            // termination only runs once it does. The raised limit bounds what a scene that
+            // keeps allocating through termination can reach.
+            raised_heap_limit(current, max_heap)
         });
     }
 
@@ -823,6 +853,13 @@ const SYSTEM_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The scene's source is handed over on its first load instead of kept for the scene's life;
+/// the headless server opts in with `DCL_SCENE_DROP_SOURCE=1`.
+fn drop_scene_source() -> bool {
+    static DROP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DROP.get_or_init(|| std::env::var(crate::SCENE_DROP_SOURCE_ENV).is_ok_and(|v| v == "1"))
+}
+
 // synchronously returns a string containing JS code from the file system
 #[op2]
 #[string]
@@ -834,6 +871,13 @@ fn op_require(
 
     match module_spec.as_str() {
         // user module load
+        "~scene.js" if drop_scene_source() => state
+            .borrow_mut()
+            .try_take::<SceneJsFile>()
+            .map(|file| {
+                std::sync::Arc::try_unwrap(file.0).unwrap_or_else(|shared| (*shared).clone())
+            })
+            .ok_or_else(|| generic_error("the scene source was already loaded").into()),
         "~scene.js" => Ok(state.borrow().borrow::<SceneJsFile>().0.as_ref().clone()),
         // system api (only allowed for su scene)
         "~system/BevyExplorerApi" => {
@@ -1514,5 +1558,47 @@ mod tests {
             0,
             "a scene request went through the proxy"
         );
+    }
+
+    const MIB: usize = 1024 * 1024;
+
+    // the variable takes the range the flag has, so setting it directly cannot leave it; a
+    // value that is not a whole number of MiB is an error, which the scene host reports
+    #[test]
+    fn the_scene_heap_cap_stays_within_its_range() {
+        use super::{scene_heap_bytes, MAX_SCENE_HEAP_BYTES};
+        let floor = crate::MIN_SCENE_HEAP_MB * MIB;
+        let ceiling = crate::MAX_SCENE_HEAP_MB * MIB;
+        assert_eq!(scene_heap_bytes(None), Ok(MAX_SCENE_HEAP_BYTES));
+        assert_eq!(scene_heap_bytes(Some("64")), Ok(64 * MIB));
+        assert_eq!(scene_heap_bytes(Some("16")), Ok(floor));
+        assert_eq!(scene_heap_bytes(Some("1")), Ok(floor));
+        assert_eq!(scene_heap_bytes(Some("0")), Ok(floor));
+        assert_eq!(scene_heap_bytes(Some("4096")), Ok(ceiling));
+        assert_eq!(scene_heap_bytes(Some(&usize::MAX.to_string())), Ok(ceiling));
+        for bad in ["not a number", "-1", "16.5", ""] {
+            assert!(scene_heap_bytes(Some(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    // the first trip raises the limit to the cap plus the larger of the cap and the termination
+    // headroom, and it is never lowered
+    #[test]
+    fn the_raised_heap_limit_is_granted_at_once() {
+        use super::{raised_heap_limit, MAX_SCENE_HEAP_BYTES, TERMINATION_HEADROOM};
+        let small = crate::MIN_SCENE_HEAP_MB * MIB;
+        assert_eq!(
+            raised_heap_limit(small, small),
+            small + TERMINATION_HEADROOM
+        );
+        let large = MAX_SCENE_HEAP_BYTES;
+        assert_eq!(
+            raised_heap_limit(large, large),
+            large + TERMINATION_HEADROOM
+        );
+        let largest = crate::MAX_SCENE_HEAP_MB * MIB;
+        assert_eq!(raised_heap_limit(largest, largest), 2 * largest);
+        assert_eq!(raised_heap_limit(3 * largest, largest), 3 * largest);
+        assert_eq!(raised_heap_limit(usize::MAX, large), usize::MAX);
     }
 }
