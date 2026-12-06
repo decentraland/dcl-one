@@ -50,6 +50,13 @@ use wallet::{
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
 const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
+/// Malloc arenas in the engine.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_ARENAS: u8 = 2;
+/// The fewest malloc arenas the scene host gets: it has one per scene thread.
+const MIN_SCENE_HOST_ARENAS: usize = 2;
+/// Seconds between returning freed memory to the OS, in the engine and in the scene host.
+const MALLOC_TRIM_SECS: u64 = 10;
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -386,16 +393,26 @@ fn disable_transparent_huge_pages() {
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
 /// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
-/// environment.
-fn tune_for_server() {
-    // two malloc arenas instead of up to eight per core: the engine's threads mostly wait, and
-    // every extra arena keeps its own free memory
+/// other thread starts, so no malloc arena but the first exists when the engine's limit is set,
+/// and before the JS sidecar, which inherits the variables it sets. The trim thread it starts
+/// reads no environment.
+fn tune_for_server(args: &Args) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        // SAFETY: mallopt takes integers and changes no memory we hold
-        if unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } != 1 {
-            eprintln!("[headless] could not limit malloc arenas");
+        // two malloc arenas instead of up to eight per core: the engine's threads mostly wait,
+        // and every extra arena keeps its own free memory. An operator's MALLOC_ARENA_MAX,
+        // which glibc read at startup, stands
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            // SAFETY: mallopt takes integers and changes no memory we hold
+            if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
+                eprintln!("[headless] could not limit malloc arenas");
+            }
+        }
+        // glibc keeps freed memory inside its arenas: a scene that finished loading or was
+        // removed leaves its peak behind until it is trimmed back to the OS. Started after the
+        // arena limit, as the first thread beside this one
+        if let Err(e) = dcl_deno::start_malloc_trim(Duration::from_secs(MALLOC_TRIM_SECS)) {
+            eprintln!("[headless] could not start the malloc trim thread: {e}");
         }
     }
     // the JS sidecar keeps mimalloc (it is the desktop client's too): it hands freed pages back
@@ -403,20 +420,28 @@ fn tune_for_server() {
     if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
         std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
     }
+    // V8's native allocations in the sidecar are glibc's: limited arenas, and freed memory
+    // returned as the engine's own is
+    if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
+        // glibc reads its own variable when the sidecar starts; an operator's value stands
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            // one per scene thread: with fewer, scene threads wait on each other's allocations
+            let arenas = scene_threads(args).max(MIN_SCENE_HOST_ARENAS);
+            std::env::set_var("MALLOC_ARENA_MAX", arenas.to_string());
+        }
+        if std::env::var_os(dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
+            std::env::set_var(
+                dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV,
+                MALLOC_TRIM_SECS.to_string(),
+            );
+        }
+    }
 }
 
 /// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
 fn scene_threads(args: &Args) -> usize {
     args.scene_threads
         .unwrap_or(if args.orchestrated { 16 } else { 4 })
-}
-
-/// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
-/// leaves its peak behind until it is trimmed back to the OS.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn trim_freed_memory() {
-    // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
-    unsafe { libc::malloc_trim(0) };
 }
 
 fn main() -> AppExit {
@@ -445,7 +470,7 @@ fn main() -> AppExit {
     let args = parse_args();
     TIMEOUT.set(args.timeout).ok();
     if args.orchestrated {
-        tune_for_server();
+        tune_for_server(&args);
     }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
@@ -583,17 +608,6 @@ fn main() -> AppExit {
     }
 
     app.add_systems(PreUpdate, supervisor);
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        if args.orchestrated {
-            app.add_systems(
-                Last,
-                trim_freed_memory.run_if(bevy::time::common_conditions::on_real_timer(
-                    Duration::from_secs(10),
-                )),
-            );
-        }
-    }
     #[cfg(unix)]
     {
         shutdown_signal::install();
