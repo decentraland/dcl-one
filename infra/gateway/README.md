@@ -108,8 +108,7 @@ paths credits-server itself serves under `/credits` (the bare `/credits`,
 `/credits` mount. `/credits/iap/...` is prefixed the same way for parity,
 though the node does not serve it yet.
 Any other `/credits/...` path is taken as already prefixed: Stripe's
-`/credits/webhook`, and the node's own `/credits/packs/{sku}/...` and
-`/credits/checkout/{id}`. A scene builds a service
+`/credits/webhook`, and the node's own `/credits/packs/{sku}/...`. A scene builds a service
 URL from its realm base URL, so the realm hosts `worlds-content-server`,
 `realm-provider` and `realm-provider-ea` leave a path under `/comms-gatekeeper/`
 or `/cast-presenter-service/` unprefixed; no service of these hosts has such a path.

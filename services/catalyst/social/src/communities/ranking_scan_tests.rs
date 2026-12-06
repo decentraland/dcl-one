@@ -940,6 +940,45 @@ async fn a_window_zero_drops_the_earlier_chains_continuations() {
     remove(&pool, community).await;
 }
 
+/// A shrunk window 0 (under 1,000 ordinals, run in the drain's loop) and an
+/// earlier chain's continuation of the same event claimed by the same batch:
+/// the continuation is skipped, so one chain goes on, not two.
+#[tokio::test]
+async fn a_batch_skips_an_earlier_chains_continuation_after_a_window_zero() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    let starts: Vec<_> = (0..10_000)
+        .map(|k| now - Duration::days(20) + Duration::minutes(k))
+        .collect();
+    event(&pool, community, "batched", &starts, 1000).await;
+    drained(&pool).await;
+    sqlx::raw_sql(
+        "INSERT INTO social.community_ranking_dirty (event_id, from_ordinal, max_ordinals) VALUES ('batched', 0, 500); \
+         INSERT INTO social.community_ranking_dirty (event_id, from_ordinal, max_ordinals) VALUES ('batched', 2000, 1000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("SELECT social.ranking_drain(10)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let chains: Vec<(i32, i32)> = journal(&pool)
+        .await
+        .into_iter()
+        .filter(|(e, from, _)| e.as_deref() == Some("batched") && *from > 0)
+        .map(|(_, from, max)| (from, max))
+        .collect();
+    assert_eq!(chains.len(), 1, "one chain: {chains:?}");
+    assert_eq!(chains[0].0, 500, "the window 0's continuation: {chains:?}");
+    assert_pending_matches(&pool, "batched", "one chain to the end").await;
+    remove(&pool, community).await;
+}
+
 /// A deleted community takes its live rows with it, so none holds a slot of
 /// the live page afterwards.
 #[tokio::test]
