@@ -65,6 +65,30 @@ pub(super) fn locks_cursor_before_projection_write(indexer: &str) -> bool {
     CURSOR_FIRST_INDEXERS.contains(&indexer)
 }
 
+/// Whether `error` is a sales admission fence another writer held. The
+/// triggers that keep the admission's state claim their fence without
+/// waiting (`shop.claim_nft_watch_fence`, `shop.claim_store_sale_issue_fence`)
+/// and fail at once with lock_not_available, naming the fence's table; the
+/// pass runs again at its next interval, an ordinary outcome rather than a
+/// failure. Any other lock_not_available is a failure.
+pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
+            .is_some_and(|d| {
+                d.code() == "55P03"
+                    && d.schema() == Some("shop")
+                    && matches!(
+                        d.table(),
+                        Some("nft_watch_fence" | "store_sale_issue_fence")
+                    )
+                    && d.message().contains("held by another writer")
+            })
+    })
+}
+
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
@@ -2129,6 +2153,9 @@ pub(crate) async fn open(
     }
     if cur.last_block >= cur.start_block {
         let stored = cur.last_block_hash.as_deref().unwrap_or("");
+        let shared = at_checkpoint
+            .filter(|h| u64::try_from(cur.last_block).ok() == Some(h.number))
+            .is_some();
         let header =
             match at_checkpoint.filter(|h| u64::try_from(cur.last_block).ok() == Some(h.number)) {
                 Some(h) => h.clone(),
@@ -2141,6 +2168,29 @@ pub(crate) async fn open(
                     header.value
                 }
             };
+        // One read on another hash may be an endpoint answering from
+        // another node: the cursor is taken as diverged only when a fresh
+        // read of its block agrees.
+        let header = if header.hash == stored {
+            header
+        } else {
+            let again = source
+                .header(casts::to_u64(cur.last_block)?)
+                .await
+                .context("eth_getBlockByNumber at the cursor, read again")?;
+            out.requests += again.requests;
+            if again.value.hash == stored {
+                tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
+                if shared {
+                    // The shared walk read that header once for every member
+                    // and builds their filters from its time: this pass of
+                    // the member ends here, and the next one reads it again.
+                    out.elapsed_ms = casts::millis(started.elapsed());
+                    return Ok(Opening::Ended(out));
+                }
+            }
+            again.value
+        };
         if header.hash != stored {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
@@ -2584,6 +2634,16 @@ async fn walk(
                     .await;
                 }
                 Err(e) if e.downcast_ref::<Fenced>().is_some() => return Err(e),
+                // A held sales admission fence: the next pass repairs again.
+                // Its requests count and the estate repair keeps its budget,
+                // as after a failure, but no failure is counted.
+                Err(e) if admission_fence_held(&e) => {
+                    if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
+                        out.requests += attempt.requests;
+                    }
+                    tracing::info!(indexer=name, network=net.db_name(), error=%format!("{e:#}"), "sales history repair met a held sales admission fence; the next pass retries");
+                    remaining = reserved;
+                }
                 Err(e) => {
                     if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
                         out.requests += attempt.requests;
@@ -2607,6 +2667,7 @@ async fn walk(
         Close {
             fold_since: cur.fold_through,
             remaining,
+            safe_head,
         },
         &mut out,
     )
@@ -2647,13 +2708,21 @@ async fn diverged(
 pub struct Close {
     pub fold_since: Option<i64>,
     pub remaining: usize,
+    /// The safe head the pass walked toward, read before its windows. The
+    /// close publishes against the higher of it and its own read after the
+    /// fold: a safe head (Polygon's finalized block, Ethereum's head less its
+    /// confirmations) does not go back, so a lower read is an endpoint
+    /// answering from a node behind, not the chain.
+    pub safe_head: u64,
 }
 
 /// The close of a pass that reached its target at `out.indexed_to`: the fold
 /// of what was touched since `fold_since`, its record, a fresh read of the
-/// heads, and the publish (or its withdrawal) against them. A publish the
-/// index holds back ([`ChainIndex::publish`]) withdraws nothing: the standing
-/// publication serves until a later pass publishes.
+/// heads, and the publish (or its withdrawal) against them: the higher of
+/// that read and the pass's own safe head ([`Close::safe_head`]). Every
+/// withdrawal is logged with its reason. A publish the index holds back
+/// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
+/// serves until a later pass publishes.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -2677,7 +2746,7 @@ pub(crate) async fn close(
         .context("eth_blockNumber after the fold")?;
     out.requests += latest.requests;
     let latest = latest.value;
-    let latest_safe = match net {
+    let read_safe = match net {
         ChainNet::Matic => {
             let finalized = source
                 .finalized()
@@ -2688,17 +2757,50 @@ pub(crate) async fn close(
         }
         ChainNet::Ethereum => latest.saturating_sub(net.confirmations()),
     };
+    let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
-    if may_publish
-        && !held_short
-        && u64::try_from(out.indexed_to)
-            .is_ok_and(|b| b <= latest_safe && within_publish_lag(net, latest, b))
-    {
+    let indexed = u64::try_from(out.indexed_to).ok();
+    let withheld = if !may_publish {
+        Some("the fold still owes work")
+    } else if held_short {
+        Some("the walk is held at its stop block")
+    } else if indexed.is_none_or(|b| b > latest_safe) {
+        Some("the fold is past the safe head")
+    } else if indexed.is_some_and(|b| !within_publish_lag(net, latest, b)) {
+        Some("the fold is too far behind the head")
+    } else {
+        None
+    };
+    if withheld.is_none() {
         out.published = mark_folded(pool, ix, owner, out.indexed_to).await?;
         if out.published {
             ix.published(pool, out.indexed_to).await;
         }
     } else {
+        let why = withheld.unwrap_or_default();
+        // Owed work and a stop block are states the walk is in for a while;
+        // the head checks failing are what a reader sees as a gap.
+        if may_publish && !held_short {
+            tracing::warn!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                head = latest,
+                safe = latest_safe,
+                read_safe,
+                pass_safe = close.safe_head,
+                why,
+                "marketplace index: the fold is not published; its publication is withdrawn"
+            );
+        } else {
+            tracing::info!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                why,
+                "marketplace index: the fold is not published; its publication is withdrawn"
+            );
+        }
         unpublish(pool, owner, out.indexed_to).await?;
     }
     if out.published && close.remaining > 0 {

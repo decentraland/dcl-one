@@ -1075,6 +1075,27 @@ async fn read_through_is_off_by_default_and_needs_a_source() {
 }
 
 #[test]
+fn missing_values_reads_doc_pointers_without_parsing_json() {
+    let docs = vec![EntityDoc {
+        id: "bafkreiabc".into(),
+        pointers: vec!["0,0".into(), "URN:DeCeNtRaLaNd:Off-Chain:Test".into()],
+        json: bytes::Bytes::from_static(b"not-valid-json"),
+    }];
+    let missing = missing_values(
+        false,
+        &[
+            "0,0".into(),
+            "urn:decentraland:off-chain:test".into(),
+            "1,1".into(),
+            "1,1".into(),
+        ],
+        &docs,
+        &Denylist::default(),
+    );
+    assert_eq!(missing, vec!["1,1"]);
+}
+
+#[test]
 fn a_long_key_enters_the_negative_cache_as_its_digest() {
     assert_eq!(negative_key("bafkreiabc"), "bafkreiabc");
     let long = "a".repeat(10_000);

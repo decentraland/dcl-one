@@ -1128,15 +1128,40 @@ pub async fn mark_folded<'e>(
     settings: &Settings,
     head: u64,
 ) -> Result<bool, sqlx::Error> {
+    publish_fold(pool, settings, head, None).await
+}
+
+/// [`mark_folded`] for a pass that read the cursor's `rewrites` together
+/// with its fold's lower bound: it publishes only while `rewrites` is still
+/// that value. A rewrite since then (an offline rights reset, a rewind)
+/// leaves the cursor as the rewrite left it, and the next pass folds from
+/// what it reads then: every right, after a reset.
+pub(crate) async fn mark_folded_unrewritten<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    settings: &Settings,
+    head: u64,
+    rewrites: i64,
+) -> Result<bool, sqlx::Error> {
+    publish_fold(pool, settings, head, Some(rewrites)).await
+}
+
+async fn publish_fold<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    settings: &Settings,
+    head: u64,
+    rewrites: Option<i64>,
+) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE land_authz.index_cursor SET folded_block = last_block, folded_at = timezone('UTC', now()) \
          WHERE network = $1 AND last_block = $2 AND full_replay_started \
-           AND land_registry = $3 AND estate_registry = $4",
+           AND land_registry = $3 AND estate_registry = $4 \
+           AND ($5::bigint IS NULL OR rewrites = $5)",
     )
     .bind(&settings.network)
     .bind(row_block(head))
     .bind(&settings.land_registry)
     .bind(&settings.estate_registry)
+    .bind(rewrites)
     .execute(pool)
     .await?;
     Ok(updated.rows_affected() == 1)
@@ -2136,7 +2161,17 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
             return Ok(outcome);
         }
     }
-    let since = row.folded_block;
+    // The fold's lower bound and the cursor's `rewrites`, read in one
+    // statement: the publication below requires the same `rewrites`, so a
+    // rewrite between the two (an offline rights reset, a rewind) is not
+    // covered by a fold chosen before it.
+    let (since, rewrites): (Option<i64>, i64) = sqlx::query_as(
+        "SELECT folded_block, rewrites FROM land_authz.index_cursor WHERE network = $1",
+    )
+    .bind(&settings.network)
+    .fetch_one(pool)
+    .await
+    .context("the cursor's fold bound")?;
     let counts = async {
         let mut tx = pool.begin().await?;
         let counts = fold_in_tx(&mut tx, settings, since).await?;
@@ -2167,7 +2202,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     // lease does not publish LAND rights on its own reading.
     outcome.published = async {
         let mut tx = pool.begin().await?;
-        let published = mark_folded(&mut *tx, settings, target).await?;
+        let published = mark_folded_unrewritten(&mut *tx, settings, target, rewrites).await?;
         ctx.check_fence(&mut tx).await?;
         tx.commit().await?;
         Ok::<_, IndexError>(published)
@@ -2175,7 +2210,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     .await
     .context("publishing the fold")?;
     if !outcome.published {
-        tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or no full replay recorded)");
+        tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or rewritten, or no full replay recorded)");
     }
     // Publish ordinary ownership before potentially slow historical repair.
     // A cancelled/timed-out repair retains committed chunks and leaves its

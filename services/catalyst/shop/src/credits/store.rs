@@ -30,7 +30,8 @@ pub struct Credits {
     pub(crate) packs_reload: Arc<tokio::sync::Mutex<()>>,
     pub(crate) packs_revision: Arc<std::sync::atomic::AtomicI64>,
     /// The chain of a configured CreditUsed index (`usage.rs`): the expiry
-    /// sweep then waits for the index to read past a pledge's expiry.
+    /// sweep waits for the index to read past a pledge's expiry, and with
+    /// none it releases no pledge.
     pub(crate) usage_chain: Option<i64>,
     /// The grant notification's link (`SHOP_BASE_URL`).
     pub(crate) shop_base_url: Arc<str>,
