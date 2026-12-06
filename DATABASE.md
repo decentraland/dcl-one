@@ -3343,7 +3343,8 @@ lock, under pinned `DateStyle` and `TimeZone`:
   becomes its events' entries), so one slow head never holds the rest. The drain's
   3 s budget is checked between transactions, never by abandoning one midway, so no
   orphaned statement keeps the advisory lock. A window 0 drops the event's queued
-  continuations of an earlier chain. A drain error is reported after the pass's
+  continuations of an earlier chain, and a drain batch skips one it claimed
+  after a window 0 or a rebuild of the same batch. A drain error is reported after the pass's
   credit, which runs anyway.
 - The credit takes at most 100 occurrences a pass: up to 400 due pending rows, then
   one page of at most 100 live keys after the pass's cursor, read by key before any
