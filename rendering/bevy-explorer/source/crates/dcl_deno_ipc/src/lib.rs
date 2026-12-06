@@ -5,7 +5,7 @@ use bevy::log::{debug, error, warn};
 use common::structs::SceneJsFile;
 use common::sync::RwLockExt;
 use common::{
-    rpc::{rmp_encode, IpcMessage, ResponseContext, ENGINE_IPC_CONTEXT},
+    rpc::{rmp_encode_into, IpcMessage, ResponseContext, ENGINE_IPC_CONTEXT},
     structs::GlobalCrdtStateUpdate,
 };
 use dcl_types::{
@@ -446,55 +446,30 @@ pub fn spawn_scene(
     (main_sx, None)
 }
 
-/// One message of the bridge is an 8-byte little-endian length and a msgpack body. A message is
-/// built in one kept buffer and written at once, and the reader buffers the stream and keeps its
-/// decode buffer; with `DCL_IPC_BUFFERED_FRAMES=0` each message is two writes and is read without a
-/// stream buffer into a new one. The bytes are the same, so the two ends need not agree.
-fn buffered_frames() -> bool {
-    static BUFFERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *BUFFERED.get_or_init(|| std::env::var("DCL_IPC_BUFFERED_FRAMES").map_or(true, |v| v != "0"))
-}
-
 const FRAME_HEADER_BYTES: usize = 8;
 const READ_BUFFER_BYTES: usize = 32 * 1024;
 /// A kept buffer that one large message grew past this is released.
 const KEPT_BUFFER_BYTES: usize = 1024 * 1024;
 
+/// Writes the bridge's messages, each an 8-byte little-endian length and a msgpack body, built
+/// in one kept buffer and written at once.
 pub struct FrameWriter<W> {
     stream: W,
-    buffered: bool,
     frame: Vec<u8>,
 }
 
 impl<W: AsyncWrite + Unpin> FrameWriter<W> {
     pub fn new(stream: W) -> Self {
-        Self::with_buffering(stream, buffered_frames())
-    }
-
-    pub fn with_buffering(stream: W, buffered: bool) -> Self {
         Self {
             stream,
-            buffered,
             frame: Vec::new(),
         }
     }
 
-    pub async fn write<T: Serialize>(&mut self, value: &T) -> std::io::Result<()> {
-        if !self.buffered {
-            let bytes = rmp_encode(value).map_err(std::io::Error::other)?;
-            self.stream
-                .write_all(&(bytes.len() as u64).to_le_bytes())
-                .await?;
-            return self.stream.write_all(&bytes).await;
-        }
+    async fn write<T: Serialize>(&mut self, value: &T) -> std::io::Result<()> {
         self.frame.clear();
         self.frame.resize(FRAME_HEADER_BYTES, 0);
-        // as `rmp_encode`: positional, or named for the values that need it
-        if rmp_serde::encode::write(&mut self.frame, value).is_err() {
-            self.frame.truncate(FRAME_HEADER_BYTES);
-            rmp_serde::encode::write_named(&mut self.frame, value)
-                .map_err(std::io::Error::other)?;
-        }
+        rmp_encode_into(&mut self.frame, value).map_err(std::io::Error::other)?;
         let len = (self.frame.len() - FRAME_HEADER_BYTES) as u64;
         self.frame[..FRAME_HEADER_BYTES].copy_from_slice(&len.to_le_bytes());
         let result = self.stream.write_all(&self.frame).await;
@@ -505,60 +480,33 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
     }
 }
 
-enum FrameSource<R> {
-    Direct(R),
-    Buffered(tokio::io::BufReader<R>),
-}
-
+/// Reads the messages a [`FrameWriter`] wrote through a stream buffer, into a kept buffer.
 pub struct FrameReader<R> {
-    stream: FrameSource<R>,
+    stream: tokio::io::BufReader<R>,
     frame: Vec<u8>,
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
     pub fn new(stream: R) -> Self {
-        Self::with_buffering(stream, buffered_frames())
-    }
-
-    pub fn with_buffering(stream: R, buffered: bool) -> Self {
         Self {
-            stream: if buffered {
-                FrameSource::Buffered(tokio::io::BufReader::with_capacity(
-                    READ_BUFFER_BYTES,
-                    stream,
-                ))
-            } else {
-                FrameSource::Direct(stream)
-            },
+            stream: tokio::io::BufReader::with_capacity(READ_BUFFER_BYTES, stream),
             frame: Vec::new(),
         }
     }
 
-    /// The next message's body; `None` once the stream ends between messages, an error when it
-    /// ends inside one.
+    /// The next message's body; `None` once the stream ends or fails before a whole length is
+    /// read, an error when it ends inside a body.
     pub async fn next(&mut self) -> std::io::Result<Option<&[u8]>> {
         let mut header = [0u8; FRAME_HEADER_BYTES];
-        let read = match &mut self.stream {
-            FrameSource::Direct(stream) => stream.read_exact(&mut header).await,
-            FrameSource::Buffered(stream) => stream.read_exact(&mut header).await,
-        };
-        if read.is_err() {
+        if self.stream.read_exact(&mut header).await.is_err() {
             return Ok(None);
         }
         let len = u64::from_le_bytes(header) as usize;
-        match &mut self.stream {
-            FrameSource::Direct(stream) => {
-                self.frame = vec![0u8; len];
-                stream.read_exact(&mut self.frame).await?;
-            }
-            FrameSource::Buffered(stream) => {
-                if self.frame.capacity() > KEPT_BUFFER_BYTES.max(len) {
-                    self.frame = Vec::new();
-                }
-                self.frame.resize(len, 0);
-                stream.read_exact(&mut self.frame).await?;
-            }
+        if self.frame.capacity() > KEPT_BUFFER_BYTES.max(len) {
+            self.frame = Vec::new();
         }
+        self.frame.resize(len, 0);
+        self.stream.read_exact(&mut self.frame).await?;
         Ok(Some(&self.frame))
     }
 }
@@ -610,16 +558,23 @@ mod frame_tests {
         ]
     }
 
-    async fn wire(buffered: bool) -> Vec<u8> {
-        let mut writer = FrameWriter::with_buffering(Vec::new(), buffered);
+    async fn wire() -> Vec<u8> {
+        let mut writer = FrameWriter::new(Vec::new());
         for message in messages() {
             writer.write(&message).await.unwrap();
         }
         writer.stream
     }
 
-    async fn read_all(bytes: &[u8], buffered: bool) -> std::io::Result<Vec<(u64, Vec<u8>)>> {
-        let mut reader = FrameReader::with_buffering(bytes, buffered);
+    /// A message as the bridge frames it: its body's length, then the body.
+    fn framed(body: Vec<u8>) -> Vec<u8> {
+        let mut frame = (body.len() as u64).to_le_bytes().to_vec();
+        frame.extend(body);
+        frame
+    }
+
+    async fn read_all(bytes: &[u8]) -> std::io::Result<Vec<(u64, Vec<u8>)>> {
+        let mut reader = FrameReader::new(bytes);
         let mut read = Vec::new();
         while let Some(frame) = reader.next().await? {
             read.push(rmp_serde::from_slice(frame).unwrap());
@@ -628,42 +583,38 @@ mod frame_tests {
     }
 
     #[test]
-    fn buffered_and_unbuffered_writers_put_the_same_bytes_on_the_wire() {
-        let (buffered, unbuffered) = run(async { (wire(true).await, wire(false).await) });
-        assert_eq!(buffered, unbuffered);
-        let first_len = u64::from_le_bytes(buffered[..8].try_into().unwrap());
-        assert_eq!(
-            first_len as usize,
-            rmp_serde::to_vec(&messages()[0]).unwrap().len()
-        );
+    fn each_message_is_its_length_and_its_positional_body() {
+        let expected: Vec<u8> = messages()
+            .iter()
+            .flat_map(|message| framed(rmp_serde::to_vec(message).unwrap()))
+            .collect();
+        assert_eq!(run(wire()), expected);
     }
 
     #[test]
-    fn each_reader_reads_what_each_writer_wrote() {
+    fn a_reader_reads_what_a_writer_wrote() {
         run(async {
-            for written_buffered in [true, false] {
-                let bytes = wire(written_buffered).await;
-                for read_buffered in [true, false] {
-                    assert_eq!(read_all(&bytes, read_buffered).await.unwrap(), messages());
-                }
-            }
+            assert_eq!(read_all(&wire().await).await.unwrap(), messages());
         });
     }
 
     #[test]
-    fn a_stream_that_ends_inside_a_message_is_an_error() {
+    fn a_stream_that_ends_inside_a_body_is_an_error() {
         run(async {
-            let bytes = wire(true).await;
-            for buffered in [true, false] {
-                // inside the last body
-                assert!(read_all(&bytes[..bytes.len() - 1], buffered).await.is_err());
-                // inside a length: the stream is taken as ended
-                let third = 8 + rmp_serde::to_vec(&messages()[0]).unwrap().len();
-                assert_eq!(
-                    read_all(&bytes[..third + 4], buffered).await.unwrap(),
-                    messages()[..1]
-                );
-            }
+            let bytes = wire().await;
+            assert!(read_all(&bytes[..bytes.len() - 1]).await.is_err());
+        });
+    }
+
+    #[test]
+    fn a_stream_that_ends_inside_a_length_ends_after_the_messages_before_it() {
+        run(async {
+            let bytes = wire().await;
+            let second_message = 8 + rmp_serde::to_vec(&messages()[0]).unwrap().len();
+            assert_eq!(
+                read_all(&bytes[..second_message + 4]).await.unwrap(),
+                messages()[..1]
+            );
         });
     }
 
@@ -671,39 +622,43 @@ mod frame_tests {
     fn a_large_message_does_not_stay_in_the_kept_buffers() {
         run(async {
             let large = (9u64, vec![5u8; 2 * KEPT_BUFFER_BYTES]);
-            let mut writer = FrameWriter::with_buffering(Vec::new(), true);
+            let mut writer = FrameWriter::new(Vec::new());
             writer.write(&large).await.unwrap();
             assert_eq!(writer.frame.capacity(), 0);
             writer.write(&(1u64, vec![1u8])).await.unwrap();
             let bytes = std::mem::take(&mut writer.stream);
-            let mut reader = FrameReader::with_buffering(bytes.as_slice(), true);
+            let mut reader = FrameReader::new(bytes.as_slice());
             assert!(reader.next().await.unwrap().unwrap().len() > KEPT_BUFFER_BYTES);
             reader.next().await.unwrap().unwrap();
             assert!(reader.frame.capacity() <= KEPT_BUFFER_BYTES);
         });
     }
 
-    #[test]
-    fn a_value_that_needs_field_names_is_written_named() {
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-        struct Flat {
-            a: u8,
-            #[serde(flatten)]
-            rest: std::collections::BTreeMap<String, u8>,
+    /// Writes part of an array and fails the first time it is serialized, and is `7` after.
+    #[derive(Default)]
+    struct RefusedOnce(std::cell::Cell<bool>);
+
+    impl serde::Serialize for RefusedOnce {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::{Error, SerializeSeq};
+            if !self.0.replace(true) {
+                let mut seq = serializer.serialize_seq(Some(2))?;
+                seq.serialize_element(&1u8)?;
+                return Err(S::Error::custom("refused"));
+            }
+            serializer.serialize_u8(7)
         }
-        let value = Flat {
-            a: 1,
-            rest: [("b".to_owned(), 2)].into(),
-        };
+    }
+
+    #[test]
+    fn a_value_positional_encoding_refuses_is_written_named_alone() {
         run(async {
-            let mut buffered = FrameWriter::with_buffering(Vec::new(), true);
-            buffered.write(&value).await.unwrap();
-            let mut unbuffered = FrameWriter::with_buffering(Vec::new(), false);
-            unbuffered.write(&value).await.unwrap();
-            assert_eq!(buffered.stream, unbuffered.stream);
-            let mut reader = FrameReader::with_buffering(buffered.stream.as_slice(), true);
-            let read: Flat = rmp_serde::from_slice(reader.next().await.unwrap().unwrap()).unwrap();
-            assert_eq!(read, value);
+            let mut writer = FrameWriter::new(Vec::new());
+            writer.write(&RefusedOnce::default()).await.unwrap();
+            assert_eq!(
+                writer.stream,
+                framed(rmp_serde::to_vec_named(&7u8).unwrap())
+            );
         });
     }
 }

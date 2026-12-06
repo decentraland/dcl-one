@@ -525,5 +525,20 @@ pub struct EntityDefinitionResponse {
 // the message format is much larger but flattens and values are rare in our ipc api,
 // so we default try to encode without
 pub fn rmp_encode<T: Serialize>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    rmp_serde::to_vec(value).or_else(|_| rmp_serde::to_vec_named(value))
+    let mut bytes = Vec::with_capacity(128);
+    rmp_encode_into(&mut bytes, value)?;
+    Ok(bytes)
+}
+
+/// Appends `value` to `bytes` as [`rmp_encode`] encodes it; on an error `bytes` is as it was.
+pub fn rmp_encode_into<T: Serialize>(
+    bytes: &mut Vec<u8>,
+    value: &T,
+) -> Result<(), rmp_serde::encode::Error> {
+    let start = bytes.len();
+    if rmp_serde::encode::write(bytes, value).is_ok() {
+        return Ok(());
+    }
+    bytes.truncate(start);
+    rmp_serde::encode::write_named(bytes, value).inspect_err(|_| bytes.truncate(start))
 }
