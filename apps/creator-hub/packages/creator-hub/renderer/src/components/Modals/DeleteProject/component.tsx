@@ -4,7 +4,7 @@ import Checkbox from '/@/atoms/Checkbox';
 import { t } from '/@/modules/store/translation/utils';
 
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import type { Props } from './types';
 

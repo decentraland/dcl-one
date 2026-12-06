@@ -1,7 +1,6 @@
 import { useCallback } from 'react';
 import { NotificationImportantIcon, CloseIcon } from '/@/atoms/icons-material';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorDesktopButton as Button, CreatorIconButton as IconButton } from '@dcl/one-ui';
 
 import type { Project } from '/shared/types/projects';
 import { t } from '/@/modules/store/translation/utils';

@@ -8,7 +8,8 @@ import { getCurrentLocale, t } from '/@/modules/store/translation/utils';
 import { getWorldDimensions } from '/@/modules/world';
 import { WorldAtlas } from '/@/components/WorldAtlas';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { LayersIcon, LayoutOutlineIcon } from '../../Icons';
 import type { RowMode } from '../../LandDetailPage/ScenesTab/SceneRow';
 import { ScenesView } from '../../LandDetailPage/ScenesTab/ScenesView';

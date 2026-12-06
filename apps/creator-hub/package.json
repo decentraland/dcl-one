@@ -1,9 +1,6 @@
 {
   "name": "creator-hub-monorepo",
   "version": "0.0.0-dev",
-  "dependencies": {
-    "markdown-to-jsx": "^7.5.0"
-  },
   "devDependencies": {
     "@dcl/ecs": "7.29.0",
     "@dcl/ts-proto": "1.154.0",

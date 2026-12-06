@@ -126,8 +126,5 @@ What else changes:
    the two the renderer imports; then the atoms the renderer imports in `library/ui`.
 2. Build `@dcl/sdk-commands` against `apps/creator-hub/packages/inspector` instead of a
    published version.
-3. Delete what only the Tauri shell used in Sites: the native sign-in relay
-   (`routes/auth.native.tsx`, `data/lib/auth/native-shell.ts`) and the IPC probe in
-   `routes/create._index.tsx`.
-4. Review `apps/creator-hub/docs/solutions` and `.plan-plus.json`: keep what describes current
+3. Review `apps/creator-hub/docs/solutions` and `.plan-plus.json`: keep what describes current
    behaviour, drop the rest.

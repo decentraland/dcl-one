@@ -1,7 +1,6 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import IconButton from '/@/atoms/IconButton';
-import { SelectOption } from '/@/atoms/Select';
+import { CreatorIconButton as IconButton, SelectOption } from '@dcl/one-ui';
 
 import { TestProviders } from '../../../../tests/utils/TestProviders';
 import { mountThemeStyles } from '../../../../tests/utils/themeStyles';
@@ -19,8 +18,8 @@ const hasFocusRing = (element: Element) =>
   focusVisibleRules()
     .map(rule => rule.replace(/\/\*[\s\S]*?\*\//g, '').split('{'))
     .filter(([, body = '']) => /outline:[^;]*solid/.test(body))
-    .flatMap(([selectors]) => selectors!.split(','))
-    .filter(selector => selector.includes(':focus-visible'))
+    .flatMap(([selectors]) => selectors!.split(/,(?![^()]*\))/))
+    .filter(selector => selector.includes(':focus-visible') && !selector.includes('&'))
     .some(selector => element.matches(selector.replaceAll(':focus-visible', '').trim()));
 
 describe('DomainSelect', () => {

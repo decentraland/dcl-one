@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react';
-import Dialog from '/@/atoms/Dialog';
-import IconButton from '/@/atoms/IconButton';
+import Dialog from '/@/components/Modals/Dialog/Dialog';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import { CloseIcon } from '/@/atoms/icons-material';
 
 import { t } from '/@/modules/store/translation/utils';

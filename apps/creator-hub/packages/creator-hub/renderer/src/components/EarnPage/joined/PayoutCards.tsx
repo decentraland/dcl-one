@@ -1,6 +1,6 @@
 import { useId } from 'react';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import type { Enrollment, PayoutWallet } from '/shared/types/creator-fund';
 

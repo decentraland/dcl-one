@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { CloseIcon } from '/@/atoms/icons-material';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorDesktopButton as Button, CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 
 import { t } from '/@/modules/store/translation/utils';

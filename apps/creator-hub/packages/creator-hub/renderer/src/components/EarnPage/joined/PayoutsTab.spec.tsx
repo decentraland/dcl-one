@@ -873,7 +873,7 @@ describe('PayoutsTab', () => {
       const add = await (await walletCard()).findByRole('button', { name: 'Add wallet' });
       const verify = await (await contactCard()).findByRole('button', { name: 'Verify email' });
       for (const button of [add, verify]) {
-        expect(button.classList).toContain('btn--primary');
+        expect(button.getAttribute('data-variant')).toBe('primary');
       }
     });
 

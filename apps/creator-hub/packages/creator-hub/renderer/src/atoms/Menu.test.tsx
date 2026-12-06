@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import { Menu, MenuItem, MenuSeparator, type MenuCloseReason, type MenuProps } from './Menu';
+import { Menu, MenuItem, MenuSeparator, type MenuCloseReason, type MenuProps } from '@dcl/one-ui';
 
 afterEach(() => {
   vi.restoreAllMocks();

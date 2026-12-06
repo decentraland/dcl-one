@@ -11,7 +11,7 @@ import { openExternal } from '@/data/lib/creators/navigation'
 import { shopCollectionUrl } from '@/data/lib/creators/shop'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import { media } from '@/data/lib/creators/theme'
-import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../ActionsMenu'
+import { ActionsMenu } from '../ActionsMenu'
 import { JumpInIcon, OpenInNewIcon } from '../Icons'
 import { CollectionActivityModal } from '../CollectionActivityModal'
 import type { Item } from '@/data/lib/creators/items'
@@ -137,108 +137,94 @@ export function CollectionActionsMenu({
         label={label ?? t('collection_detail_page.more_actions')}
         variant={variant}
         testId="collection-actions"
-      >
-        {showPreviewInWorld && (
-          <ActionsMenuItem testId="preview-in-world-action" onClick={onPreviewInWorld}>
-            {t('preview_collection_button.label')}
-            <JumpInIcon />
-          </ActionsMenuItem>
-        )}
-        {showPreview && (
-          <ActionsMenuItem testId="preview-items-action" onClick={onPreviewItems}>
-            {t('collection_detail_page.actions.preview_items')}
-          </ActionsMenuItem>
-        )}
-        {showSend && (
-          <ActionsMenuItem testId="send-items-action" onClick={onSendItems}>
-            {t('collection_detail_page.send_items')}
-          </ActionsMenuItem>
-        )}
-        {showDiscount && (
-          <ActionsMenuItem testId="create-discount-action" onClick={onCreateDiscount}>
-            {t('collection_discount.create')}
-          </ActionsMenuItem>
-        )}
-        {showForum && (
-          <ActionsMenuItem
-            testId="forum-post-action"
-            onClick={() => openForumPost({ ...collection, forumLink }, 'detail_menu')}
-          >
-            {t('collection_detail_page.forum_post')}
-            <OpenInNewIcon aria-hidden />
-          </ActionsMenuItem>
-        )}
-        {showCopyUrn && (
-          <>
-            {hasLeadingActions && <ActionsMenuDivider />}
-            <ActionsMenuItem
-              testId="copy-urn"
-              onClick={() => void copy(collection.urn, 'collection_detail_page.actions.copied_urn')}
-            >
-              {t('collection_detail_page.actions.copy_urn')}
-            </ActionsMenuItem>
-            {showEditUrn && (
-              <ActionsMenuItem testId="edit-collection-urn" onClick={onEditUrn}>
-                {t('linked_collection.actions.edit_urn')}
-              </ActionsMenuItem>
-            )}
-            {showEditContract && (
-              <ActionsMenuItem testId="edit-linked-contract" onClick={onEditContract}>
-                {t('linked_collection.actions.edit_contract')}
-              </ActionsMenuItem>
-            )}
-            {showEditInBulk && (
-              <ActionsMenuItem testId="edit-in-bulk" onClick={onEditInBulk}>
-                {t('linked_collection.actions.edit_in_bulk')}
-              </ActionsMenuItem>
-            )}
-            {/* Linked collections have no contract of their own: their items live under the third party. */}
-            {isOnChain && !isLinked && (
-              <ActionsMenuItem
-                testId="copy-address"
-                onClick={() => void copy(collection.contractAddress, 'collection_detail_page.actions.copied_address')}
-              >
-                {t('collection_detail_page.actions.copy_address')}
-              </ActionsMenuItem>
-            )}
-            {shopUrl && (
-              <ActionsMenuItem testId="view-in-shop" onClick={() => openExternal(shopUrl)}>
-                {t('collection_detail_page.actions.view_in_shop')}
-                <OpenInNewIcon aria-hidden />
-              </ActionsMenuItem>
-            )}
-            {showActivity && (
-              <ActionsMenuItem testId="collection-activity" onClick={() => setActivityOpen(true)}>
-                {t('collection_detail_page.actions.activity')}
-              </ActionsMenuItem>
-            )}
-          </>
-        )}
-        {isOnChain && isOwner && showRoles && onManageRoles && (
-          <>
-            <ActionsMenuDivider />
-            <ActionsMenuItem testId="manage-collaborators" onClick={() => onManageRoles('collaborators')}>
-              {t('collection_detail_page.actions.collaborators')}
-            </ActionsMenuItem>
-            <ActionsMenuItem testId="manage-senders" onClick={() => onManageRoles('senders')}>
-              {t('collection_detail_page.actions.senders')}
-            </ActionsMenuItem>
-          </>
-        )}
-        {isOnChain && !isLinked && isOwner && showRoles && onTransferOwnership && (
-          <>
-            <ActionsMenuDivider />
-            <ActionsMenuItem testId="transfer-ownership" tone="danger" onClick={onTransferOwnership}>
-              {t('collection_detail_page.actions.transfer_ownership')}
-            </ActionsMenuItem>
-          </>
-        )}
-        {canDelete && (
-          <ActionsMenuItem testId="delete-collection" onClick={() => setDeleteOpen(true)}>
-            {t('collection_detail_page.actions.delete')}
-          </ActionsMenuItem>
-        )}
-      </ActionsMenu>
+        items={[
+          showPreviewInWorld && {
+            testId: 'preview-in-world-action',
+            onClick: onPreviewInWorld,
+            label: <>{t('preview_collection_button.label')}<JumpInIcon /></>
+          },
+          showPreview && {
+            testId: 'preview-items-action',
+            onClick: onPreviewItems,
+            label: t('collection_detail_page.actions.preview_items')
+          },
+          showSend && {
+            testId: 'send-items-action',
+            onClick: onSendItems,
+            label: t('collection_detail_page.send_items')
+          },
+          showDiscount && {
+            testId: 'create-discount-action',
+            onClick: onCreateDiscount,
+            label: t('collection_discount.create')
+          },
+          showForum && {
+            testId: 'forum-post-action',
+            onClick: () => openForumPost({ ...collection, forumLink }, 'detail_menu'),
+            label: <>{t('collection_detail_page.forum_post')}<OpenInNewIcon aria-hidden /></>
+          },
+          showCopyUrn && hasLeadingActions && { kind: 'separator' },
+          showCopyUrn && {
+            testId: 'copy-urn',
+            onClick: () => void copy(collection.urn, 'collection_detail_page.actions.copied_urn'),
+            label: t('collection_detail_page.actions.copy_urn')
+          },
+          showCopyUrn && showEditUrn && {
+            testId: 'edit-collection-urn',
+            onClick: onEditUrn,
+            label: t('linked_collection.actions.edit_urn')
+          },
+          showCopyUrn && showEditContract && {
+            testId: 'edit-linked-contract',
+            onClick: onEditContract,
+            label: t('linked_collection.actions.edit_contract')
+          },
+          showCopyUrn && showEditInBulk && {
+            testId: 'edit-in-bulk',
+            onClick: onEditInBulk,
+            label: t('linked_collection.actions.edit_in_bulk')
+          },
+          // Linked collections use the third party's contract address.
+          showCopyUrn && isOnChain && !isLinked && {
+            testId: 'copy-address',
+            onClick: () => void copy(collection.contractAddress, 'collection_detail_page.actions.copied_address'),
+            label: t('collection_detail_page.actions.copy_address')
+          },
+          showCopyUrn && shopUrl && {
+            testId: 'view-in-shop',
+            onClick: () => openExternal(shopUrl),
+            label: <>{t('collection_detail_page.actions.view_in_shop')}<OpenInNewIcon aria-hidden /></>
+          },
+          showCopyUrn && showActivity && {
+            testId: 'collection-activity',
+            onClick: () => setActivityOpen(true),
+            label: t('collection_detail_page.actions.activity')
+          },
+          isOnChain && isOwner && showRoles && onManageRoles && { kind: 'separator' },
+          isOnChain && isOwner && showRoles && onManageRoles && {
+            testId: 'manage-collaborators',
+            onClick: () => onManageRoles('collaborators'),
+            label: t('collection_detail_page.actions.collaborators')
+          },
+          isOnChain && isOwner && showRoles && onManageRoles && {
+            testId: 'manage-senders',
+            onClick: () => onManageRoles('senders'),
+            label: t('collection_detail_page.actions.senders')
+          },
+          isOnChain && !isLinked && isOwner && showRoles && onTransferOwnership && { kind: 'separator' },
+          isOnChain && !isLinked && isOwner && showRoles && onTransferOwnership && {
+            testId: 'transfer-ownership',
+            danger: true,
+            onClick: onTransferOwnership,
+            label: t('collection_detail_page.actions.transfer_ownership')
+          },
+          canDelete && {
+            testId: 'delete-collection',
+            onClick: () => setDeleteOpen(true),
+            label: t('collection_detail_page.actions.delete')
+          }
+        ]}
+      />
 
       {isActivityOpen && (
         <CollectionActivityModal

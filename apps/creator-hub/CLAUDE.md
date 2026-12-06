@@ -105,7 +105,7 @@ make protoc        # Regenerate TypeScript from .proto files
 
 - **main/** — Electron main process (Node.js). Manages scenes, runs local servers, handles IPC.
 - **preload/** — Preload scripts bridging main↔renderer via contextBridge.
-- **renderer/** — React SPA with Redux Toolkit, `react-router`, `react-intl` for i18n. The UI is the atoms in `renderer/src/atoms`, CSS Modules, and the tokens in `renderer/src/themes` (`theme.css`, `ui3-bridge.css`). The app root has no theme provider.
+- **renderer/** — React SPA with Redux Toolkit, `react-router`, `react-intl` for i18n. The UI uses shared components from `@dcl/one-ui`, local adapters, CSS Modules, and theme values in `renderer/src/themes` (`theme.css`, `ui3-bridge.css`). The app root has no theme provider.
 - **shared/** — Shared types and utilities used across main/preload/renderer.
 - Build tool: Vite for all three layers.
 - **Every inspector-iframe RPC channel must share `initRpc`'s transport.** `AuthenticatedMessageTransport` (`renderer/src/modules/rpc/transport.ts`) is what checks sender and origin on inbound messages — `@dcl/mini-rpc`'s own `MessageTransport` uses its `origin` argument only as the `postMessage` target, not as a filter. `initRpc` builds ONE instance and hands it to every channel (`StorageRPC`, `SceneRpc*`, `CodeParserRPC`), so a new channel inherits the check for free. Constructing a fresh transport for a new channel silently opens an unauthenticated path beside the hardened ones.
@@ -256,7 +256,7 @@ If `git status -sb` shows `## <branch>...origin/main`, the branch's upstream is 
 
 ## Design handoff
 
-- The UI is moving to dcl-one's [`library/ui`](../../library/ui) (`@dcl/one-ui`), a plain-CSS React UI. Until the renderer and the inspector can import it, they build on the atoms in `packages/creator-hub/renderer/src/atoms`; the inspector imports Button, Spinner and DclLogomark from there through its `@atoms` alias. Our tokens don't follow ui3's names yet: of the 153 tokens in the shared `primitives.css` (`library/ui/apps/sites/primitives.css`), only 21 exist in `theme.css` and 34 in `vars.css`, and some shared names carry different values (`--brand-dark`, `--r-card`, `--text`). ui3's values win when the UI moves. Until the move, `docs/DESIGN.md` documents the current inspector and Creator Hub.
+- The renderer and inspector import reusable controls from the public `@dcl/one-ui` entry in [`library/ui`](../../library/ui). Each document loads the shared foundations. Creator Hub provides its desktop theme and dialog framing. The inspector owns its compact property editors and inherits VS Code theme variables when the editor supplies them.
 - Figma file: "📗️ Design System | Creator Tools" ([`docs/DESIGN.md`](docs/DESIGN.md) → "Figma source").
 - Owner: `dcl-designer-specialist` pulls frames into specs, syncs `docs/DESIGN.md` and the token blocks, and validates the render against Figma.
 - The Figma MCP allows **20 read calls per month**; spend them on structure and read values in the browser.

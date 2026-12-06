@@ -182,10 +182,8 @@ export function hostOwnsSession(): boolean {
 }
 
 /**
- * Points the server-side wallet hint at this document's session: the website's own on a page of
- * its own (mending one the Explorer's Create panel left behind when its tab closed or crashed), or
- * the Explorer's in a hub it frames (taking it back from a website tab that re-pointed it).
- * Returns whether the hint named another wallet until now, so loaders ran for that account.
+ * Points the server-side wallet hint at this document's session. Returns whether the hint
+ * named another wallet until now, so loaders ran for that account.
  */
 export function resyncWalletCookie(): boolean {
   if (typeof document === "undefined") return false;
@@ -200,8 +198,7 @@ export function resyncWalletCookie(): boolean {
 /**
  * Takes the wallet hint back for this document's session whenever the document is used again
  * (focused, pressed, shown, restored from the back/forward cache). Meanwhile other documents of
- * the origin point it at their own account, the Explorer's Create panel at the Explorer's and a
- * website tab at the website's, and this document's next loader request must not read theirs.
+ * this origin point it at their own account, and this document's next loader request must not read theirs.
  */
 export function claimWalletCookieOnUse(win: Window): () => void {
   const claim = () => void resyncWalletCookie();

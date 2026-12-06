@@ -20,12 +20,17 @@ type CarouselLabels = {
   goTo: (slide: number) => string
   position: (slide: number, total: number) => string
 }
-type CarouselProps<T> = {
+type CarouselName = { labelledBy: string; label?: never } | { labelledBy?: never; label: string }
+
+type CarouselProps<T> = CarouselName & {
   items: readonly T[]
   getKey: (item: T) => string
   renderSlide: (item: T, peek: boolean) => ReactNode
-  labelledBy: string
   labels: CarouselLabels
+  /** Creators stop autoplay after deliberate navigation and keep arrows on each slide's own controls. */
+  appearance?: 'creators'
+  desktopSlideWidth?: number
+  alignItems?: 'stretch' | 'center'
   className?: string
   slideClassName?: string
   /** Source's weekly carousel uses 4000ms; video clips stay manual. */
@@ -41,7 +46,11 @@ function Carousel<T>({
   getKey,
   renderSlide,
   labelledBy,
+  label,
   labels,
+  appearance,
+  desktopSlideWidth,
+  alignItems,
   className,
   slideClassName,
   autoplayDelay = 0
@@ -57,8 +66,12 @@ function Carousel<T>({
   const [visible, setVisible] = useState(true)
   const [inView, setInView] = useState(false)
   const [interaction, setInteraction] = useState(0)
+  const creators = appearance === 'creators'
+  const moving = useRef(false)
+  const autoplayStopped = creators && interaction > 0
   const current = total ? ((position % total) + total) % total : 0
-  const paused = hovered || focused || dragging || !visible || !inView
+  const paused = hovered || focused || dragging || !visible || !inView || autoplayStopped
+  const live = autoplayDelay && !paused && !reduced ? 'off' : 'polite'
   const root = useRef<HTMLDivElement | null>(null)
   const activeSlide = useRef<HTMLDivElement | null>(null)
   const keepFocus = useRef<'slide' | 'control' | false>(false)
@@ -95,14 +108,16 @@ function Carousel<T>({
   }, [])
   useEffect(() => () => clearTimeout(clickReset.current), [])
   useEffect(() => {
+    moving.current = false
     setAnimated(false)
     setPosition(total)
   }, [total])
 
   const move = useCallback(
     (offset: number, manual = true) => {
-      if (!total) return
+      if (!total || (creators && moving.current)) return
       if (manual) setInteraction((value) => value + 1)
+      moving.current = creators && !reduced
       setAnimated(!reduced)
       setPosition((previous) => {
         const next = previous + offset
@@ -111,9 +126,11 @@ function Carousel<T>({
         return next < 0 || next >= total * 3 ? total + (((next % total) + total) % total) : next
       })
     },
-    [total, reduced]
+    [creators, total, reduced]
   )
   const go = (index: number) => {
+    if (creators && (moving.current || index === current)) return
+    moving.current = creators && !reduced
     setInteraction((value) => value + 1)
     setAnimated(!reduced)
     setPosition(total + index)
@@ -127,6 +144,7 @@ function Carousel<T>({
       : false
   }
   const settle = useCallback(() => {
+    moving.current = false
     if (!total || (position >= total && position < total * 2)) return
     const slide = activeSlide.current
     keepFocus.current = slide?.contains(document.activeElement)
@@ -225,6 +243,8 @@ function Carousel<T>({
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    if (event.defaultPrevented || (creators && activeSlide.current?.contains(event.target as Node)))
+      return
     rememberFocus()
     move(event.key === 'ArrowLeft' ? -1 : 1)
     event.preventDefault()
@@ -234,9 +254,11 @@ function Carousel<T>({
     <div
       ref={root}
       className={[styles.carousel, className].filter(Boolean).join(' ')}
-      role="group"
+      role={label ? 'region' : 'group'}
       aria-roledescription="carousel"
       aria-labelledby={labelledBy}
+      aria-label={label}
+      data-appearance={appearance}
       data-dragging={dragging}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -264,8 +286,14 @@ function Carousel<T>({
         className={styles.track}
         data-animated={animated && !reduced}
         style={
-          { '--carousel-position': position, '--carousel-drag': `${dragOffset}px` } as CSSProperties
+          {
+            '--carousel-position': position,
+            '--carousel-drag': `${dragOffset}px`,
+            '--carousel-desktop-width': desktopSlideWidth ? `${desktopSlideWidth}px` : undefined,
+            alignItems
+          } as CSSProperties
         }
+        aria-live={creators ? live : undefined}
         onTransitionEnd={(event) => {
           if (event.target === event.currentTarget) settle()
         }}
@@ -287,9 +315,7 @@ function Carousel<T>({
               role={active ? 'group' : undefined}
               aria-roledescription={active ? 'slide' : undefined}
               aria-label={active ? labels.position(current + 1, total) : undefined}
-              aria-live={
-                active ? (autoplayDelay && !paused && !reduced ? 'off' : 'polite') : undefined
-              }
+              aria-live={!creators && active ? live : undefined}
               aria-hidden={!active || undefined}
               inert={!active || undefined}
             >

@@ -81,7 +81,7 @@ export function ColorPanel({ value, onChange }: ColorPanelProps) {
 }
 
 export type ColorPanelPopoverProps = ColorPanelProps & {
-  anchorRef: React.RefObject<HTMLElement>;
+  anchorRef: React.RefObject<HTMLElement | null>;
   open: boolean;
   onClose: () => void;
   /** Shown under the panel, for example a button that unsets the colour. */

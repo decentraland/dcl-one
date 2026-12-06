@@ -55,10 +55,10 @@ async function loadBytes(source: PreviewSource): Promise<Blob> {
 
 export function ModelViewer({ source, onStats, onEmote, onDuration, onFailed }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const engineRef = useRef<Engine>();
-  const sceneRef = useRef<Scene>();
-  const cameraRef = useRef<ArcRotateCamera>();
-  const containerRef = useRef<AssetContainer>();
+  const engineRef = useRef<Engine>(undefined);
+  const sceneRef = useRef<Scene>(undefined);
+  const cameraRef = useRef<ArcRotateCamera>(undefined);
+  const containerRef = useRef<AssetContainer>(undefined);
   const [clips, setClips] = useState<AnimationGroup[]>([]);
   const [activeClip, setActiveClip] = useState(0);
   const [playing, setPlaying] = useState(true);

@@ -1,6 +1,6 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorDesktopButton as Button, CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 import { SignalWifiOffIcon, RefreshIcon, CloseIcon } from '/@/atoms/icons-material';
@@ -22,7 +22,7 @@ export function ConnectionModal({ open, onClose }: ConnectionModalProps) {
   const { checkNow, status } = useConnectionStatus();
   const [isChecking, setIsChecking] = useState(false);
   const [cooldown, setCooldown] = useState(0);
-  const cooldownIntervalRef = useRef<NodeJS.Timeout>();
+  const cooldownIntervalRef = useRef<NodeJS.Timeout>(undefined);
 
   const handleRetry = useCallback(async () => {
     if (isChecking || cooldown > 0) return;

@@ -1,3 +1,7 @@
+import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { useModalPortalTarget } from '@dcl/one-ui'
+
 const ID = 'creators-overlays'
 
 /**
@@ -13,4 +17,11 @@ export function portalRoot(): HTMLElement {
     document.body.appendChild(root)
   }
   return root
+}
+
+/** Keeps a portaled picker or menu inside its dialog, including nested dialogs. */
+export function CreatorPortal({ children }: { children: ReactNode }) {
+  const dialog = useModalPortalTarget()
+  if (typeof document === 'undefined') return null
+  return createPortal(children, dialog ?? portalRoot())
 }

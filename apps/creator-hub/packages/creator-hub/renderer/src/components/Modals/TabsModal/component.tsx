@@ -1,9 +1,9 @@
 import { useId } from 'react';
 import { cx } from '/@/lib/cx';
-import Dialog from '/@/atoms/Dialog';
-import IconButton from '/@/atoms/IconButton';
+import Dialog from '/@/components/Modals/Dialog/Dialog';
+import { CreatorIconButton as IconButton, Tabs as Tab, TabsBar } from '@dcl/one-ui';
+
 import { CloseRoundedIcon } from '/@/atoms/icons-material';
-import { Tab, Tabs } from '/@/atoms/Tabs';
 import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';
@@ -38,10 +38,6 @@ function TabsModal<T>({
   orientation = 'vertical',
 }: Props<T>) {
   const titleId = useId();
-  const handleChange = (value: string) => {
-    const tab = tabs.find(item => String(item.value) === value);
-    if (tab) onTabClick(tab.value);
-  };
 
   return (
     <Dialog
@@ -80,22 +76,27 @@ function TabsModal<T>({
           )}
         >
           {showTabs && (
-            <Tabs
+            <TabsBar
               className="TabsList"
               scrollable
               orientation={orientation}
-              value={String(activeTab)}
-              onChange={handleChange}
+              appearance="creator"
+              activation="manual"
+              label={title}
             >
               {tabs.map(tab => (
                 <Tab
                   key={`tab-${tab.value}`}
                   className="TabsModalTab"
-                  value={String(tab.value)}
+                  appearance="creator"
+                  selected={String(activeTab) === String(tab.value)}
+                  onClick={() => {
+                    if (String(activeTab) !== String(tab.value)) onTabClick(tab.value);
+                  }}
                   label={tab.label}
                 />
               ))}
-            </Tabs>
+            </TabsBar>
           )}
           <div className="TabsModalContent">{children}</div>
         </div>

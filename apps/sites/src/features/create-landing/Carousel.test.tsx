@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
-import { Carousel } from "./Carousel";
+import { Carousel } from "@dcl/one-ui";
 
 vi.hoisted(() => {
   Object.assign(window, { __vite_plugin_react_preamble_installed__: true });
@@ -13,13 +13,7 @@ let reducedMotion = true;
 
 beforeAll(() => {
   window.matchMedia = ((query: string) => ({ matches: reducedMotion && query.includes("prefers-reduced-motion"), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
-  globalThis.ResizeObserver = class {
-    constructor(private readonly report: (entries: Array<{ contentRect: { width: number } }>) => void) {}
-    observe() {
-      this.report([{ contentRect: { width: 1_000 } }]);
-    }
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
+  globalThis.PointerEvent = MouseEvent as unknown as typeof PointerEvent;
 });
 afterEach(() => {
   cleanup();
@@ -28,8 +22,14 @@ afterEach(() => {
 });
 
 const items = ["one", "two", "three"];
+const labels = {
+  previous: "Previous slide",
+  next: "Next slide",
+  goTo: (slide: number) => `Go to slide ${slide}`,
+  position: (slide: number, total: number) => `Slide ${slide} of ${total}`,
+};
 const carousel = (autoplayDelay = 0) => (
-  <Carousel label="Cards" items={items} keyOf={(item) => item} autoplayDelay={autoplayDelay} renderItem={(item) => <a href={`/${item}`}>{item}</a>} />
+  <Carousel appearance="creators" label="Cards" labels={labels} items={items} getKey={(item) => item} autoplayDelay={autoplayDelay} renderSlide={(item) => <a href={`/${item}`}>{item}</a>} />
 );
 /** The link a keyboard and a screen reader can reach. */
 const reachable = () => screen.getAllByRole("link").map((link) => link.textContent);
@@ -44,7 +44,7 @@ it("names the region and leaves only the middle slide to focus and to assistive 
 });
 
 it("renders nothing without items", () => {
-  const { container } = render(<Carousel label="Cards" items={[]} keyOf={String} renderItem={() => null} />);
+  const { container } = render(<Carousel appearance="creators" label="Cards" labels={labels} items={[]} getKey={String} renderSlide={() => null} />);
   expect(container.innerHTML).toBe("");
 });
 
@@ -83,10 +83,10 @@ it("autoplay holds under the pointer and with focus inside, and ends when the vi
   expect(reachable()).toEqual(["two"]);
   fireEvent.transitionEnd(track);
 
-  fireEvent.mouseEnter(region);
+  fireEvent.pointerEnter(region);
   act(() => void vi.advanceTimersByTime(3_000));
   expect(reachable()).toEqual(["two"]);
-  fireEvent.mouseLeave(region);
+  fireEvent.pointerLeave(region);
   fireEvent.focus(screen.getByRole("link"));
   act(() => void vi.advanceTimersByTime(3_000));
   expect(reachable()).toEqual(["two"]);
@@ -117,8 +117,8 @@ it("a press on the track while a slide moves does not stop the controls", () => 
   fireEvent.click(next);
   expect(reachable()).toEqual(["two"]);
   // The press takes the transition off the track, so the browser sends no transitionend for that step.
-  fireEvent.mouseDown(track, { button: 0, clientX: 100 });
-  fireEvent.mouseUp(window);
+  fireEvent.pointerDown(track, { button: 0, clientX: 100 });
+  fireEvent.pointerUp(track, { button: 0, clientX: 100 });
   fireEvent.click(next);
   expect(reachable()).toEqual(["three"]);
   fireEvent.click(screen.getByRole("button", { name: "Go to slide 1" }));

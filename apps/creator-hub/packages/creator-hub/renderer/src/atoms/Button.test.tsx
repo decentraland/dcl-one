@@ -1,24 +1,13 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createRef } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import Button from './Button';
-import styles from './Button.module.css';
-
-// A class of the module. A name the module does not have fails the test that asks for it.
-function cls(name: string): string {
-  const value = styles[name];
-  if (!value) throw new Error('Button.module.css has no class ' + name);
-  return value;
-}
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 describe('Button', () => {
-  test('a button keeps its markup', () => {
-    const { container } = render(
+  test('a button exposes its size and appearance', () => {
+    render(
       <Button
         variant="secondary"
         size="sm"
@@ -28,13 +17,15 @@ describe('Button', () => {
       </Button>,
     );
 
-    expect(container.innerHTML).toBe(
-      '<button type="button" class="btn btn--secondary btn--sm mine">Save</button>',
-    );
+    const button = screen.getByRole('button', { name: 'Save' });
+    expect(button).toHaveAttribute('type', 'button');
+    expect(button).toHaveAttribute('data-variant', 'secondary');
+    expect(button).toHaveAttribute('data-size', 'sm');
+    expect(button).toHaveClass('mine');
   });
 
-  test('a link keeps its markup and the disabled class', () => {
-    const { container } = render(
+  test('a disabled link keeps its accessible name and blocks navigation', () => {
+    render(
       <Button
         as="a"
         href="/x"
@@ -44,9 +35,9 @@ describe('Button', () => {
       </Button>,
     );
 
-    expect(container.innerHTML).toBe(
-      '<a class="btn btn--primary btn--md is-disabled" href="/x" aria-disabled="true">Go</a>',
-    );
+    const link = screen.getByRole('link', { name: 'Go' });
+    expect(link).not.toHaveAttribute('href');
+    expect(link).toHaveAttribute('aria-disabled', 'true');
   });
 
   test('a tone is set on the button', () => {
@@ -60,7 +51,7 @@ describe('Button', () => {
     );
 
     const button = screen.getByRole('button', { name: 'Delete' });
-    expect(button).toHaveClass('btn', 'btn--ghost', 'btn--md');
+    expect(button).toHaveAttribute('data-variant', 'ghost');
     expect(button).toHaveAttribute('data-tone', 'danger');
   });
 
@@ -78,10 +69,9 @@ describe('Button', () => {
     );
 
     const cancel = screen.getByRole('button', { name: 'Cancel' });
-    expect(cancel).toHaveClass('btn', cls('text'), cls('neutral'), 'btn--md');
-    expect(cancel).not.toHaveClass('btn--primary');
+    expect(cancel).toHaveAttribute('data-variant', 'text');
     expect(cancel).toHaveAttribute('data-tone', 'neutral');
-    expect(screen.getByRole('button', { name: 'More' })).toHaveClass('btn', cls('outline'));
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('data-variant', 'outline');
   });
 
   test('start and end icons are hidden and stay out of the name', () => {
@@ -97,7 +87,6 @@ describe('Button', () => {
     const button = screen.getByRole('button', { name: 'Publish' });
     expect(screen.getByTestId('s').parentElement).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByTestId('e').parentElement).toHaveAttribute('aria-hidden', 'true');
-    expect(screen.getByTestId('s').parentElement).toHaveClass(cls('icon'));
     expect(button.firstElementChild).toBe(screen.getByTestId('s').parentElement);
     expect(button.lastElementChild).toBe(screen.getByTestId('e').parentElement);
   });
@@ -117,9 +106,15 @@ describe('Button', () => {
       </>,
     );
 
-    expect(screen.getByRole('button', { name: 'Wide' })).toHaveClass(cls('block'));
-    expect(screen.getByRole('link', { name: 'Wide link' })).toHaveClass(cls('block'));
-    expect(screen.getByRole('button', { name: 'Narrow' })).not.toHaveClass(cls('block'));
+    expect(screen.getByRole('button', { name: 'Wide' })).toHaveAttribute('data-full-width', 'true');
+    expect(screen.getByRole('link', { name: 'Wide link' })).toHaveAttribute(
+      'data-full-width',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Narrow' })).not.toHaveAttribute(
+      'data-full-width',
+      'true',
+    );
   });
 
   test('a ref reaches the button and the link', () => {
@@ -186,25 +181,5 @@ describe('Button', () => {
 
     expect(screen.getByRole('button', { name: 'Deploy' })).toBeDisabled();
     expect(onClick).not.toHaveBeenCalled();
-  });
-
-  // The other users of Button must not change: no rule of the module may match an element without a module class.
-  test('every rule of the module names a class of the module', () => {
-    const css = readFileSync(
-      resolve(dirname(fileURLToPath(import.meta.url)), 'Button.module.css'),
-      'utf8',
-    ).replace(/\/\*[\s\S]*?\*\//g, '');
-    const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap(([, list = '']) =>
-      list.split(',').map(s => s.trim()),
-    );
-
-    expect(selectors.length).toBeGreaterThan(8);
-    for (const selector of selectors) {
-      expect(selector.replace(/:global\([^)]*\)/g, '')).toMatch(
-        /\.(block|icon|text|outline|neutral)\b/,
-      );
-      expect(selector).not.toMatch(/\s/);
-    }
-    expect(css).not.toContain('!important');
   });
 });

@@ -20,7 +20,7 @@
   flex: 1;
 }
 
-.RewardInspector .btn.link:hover {
+.RewardInspector [data-button-appearance="creator-desktop"].link:hover {
   text-decoration: underline;
 }
 

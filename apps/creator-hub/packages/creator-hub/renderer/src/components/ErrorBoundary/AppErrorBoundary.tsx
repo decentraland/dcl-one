@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { ErrorBoundary } from './component';
 import { ErrorFallback, fallbackText } from './ErrorFallback';

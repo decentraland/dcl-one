@@ -1,8 +1,6 @@
 // The account of the stored session for a script in the document head, which runs before the page's code. It repeats
 // the rules of this folder's readers: `readStorage`, `readOwn` and `getIdentity` (session.ts) and `freshestShared`
 // (single-sign-on.ts). routes/shop/cart-pictures.test.ts checks it against those readers.
-import { CREATOR_HUB_HOST_KEY } from "@web-core/creator-hub-host";
-
 import { SESSION_STORAGE_KEY, SUSPENDED_WALLET_KEY } from "./session";
 import { SINGLE_SIGN_ON_PREFIX } from "./single-sign-on";
 
@@ -11,8 +9,6 @@ type Keys = {
   own: string;
   /** The key prefix of the sessions that decentraland.org's dapps share. */
   shared: string;
-  /** The property of the parent window where a host that owns the session waits (`creator-hub-host.ts`). */
-  host: string;
   /** The tab's key that names the account a wallet switch put aside. */
   suspended: string;
 };
@@ -20,10 +16,10 @@ type Keys = {
 type Json = Record<string, unknown>;
 
 /**
- * The lower-case signer that `getIdentity` gives on a page load of a production build, or null for none. False while a
- * host that frames the page owns the session. It uses nothing outside its own body. Blocked storage throws.
+ * The lower-case signer that `getIdentity` gives on a page load of a production build, or null for none.
+ * It uses nothing outside its own body. Blocked storage throws.
  */
-function headAccount(keys: Keys): string | false | null {
+function headAccount(keys: Keys): string | null {
   const HEX_KEY = /^0x[0-9a-fA-F]{64}$/;
   const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
   const record = (value: unknown): Json | null => (value && typeof value === "object" ? (value as Json) : null);
@@ -34,12 +30,6 @@ function headAccount(keys: Keys): string | false | null {
       return null;
     }
   };
-  try {
-    const host = window.parent !== window ? record((window.parent as unknown as Json)[keys.host]) : null;
-    if (host && host.version === 1) return false;
-  } catch {
-    // A parent window of another origin is not a host.
-  }
   const storage = window.localStorage;
   const now = Date.now();
 
@@ -94,7 +84,6 @@ export function headAccountScript(): string {
   const keys: Keys = {
     own: SESSION_STORAGE_KEY,
     shared: SINGLE_SIGN_ON_PREFIX,
-    host: CREATOR_HUB_HOST_KEY,
     suspended: SUSPENDED_WALLET_KEY,
   };
   return `function(){return(${headAccount.toString()})(${JSON.stringify(keys).replace(/</g, "\\u003c")})}`;

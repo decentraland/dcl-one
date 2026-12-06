@@ -8,7 +8,6 @@ import {
   LocationOnIcon as LocationIcon,
 } from '/@/atoms/icons-material';
 import type { SceneParcels, WorldConfiguration } from '@dcl/schemas';
-import { Select, SelectOption } from '/@/atoms/Select';
 import Text from '/@/atoms/Text';
 import Toggle from '/@/atoms/Toggle';
 
@@ -42,7 +41,8 @@ import LogoDCLSVG from '/assets/images/logo-dcl.svg';
 import LogoENSSVG from '/assets/images/logo-ens.svg';
 
 import { Row } from '/@/components/Row';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button, Select, SelectOption } from '@dcl/one-ui';
+
 import { Loader } from '/@/components/Loader';
 import { Image } from '/@/components/Image';
 import { type AtlasScene, WorldAtlas, WorldAtlasColors } from '/@/components/WorldAtlas';

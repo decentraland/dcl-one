@@ -212,6 +212,48 @@
     background: var(--dcl-neutrals-snow);
   }
 
+  /* The compact track and 24px thumb used in the Creators toolbars and forms. */
+  .creators {
+    flex: none;
+    min-height: 0;
+    gap: 0;
+  }
+
+  .creators .control {
+    width: 44px;
+    height: 20px;
+  }
+
+  .creators .track,
+  .creators:hover .input:not(:disabled) + .track,
+  .creators .input:disabled + .track {
+    border: 0;
+    background: color-mix(in srgb, var(--dcl-neutrals-white) 30%, transparent);
+  }
+
+  .creators .track::after {
+    top: -2px;
+    left: 0;
+    width: var(--dcl-space-24);
+    height: var(--dcl-space-24);
+    box-shadow: 0 2px 4px var(--dcl-transparencies-black-40);
+  }
+
+  .creators .input:checked + .track,
+  .creators:hover .input:checked:not(:disabled) + .track,
+  .creators .input:checked:disabled + .track {
+    background: color-mix(in srgb, var(--dcl-brand-ruby) 50%, transparent);
+  }
+
+  .creators .input:checked + .track::after {
+    background: var(--dcl-brand-ruby);
+    transform: translateX(20px);
+  }
+
+  .creators[data-disabled] {
+    opacity: 0.5;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .track,
     .track::after,
@@ -222,5 +264,66 @@
     .hud .input:disabled + .track::after {
       transition: none;
     }
+  }
+}
+
+@layer dcl.components {
+  .desktop {
+    --w: 42px;
+    --h: 24px;
+    --thumb-inset: 3px;
+    flex: none;
+    gap: var(--dcl-space-12);
+    min-height: 0;
+  }
+
+  .desktop.sm {
+    --w: 34px;
+    --h: 20px;
+    --thumb-inset: 2px;
+  }
+
+  .desktop .label {
+    font: inherit;
+    color: inherit;
+  }
+
+  .desktop .control {
+    width: var(--w);
+    height: var(--h);
+  }
+
+  .desktop .track,
+  .desktop:hover .input:not(:disabled) + .track {
+    border: 0;
+    background: var(--switch-track, var(--dcl-transparencies-white-20));
+  }
+
+  .desktop .input:checked + .track,
+  .desktop:hover .input:checked:not(:disabled) + .track {
+    background: var(--switch-on, var(--creator-brand, var(--dcl-action-primary)));
+  }
+
+  .desktop .track::after { content: none; }
+
+  .desktop [data-switch-thumb] {
+    position: absolute;
+    top: var(--thumb-inset);
+    left: var(--thumb-inset);
+    width: calc(var(--h) - 2 * var(--thumb-inset));
+    height: calc(var(--h) - 2 * var(--thumb-inset));
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-white);
+    box-shadow: 0 1px 2px var(--dcl-transparencies-black-40);
+    transition: transform 150ms ease;
+  }
+
+  .desktop .input:checked + .track [data-switch-thumb] {
+    transform: translateX(calc(var(--w) - var(--h)));
+  }
+
+  .desktop[data-disabled] {
+    opacity: var(--toggle-disabled-opacity, 1);
+    cursor: var(--toggle-disabled-cursor, default);
   }
 }

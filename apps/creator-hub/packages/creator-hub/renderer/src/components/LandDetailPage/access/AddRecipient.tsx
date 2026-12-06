@@ -4,7 +4,8 @@ import { AddIcon } from '/@/atoms/icons-material';
 import { useAuth } from '/@/hooks/useAuth';
 import { t } from '/@/modules/store/translation/utils';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { RecipientField, type Recipient } from '../../ManagePage/RecipientField';
 import { AddButton, AddRow, Notice } from './access.styled';
 

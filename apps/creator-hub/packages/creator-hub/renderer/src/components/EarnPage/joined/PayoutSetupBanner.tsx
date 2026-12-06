@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { useSelector } from '#store';
 import { selectors, type PayoutSetupStep } from '/@/modules/store/creatorFund';

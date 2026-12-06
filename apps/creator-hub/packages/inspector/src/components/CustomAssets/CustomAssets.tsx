@@ -1,3 +1,4 @@
+import { useDndRef } from '../../hooks/useDndRef';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDrag } from 'react-dnd';
 import { cx } from '../../lib/utils/cx';
@@ -38,6 +39,7 @@ const CustomAssetItem: React.FC<CustomAssetItemProps> = ({
     }),
     [value],
   );
+  const dragRef = useDndRef(drag);
 
   const handleContextMenu = (event: React.MouseEvent) => {
     openCustomAssetContextMenu(event, {
@@ -56,7 +58,7 @@ const CustomAssetItem: React.FC<CustomAssetItemProps> = ({
       >
         <div
           className={cx('custom-asset-item-box', { selected: isSelected })}
-          ref={drag}
+          ref={dragRef}
           onClick={() => select({ source: 'custom', id: value.id, name: value.name, asset: value })}
           title={value.name}
         >

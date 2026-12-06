@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { WebTextarea } from '@dcl/one-ui'
 import styles from './NoteField.module.css'
 
 type Props = {
@@ -27,13 +27,11 @@ export function NoteField({
   fixedSize,
   testId
 }: Props) {
-  const id = useId()
   return (
     <div className={styles.field}>
-      <label htmlFor={id}>{label}</label>
-      <textarea
+      <WebTextarea
         className={styles.textArea}
-        id={id}
+        label={label}
         value={value}
         maxLength={maxLength}
         placeholder={placeholder}

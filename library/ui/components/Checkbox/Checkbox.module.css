@@ -269,3 +269,49 @@
     }
   }
 }
+
+@layer dcl.components {
+  .root[data-appearance='creator-desktop'] {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+
+  .root[data-appearance='creator-desktop'][data-size='sm'] {
+    width: 14px;
+    height: 14px;
+  }
+
+  .root[data-appearance='creator-desktop'] .halo,
+  .checkedIcon,
+  .input:checked ~ .customIcon .uncheckedIcon {
+    display: none;
+  }
+
+  .input:checked ~ .customIcon .checkedIcon,
+  .customIcon {
+    display: inline-flex;
+  }
+
+  .input:focus-visible ~ .customIcon {
+    outline: var(--creator-focus-ring-width, 2px) solid var(--creator-focus-ring-color, currentColor);
+    outline-offset: var(--creator-focus-ring-offset, 2px);
+  }
+
+  .root[data-appearance='creator-desktop']:has(.customIcon) {
+    width: auto;
+    height: auto;
+  }
+
+  .root[data-appearance='creator-desktop'] .box {
+    width: 100%;
+    height: 100%;
+    border-radius: 5px;
+    border-color: var(--creator-ink-45, var(--dcl-border-control));
+  }
+
+  .root[data-appearance='creator-desktop'] .input:is(:checked, :indeterminate) ~ .box {
+    background: var(--creator-brand, var(--dcl-action-primary));
+    border-color: var(--creator-brand, var(--dcl-action-primary));
+  }
+}

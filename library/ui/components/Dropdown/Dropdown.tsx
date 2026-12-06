@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { HTMLAttributes, KeyboardEvent, ReactElement, RefObject } from 'react'
+import type { HTMLAttributes, ReactElement, RefObject } from 'react'
 import { GeneralInfoButton } from '../../foundations/icons/general'
 import {
   HudDropdown,
@@ -7,6 +7,8 @@ import {
   type HudDropdownProps,
   type HudSortDropdownProps
 } from './HudDropdown'
+import { CreatorDropdown, type CreatorDropdownProps } from './CreatorDropdown'
+import { useDropdownInteraction } from './useDropdownInteraction'
 import styles from './Dropdown.module.css'
 
 export type DropdownOption<T extends string = string> = {
@@ -167,11 +169,12 @@ function Help({ id, text, label, onActivate }: { id: string; text: string; label
  */
 export function Dropdown(props: HudSortDropdownProps): ReactElement
 export function Dropdown(props: HudDropdownProps): ReactElement
-export function Dropdown<T extends string = string>(props: DropdownProps<T>): ReactElement
-export function Dropdown<T extends string = string>({
-  appearance = 'default',
-  ...props
-}: DropdownProps<T> | HudDropdownProps | HudSortDropdownProps) {
+export function Dropdown<T extends string = string>(props: DropdownProps<T> | CreatorDropdownProps<T>): ReactElement
+export function Dropdown<T extends string = string>(
+  input: DropdownProps<T> | CreatorDropdownProps<T> | HudDropdownProps | HudSortDropdownProps
+) {
+  if (input.appearance === 'creators') return <CreatorDropdown {...input} />
+  const { appearance = 'default', ...props } = input
   if (appearance === 'hud') {
     const { kind = 'field', ...hud } = props as Omit<HudDropdownProps | HudSortDropdownProps, 'appearance'>
     if (kind === 'sort')
@@ -203,104 +206,21 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
   const listId = `${id}-list`
   const labelId = `${id}-label`
   const helpId = `${id}-help`
-  const optionId = (index: number) => `${id}-option-${index}`
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const typed = useRef({ text: '', at: 0 })
-  const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(-1)
-  if (disabled && open) setOpen(false)
-
-  const chosen: readonly T[] = multiple ? value : value === null ? [] : [value]
-  const chosenOptions = options.filter((option) => chosen.includes(option.value))
+  const { active, setActive, chosen, chosenOptions, open, enabled, show, close, choose, keyDown, optionId } =
+    useDropdownInteraction<T, DropdownOption<T>>(
+      options,
+      multiple ? { multiple, value, onChange } : { multiple, value, onChange },
+      { disabled, id }
+    )
   const text = multiple
     ? (valueText?.(chosenOptions) ?? chosenOptions.map((option) => option.label).join(', '))
     : (chosenOptions[0]?.label ?? '')
 
-  const enabled = (index: number) => options[index] !== undefined && !options[index].disabled
-  const seek = (index: number, step: 1 | -1) => {
-    for (let at = index; at >= 0 && at < options.length; at += step) if (enabled(at)) return at
-    return -1
-  }
-  const show = (at?: number) => {
-    const first = options.findIndex((option, index) => chosen.includes(option.value) && enabled(index))
-    setActive(at ?? (first >= 0 ? first : seek(0, 1)))
-    setOpen(true)
-  }
-  const close = () => {
-    typed.current = { text: '', at: 0 }
-    setOpen(false)
-  }
-  const choose = (index: number) => {
-    const picked = options[index]?.value
-    if (disabled || picked === undefined || !enabled(index)) return
-    if (multiple) {
-      const remaining = new Set(chosen)
-      if (!remaining.delete(picked)) remaining.add(picked)
-      const visible: T[] = []
-      for (const option of options) {
-        if (remaining.delete(option.value)) visible.push(option.value)
-      }
-      onChange([...visible, ...remaining])
-    } else {
-      if (picked !== value) onChange(picked)
-      close()
-    }
-  }
-
   useDismiss(open, root, trigger, close)
   useInViewport(open, list, trigger)
-  useEffect(() => {
-    if (open && active >= 0) document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' })
-  }, [open, active, id])
-
-  const typeahead = (buffer: string) => {
-    // One repeated letter steps through the options that start with it.
-    const start = buffer.length === 1 && open ? active + 1 : 0
-    const order = [...options.keys()].slice(start).concat([...options.keys()].slice(0, start))
-    const match = order.find((index) => enabled(index) && options[index]?.label.toLowerCase().startsWith(buffer))
-    return match
-  }
-
-  const keyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
-    const { key } = event
-    if (key === 'Shift') return
-    if (event.altKey) {
-      if (key === 'ArrowDown' || key === 'ArrowUp') {
-        event.preventDefault()
-        if (key === 'ArrowUp') close()
-        else if (!open) show()
-      }
-      return
-    }
-    if (key === 'Tab') return close()
-    const now = Date.now()
-    const previous = now - typed.current.at <= 500 ? typed.current.text : ''
-    if (key.length === 1 && (key !== ' ' || previous !== '')) {
-      const letter = key.toLowerCase()
-      const buffer = previous === letter ? letter : previous + letter
-      typed.current = { text: buffer, at: now }
-      event.preventDefault()
-      const match = typeahead(buffer)
-      if (match === undefined) return
-      return open ? setActive(match) : show(match)
-    }
-    typed.current = { text: '', at: 0 }
-    const moves: Record<string, () => void> = {
-      ArrowDown: () => (open ? setActive((at) => (seek(at + 1, 1) >= 0 ? seek(at + 1, 1) : at)) : show()),
-      ArrowUp: () => (open ? setActive((at) => (seek(at - 1, -1) >= 0 ? seek(at - 1, -1) : at)) : show()),
-      Home: () => (open ? setActive(seek(0, 1)) : show(seek(0, 1))),
-      End: () => (open ? setActive(seek(options.length - 1, -1)) : show(seek(options.length - 1, -1))),
-      Enter: () => (open ? choose(active) : show()),
-      ' ': () => (open ? choose(active) : show())
-    }
-    if (!Object.hasOwn(moves, key)) return
-    // Enter and Space would also click the button, and the arrows would scroll the page.
-    event.preventDefault()
-    moves[key]?.()
-  }
 
   return (
     <div

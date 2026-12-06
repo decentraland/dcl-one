@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { cx } from '/@/lib/cx';
 import AvatarFace, { type AvatarFaceProps } from '/@/atoms/AvatarFace';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
 
 import { useCommunities } from '/@/hooks/useCommunities';
 import { useProfile } from '/@/hooks/useProfile';

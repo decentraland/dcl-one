@@ -95,22 +95,22 @@
   outline-offset: 2px;
 }
 
-.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta:global(.btn--primary) {
+.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta:global(:where([data-button-appearance="creator-desktop"])[data-variant="primary"]) {
   background: var(--primary);
 }
 
 .modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta:global(
-    .btn--primary
+    :where([data-button-appearance="creator-desktop"])[data-variant="primary"]
   ):hover {
   background: var(--primary-hover);
 }
 
-.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta:global(.btn--secondary) {
+.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta:global(:where([data-button-appearance="creator-desktop"])[data-variant="secondary"]) {
   background: var(--palette-whiteTransparent-subtle);
 }
 
 .modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta.modalCta:global(
-    .btn--secondary
+    :where([data-button-appearance="creator-desktop"])[data-variant="secondary"]
   ):hover {
   background: var(--palette-whiteTransparent-soft);
 }

@@ -20,10 +20,12 @@
   gap: 16px;
   margin-top: 8px;
   --brand-cta: var(--dcl);
+  --creator-brand-cta: var(--dcl);
   --ctl-tracking: 0.4px;
+  --creator-ctl-tracking: 0.4px;
 }
 
 /* A button that follows another button keeps the 10px margin on top of the gap. */
-.actions [class~='btn'] + [class~='btn'] {
+.actions [data-button-appearance="creator-desktop"] + [data-button-appearance="creator-desktop"] {
   margin-left: 10px;
 }

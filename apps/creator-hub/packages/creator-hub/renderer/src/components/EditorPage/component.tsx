@@ -8,9 +8,13 @@ import {
   PublicIcon,
   RefreshIcon,
 } from '/@/atoms/icons-material';
-import IconButton from '/@/atoms/IconButton';
+import {
+  CreatorIconButton as IconButton,
+  Tooltip,
+  CreatorDesktopButton as Button,
+} from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
-import { Tooltip } from '@dcl/one-ui';
 
 import { isClientNotInstalledError } from '/shared/types/client';
 import { isProjectError } from '/shared/types/projects';
@@ -55,7 +59,7 @@ import {
   createCustomNotification,
   createGenericNotification,
 } from '/@/modules/store/snackbar/utils';
-import Button from '/@/atoms/Button';
+
 import { Header } from '../Header';
 import { Row } from '../Row';
 import { SplitButton } from '../SplitButton';
@@ -180,7 +184,7 @@ export function EditorPage() {
   const userId = useSelector(state => state.analytics.userId);
   const { detectCustomCode, isLoading: isDetectingCustomCode } = useSceneCustomCode(project);
   const { status } = useConnectionStatus();
-  const iframeRef = useRef<ReturnType<typeof initRpc>>();
+  const iframeRef = useRef<ReturnType<typeof initRpc>>(undefined);
   // Clear the AI selection chips: deselect everything in the inspector (only the renderer
   // holds the iframe RPC). Optimistically empty the store so the chips vanish immediately;
   // the next selection poll confirms. No-op under Bevy (no selection RPC).

@@ -9,7 +9,8 @@ import { SortBy } from '/shared/types/manage';
 import type { SceneExportResult, SceneSource } from '/shared/types/scene-export';
 
 import { SelectCheckbox } from '../SelectCheckbox';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { ArrowDownIcon } from '../../Icons';
 import { EmptyState } from '../../ManagePage/EmptyState';
 import { SearchField, SelectField, SORT_OPTIONS } from '../../ManagePage/ViewBar';

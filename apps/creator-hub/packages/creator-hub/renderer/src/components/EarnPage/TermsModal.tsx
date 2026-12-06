@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button, CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Checkbox from '/@/atoms/Checkbox';
-import Dialog from '/@/atoms/Dialog';
-import IconButton from '/@/atoms/IconButton';
+import Dialog from '/@/components/Modals/Dialog/Dialog';
 
 import { analytics } from '#preload';
 import { useDispatch, useSelector } from '#store';

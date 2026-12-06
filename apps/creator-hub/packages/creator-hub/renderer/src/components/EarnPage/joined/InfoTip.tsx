@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 
-import { Tooltip } from '@dcl/one-ui';
-import { useDismiss } from '/@/atoms/useDismiss';
+import { Tooltip, useOverlayDismiss } from '@dcl/one-ui';
 
 import { misc } from '#preload';
 import type { TranslationPath } from '/@/modules/store/translation/types';
@@ -46,7 +45,7 @@ export function InfoTip({
     }
     setOpen(next);
   };
-  useDismiss(open, {
+  useOverlayDismiss(open, {
     surface: tipRef,
     anchor: button,
     onEscape: () => {

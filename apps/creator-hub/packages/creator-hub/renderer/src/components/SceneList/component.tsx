@@ -1,13 +1,13 @@
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router';
-import { SelectOption } from '/@/atoms/Select';
 import Text from '/@/atoms/Text';
 
 import { SortBy } from '/shared/types/projects';
 import { t } from '/@/modules/store/translation/utils';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button, SelectOption } from '@dcl/one-ui';
+
 import { Column } from '../Column';
 import { FiltersBar } from '../FiltersBar';
 import { Row } from '../Row';

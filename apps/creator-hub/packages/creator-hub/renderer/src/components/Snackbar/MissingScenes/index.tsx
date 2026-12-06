@@ -4,7 +4,8 @@ import { t } from '/@/modules/store/translation/utils';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import { SnackbarAlert } from '../Alert';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { MissingProjects } from '../../Modals/MissingProjects';
 
 export function MissingScenes({ onClose }: { onClose: () => void }) {

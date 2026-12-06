@@ -1,8 +1,6 @@
 import { useId, useState } from 'react';
 
-import { Tooltip } from '@dcl/one-ui';
-
-import Button from '/@/atoms/Button';
+import { Tooltip, CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import type { Cycle } from '/shared/types/creator-fund';
 

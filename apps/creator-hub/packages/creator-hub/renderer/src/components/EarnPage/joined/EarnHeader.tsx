@@ -1,8 +1,6 @@
 import { useId, useState } from 'react';
 
-import Chip from '/@/atoms/Chip';
-import IconButton from '/@/atoms/IconButton';
-import { Menu, MenuItem } from '/@/atoms/Menu';
+import { CreatorChip, CreatorIconButton as IconButton, Menu, MenuItem } from '@dcl/one-ui';
 
 import { analytics, misc } from '#preload';
 import { useSelector } from '#store';
@@ -113,7 +111,7 @@ export function EarnHeader() {
             <span className={styles.titleDot}> · </span>
             {t('earn.joined.title')}
           </h1>
-          <Chip
+          <CreatorChip
             className={styles.beta}
             size="small"
             label={t('earn.joined.beta')}

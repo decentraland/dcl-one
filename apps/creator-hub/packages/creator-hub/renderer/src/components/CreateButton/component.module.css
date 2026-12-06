@@ -1,6 +1,8 @@
 .row {
   --focus-ring-color: var(--palette-info-light);
+  --creator-focus-ring-color: var(--palette-info-light);
   --focus-ring-offset: -2px;
+  --creator-focus-ring-offset: -2px;
   display: flex;
   align-items: center;
   border-radius: 12px;

@@ -1,4 +1,4 @@
-import UiStackedBarChart from '/@/atoms/StackedBarChart';
+import UiStackedBarChart from './StackedBarChartView';
 import Text from '/@/atoms/Text';
 
 import { t } from '/@/modules/store/translation/utils';

@@ -1,5 +1,5 @@
 /* Two classes: over the hub-button rules. */
-.addButton.addButton :global(.hub-button.btn.btn--sm) {
+.addButton.addButton :global(.hub-button[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-size="sm"]) {
   height: 26px;
   min-width: 0;
   padding: 2px 6px;
@@ -14,7 +14,7 @@
   opacity: 0.2;
 }
 
-.addButton.addButton :global(.hub-button.btn) svg {
+.addButton.addButton :global(.hub-button[data-button-appearance="creator-desktop"]) svg {
   font-size: 23.14px;
   margin: -2.57px;
 }

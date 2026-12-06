@@ -202,18 +202,98 @@
 .kebabWrap {
   position: relative;
 }
+.kebabMenu,
+.kebabPortal {
+  margin-top: var(--dcl-space-4);
+  z-index: 1;
+}
 .kebabMenu {
   position: absolute;
   top: 100%;
   right: 0;
-  margin-top: var(--dcl-space-4);
-  z-index: 1;
+}
+.kebabPortal {
+  position: fixed;
 }
 
-/* Opened from a point and portaled to the body, so it re-applies the scale its opener is drawn at. */
+/* Opened from a point and re-applies the scale its opener is drawn at. */
 .anchored {
   position: fixed;
   z-index: 10001; /* = HUD --z-popup + 1 */
   transform: scale(var(--ui-scale, 1));
   transform-origin: top left;
+}
+
+
+.creatorsWrap {
+  position: relative;
+  flex: none;
+}
+
+.creatorsPortal {
+  position: fixed;
+  z-index: var(--creators-z-tooltip);
+}
+
+.ctx.creators {
+  min-width: 240px;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  border: 1px solid var(--color-glass-line);
+  background: var(--dcl-brand-purple-dark);
+  box-shadow: 0 16px 48px var(--dcl-transparencies-black-60);
+}
+
+.creators[data-tone='dark'] {
+  border-color: var(--editor-line);
+  background: var(--editor-surface);
+}
+
+.creators .item {
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--dcl-neutrals-snow);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.creators .item:hover:not([aria-disabled]),
+.creators .item:focus-visible {
+  background: var(--dcl-transparencies-white-10);
+  color: var(--dcl-neutrals-white);
+  outline: none;
+}
+
+.creators .item[aria-disabled] {
+  opacity: 0.5;
+  cursor: default;
+  background: none;
+}
+
+.creators .itemDanger {
+  color: var(--dcl-system-red);
+}
+
+.creators .itemDanger:hover:not([aria-disabled]),
+.creators .itemDanger:focus-visible {
+  background: var(--color-err-overlay);
+  color: var(--dcl-system-red);
+}
+
+.creators .label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.creators .label svg {
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.creators .sep {
+  height: 1px;
+  margin: 8px 4px;
+  background: var(--dcl-transparencies-white-10);
 }

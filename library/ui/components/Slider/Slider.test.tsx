@@ -101,3 +101,19 @@ describe('Slider', () => {
     })
   })
 })
+
+
+describe('when the compact slider is named by visible text', () => {
+  it('uses the supplied label and keeps its native range', () => {
+    render(
+      <>
+        <span id="quality">Texture quality</span>
+        <Slider aria-labelledby="quality" variant="compact" min={1} max={100} value={20} onChange={() => {}} />
+      </>
+    )
+    const slider = screen.getByRole('slider', { name: 'Texture quality' })
+    expect(slider).toHaveValue('20')
+    expect(slider).toHaveAttribute('min', '1')
+    expect(slider).toHaveAttribute('max', '100')
+  })
+})
