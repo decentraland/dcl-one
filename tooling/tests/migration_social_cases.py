@@ -285,6 +285,29 @@ class SocialMigrationCases:
         self.assertEqual(self.sql(tgt, f"SELECT name FROM social.communities WHERE id = '{later}';").strip(),
                          'Newer local edit')
 
+    def test_when_storage_content_dir_is_set_it_should_copy_community_thumbnails_into_that_tree(self):
+        from tooling.tests import migration_harness as harness
+        src, tgt = self.social_ea_dbs()
+        self.social_ea_community(src, self.wallet('a'))
+        self.social_ea_run('communities')
+        upstream, content = self.tmp / 'social-cdn-direct', self.tmp / 'social-content'
+        self.addCleanup(shutil.rmtree, upstream, True)
+        self.addCleanup(shutil.rmtree, content, True)
+        content.mkdir()
+        image = harness.blobs.PNG_MAGIC + b'direct thumbnail'
+        path = upstream / harness.blobs.community_thumbnail_path(self.SOCIAL_COMMUNITY)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(image)
+        with patch.dict(os.environ, STORAGE_CONTENT_DIR=str(content), STORAGE_ROOT_FOLDER=str(self.tmp / 'social-root')):
+            code, out = self.migrate('blobs', 'social-service-ea', '--from-dir', str(upstream),
+                                     sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'into {content}', out)
+        key = harness.blobs.hash_bytes_v0(image)
+        self.assertEqual((content / harness.blobs.shard(key) / key).read_bytes(), image)
+        self.assertFalse((self.tmp / 'social-root').exists())
+        self.assertEqual(self.sql(tgt, 'SELECT thumbnail_hash FROM social.community_thumbnails;').strip(), key)
+
     def test_when_copying_community_thumbnails_it_should_fill_the_imported_ones_and_keep_the_nodes(self):
         from tooling.tests import migration_harness as harness
         src, tgt = self.social_ea_dbs()

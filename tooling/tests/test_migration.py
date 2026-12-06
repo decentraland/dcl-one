@@ -1719,6 +1719,64 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 1, out)
         self.assertIn(f'beta.dcl.eth/{scenes["beta.dcl.eth"]}: 1 missing: {picture}', out)
 
+    def test_when_a_content_dir_is_named_it_should_copy_run_and_verify_worlds_blobs_in_that_tree(self):
+        src, tgt = self.wcs()
+        upstream, root, content = self.tmp / 'wcs-direct', self.tmp / 'node-direct', self.tmp / 'shared-content'
+        for d in (upstream, root, content):
+            self.addCleanup(shutil.rmtree, d, True)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('STORAGE_CONTENT_DIR', None)
+        os.environ.pop('STORAGE_ROOT_FOLDER', None)
+        keys = []
+        for i in range(2):
+            keys.append(blobs.hash_bytes_v1(f'direct thumbnail {i}'.encode()))
+            put_upstream(upstream, keys[-1], f'direct thumbnail {i}'.encode())
+            self.sql(src, f"INSERT INTO worlds (name, owner, thumbnail_hash, created_at, updated_at) VALUES "
+                          f"('d{i}.dcl.eth', '0x{'1' * 40}', '{keys[-1]}', now(), now());\n")
+        run = ('run', 'worlds-content-server', '--step', 'world')
+
+        # An unmounted content directory stops the run before it loads a row, and nothing creates it.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.migrate(*run, '--content-dir', str(content), sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn('does not exist', err.getvalue())
+        self.assertFalse(content.exists())
+        self.assertEqual(self.count(tgt, 'worlds.worlds'), 0)
+
+        content.mkdir()
+        code, out = self.migrate('blobs', 'worlds-content-server', '--from-dir', str(upstream),
+                                 '--content-dir', str(content), sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        for i, key in enumerate(keys):
+            self.assertEqual((content / blobs.shard(key) / key).read_bytes(), f'direct thumbnail {i}'.encode())
+        self.assertFalse((content / 'contents').exists())
+
+        # The node's environment names both: the content directory wins, as it does for the node.
+        os.environ.update(STORAGE_ROOT_FOLDER=str(root), STORAGE_CONTENT_DIR=str(content))
+        code, out = self.migrate(*run, sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'2 blobs checked in {content}, 0 rows with missing blobs', out)
+        self.assertEqual(self.count(tgt, 'worlds.worlds'), 2)
+        code, out = self.migrate('blobs', 'worlds-content-server', '--verify', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        with contextlib.redirect_stderr(err := io.StringIO()):
+            code, out = self.migrate('blobs', 'worlds-content-server', '--verify', '--to', str(root),
+                                     sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('STORAGE_CONTENT_DIR names the node\'s content tree', err.getvalue())
+
+        # The legacy root is another tree: its check finds none of the blobs.
+        os.environ.pop('STORAGE_CONTENT_DIR')
+        code, out = self.migrate('blobs', 'worlds-content-server', '--verify', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'checked in {root / "contents"}', out)
+        code, out = self.migrate('blobs', 'worlds-content-server', '--verify', '--content-dir', str(content),
+                                 sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+
     def test_when_the_blob_source_is_wrong_it_should_fail_and_record_nothing(self):
         src, tgt = self.wcs()
         empty, node = self.tmp / 'wcs-wrong', self.tmp / 'node-wrong'
