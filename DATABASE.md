@@ -4991,6 +4991,57 @@ Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
 nodes, sort methods and memory.
 
+## The trending rail's lookup by item key
+
+Workload: `/v3/catalog/trending` hydrates the items its sales signal names,
+and the suggested rail's rows go through the same lookup
+(`shop::items_by_keys`, `shop_queries::build_items_by_keys_sql`). On the
+development deployment, a 7-day signal holds about 460 keys.
+
+- **Rounds.** The trending rail hydrates only the keys its ranking can reach
+  (`shop_recommendations::TrendingRounds`).
+  - `rank_trending` fills 60% of the page by sale count and the rest by
+    volume among what that pass left. So its answer depends on two prefixes:
+    - the first sales-slot available keys in sales order;
+    - the first volume-slot available keys in volume order, after those
+      picks.
+  - Each round hydrates the next keys of each order whose prefix is still
+    open. The first round takes twice the page size from each order, and
+    each later round twice as many as the one before.
+  - The rounds stop when both prefixes are closed. The answer then equals the
+    ranking over every key.
+  - Every round reads the route's catalogue snapshot (one `REPEATABLE READ`
+    transaction).
+  - On the development deployment's signal, `first=12` takes one round of 48
+    of 463 keys.
+- **Each key costs its own rows.**
+  - The open trades are those of the request's listing type and of the keys'
+    contracts.
+  - The item orders are those of the keys' sent assets, read through
+    `trade_assets_item_contract_item_idx`. The lookup repeats the index's
+    canonical-ID predicate.
+  - When the listing legs are read, they are those of the keys, through
+    `trade_listing_legs_read_item`.
+  - Every branch reads `shop.items` by its primary key.
+  - NFT orders read live keep the contract scope: a token's item comes from
+    its ID, which no index lists.
+  - The item-order restriction ignores the network, so it reads a superset.
+    The outer filter keeps each item on its own network.
+  - No row depends on another item's: the winner and `listing_count` are per
+    item. So a batch answers each key as a batch of one would.
+- **The residual cost.** A key reads its item's whole sent-asset history,
+  closed trades included, because the index lists every sent asset of the
+  item.
+- **Tests.**
+  - The `shop` test `the_keyed_hydration_reads_the_rows_of_the_contract_scoped_one`
+    compares the build with a contract-scoped oracle. It covers key sets that
+    split a contract, collide across networks or are malformed, the trending
+    and suggested filters, live reads, built legs and a journaled trade.
+  - `ranked_hydration_ranks_what_every_key_ranks` checks that the rounds rank
+    what every key ranks, and bounds how many there are.
+  - `the_trending_rounds_read_one_snapshot` ends a listing between two rounds
+    from another connection, and the answer stays the same.
+
 ## Shop open-trade feeds that name no contract
 
 Workload: the Shop's default feeds, newest first and one row per item
@@ -5034,7 +5085,9 @@ Invariants:
   The other readers of the CTE (the LAND map, `/v1/orders`, the NFT reads and
   `/v3/catalog/items`) pass no reads and keep one read of both kinds.
 - Reads that name contracts keep starting from
-  `idx_trade_assets_sent_contract`. With the previous SQL, the LAND map, a
+  `idx_trade_assets_sent_contract`, except the item orders of the lookup by
+  key, which start from the keys' items ("The trending rail's lookup by
+  item key"). With the previous SQL, the LAND map, a
   contract-scoped catalogue read, trending's enrichment and the
   `/v3/catalog/items` reads kept their plans and buffers whether or not the
   two indexes existed.

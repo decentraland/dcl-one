@@ -71,7 +71,7 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::catalog::{
-    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_listing,
+    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_items,
 };
 use super::catalogue::CatalogueRead;
 use super::items::{
@@ -1260,6 +1260,9 @@ pub struct SaleSignal {
 }
 
 /// The trending rail over `sales` ([`trending_sales::recent`] on `read`).
+/// Only the keys the ranking can reach are hydrated, in rounds on `read`'s
+/// one snapshot (`recommendations::TrendingRounds`): the answer is the one
+/// every key's rows would give.
 pub async fn trending_items(
     state: &MarketplaceState,
     read: &mut CatalogueRead,
@@ -1272,12 +1275,35 @@ pub async fn trending_items(
     let signals = aggregate_sales(sales);
     // Each sold item on its own network: a listing on the other network at
     // the same contract and item ID neither shadows nor stands in for it.
-    let mut keys: Vec<trending_sales::ItemKey> = signals.keys().cloned().collect();
-    keys.sort_unstable();
-    let items = items_by_keys(state, read, &keys, filters, rate)
+    let mut hydrator = KeysOnRead {
+        state,
+        read,
+        filters,
+        rate,
+    };
+    let items = recommendations::hydrate_trending(&signals, first, &mut hydrator)
         .await
         .map_err(readers::index_api_error)?;
     Ok(rank_trending(items, &signals, first))
+}
+
+/// The trending rounds' rows: [`items_by_keys`] on one catalogue read.
+struct KeysOnRead<'r> {
+    state: &'r MarketplaceState,
+    read: &'r mut CatalogueRead,
+    filters: &'r UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+}
+
+impl recommendations::HydrateKeys for KeysOnRead<'_> {
+    type Error = ApiError;
+
+    async fn hydrate(
+        &mut self,
+        keys: Vec<trending_sales::ItemKey>,
+    ) -> Result<Vec<UnifiedItem>, ApiError> {
+        items_by_keys(self.state, self.read, &keys, self.filters, self.rate).await
+    }
 }
 
 #[cfg(test)]
@@ -2050,6 +2076,10 @@ pub async fn get_top_creators(
     };
     (cache, Json(TopCreatorsResponseBody { data })).into_response()
 }
+
+#[cfg(test)]
+#[path = "items_by_keys_parity.rs"]
+mod items_by_keys_parity;
 
 #[cfg(test)]
 mod tests {
@@ -2832,6 +2862,154 @@ mod tests {
             first([Network::Matic, Network::Ethereum]),
             Network::Ethereum
         );
+    }
+
+    /// The rows of the `available` keys, as a hydration of one snapshot
+    /// answers them; it fails a test that asks for a key twice.
+    struct Masked<'a> {
+        available: &'a HashSet<trending_sales::ItemKey>,
+        seen: HashSet<trending_sales::ItemKey>,
+        calls: usize,
+    }
+
+    impl super::recommendations::HydrateKeys for Masked<'_> {
+        type Error = ();
+
+        async fn hydrate(
+            &mut self,
+            keys: Vec<trending_sales::ItemKey>,
+        ) -> Result<Vec<UnifiedItem>, ()> {
+            self.calls += 1;
+            let mut rows = Vec::new();
+            for key in keys {
+                assert!(self.seen.insert(key.clone()), "{key:?} hydrated twice");
+                if self.available.contains(&key) {
+                    let (network, contract, item) = &key;
+                    let mut row = unified_item(contract, item);
+                    row.network = Network::parse(network).unwrap();
+                    rows.push(row);
+                }
+            }
+            Ok(rows)
+        }
+    }
+
+    /// Hydrating the trending keys in rounds (`TrendingRounds`) ranks what
+    /// hydrating every key ranks:
+    /// - over generated signals tied on sales and on volume, on both
+    ///   networks, some at one contract and item ID on each;
+    /// - with nothing, everything, every other key, or the top of both
+    ///   orders sold out, or a random third available;
+    /// - for pages of 1, 12 and 50.
+    ///
+    /// No key is hydrated twice, a page whose top is available takes one
+    /// round, and the rounds stay within `2 + log2(n / (2 × first) + 1)`.
+    #[tokio::test]
+    async fn ranked_hydration_ranks_what_every_key_ranks() {
+        let mut seed: u64 = 0x5eed;
+        let mut next = move |m: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % m
+        };
+        for n in [0, 1, 7, 60, 463] {
+            let mut signals: HashMap<trending_sales::ItemKey, SaleSignal> = HashMap::new();
+            while signals.len() < n {
+                let network = if next(2) == 0 { "matic" } else { "ethereum" };
+                let key = (
+                    network.to_string(),
+                    format!("0x{:040x}", next(n as u64 / 3 + 1)),
+                    next(4).to_string(),
+                );
+                let signal = SaleSignal {
+                    sales: 1 + next(4) as i64,
+                    volume: u128::from(next(3)) * 1_000_000_000_000_000_000,
+                };
+                signals.insert(key, signal);
+            }
+            let mut ordered: Vec<&trending_sales::ItemKey> = signals.keys().collect();
+            ordered.sort_by(|a, b| {
+                let (sa, sb) = (&signals[*a], &signals[*b]);
+                sb.sales.cmp(&sa.sales).then(a.cmp(b))
+            });
+            let mut by_volume = ordered.clone();
+            by_volume.sort_by(|a, b| {
+                let (sa, sb) = (&signals[*a], &signals[*b]);
+                sb.volume.cmp(&sa.volume).then(a.cmp(b))
+            });
+            let top: HashSet<&trending_sales::ItemKey> = ordered
+                .iter()
+                .take(30)
+                .chain(by_volume.iter().take(30))
+                .copied()
+                .collect();
+            let masks: Vec<(&str, HashSet<trending_sales::ItemKey>)> = vec![
+                ("none", HashSet::new()),
+                ("all", signals.keys().cloned().collect()),
+                (
+                    "every other",
+                    ordered.iter().step_by(2).map(|k| (*k).clone()).collect(),
+                ),
+                (
+                    "top sold out",
+                    signals
+                        .keys()
+                        .filter(|k| !top.contains(k))
+                        .cloned()
+                        .collect(),
+                ),
+                (
+                    "a third",
+                    signals.keys().filter(|_| next(3) == 0).cloned().collect(),
+                ),
+            ];
+            let row = |(network, contract, item): &trending_sales::ItemKey| {
+                let mut row = unified_item(contract, item);
+                row.network = Network::parse(network).unwrap();
+                row
+            };
+            for (mask, available) in &masks {
+                let every_key: Vec<UnifiedItem> = available.iter().map(row).collect();
+                for first in [1, 12, 50] {
+                    let what = format!("{n} keys, {mask} available, first {first}");
+                    let ids = |r: Vec<TrendingItem>| {
+                        r.into_iter()
+                            .map(|t| {
+                                (
+                                    t.item.network,
+                                    t.item.contract_address,
+                                    t.item.item_id,
+                                    t.trending_sales,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let expected = ids(rank_trending(every_key.clone(), &signals, first));
+                    let mut fake = Masked {
+                        available,
+                        seen: HashSet::new(),
+                        calls: 0,
+                    };
+                    let rows = super::recommendations::hydrate_trending(&signals, first, &mut fake)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        ids(rank_trending(rows, &signals, first)),
+                        expected,
+                        "{what}"
+                    );
+                    let calls = fake.calls;
+                    if n > 0 {
+                        let bound = 2.0 + (n as f64 / (2.0 * first as f64) + 1.0).log2().ceil();
+                        assert!(calls as f64 <= bound, "{what}: {calls} rounds");
+                    }
+                    if *mask == "all" && n >= 2 * first as usize {
+                        assert_eq!(calls, 1, "{what}");
+                    }
+                }
+            }
+        }
     }
 
     /// The suggested rail's trending fill takes an item by its network,
