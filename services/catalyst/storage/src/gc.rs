@@ -1594,7 +1594,10 @@ mod tests {
         .unwrap();
         assert_eq!((dry.scanned, dry.candidates, dry.removed), (4, 2, 0));
         let report = collect(&pool, &storage, &[], wet()).await.unwrap();
-        assert_eq!((report.candidates, report.removed, report.failed), (2, 2, 0));
+        assert_eq!(
+            (report.candidates, report.removed, report.failed),
+            (2, 2, 0)
+        );
         for key in &keys {
             assert!(!storage.exist(key).await.unwrap(), "public copy {key} goes");
             assert!(items.exist(key).await.unwrap(), "private copy {key} stays");
@@ -1640,7 +1643,10 @@ mod tests {
         );
 
         let report = collect(&pool, &storage, &[], wet()).await.unwrap();
-        assert_eq!((report.candidates, report.removed, report.failed), (2, 2, 0));
+        assert_eq!(
+            (report.candidates, report.removed, report.failed),
+            (2, 2, 0)
+        );
         for key in &keys {
             assert!(storage.exist(key).await.unwrap(), "public copy {key} stays");
             assert!(!items.exist(key).await.unwrap(), "private copy {key} goes");
@@ -1719,7 +1725,10 @@ mod tests {
         match collect(&pool, &storage, &[], wet()).await {
             Err(GcError::Unreadable(message)) => {
                 assert!(message.contains("item-files"), "{message}");
-                assert!(message.contains("builder.uploaded_contents.hash"), "{message}");
+                assert!(
+                    message.contains("builder.uploaded_contents.hash"),
+                    "{message}"
+                );
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
