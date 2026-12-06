@@ -1,7 +1,7 @@
-{ lib, stdenv, runCommand, linkFarm, fetchPnpmDeps, pnpmConfigHook, pnpm, nodejs_26, nodejs-slim_26, nodejs-slim_24, makeWrapper, playWeb, shopSettlement ? null }:
+{ lib, stdenv, runCommand, linkFarm, fetchPnpmDeps, pnpmConfigHook, pnpm-fleet, pnpm_12, nodejs_26, nodejs-slim_26, nodejs-slim_24, makeWrapper, playWeb, shopSettlement ? null }:
 let
   nodejs = nodejs_26;
-  pnpm' = pnpm.override { nodejs-slim = nodejs-slim_26; };
+  pnpm' = pnpm-fleet.override { pnpm_12 = pnpm_12.override { nodejs-slim = nodejs-slim_26; }; };
   # Keep every output together in the binary cache. Restoring only slim's runtime
   # forces a partial Node rebuild whose libv8 output check still references out.
   toolchain = linkFarm "foundation-sites-toolchain" (lib.concatMap (package:
@@ -12,7 +12,7 @@ let
   ) [ nodejs nodejs-slim_26 ]);
   root = ../..;
   # Built here rather than passed in, so wiring it changes no Explorer input (infra/packages/default.nix).
-  uiGallery = import ./ui-gallery.nix { inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm nodejs-slim_24; };
+  uiGallery = import ./ui-gallery.nix { inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm-fleet pnpm_12 nodejs-slim_24; };
   sites = root + /apps/sites;
   version = (builtins.fromJSON (builtins.readFile (sites + /package.json))).version;
   depsSrc = lib.fileset.toSource {

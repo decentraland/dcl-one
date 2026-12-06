@@ -7,7 +7,7 @@
 { pkgs, devShell, inputs }:
 let
   root = ../../..;
-  pnpm = pkgs.pnpm.override { nodejs-slim = pkgs.nodejs-slim_26; };
+  pnpm = pkgs.pnpm-fleet.override { pnpm_12 = pkgs.pnpm_12.override { nodejs-slim = pkgs.nodejs-slim_26; }; };
   checkout = pkgs.runCommand "foundation-dev-service-fixture" { } ''
     cp -r ${./fixture} $out
     chmod -R u+w $out
@@ -15,6 +15,7 @@ let
     cp ${root + /flake.nix} $out/flake.nix
     cp ${root + /flake.lock} $out/flake.lock
     cp ${root + /infra/dev/shell-hook.sh} $out/infra/dev/shell-hook.sh
+    cp ${root + /infra/dev/pnpm-overlay.nix} $out/infra/dev/pnpm-overlay.nix
     # nix develop also evaluates packages.<system> while resolving the default shell.
     cp -r ${root + /infra/packages} $out/infra/packages
     cp -r ${root + /infra/containers} $out/infra/containers
