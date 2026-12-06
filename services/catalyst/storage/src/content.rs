@@ -12,8 +12,9 @@ use crate::namespace::{
 };
 
 use super::{
-    FileIds, KnownShards, StagingNames, StorageError, create_staging_file, ensure_file_path,
-    open_for_read, resolve_file_path, stat_for_read,
+    FileIds, KnownShards, StagingHook, StagingNames, StagingStep, StorageError, claim_staging,
+    create_staging_file_with, ensure_file_path, no_staging_hook, open_for_read, resolve_file_path,
+    stat_for_read,
 };
 
 /// `store_file` calls that copied because the hard link failed.
@@ -223,11 +224,12 @@ impl Storage {
             .filter(|tree| tree.namespace.collectable())
     }
 
-    /// Removes the staging files of writers that died before their rename, answering how many.
-    /// Only files older than an hour go, and a process holding one open longer keeps it younger
-    /// ([`StagingGuard::keep_fresh`](crate::StagingGuard::keep_fresh)). `serve` runs it as the
-    /// leased job [`STAGING_SWEEP_JOB`](crate::STAGING_SWEEP_JOB), so one process per store
-    /// walks the shards.
+    /// Removes the staging files of writers that are gone, answering how many: only those whose
+    /// owner file's lock the sweep takes itself, holding it through the last unlink, and whose
+    /// owner file is older than an hour. A paused live writer keeps its file however old it is;
+    /// a staging file without an owner file is kept ([`StagingGuard`](crate::StagingGuard)).
+    /// `serve` runs it as the leased job [`STAGING_SWEEP_JOB`](crate::STAGING_SWEEP_JOB), so one
+    /// process per store walks the shards.
     pub async fn sweep_stale_staging(&self) -> usize {
         super::sweep_stale_staging(&self.root, self.kind).await
     }
@@ -264,7 +266,19 @@ impl Storage {
 
     /// Stores `data` under `hash`. A blob already stored with the same length is kept in place and
     /// only its modified time is set to now ([`holds`](Self::holds)).
+    /// The staging file is claimed before it exists and held through the rename that publishes
+    /// it ([`StagingGuard`](crate::StagingGuard)).
     pub async fn store(&self, hash: &str, data: Bytes) -> Result<(), StorageError> {
+        self.store_with(hash, data, no_staging_hook()).await
+    }
+
+    /// [`store`](Self::store), running `after` at each [`StagingStep`].
+    pub(crate) async fn store_with(
+        &self,
+        hash: &str,
+        data: Bytes,
+        after: StagingHook,
+    ) -> Result<(), StorageError> {
         use tokio::io::AsyncWriteExt;
 
         let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
@@ -274,13 +288,16 @@ impl Storage {
         }
 
         let (mut file, mut staging) =
-            create_staging_file(self.staging_path(&path, self.kind)).await?;
+            create_staging_file_with(self.staging_path(&path, self.kind), after.clone()).await?;
         file.write_all(&data).await?;
         file.sync_all().await?;
         drop(file);
+        after(StagingStep::Synced);
 
         tokio::fs::rename(staging.path(), &path).await?;
         staging.disarm();
+        // The owner file goes, and its lock with it, only once the bytes are published.
+        drop(staging);
 
         if let Some(parent) = path.parent()
             && let Ok(dir) = tokio::fs::File::open(parent).await
@@ -307,8 +324,20 @@ impl Storage {
     /// Stores the bytes of `src` under `hash` without reading them into memory; `src` is left in place.
     /// A hard link when `src` shares the filesystem (see [`scratch_dir`](Self::scratch_dir)), else a copy.
     /// A blob already stored with `src`'s length is kept, as in [`store`](Self::store).
-    /// Runs detached on the blocking pool, so a dropped caller never leaks a staging file.
+    /// Runs detached on the blocking pool, so a dropped caller never leaks a staging file. The
+    /// staging name is claimed before the link or copy makes it and held through the rename; the
+    /// claim never locks `src`'s inode, which its own owner may hold locked.
     pub async fn store_file(&self, hash: &str, src: &Path) -> Result<(), StorageError> {
+        self.store_file_with(hash, src, no_staging_hook()).await
+    }
+
+    /// [`store_file`](Self::store_file), running `after` at each [`StagingStep`].
+    pub(crate) async fn store_file_with(
+        &self,
+        hash: &str,
+        src: &Path,
+        after: StagingHook,
+    ) -> Result<(), StorageError> {
         let path = ensure_file_path(&self.root, hash, &self.known_shards).await?;
         if let Ok(meta) = tokio::fs::metadata(src).await
             && self.holds(&path, meta.len()).await
@@ -321,18 +350,21 @@ impl Storage {
         let src = src.to_path_buf();
         let hard_link = self.hard_link;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            // Armed only once this call made the file: a name already taken is another writer's.
-            link_or_copy(hard_link, &src, &staging_target)?;
+            let mut staging = claim_staging(staging_target, &*after)?;
+            // Made only once this call made the file: a name already taken is another writer's.
+            link_or_copy(hard_link, &src, staging.path())?;
             // Never disarmed: when the final path is already a link to `src`, `rename(2)` succeeds
             // without moving anything, and the guard then unlinks the staging name it left.
-            let _staging = super::StagingGuard::new(staging_target.clone());
+            staging.made();
+            after(StagingStep::Exposed);
             // Windows requires a writable handle to flush the staged bytes.
             std::fs::OpenOptions::new()
                 .read(true)
                 .write(cfg!(windows))
-                .open(&staging_target)?
+                .open(staging.path())?
                 .sync_all()?;
-            std::fs::rename(&staging_target, &path)?;
+            after(StagingStep::Synced);
+            std::fs::rename(staging.path(), &path)?;
             if let Some(parent) = path.parent()
                 && let Ok(dir) = std::fs::File::open(parent)
             {

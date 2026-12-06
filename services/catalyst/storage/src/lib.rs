@@ -12,7 +12,8 @@
 //! videos, are local work their owner holds a claim on ([`upload_spool::ScratchClaim`]).
 //!
 //! Several processes may share one root. Staging names carry a random token per [`Storage`]
-//! ([`Storage::staging_path`]), and the staging sweep runs as the leased job
+//! ([`Storage::staging_path`]), each writer locks an owner file beside its staging file before
+//! the staging file exists ([`StagingGuard`]), and the staging sweep runs as the leased job
 //! [`STAGING_SWEEP_JOB`], never when a store opens.
 //!
 //! One guard: the store owns the moderation projection ([`Denylist`]) and every read that
@@ -53,7 +54,6 @@ pub mod gc;
 pub mod namespace;
 pub mod upload_spool;
 
-use content::set_times_to_now;
 pub use content::{CheckedContent, FileInfo, OpenedContent, Storage, store_file_copy_fallbacks};
 pub use denylist::Denylist;
 pub use file_ids::FileIds;
@@ -351,19 +351,13 @@ async fn classify_absence(
 /// contains a `.`, so enumeration filters these out by the same rule that rejects any other junk).
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
-/// How old a staging file must be before the sweep ([`Storage::sweep_stale_staging`]) treats it
-/// as an orphan.
-///
-/// A staging name says nothing about whether its writer is alive (its token is random and the
-/// writer may run on another host sharing the store), so age is the discriminator. Unlinking a
-/// live writer's staging file fails its store at the rename with `ENOENT`, and on a network file
-/// system it can also fail a reader holding the file open. The threshold clears any plausible
-/// single-file write (a multi-GB asset onto a slow disk) and matches upstream's `ONE_HOUR_IN_MS`;
-/// a file kept open longer than that is kept young by its holder ([`StagingGuard::keep_fresh`]).
-///
-/// The sweep also backstops what [`create_staging_file`]'s hand-off cannot cover: a cancellation
-/// during runtime shutdown, where the task owning the guard may never be polled again, leaves
-/// residue that only a later sweep reclaims.
+/// Suffix of the owner file beside every staging file this version makes: `<stem>.own` owns
+/// `<stem>.tmp`. Not a canonical id either, so enumeration and the collector skip it.
+pub const STAGING_OWNER_SUFFIX: &str = ".own";
+
+/// How old an owner file must be before the sweep ([`Storage::sweep_stale_staging`]) tries its
+/// lock: a second condition that spares young entries a lock attempt, never a substitute for the
+/// lock. A live writer keeps its staging file however long it is paused (see [`StagingGuard`]).
 pub(crate) const STAGING_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The leased job that runs [`Storage::sweep_stale_staging`]: one process per store walks it.
@@ -372,10 +366,6 @@ pub const STAGING_SWEEP_JOB: &str = "storage-staging-sweep";
 /// Pause between two sweeps. Orphans come only from crashed or cancelled writers, and a sweep
 /// lists every shard directory, which a network file system bills per metadata operation.
 pub const STAGING_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
-
-/// How often [`StagingGuard::keep_fresh`] sets its file's modified time to now: well inside
-/// [`STAGING_ORPHAN_AGE`], so a late or slow refresh still lands before the sweep would act.
-const STAGING_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Names one [`Storage`]'s staging files `<base>.<token>.<seq>.tmp`. The token is random per
 /// instance, so processes sharing a store never pick the same name, even when every one of them
@@ -406,99 +396,234 @@ impl StagingNames {
     }
 }
 
-/// Unlinks a staging file unless the write committed.
+/// The owner file of the staging file at `staging`, `None` for a name that is not a staging one.
+fn staging_owner(staging: &Path) -> Option<PathBuf> {
+    let stem = staging
+        .file_name()?
+        .to_str()?
+        .strip_suffix(STAGING_SUFFIX)?;
+    Some(staging.with_file_name(format!("{stem}{STAGING_OWNER_SUFFIX}")))
+}
+
+/// The staging file the owner file at `owner` owns.
+fn owned_staging(owner: &Path) -> Option<PathBuf> {
+    let stem = owner
+        .file_name()?
+        .to_str()?
+        .strip_suffix(STAGING_OWNER_SUFFIX)?;
+    Some(owner.with_file_name(format!("{stem}{STAGING_SUFFIX}")))
+}
+
+/// The steps of [`claim_staging`] and of the publications built on it, in order, after which a
+/// test may act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StagingStep {
+    /// The owner file exists, its lock not yet taken; no staging file.
+    OwnerCreated,
+    /// The lock is taken and proven on the linked owner file; no staging file yet.
+    Locked,
+    /// The staging file exists under its name with its bytes, not yet synced.
+    Exposed,
+    /// The staging file is synced; the rename that publishes it comes next.
+    Synced,
+}
+
+/// What a publication runs at each [`StagingStep`]; nothing outside tests.
+pub(crate) type StagingHook = std::sync::Arc<dyn Fn(StagingStep) + Send + Sync>;
+
+pub(crate) fn no_staging_hook() -> StagingHook {
+    std::sync::Arc::new(|_| {})
+}
+
+/// One writer's staging file and the owner file that claims it.
 ///
-/// Every escape from `store()` has to remove it, and only the `write_all` error path used to: a
-/// `sync_all` or `rename` failure leaked it, and so did the whole future being DROPPED -- axum drops
-/// a handler's future the moment the client disconnects. Nothing else reaps them, so a leaked
-/// staging file lived forever and enumeration then offered it as an id.
+/// # Protocol
+///
+/// The writer creates `<stem>.own` (`O_CREAT | O_EXCL`, never through a link), takes an
+/// exclusive advisory lock on it (`flock`), and proves the locked file is still the one at that
+/// name before it creates, links or copies anything to `<stem>.tmp`. It holds the lock through
+/// the write, the sync and the rename that publishes the file, then removes the staging name it
+/// made, then the owner file, and only then lets the lock go. A writer that dies releases its
+/// lock with its process. A claim a sweep took or removed while the writer paused before locking
+/// fails before any staging file exists.
+///
+/// The sweep ([`Storage::sweep_stale_staging`]) acts only on an owner file whose lock it takes
+/// itself and finds still linked, and holds that lock through its last unlink: the staging file
+/// first, then the owner. A held lock, a staging file without an owner file (a writer from
+/// before this protocol, or anything else), an entry of the wrong type and every error keep the
+/// entry. Age is only a second condition.
+///
+/// The lock lives on the owner file, never on the staged bytes: `store_file` hard-links a source
+/// that is often a locked [`upload_spool::ScratchClaim`] file, so the staging name and the claim
+/// share one inode, and a second exclusive lock there would contend with the source's owner.
+///
+/// # Filesystem assumptions
+///
+/// `O_EXCL` create, `flock` released on process exit, `rename(2)` within a directory and
+/// `fstat`/`lstat` inode identity. These hold where every writer and sweeper of a tree share one
+/// kernel. On a tree several hosts share over a network filesystem the lock is that
+/// filesystem's (an NFS client emulates `flock` with byte-range locks the server may revoke when
+/// a client's lease lapses); this crate does not prove those semantics, and a filesystem that
+/// refuses the lock fails every store rather than publishing unprotected staging.
 pub struct StagingGuard {
     path: PathBuf,
-    armed: bool,
-    refresh: Option<tokio::task::AbortHandle>,
+    owner: PathBuf,
+    /// The owner file's lock; `None` only once dropped.
+    lock: Option<std::fs::File>,
+    /// Whether this guard made the staging file and must remove it: a name that was already
+    /// taken is not its own.
+    staged: bool,
 }
 
 impl StagingGuard {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            armed: true,
-            refresh: None,
-        }
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// The rename committed the bytes, so there is no staging file left to remove.
-    pub fn disarm(&mut self) {
-        self.armed = false;
+    /// The staging file now exists and is this guard's to remove.
+    fn made(&mut self) {
+        self.staged = true;
     }
 
-    /// Keeps the staging file younger than [`STAGING_ORPHAN_AGE`] for as long as this guard lives,
-    /// so the sweep leaves it: for a file held open after its write, which no longer updates its
-    /// modified time. Calling it again replaces the refresher rather than adding one. A refresh
-    /// is a heartbeat, not ownership: a holder paused past [`STAGING_ORPHAN_AGE`] loses its file.
-    /// Local work holds an [`upload_spool::ScratchClaim`] instead.
-    pub fn keep_fresh(&mut self) {
-        if let Some(previous) = self.refresh.take() {
-            previous.abort();
-        }
-        let path = self.path.clone();
-        let task = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(STAGING_REFRESH_INTERVAL).await;
-                let path = path.clone();
-                let refreshed = tokio::task::spawn_blocking(move || set_times_to_now(&path)).await;
-                if let Ok(Err(error)) = refreshed {
-                    warn!(%error, "could not refresh a held staging file");
-                }
-            }
-        });
-        self.refresh = Some(task.abort_handle());
+    /// The rename committed the bytes, so there is no staging file left to remove.
+    pub fn disarm(&mut self) {
+        self.staged = false;
     }
 }
 
 impl Drop for StagingGuard {
     fn drop(&mut self) {
-        if let Some(refresh) = &self.refresh {
-            refresh.abort();
-        }
-        if !self.armed {
+        let Some(lock) = self.lock.take() else {
             return;
+        };
+        // The staging file goes first, while the lock is held: an owner file may outlive its
+        // staging file, never the reverse, so what this guard made never loses its owner.
+        let staging_gone = !self.staged
+            || match std::fs::remove_file(&self.path) {
+                Ok(()) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+        if staging_gone && let Err(e) = std::fs::remove_file(&self.owner) {
+            warn!(owner = %self.owner.display(), error = %e, "staging owner stays for the sweep");
         }
-        let _ = std::fs::remove_file(&self.path);
+        drop(lock);
     }
+}
+
+/// Opens the owner file at `path` for reading and writing (an exclusive lock over NFS needs a
+/// writable descriptor), never through a link, creating it only when `create`.
+fn open_owner(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true);
+    if create {
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts.open(path)
+}
+
+/// Whether `lock` is still the file at `path`: a lock on a file a sweep has since unlinked
+/// protects nothing.
+fn still_linked(lock: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (held, named) = (lock.metadata()?, std::fs::symlink_metadata(path)?);
+        Ok(held.dev() == named.dev() && held.ino() == named.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (lock, path);
+        Ok(true)
+    }
+}
+
+/// Claims the staging name `staging` before anything exists under it ([`StagingGuard`]'s
+/// protocol), running `after` at [`StagingStep::OwnerCreated`] and [`StagingStep::Locked`].
+/// Blocking.
+pub(crate) fn claim_staging(
+    staging: PathBuf,
+    after: &dyn Fn(StagingStep),
+) -> std::io::Result<StagingGuard> {
+    let Some(owner) = staging_owner(&staging) else {
+        return Err(std::io::Error::other("not a staging name"));
+    };
+    // A name already taken fails the claim and is left alone: it is another writer's.
+    let lock = open_owner(&owner, true)?;
+    after(StagingStep::OwnerCreated);
+    match lock.try_lock() {
+        Ok(()) => {}
+        // The sweep that holds it removes it.
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(std::io::Error::other(
+                "a sweep holds the staging owner being made",
+            ));
+        }
+        // No lock works here, so no sweep can take it either: the file is still ours to remove.
+        Err(std::fs::TryLockError::Error(e)) => {
+            drop(lock);
+            let _ = std::fs::remove_file(&owner);
+            return Err(e);
+        }
+    }
+    // Whatever is at the name now is not ours: a sweep removed what we made.
+    if !matches!(still_linked(&lock, &owner), Ok(true)) {
+        return Err(std::io::Error::other(
+            "a sweep removed the staging owner being made",
+        ));
+    }
+    after(StagingStep::Locked);
+    Ok(StagingGuard {
+        path: staging,
+        owner,
+        lock: Some(lock),
+        staged: false,
+    })
 }
 
 /// Creates the staging file, handing back the open file together with the guard that owns it.
 ///
-/// The create runs in a DETACHED task, and the guard travels THROUGH the channel, because a guard
-/// held by the caller cannot cover this step: tokio's fs calls run on the blocking pool and keep
-/// running after the awaiting future is dropped, so a store cancelled here went on to create the file
-/// milliseconds after the only thing that could remove it was gone (a 1 ms timeout around `store()`
-/// leaked its staging file every time). The oneshot either delivers both to a caller that is
-/// still there or drops both -- running the guard -- so the file never exists without its guard.
+/// The claim and the create run in a DETACHED task, and the guard travels THROUGH the channel,
+/// because a guard held by the caller cannot cover this step: blocking file calls keep running
+/// after the awaiting future is dropped, so a store cancelled here went on to create the file
+/// milliseconds after the only thing that could remove it was gone (a 1 ms timeout around
+/// `store()` leaked its staging file every time). The oneshot either delivers both to a caller
+/// that is still there or drops both -- running the guard -- so the file never exists without its
+/// guard, and never before its owner file is locked.
 pub async fn create_staging_file(
     tmp_path: PathBuf,
+) -> Result<(tokio::fs::File, StagingGuard), StorageError> {
+    create_staging_file_with(tmp_path, no_staging_hook()).await
+}
+
+pub(crate) async fn create_staging_file_with(
+    tmp_path: PathBuf,
+    after: StagingHook,
 ) -> Result<(tokio::fs::File, StagingGuard), StorageError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     tokio::spawn(async move {
-        let mut opts = tokio::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        opts.custom_flags(libc::O_NOFOLLOW);
-
-        match opts.open(&tmp_path).await {
-            Ok(file) => {
-                let _ = tx.send(Ok((file, StagingGuard::new(tmp_path))));
+        let made = tokio::task::spawn_blocking(move || {
+            let mut guard = claim_staging(tmp_path, &*after)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW);
             }
-            Err(e) => {
-                let _ = tx.send(Err(e));
-            }
-        }
+            let file = opts.open(guard.path())?;
+            guard.made();
+            after(StagingStep::Exposed);
+            Ok((tokio::fs::File::from_std(file), guard))
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+        let _ = tx.send(made);
     });
 
     match rx.await {
@@ -510,67 +635,129 @@ pub async fn create_staging_file(
     }
 }
 
-/// Removes staging files older than [`STAGING_ORPHAN_AGE`], left behind by writers that died
-/// before their rename. See [`Storage::sweep_stale_staging`].
+/// Removes the staging files of writers that are gone, with their owner files, and answers how
+/// many. See [`StagingGuard`] for what it keeps and [`Storage::sweep_stale_staging`].
 ///
-/// Best effort: every error is skipped. Costs one `readdir` per EXISTING shard -- bounded by
-/// 65,536.
+/// Costs one `readdir` per EXISTING shard -- bounded by 65,536 -- on the blocking pool.
 pub(crate) async fn sweep_stale_staging(root: &Path, kind: &str) -> usize {
     let started = std::time::Instant::now();
-    let mut swept = 0usize;
-
-    let Ok(mut shards) = tokio::fs::read_dir(root).await else {
+    let dir = root.to_path_buf();
+    let sweep = tokio::task::spawn_blocking(move || sweep_staging(&dir, STAGING_ORPHAN_AGE)).await;
+    let Ok(sweep) = sweep else {
         return 0;
     };
-
-    while let Ok(Some(shard)) = shards.next_entry().await {
-        if !matches!(shard.file_type().await, Ok(ft) if ft.is_dir()) {
-            continue;
-        }
-        let Ok(mut entries) = tokio::fs::read_dir(shard.path()).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            if !entry
-                .file_name()
-                .to_string_lossy()
-                .ends_with(STAGING_SUFFIX)
-            {
-                continue;
-            }
-            let Ok(meta) = entry.metadata().await else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            let old_enough = meta
-                .modified()
-                .ok()
-                .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
-                .is_some_and(|age| age >= STAGING_ORPHAN_AGE);
-            if !old_enough {
-                continue;
-            }
-            if tokio::fs::remove_file(entry.path()).await.is_ok() {
-                swept += 1;
-            }
-        }
-    }
-
-    if swept > 0 {
+    if sweep.swept > 0 || sweep.unowned > 0 {
         warn!(
             kind,
             root = %root.display(),
-            swept,
+            swept = sweep.swept,
+            unowned = sweep.unowned,
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "removed orphaned staging files"
+            "staging sweep: removed abandoned staging files, kept the unowned ones"
         );
     }
-    swept
+    sweep.swept
 }
 
-/// Staging files left in `shard_dir` once every task of this runtime has finished.
+/// What one [`sweep_staging`] pass did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct StagingSweep {
+    /// Abandoned owner files removed, with their staging files.
+    pub(crate) swept: usize,
+    /// Staging files without an owner file, kept: a writer from before the owner protocol, live
+    /// or not, or anything else.
+    pub(crate) unowned: usize,
+}
+
+/// [`sweep_stale_staging`] on the calling thread, with the owner age it waits for.
+pub(crate) fn sweep_staging(root: &Path, min_age: std::time::Duration) -> StagingSweep {
+    let mut sweep = StagingSweep::default();
+    let Ok(shards) = std::fs::read_dir(root) else {
+        return sweep;
+    };
+    for shard in shards {
+        let Ok(shard) = shard else { continue };
+        if !matches!(shard.file_type(), Ok(ft) if ft.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let path = entry.path();
+            if name.ends_with(STAGING_SUFFIX) {
+                if is_unowned(&path) {
+                    sweep.unowned += 1;
+                }
+            } else if name.ends_with(STAGING_OWNER_SUFFIX) && reclaim(&path, min_age) {
+                sweep.swept += 1;
+            }
+        }
+    }
+    sweep
+}
+
+/// Whether the staging file at `staging` is still there without an owner file: one this pass did
+/// not just remove with its owner.
+fn is_unowned(staging: &Path) -> bool {
+    let absent = |path: &Path| matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    staging_owner(staging).is_some_and(|owner| absent(&owner))
+        && std::fs::symlink_metadata(staging).is_ok()
+}
+
+/// Removes the staging file the owner file at `owner` owns, then the owner file, while holding
+/// its lock; `true` once both are gone. Anything uncertain keeps both.
+fn reclaim(owner: &Path, min_age: std::time::Duration) -> bool {
+    // Not followed: a link under an owner's name is not an owner.
+    let Ok(meta) = std::fs::symlink_metadata(owner) else {
+        return false;
+    };
+    let aged = meta
+        .modified()
+        .ok()
+        .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
+        .is_some_and(|age| age >= min_age);
+    if !meta.is_file() || !aged {
+        return false;
+    }
+    let Some(staging) = owned_staging(owner) else {
+        return false;
+    };
+    let Ok(lock) = open_owner(owner, false) else {
+        return false;
+    };
+    // Held: its writer lives, however long it has been paused.
+    if lock.try_lock().is_err() || !matches!(still_linked(&lock, owner), Ok(true)) {
+        return false;
+    }
+    match std::fs::symlink_metadata(&staging) {
+        Ok(meta) if meta.is_file() => {
+            if let Err(error) = std::fs::remove_file(&staging) {
+                warn!(staging = %staging.display(), %error, "abandoned staging file stays");
+                return false;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // Not a file this protocol makes, or unreadable: keep it and the owner that names it.
+        _ => return false,
+    }
+    let removed = match std::fs::remove_file(owner) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            warn!(owner = %owner.display(), %error, "abandoned staging owner stays");
+            false
+        }
+    };
+    drop(lock);
+    removed
+}
+
+/// Staging and owner files left in `shard_dir` once every task of this runtime has finished.
 ///
 /// Cleanup is eventually-consistent: the guard rides back through a oneshot owned by a detached task,
 /// so the unlink lands when that task completes, not when the caller is cancelled. Sampling before
@@ -586,7 +773,7 @@ pub(crate) async fn wait_for_staging_cleanup(shard_dir: &Path) -> Vec<String> {
     if let Ok(mut entries) = tokio::fs::read_dir(shard_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(STAGING_SUFFIX) {
+            if name.ends_with(STAGING_SUFFIX) || name.ends_with(STAGING_OWNER_SUFFIX) {
                 leaked.push(name);
             }
         }
@@ -691,132 +878,215 @@ mod tests {
         assert!(KnownShards::names_a_shard(Path::new("/root/f049")));
     }
 
-    #[tokio::test]
-    async fn staging_guard_removes_the_file_unless_disarmed() {
-        let dir = std::env::temp_dir().join(format!("catalyst-guard-{}", std::process::id()));
-        tokio::fs::create_dir_all(&dir).await.unwrap();
-
-        let dropped = dir.join("dropped.tmp");
-        tokio::fs::write(&dropped, b"x").await.unwrap();
-        drop(StagingGuard::new(dropped.clone()));
-        assert!(!dropped.exists(), "an armed guard unlinks on drop");
-
-        let committed = dir.join("committed.tmp");
-        tokio::fs::write(&committed, b"x").await.unwrap();
-        let mut guard = StagingGuard::new(committed.clone());
-        guard.disarm();
-        drop(guard);
-        assert!(
-            committed.exists(),
-            "a disarmed guard leaves the committed file alone"
-        );
-
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
-
-    #[tokio::test]
-    async fn sweep_removes_old_staging_files_but_not_fresh_ones() {
-        let root = std::env::temp_dir().join(format!("catalyst-sweep-{}", std::process::id()));
+    fn staging_root(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "catalyst-staging-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         let shard = root.join("f049");
-        tokio::fs::create_dir_all(&shard).await.unwrap();
-
-        let stale = shard.join("some-id.999.0.tmp");
-        let fresh = shard.join("some-id.999.1.tmp");
-        let content = shard.join("bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa");
-        for p in [&stale, &fresh, &content] {
-            tokio::fs::write(p, b"x").await.unwrap();
-        }
-
-        let old =
-            std::time::SystemTime::now() - STAGING_ORPHAN_AGE - std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&stale)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(old))
-            .unwrap();
-
-        assert_eq!(sweep_stale_staging(&root, "test").await, 1);
-        assert!(!stale.exists(), "an orphan past the threshold is removed");
-        assert!(
-            fresh.exists(),
-            "a staging file young enough to be a live write from another process is kept"
-        );
-        assert!(content.exists(), "real content is never touched");
-
-        let _ = tokio::fs::remove_dir_all(&root).await;
+        std::fs::create_dir_all(&shard).unwrap();
+        (root, shard)
     }
 
-    /// A staging file held open past its write outlives the orphan age
-    /// while its guard lives, so another process's sweep leaves it; once dropped, it is removed.
-    #[tokio::test(start_paused = true)]
-    async fn a_held_staging_file_stays_young_until_its_guard_drops() {
-        let root =
-            std::env::temp_dir().join(format!("catalyst-held-{}", uuid::Uuid::new_v4().simple()));
-        let storage = Storage::from_config(&root).await.unwrap();
-        let blob = resolve_file_path(
-            storage.root(),
-            "QmcoQSrVoi8CKSwiRyJ3MPYyN1AUiLjHiAtYCUGoBr8JM4",
-        )
-        .unwrap();
-        tokio::fs::create_dir_all(blob.parent().unwrap())
-            .await
-            .unwrap();
-        let (file, mut guard) = create_staging_file(storage.staging_path(&blob, "held"))
-            .await
-            .unwrap();
-        drop(file);
-        let tasks = tokio::runtime::Handle::current().metrics();
-        let alive_after_yields = async || {
-            for _ in 0..10 {
-                tokio::task::yield_now().await;
-            }
-            tasks.num_alive_tasks()
-        };
-        assert_eq!(alive_after_yields().await, 0);
-        guard.keep_fresh();
-        guard.keep_fresh();
-        assert_eq!(
-            alive_after_yields().await,
-            1,
-            "a second call replaces the refresher"
-        );
-        let path = guard.path().to_path_buf();
-        let aged = || {
-            std::fs::metadata(&path)
-                .unwrap()
-                .modified()
-                .unwrap()
-                .elapsed()
-                .unwrap_or_default()
-                >= STAGING_ORPHAN_AGE
-        };
+    fn age(path: &Path) {
+        let old = std::time::SystemTime::now() - 2 * STAGING_ORPHAN_AGE;
         std::fs::File::options()
             .write(true)
-            .open(&path)
+            .open(path)
             .unwrap()
-            .set_modified(std::time::SystemTime::now() - 2 * STAGING_ORPHAN_AGE)
+            .set_modified(old)
             .unwrap();
-        assert!(aged());
+    }
 
-        // Let the refresher start its wait before the clock moves past it.
-        tokio::task::yield_now().await;
-        tokio::time::advance(STAGING_REFRESH_INTERVAL).await;
-        for _ in 0..500 {
-            tokio::task::yield_now().await;
-            if !aged() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(!aged(), "the holder refreshed it");
-        assert_eq!(storage.sweep_stale_staging().await, 0);
-        assert!(path.exists());
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
 
+    fn staging_in(shard: &Path, stem: &str) -> PathBuf {
+        shard.join(format!("{stem}{STAGING_SUFFIX}"))
+    }
+
+    /// A guard removes the staging file it made, then its owner file; one that never made its
+    /// staging file leaves whatever holds that name.
+    #[test]
+    fn a_guard_removes_its_staging_file_before_its_owner() {
+        let (root, shard) = staging_root("guard");
+        let staged = staging_in(&shard, "made");
+        let mut guard = claim_staging(staged.clone(), &|_| {}).unwrap();
+        std::fs::write(&staged, b"x").unwrap();
+        guard.made();
         drop(guard);
-        assert!(!path.exists(), "the guard still removes it");
-        assert_eq!(alive_after_yields().await, 0, "and stops its refresher");
+        assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
 
-        let _ = tokio::fs::remove_dir_all(&root).await;
+        let foreign = staging_in(&shard, "foreign");
+        let guard = claim_staging(foreign.clone(), &|_| {}).unwrap();
+        std::fs::write(&foreign, b"someone else's").unwrap();
+        drop(guard);
+        assert_eq!(entries(&shard), ["foreign.tmp"], "not made, not removed");
+
+        // A staging file the guard cannot remove keeps its owner, for the sweep to retry.
+        let stuck = staging_in(&shard, "stuck");
+        let mut guard = claim_staging(stuck.clone(), &|_| {}).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        std::fs::write(stuck.join("inner"), b"x").unwrap();
+        guard.made();
+        drop(guard);
+        assert!(shard.join("stuck.own").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A sweep that takes the owner file before the writer locks it fails the claim before any
+    /// staging file exists.
+    #[test]
+    fn a_sweep_before_the_writers_lock_fails_the_claim() {
+        let (root, shard) = staging_root("steps");
+        let staged = staging_in(&shard, "a");
+        let swept_first = claim_staging(staged.clone(), &|step| {
+            if step == StagingStep::OwnerCreated {
+                assert_eq!(sweep_staging(&root, std::time::Duration::ZERO).swept, 1);
+            }
+        });
+        assert!(swept_first.is_err(), "an unprotected claim was made");
+        assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A sweep holding the owner file when the writer tries its lock fails the claim before
+    /// anything is staged and keeps it until its own unlinks; once the writer holds it, an aged
+    /// live staging file stays.
+    #[test]
+    fn a_held_owner_fails_the_claim_and_the_sweep_finishes_it() {
+        let (root, shard) = staging_root("held");
+        let staged = staging_in(&shard, "c");
+        let owner = shard.join("c.own");
+        let held = std::sync::Mutex::new(None);
+        let contested = claim_staging(staged.clone(), &|step| {
+            if step == StagingStep::OwnerCreated {
+                let lock = open_owner(&owner, false).unwrap();
+                lock.try_lock().unwrap();
+                *held.lock().unwrap() = Some(lock);
+            }
+        });
+        assert!(contested.is_err(), "a claim a sweep held was made");
+        assert!(!staged.exists(), "nothing was staged under it");
+        assert!(owner.exists(), "the claim left the owner to its holder");
+        drop(held.lock().unwrap().take());
+        assert_eq!(sweep_staging(&root, std::time::Duration::ZERO).swept, 1);
+        assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
+
+        let made = claim_staging(staged.clone(), &|step| {
+            if step == StagingStep::Locked {
+                assert_eq!(sweep_staging(&root, std::time::Duration::ZERO).swept, 0);
+            }
+        });
+        let mut made = made.unwrap();
+        std::fs::write(&staged, b"x").unwrap();
+        made.made();
+        age(&staged);
+        age(&owner);
+        assert_eq!(
+            sweep_staging(&root, std::time::Duration::ZERO),
+            StagingSweep::default(),
+            "a live writer's aged staging stays"
+        );
+        assert!(staged.exists() && owner.exists());
+        drop(made);
+        assert!(entries(&shard).is_empty(), "{:?}", entries(&shard));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What the sweep removes and what it keeps: only owner files whose lock it takes, with their
+    /// regular staging files; never a staging file without an owner, an entry of the wrong type,
+    /// or a young owner at the real threshold.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_sweep_takes_only_abandoned_owned_staging() {
+        let (root, shard) = staging_root("sweep");
+        let content = shard.join("bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa");
+        std::fs::write(&content, b"blob").unwrap();
+        age(&content);
+        let plant = |stem: &str, owner: bool, staging: bool| {
+            if owner {
+                std::fs::write(shard.join(format!("{stem}.own")), b"").unwrap();
+                age(&shard.join(format!("{stem}.own")));
+            }
+            if staging {
+                std::fs::write(staging_in(&shard, stem), b"x").unwrap();
+                age(&staging_in(&shard, stem));
+            }
+        };
+        // A writer that crashed: its process released the lock with it.
+        plant("crashed", true, true);
+        let status = std::process::Command::new("flock")
+            .arg("--nonblock")
+            .arg(shard.join("crashed.own"))
+            .arg("true")
+            .status();
+        if let Ok(status) = status {
+            assert!(status.success(), "the dead writer could not take its lock");
+        }
+        plant("owner-only", true, false);
+        plant("unowned", false, true);
+        std::fs::create_dir(shard.join("dir-owner.own")).unwrap();
+        plant("dir-owner", false, true);
+        std::os::unix::fs::symlink(&content, shard.join("linked-owner.own")).unwrap();
+        plant("linked-owner", false, true);
+        plant("dir-staging", true, false);
+        std::fs::create_dir(staging_in(&shard, "dir-staging")).unwrap();
+        plant("linked-staging", true, false);
+        std::os::unix::fs::symlink(&content, staging_in(&shard, "linked-staging")).unwrap();
+        let live = staging_in(&shard, "live");
+        let mut guard = claim_staging(live.clone(), &|_| {}).unwrap();
+        std::fs::write(&live, b"x").unwrap();
+        guard.made();
+        age(&live);
+        age(&shard.join("live.own"));
+        let young = staging_in(&shard, "young");
+        std::fs::write(shard.join("young.own"), b"").unwrap();
+        std::fs::write(&young, b"x").unwrap();
+
+        assert_eq!(sweep_stale_staging(&root, "test").await, 2);
+        assert_eq!(
+            entries(&shard),
+            [
+                "bafkreie4eisvkzyjuqrcendydk6vikqs2vco5lmib4nlzsxtjzofiqy2pa",
+                "dir-owner.own",
+                "dir-owner.tmp",
+                "dir-staging.own",
+                "dir-staging.tmp",
+                "linked-owner.own",
+                "linked-owner.tmp",
+                "linked-staging.own",
+                "linked-staging.tmp",
+                "live.own",
+                "live.tmp",
+                "unowned.tmp",
+                "young.own",
+                "young.tmp",
+            ]
+        );
+        assert_eq!(
+            std::fs::read(&content).unwrap(),
+            b"blob",
+            "a link's target is untouched"
+        );
+        let again = sweep_staging(&root, std::time::Duration::ZERO);
+        assert_eq!(
+            again.swept, 1,
+            "the young orphan, once age no longer spares it"
+        );
+        assert_eq!(
+            again.unowned, 1,
+            "only the staging file without an owner counts"
+        );
+        drop(guard);
+        assert!(!live.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

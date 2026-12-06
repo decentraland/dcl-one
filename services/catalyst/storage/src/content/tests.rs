@@ -1455,3 +1455,256 @@ async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
     ));
     tokio::fs::remove_dir_all(tmp).await.unwrap();
 }
+
+/// The staging and owner files under `shard`, sorted.
+fn staging_entries(shard: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(shard)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.to_str().is_some_and(|p| {
+                        p.ends_with(crate::STAGING_SUFFIX)
+                            || p.ends_with(crate::STAGING_OWNER_SUFFIX)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+/// What a [`sweeping_hook`] saw at each step: the step, what its sweep took, what stayed.
+type Sightings = Arc<parking_lot::Mutex<Vec<(crate::StagingStep, usize, usize)>>>;
+
+/// A hook that, at each step once the owner's lock is held, ages every staging and owner file in
+/// `shard` past the orphan age and runs a sweep with no age to wait for, recording the step, what
+/// it swept and what stayed. Before the lock a sweep may take the owner file, which the claim
+/// then fails on ([`a_sweep_before_the_lock_fails_every_publication_before_it_stages`]).
+fn sweeping_hook(root: PathBuf, shard: PathBuf) -> (crate::StagingHook, Sightings) {
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let hook: crate::StagingHook = Arc::new(move |step| {
+        let before = staging_entries(&shard);
+        let swept = if step == crate::StagingStep::OwnerCreated {
+            0
+        } else {
+            for path in &before {
+                age_to_two_hours(path);
+            }
+            crate::sweep_staging(&root, std::time::Duration::ZERO).swept
+        };
+        let after = staging_entries(&shard);
+        assert_eq!(
+            before, after,
+            "{step:?}: a sweep removed a live writer's files"
+        );
+        record.lock().push((step, swept, after.len()));
+    });
+    (hook, seen)
+}
+
+/// Every writer of every CID tree, linking and copying, paused after the owner's lock, once the
+/// staging file is exposed and right before the publishing rename, with a sweep running there over
+/// files aged past the orphan age: the sweep takes nothing, the owner file exists before the
+/// staging file, the bytes are published, and nothing of the staging is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn paused_publications_keep_their_staging_on_every_tree() {
+    use crate::StagingStep::{Exposed, Locked, OwnerCreated, Synced};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-paused-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("report-evidence"))));
+    let mut storage = Storage::from_layout(layout).await.unwrap();
+    for copy in [false, true] {
+        if copy {
+            let no_link: fn(&Path, &Path) -> std::io::Result<()> =
+                |_, _| Err(std::io::Error::from_raw_os_error(libc::EXDEV));
+            storage.hard_link = no_link;
+            for tree in [&mut storage.item_files, &mut storage.report_evidence] {
+                Arc::get_mut(tree.as_mut().unwrap()).unwrap().hard_link = no_link;
+            }
+        }
+        let scratch = storage.scratch_dir();
+        tokio::fs::create_dir_all(&scratch).await.unwrap();
+        let namespaces: Vec<Namespace> = storage.cid_trees().map(|t| t.namespace()).collect();
+        assert_eq!(
+            namespaces,
+            [
+                Namespace::Content,
+                Namespace::ItemFiles,
+                Namespace::ReportEvidence
+            ]
+        );
+        for namespace in namespaces {
+            let tree = storage.tree(namespace).unwrap();
+            for (hash, by_file) in [(HASH, false), (OTHER, true)] {
+                let _ = tree.delete(hash).await;
+                let shard = shard_dir_of(tree, hash);
+                let (hook, seen) = sweeping_hook(tree.root().to_path_buf(), shard.clone());
+                let bytes = format!("{namespace:?} {by_file} {copy}").into_bytes();
+                if by_file {
+                    let src = scratch.join("part");
+                    std::fs::write(&src, &bytes).unwrap();
+                    tree.store_file_with(hash, &src, hook).await.unwrap();
+                } else {
+                    tree.store_with(hash, Bytes::from(bytes.clone()), hook)
+                        .await
+                        .unwrap();
+                }
+                let what = format!("{namespace:?} by_file={by_file} copy={copy}");
+                let stored = resolve_file_path(tree.root(), hash).unwrap();
+                assert_eq!(std::fs::read(&stored).unwrap(), bytes, "{what}");
+                let steps: Vec<_> = seen.lock().iter().map(|(s, _, _)| *s).collect();
+                assert_eq!(steps, [OwnerCreated, Locked, Exposed, Synced], "{what}");
+                assert!(
+                    seen.lock().iter().all(|(_, swept, _)| *swept == 0),
+                    "{what}: {:?}",
+                    seen.lock()
+                );
+                let held: Vec<_> = seen.lock().iter().map(|(_, _, n)| *n).collect();
+                assert_eq!(
+                    held,
+                    [1, 1, 2, 2],
+                    "{what}: the owner exists before the staging"
+                );
+                let leaked = wait_for_staging_cleanup(&shard).await;
+                assert!(leaked.is_empty(), "{what}: {leaked:?}");
+            }
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// `store_file` from a locked source -- a Builder item video or a peer snapshot is a file
+/// [`ScratchClaim`](crate::upload_spool::ScratchClaim) whose lock is on the very inode the
+/// staging name links -- neither blocks on that lock nor takes it from its owner, and a sweep of
+/// either root at the exposed step leaves both.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn store_file_from_a_locked_scratch_claim_keeps_the_claim() {
+    use crate::upload_spool::{ClaimKind, ScratchClaim, sweep_unclaimed};
+    use std::os::unix::fs::MetadataExt;
+
+    let (tmp, storage) = fresh(&format!("claimed-src-{}", uuid::Uuid::new_v4().simple())).await;
+    let scratch = storage.scratch_dir();
+    let claim = ScratchClaim::create(&scratch, "video-", ClaimKind::File, "test")
+        .await
+        .unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut file = claim.file().unwrap();
+        file.write_all(b"claimed bytes").await.unwrap();
+        file.sync_all().await.unwrap();
+    }
+    let src = claim.path().to_path_buf();
+    let shard = shard_dir_of(&storage, HASH);
+    let (sweep, seen) = sweeping_hook(storage.root().to_path_buf(), shard.clone());
+    let probe_src = src.clone();
+    let hook: crate::StagingHook = Arc::new(move |step| {
+        sweep(step);
+        if step == crate::StagingStep::Exposed {
+            let staged = staging_entries(&shard)
+                .into_iter()
+                .find(|p| p.to_str().unwrap().ends_with(crate::STAGING_SUFFIX))
+                .unwrap();
+            assert_eq!(
+                std::fs::metadata(&staged).unwrap().ino(),
+                std::fs::metadata(&probe_src).unwrap().ino(),
+                "the staging name links the claimed inode"
+            );
+            let probe = std::fs::File::open(&probe_src).unwrap();
+            assert!(
+                probe.try_lock().is_err(),
+                "the claim's owner still holds its lock"
+            );
+        }
+    });
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        storage.store_file_with(HASH, &src, hook),
+    )
+    .await
+    .expect("publishing a locked source never waits on its lock")
+    .unwrap();
+    assert_eq!(seen.lock().len(), 4);
+    let stored = resolve_file_path(storage.root(), HASH).unwrap();
+    assert_eq!(std::fs::read(&stored).unwrap(), b"claimed bytes");
+    assert_eq!(
+        std::fs::metadata(&stored).unwrap().ino(),
+        std::fs::metadata(&src).unwrap().ino()
+    );
+    assert_eq!(
+        sweep_unclaimed(
+            &scratch,
+            "video-",
+            ClaimKind::File,
+            std::time::Duration::ZERO
+        )
+        .await,
+        0,
+        "the source's claim is still held"
+    );
+    assert!(src.exists());
+    drop(claim);
+    assert!(!src.exists());
+    assert!(stored.exists(), "the published link outlives the claim");
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+/// A sweep that takes the owner file while its writer is paused before locking it fails that
+/// publication, on every tree and for both writers, before any staging file exists: no bytes are
+/// published and nothing is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_before_the_lock_fails_every_publication_before_it_stages() {
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-lost-claim-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let layout = StorageLayout::legacy(&tmp)
+        .with_report_evidence(Some(TreeBinding::any(tmp.join("report-evidence"))));
+    let storage = Storage::from_layout(layout).await.unwrap();
+    let scratch = storage.scratch_dir();
+    tokio::fs::create_dir_all(&scratch).await.unwrap();
+    let src = scratch.join("part");
+    std::fs::write(&src, b"never published").unwrap();
+    for tree in storage.cid_trees() {
+        for by_file in [false, true] {
+            let what = format!("{:?} by_file={by_file}", tree.namespace());
+            let shard = shard_dir_of(tree, HASH);
+            let root = tree.root().to_path_buf();
+            let swept = Arc::new(AtomicU64::new(0));
+            let counted = swept.clone();
+            let hook: crate::StagingHook = Arc::new(move |step| {
+                if step == crate::StagingStep::OwnerCreated {
+                    let n = crate::sweep_staging(&root, std::time::Duration::ZERO).swept;
+                    counted.fetch_add(n as u64, Ordering::Relaxed);
+                }
+                assert!(
+                    matches!(step, crate::StagingStep::OwnerCreated),
+                    "{step:?}: a lost claim went on"
+                );
+            });
+            let stored = if by_file {
+                tree.store_file_with(HASH, &src, hook).await
+            } else {
+                tree.store_with(HASH, Bytes::from_static(b"never published"), hook)
+                    .await
+            };
+            assert!(stored.is_err(), "{what}");
+            assert_eq!(swept.load(Ordering::Relaxed), 1, "{what}");
+            assert!(
+                !resolve_file_path(tree.root(), HASH).unwrap().exists(),
+                "{what}"
+            );
+            let leaked = wait_for_staging_cleanup(&shard).await;
+            assert!(leaked.is_empty(), "{what}: {leaked:?}");
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
