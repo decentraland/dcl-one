@@ -36,7 +36,7 @@ flowchart LR
 
 `PreUpdate`, `RunFixedMainLoop`, `Update`, `SpawnScene` and `Last` run their systems one
 after another on the thread that runs the schedule (the engine worker on the web), in an order
-that still honours every `before`, `after` and set chain (`run_small_schedules_in_order`,
+that still honours every `before`, `after` and set chain (`run_schedules_in_order`,
 `src/lib.rs`). Most of their systems take microseconds, and handing one to a compute thread and
 waiting for it costs more than running it. `PostUpdate` keeps the multi-threaded executor: its
 systems (transform propagation, visibility) are large enough to gain from the compute threads.
@@ -139,7 +139,10 @@ scene must wait for a thread: only priority scenes bypass the `scene_threads` li
 are outstanding, it waits. On native it parks on the reply channel until a reply arrives
 (`PacedLoop::wait`, `loop_pacing/native.rs`), and the next pass receives that reply. No wait
 ends closer to the deadline than the spin sleeper's accuracy, because a parked thread can wake
-that late; the loop spins through that last stretch. With `DCL_HEADLESS_BLOCKING_REPLY_WAIT=0`
+that late; the loop spins through that last stretch. A park also stops short by how much later
+than the native sleep it can wake (`PARK_LATENESS`): nothing on macOS and Linux, 17 ms on Windows,
+where a park ends on a tick of the system timer. Closer to the deadline than that, the loop
+sleeps and polls as with the switch off, so on Windows a frame of 60 fps or more never parks. With `DCL_HEADLESS_BLOCKING_REPLY_WAIT=0`
 it sleeps instead, so that the next pass starts `SCENE_REPLY_POLL` (250 µs) after this one
 started, or at the deadline if that is sooner. The web waits that way, and there a timed wait
 can end a millisecond or more late, so in every `?sceneLoop=` mode but `legacy` a reply also
@@ -262,8 +265,8 @@ there.
 
 Without a renderer (`NoRenderApp`) a pass of the scene loop sends to every scene a thread is
 free for, as [the scene loop](#the-scene-loop) describes. In server mode the headless binary
-also runs every main schedule, `First` and `PostUpdate` included, on the single-threaded
-executor (`src/bin/headless.rs`). The task pools keep Bevy's sizes, which follow the cores the
+also runs every main schedule, `First` and `PostUpdate` included, and the schedules Bevy runs
+inside them on the single-threaded executor (`run_schedules_in_order`, `src/lib.rs`). The task pools keep Bevy's sizes, which follow the cores the
 process may use and so a container's CPU limit: with a limit of one CPU, one thread each.
 `--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size.
 
@@ -276,12 +279,6 @@ Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
 | `BLOCKING_REPLY_WAIT` | Ending the wait for replies on a reply: the native loop polls again | every native build, the client included |
 | `SINGLE_THREADED` | The single-threaded executor for the main schedules and the ones Bevy runs inside them (state transitions, the fixed timestep, transform propagation): Bevy's multi-threaded one runs them | `--server-mode` and `--orchestrated` |
 | `SCENE_HOST_ALLOCATOR` | The arena limit and the periodic trim of the JS sidecar's native memory ([runtime settings](platforms.md#runtime-settings)) | `--orchestrated` |
-
-More switches of the same kind are about memory, not scheduling:
-
-- `SHARE_SCALED_COLLIDERS`: without a renderer, a scene's glTF colliders of one mesh at one
-  scale share one rescaled collision shape. Off, each collider scales its own copy, as the
-  clients do.
 
 ## Content request scheduling
 

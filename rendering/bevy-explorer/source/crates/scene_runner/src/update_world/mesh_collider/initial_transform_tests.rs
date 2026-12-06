@@ -94,7 +94,7 @@ fn collider_app() -> (App, Entity) {
         .init_asset::<GltfMesh>()
         .init_asset::<GltfNode>()
         .init_resource::<FrameCount>()
-        .init_resource::<SingleColliderCopy>()
+        .init_resource::<ColliderShapes>()
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
                 false,
@@ -250,6 +250,69 @@ fn a_collider_added_again_rebuilds_the_shape_its_node_held_weakly() {
     assert_eq!(collider.shape().compute_local_aabb().extents().x, 1.0);
 }
 
+// scaled instances whose shape went with their colliders find it again once when added again in
+// one pass, and keep that copy through their rescale
+#[test]
+fn scaled_instances_added_again_share_the_shape_they_found_again() {
+    let (mut app, root) = collider_app();
+    app.add_observer(on_collider_removed::<CtCollider>);
+    let mesh = Mesh::new(
+        bevy::render::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    );
+    let shape = mesh_to_parry_shape(&mesh).unwrap();
+    let h_mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+    let instances = [512, 513].map(|value| {
+        let entity = app.world_mut().spawn_empty().id();
+        app.world_mut().entity_mut(entity).insert((
+            ContainerEntity {
+                container: entity,
+                root,
+                container_id: id(value).entity,
+            },
+            Transform::from_scale(Vec3::splat(2.0)),
+            MeshCollider::<CtCollider> {
+                shape: MeshColliderShape::Shape(MeshShape::Strong(shape.clone()), h_mesh.clone()),
+                collision_mask: CUSTOM1,
+                ..Default::default()
+            },
+        ));
+        entity
+    });
+    drop(shape);
+    // the colliders other than this call's that hold the unscaled shape
+    let holders = |app: &mut App| {
+        app.world_mut()
+            .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
+                let shape = shapes.unscaled_shape(h_mesh.id(), world.resource::<Assets<Mesh>>());
+                Arc::strong_count(&shape.expect("a shape").0) - 1
+            })
+    };
+    app.update();
+    app.update();
+    // the first rescale dropped it
+    assert_eq!(holders(&mut app), 0);
+
+    // both go and come back in one pass, as when the model is hidden and shown again
+    for entity in instances {
+        app.world_mut()
+            .entity_mut(entity)
+            .remove::<HasCollider<CtCollider>>();
+    }
+    app.update();
+
+    assert_eq!(holders(&mut app), 2);
+    let scene = app.world().get::<SceneColliderData>(root).unwrap();
+    for value in [512, 513] {
+        let collider = scene.get_collider(&id(value)).expect("the collider");
+        assert_eq!(collider.shape().compute_local_aabb().extents().x, 2.0);
+    }
+}
+
 // a node whose mesh has no usable positions collides as a small ball, and gets that collider
 // back when it is hidden and shown again
 #[test]
@@ -267,7 +330,7 @@ fn a_node_without_usable_positions_keeps_its_collider_through_a_hide_and_show() 
     // the shape its node is given when its model is processed
     let shape = app
         .world_mut()
-        .resource_scope(|world, mut shapes: Mut<SingleColliderCopy>| {
+        .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
             shapes.unscaled_shape(h_mesh.id(), world.resource::<Assets<Mesh>>())
         })
         .expect("a placeholder shape");
@@ -329,6 +392,6 @@ fn a_run_without_a_renderer_has_no_collider_debug_view() {
             app.world().contains_resource::<DebugColliders>(),
             !no_renderer
         );
-        assert!(app.world().contains_resource::<SingleColliderCopy>());
+        assert!(app.world().contains_resource::<ColliderShapes>());
     }
 }

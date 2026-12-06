@@ -204,7 +204,7 @@ export const WEB_PARAMS: WebParam[] = [
     "name": "computeThreads",
     "kind": "number",
     "delivery": "launch",
-    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count, or on a headless server from the scenes it runs. The server a web page runs has no compute workers and ignores it"
+    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count. The server a web page runs has no compute workers and ignores it"
   },
   {
     "name": "portables",
