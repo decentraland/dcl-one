@@ -512,7 +512,9 @@ impl DirectSigner {
     /// reorg can mine it. The caller releases the leg only when a second look
     /// minutes later agrees. When only the
     /// `latest` count has passed, the answer is a retryable `RelayerTimeout`
-    /// until finality decides.
+    /// until finality decides. So it is while a nonce below the recorded one
+    /// is free, since the node cannot then show whether the recorded nonce
+    /// is taken ([`Self::resend_locked`]).
     ///
     /// The re-send itself holds the nonce lock like a new send
     /// ([`Self::with_nonce_lock`]); callers must not hold this signer's
@@ -577,6 +579,18 @@ impl DirectSigner {
     /// nonce with the recorded transaction unknown means another
     /// transaction already holds the nonce, so the recorded bytes are not
     /// sent beside it; finality then decides ([`Rebroadcast::Dead`]).
+    ///
+    /// The bytes go out only when the `pending` count is exactly the
+    /// recorded nonce. Below it, a lower nonce is free, and a node counts
+    /// nothing past a free nonce: a transaction another holder of the key
+    /// sent at the recorded nonce sits in its queue uncounted, so the count
+    /// cannot show whether the nonce is taken. The answer is then a
+    /// retryable `RelayerTimeout`, and a later look decides once the lower
+    /// nonces are held; the recorded transaction could not mine before every
+    /// nonce below it is used anyway. While it waits, the age of the send
+    /// stored at its nonce restarts ([`Self::keep_waiting_send`]), so a gap
+    /// fill of a new send passes over that nonce instead of signing another
+    /// transaction where the recorded one is about to go out.
     async fn resend_locked(
         &self,
         tx_hash: &str,
@@ -588,15 +602,23 @@ impl DirectSigner {
         if outcome != ReceiptOutcome::Pending {
             return Ok(Rebroadcast::Settled);
         }
-        if let Some(nonce) = nonce
-            && self.mined_count("pending").await? > nonce
-            && self.transaction_unknown(tx_hash).await
-        {
-            tracing::warn!(tx_hash = %tx_hash, nonce, "another pending transaction holds the recorded nonce; not re-sending");
-            return Err(ApiError::RelayerTimeout(format!(
-                "recorded transaction {tx_hash}'s nonce {nonce} is held by another pending \
-                 transaction; retry to settle"
-            )));
+        if let Some(nonce) = nonce {
+            let pending = self.mined_count("pending").await?;
+            if pending < nonce {
+                self.keep_waiting_send(lock, nonce, tx_hash).await;
+                tracing::warn!(tx_hash = %tx_hash, nonce, pending, "a nonce below the recorded one is free, so the node cannot show whether another transaction holds the recorded nonce; not re-sending until the lower nonces are held");
+                return Err(ApiError::RelayerTimeout(format!(
+                    "recorded transaction {tx_hash}'s nonce {nonce} is above the relayer's \
+                     pending count {pending}; retry once the nonces below it are held"
+                )));
+            }
+            if pending > nonce && self.transaction_unknown(tx_hash).await {
+                tracing::warn!(tx_hash = %tx_hash, nonce, "another pending transaction holds the recorded nonce; not re-sending");
+                return Err(ApiError::RelayerTimeout(format!(
+                    "recorded transaction {tx_hash}'s nonce {nonce} is held by another pending \
+                     transaction; retry to settle"
+                )));
+            }
         }
         if !self.still_holds(lock).await {
             return Err(ApiError::RelayerTimeout(format!(
@@ -612,6 +634,43 @@ impl DirectSigner {
             }
         }
         Ok(Rebroadcast::Sent)
+    }
+
+    /// For a recorded send waiting behind a free nonce
+    /// ([`Self::resend_locked`]), in the nonce lock's transaction: restarts
+    /// the age of the send stored at `nonce` when it is still `tx_hash`. A
+    /// gap fill signs only at a nonce whose stored send is older than the
+    /// window ([`Self::fill_or_pass`]), so while the recorded send is retried
+    /// more often than that, no new transaction takes its nonce. Once
+    /// nothing retries it, its nonce can be filled again after the window. A
+    /// failure changes no answer.
+    async fn keep_waiting_send(
+        &self,
+        lock: &mut Option<Transaction<'static, Postgres>>,
+        nonce: u64,
+        tx_hash: &str,
+    ) {
+        let Some(tx) = lock.as_mut() else {
+            return;
+        };
+        let Ok((chain_id, address, stored_nonce)) =
+            nonce_row_key(self.chain_id, self.relayer_address, nonce)
+        else {
+            return;
+        };
+        let kept = sqlx::query(
+            "UPDATE shop.relayer_sent_nonces SET sent_at = timezone('UTC', clock_timestamp()) \
+              WHERE chain_id = $1 AND address = $2 AND nonce = $3 AND tx_hash = $4",
+        )
+        .bind(chain_id)
+        .bind(&address)
+        .bind(stored_nonce)
+        .bind(tx_hash.trim().to_ascii_lowercase())
+        .execute(&mut **tx)
+        .await;
+        if let Err(e) = kept {
+            tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce, tx_hash = %tx_hash, error = %e, "the age of the recorded send waiting behind a free nonce could not be restarted");
+        }
     }
 
     /// Whether `eth_getTransactionByHash` answers an explicit `"result":

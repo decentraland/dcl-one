@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::errors::ApiError;
-use super::signer::{DirectSigner, NONCE_GAP_SECS, nonce_lock_key};
+use super::signer::{DirectSigner, NONCE_GAP_SECS, Rebroadcast, nonce_lock_key};
 
 /// How the fake node answers `eth_getTransactionByHash` and `eth_getTransactionReceipt`.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -531,6 +531,60 @@ async fn a_recent_send_the_node_answers_null_for_is_not_filled() {
         vec![0, 1, 2, 1],
         "1 filled once a window old"
     );
+}
+
+/// A recorded send waiting behind a free nonce keeps its nonce from a gap fill. Its re-send waits
+/// while a lower nonce is free, since the node could not show another transaction at its nonce,
+/// and each wait restarts the age of the send stored there. The next sends fill the free nonce
+/// below it and then pass over it, and it goes out at its own nonce once the nonces below are held.
+#[tokio::test]
+async fn a_recorded_send_waiting_behind_a_free_nonce_keeps_its_nonce_from_a_fill() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    // A plain send at 0 and a recorded send at 1 both reach no node.
+    node.lose.store(true, SeqCst);
+    send(&a).await.unwrap();
+    let recorded = Mutex::new(None);
+    let slot = &recorded;
+    a.send_direct_call_recorded(TO, Bytes::from_static(&[2]), |tx| async move {
+        *slot.lock().unwrap() = Some(tx);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    node.lose.store(false, SeqCst);
+    let recorded = recorded.into_inner().unwrap().expect("recorded");
+    assert_eq!(node.signed(), vec![0, 1]);
+    assert_eq!(stored_hash(&pool, &a, 1).await, recorded.hash);
+    age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
+
+    let waiting = b.rebroadcast(&recorded.hash, &recorded.raw).await;
+    assert!(
+        matches!(waiting, Err(ApiError::RelayerTimeout(_))),
+        "{waiting:?}"
+    );
+    assert_eq!(
+        node.signed(),
+        vec![0, 1],
+        "nothing sent above the free nonce"
+    );
+
+    another_call(&b).await.unwrap();
+    another_call(&b).await.unwrap();
+    assert_eq!(
+        node.signed(),
+        vec![0, 1, 0, 2],
+        "0 filled, 1 passed over while its recorded send waits"
+    );
+    assert_eq!(stored_hash(&pool, &a, 1).await, recorded.hash);
+
+    assert_eq!(
+        a.rebroadcast(&recorded.hash, &recorded.raw).await.unwrap(),
+        Rebroadcast::Sent
+    );
+    assert_eq!(node.signed(), vec![0, 1, 0, 2, 1]);
 }
 
 /// An unrecorded send whose broadcast gets no answer (an error that says nothing) may have gone
