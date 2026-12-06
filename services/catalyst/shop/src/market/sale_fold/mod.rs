@@ -1,5 +1,7 @@
 //! The common sales prefix. Check each walk's history identity before
 //! publishing. A normal advance preserves its identity and covered prefix.
+#[cfg(test)]
+mod admission_tests;
 mod creators;
 mod last_sale;
 mod settlements;
@@ -226,11 +228,63 @@ async fn marker(c: &mut PgConnection, net: ChainNet) -> Result<Option<Marker>, s
         .await
 }
 
+/// Who reads the inputs: a read's admission, which withholds on any change to
+/// a late collection's backfill, or the pass, which needs the changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Admission,
+    Pass,
+}
+
+/// A late collection (a watch with a `backfill_from_block`) still owed a
+/// backfill or a refold, as `nft_contract_backfill_owed_idx`'s predicate.
+fn backfill_owed_sql() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM shop.nft_contract WHERE network = $1 AND backfill_from_block IS NOT NULL \
+         AND (refold_owed OR ({})))",
+        super::nft_index::BACKFILL_PENDING_SQL
+    )
+}
+
+/// The admission's backfill check: the late collections' count, whether any
+/// key's current backfill differs from the covered one, and whether one is
+/// owed. Three one-row probes of state the triggers keep exact
+/// (`shop.sale_backfill_state`, `shop.sale_backfill_change`); the count is
+/// NULL when the network has no state row.
+fn admission_backfill_sql() -> String {
+    format!(
+        "SELECT (SELECT late_collections FROM shop.sale_backfill_state WHERE network = $1), \
+             EXISTS (SELECT 1 FROM shop.sale_backfill_change WHERE network = $1), {}",
+        backfill_owed_sql()
+    )
+}
+
+/// The pass's backfill tuple in one statement, so a bare pooled connection
+/// reads it in one snapshot: the count, whether one is owed, the earliest
+/// changed block, and each changed key as `address/current/covered`, in
+/// address order. The changed keys drive the joins.
+fn pass_backfill_sql() -> String {
+    format!(
+        "SELECT (SELECT late_collections FROM shop.sale_backfill_state WHERE network = $1), {}, d.first, d.changes \
+         FROM (SELECT min(least(k.backfill_from_block, s.backfill_from_block)) AS first, \
+                      coalesce(array_agg(c.contract_address || '/' || coalesce(k.backfill_from_block::text, '-') || '/' \
+                                         || coalesce(s.backfill_from_block::text, '-') ORDER BY c.contract_address), \
+                               '{{}}'::text[]) AS changes \
+               FROM shop.sale_backfill_change c \
+               LEFT JOIN shop.nft_contract k ON k.network = c.network AND k.contract_address = c.contract_address \
+                    AND k.backfill_from_block IS NOT NULL \
+               LEFT JOIN shop.sale_covered_collection s ON s.network = c.network AND s.contract_address = c.contract_address \
+               WHERE c.network = $1) d",
+        backfill_owed_sql()
+    )
+}
+
 async fn inputs(
     c: &mut PgConnection,
     net: ChainNet,
     now: DateTime<Utc>,
     through: Option<i64>,
+    reader: Reader,
 ) -> anyhow::Result<Option<Inputs>> {
     let rows: Vec<Input> = sqlx::query_as(include_str!("inputs.sql"))
         .bind(net.db_name())
@@ -260,19 +314,34 @@ async fn inputs(
     let Some(common) = rows.iter().map(|r| r.folded_block).min() else {
         return Ok(None);
     };
-    let (late_collections, first_backfill, collection_changes, owed): (i64, Option<i64>, Vec<String>, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "WITH current AS (SELECT contract_address,backfill_from_block,refold_owed OR ({backfill_pending}) AS owed
-             FROM shop.nft_contract WHERE network=$1 AND backfill_from_block IS NOT NULL),
-         saved AS (SELECT contract_address,backfill_from_block FROM shop.sale_covered_collection WHERE network=$1),
-         compared AS (SELECT contract_address,c.backfill_from_block AS new,s.backfill_from_block AS old,c.owed
-             FROM current c FULL JOIN saved s USING(contract_address))
-         SELECT count(new),min(least(new,old)) FILTER (WHERE new IS DISTINCT FROM old),
-             coalesce(array_agg(contract_address||'/'||coalesce(new::text,'-')||'/'||coalesce(old::text,'-') ORDER BY contract_address)
-                      FILTER (WHERE new IS DISTINCT FROM old),'{{}}'::text[]),coalesce(bool_or(owed),false)
-         FROM compared",
-        backfill_pending = super::nft_index::BACKFILL_PENDING_SQL,
-    )))
-        .bind(net.db_name()).fetch_one(&mut *c).await?;
+    // The late collections and the covered ones, kept by the triggers of
+    // `shop.nft_contract` and `shop.sale_covered_collection`. A network
+    // without its state row withholds.
+    let (late_collections, first_backfill, collection_changes, owed) = match reader {
+        Reader::Admission => {
+            let (late, changed, owed): (Option<i64>, bool, bool) =
+                sqlx::query_as(sqlx::AssertSqlSafe(admission_backfill_sql()))
+                    .bind(net.db_name())
+                    .fetch_one(&mut *c)
+                    .await?;
+            // A changed backfill fails `covers`: only the pass reads which.
+            if changed {
+                return Ok(None);
+            }
+            (late, None, Vec::new(), owed)
+        }
+        Reader::Pass => {
+            let (late, owed, first, changes): (Option<i64>, bool, Option<i64>, Vec<String>) =
+                sqlx::query_as(sqlx::AssertSqlSafe(pass_backfill_sql()))
+                    .bind(net.db_name())
+                    .fetch_one(&mut *c)
+                    .await?;
+            (late, first, changes, owed)
+        }
+    };
+    let Some(late_collections) = late_collections else {
+        return Ok(None);
+    };
     // A collection created by the nft walk's last block time that the walk
     // has no watch for: the set triggers keep exact at every commit
     // (`shop.nft_watch_missing`). Its earliest creation time is the first
@@ -418,7 +487,8 @@ async fn valid(
     let Some(marker) = marker(c, net).await? else {
         return Ok(None);
     };
-    let Some(inputs) = inputs(c, net, now, Some(marker.block_number)).await? else {
+    let Some(inputs) = inputs(c, net, now, Some(marker.block_number), Reader::Admission).await?
+    else {
         return Ok(None);
     };
     let Some(at) = marker.published_at else {
@@ -639,7 +709,7 @@ pub(super) async fn rollups(
 
 pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow::Result<()> {
     let mut c = pool.acquire().await?;
-    let Some(start) = inputs(&mut c, net, Utc::now(), None).await? else {
+    let Some(start) = inputs(&mut c, net, Utc::now(), None, Reader::Pass).await? else {
         return Ok(());
     };
     let previous = marker(&mut c, net).await?;
@@ -915,7 +985,7 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
         changes(&mut tx, net).await? == pending,
         "sales input change proof moved during fold"
     );
-    let end = inputs(&mut tx, net, Utc::now(), Some(start.common))
+    let end = inputs(&mut tx, net, Utc::now(), Some(start.common), Reader::Pass)
         .await?
         .context("sales inputs withdrawn during fold")?;
     ensure!(

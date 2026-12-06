@@ -621,6 +621,78 @@ collection insert 0.07 ms, a watch insert 0.15 ms, a watch progress update
 0.07 ms and a watch delete 0.06 ms. The object pass's seed of the set read
 330 buffers in 1.4 ms.
 
+## Sales admission: late collections and Polygon store coverage (2026-12-06)
+
+**Before:** every read that admits a published sale ran two statements whose
+work grows with data:
+- One joined every late collection (a watch with a backfill) with every
+  covered one. Nothing indexes `backfill_from_block IS NOT NULL`, so it read
+  all of the network's watches.
+- On Polygon, one tested every unchecked store line through the cutoff
+  against the catalogue and the factory log: two index probes per line.
+
+**After:** both read state the writers' triggers keep exact
+(`shop.sale_backfill_state`, `shop.sale_backfill_change`,
+`shop.store_sale_issue_owed`), plus the two ends of `store_sale_unmatched`
+above the factory proof.
+
+**Method:** `EXPLAIN (ANALYZE, BUFFERS)` of the prepared statements, warm.
+- **Before, on the development deployment's database**, read-only. The
+  backfill comparison's Query Identifier equals the live statement's.
+  `pg_stat_statements` gave it 62.5 buffers per call over 109,728 calls, and
+  the store coverage 1.0 over 57,411; the development data has no unchecked
+  line.
+- **After, and the store backlogs, on a local PostgreSQL 17.6 database**
+  built from this tree's schema. It holds the development deployment's
+  watches (6,293, of them 234 late on Polygon, all covered), catalogue rows
+  (6,293) and factory creations (6,251), plus 600,000 store lines with their
+  Issue. The backlogs add unchecked lines of unlisted issuers.
+
+| Statement | Plan | Before | After |
+| --- | --- | ---: | ---: |
+| Late collections, Ethereum | custom | 29 (development); 29 (copy) | 3 |
+| Late collections, Polygon | custom | 96 (development); 88 (copy) | 3 |
+| Late collections, either network | generic | | 3 |
+| The pass's backfill tuple, no change, either network | custom, generic | the same statement as before | 3 |
+| Store coverage, no unchecked line | custom | 1 (development); 1 (copy) | 6 |
+| Store coverage, 10,000 unchecked lines | custom | 40,326 | 8 |
+| Store coverage, the same plus one owed line | custom, generic | 40,330 | 11 |
+| Store coverage, 100,001 unchecked lines | custom | 403,422 (270 ms) | 11 (under 3 ms) |
+
+A read of both networks goes from 126 buffers to 12 on the development data,
+and at most 17 with any store backlog.
+
+**Writers.** On the copy, warm, each statement's new trigger took:
+
+| Statement | Trigger time |
+| --- | ---: |
+| 100-row catalogue update of names only (returns early) | 0.12 ms |
+| 1,000 non-creation collection events (returns early) | 0.05 ms |
+| 1,000 store lines with their Issue (returns early) | 0.08 ms |
+| A backfill's progress update (returns early) | 0.03 ms |
+| One watch with a backfill | 0.63 ms |
+| One covered row | 0.36 ms |
+
+**At a skew:** one issuer with 100,000 unchecked lines, beside 100,001
+unchecked lines of other issuers:
+
+| Statement | Trigger time |
+| --- | ---: |
+| List it with a catalogue row before every line | 1.6 ms |
+| Delist it | 0.6 ms |
+| List it by a factory creation | 0.8 ms |
+| The Issue repair checks 1,000 of its lines | 1.5 ms |
+| A sales rewind deletes its newest 50,000 lines | 8.1 ms |
+| A collections rewind deletes the creation | 0.8 ms |
+| Move its creation time past half its lines | 138 ms |
+
+A recomputation scans the issuer's unchecked lines up to its first owed one,
+so the last case pays for the 50,000 lines before the new creation time.
+
+**Seed:** the object pass's seed of the changed keys is the old comparison,
+96 buffers on the development data. The seed of the owed issuers reads the
+unchecked lines, of which the development data has none.
+
 ## Marketplace v1 items before listing enrichment
 
 On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
