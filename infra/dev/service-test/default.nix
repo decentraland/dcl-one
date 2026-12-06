@@ -27,7 +27,7 @@ let
     inherit pnpm;
     src = ./fixture/apps/sites;
     fetcherVersion = 4;
-    hash = "sha256-vF15XdxMkyECf4O7uNL57COosQix53V+jCflQygdA+o=";
+    hash = "sha256-+GnKyRkf2l47dpVmG3wy7LOpGKvMeAVsV7d9v+1JycU=";
   };
   store = "/home/dev/.local/share/pnpm-store";
 in
