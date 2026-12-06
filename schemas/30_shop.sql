@@ -16993,17 +16993,6 @@ CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (trade_id)
 CREATE INDEX trade_chain_state_digest_failed_idx ON shop.trade_chain_state (digest_failed_at)
     WHERE digest IS NULL AND digest_failed_at IS NOT NULL;
 
--- The networks whose digest step read every V3 trade once, as the step did
--- on every pass before the queue: from then it reads the queued trades and
--- the failures due again. A database that gains this table reads its trades
--- once per network, so a verdict row the queue no longer names (a fold of an
--- earlier binary wrote it before the step reached its trade) gets its
--- digest. Written in the fold's transaction once a pass's step left nothing.
-CREATE TABLE shop.trade_digest_scanned (
-    network text PRIMARY KEY,
-    scanned_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now())
-);
-
 -- The trades inserted since the trade-events fold last ran on their
 -- network: the fold's work for trades with no verdict row, recorded when a
 -- trade arrives instead of found by reading every trade. `network` is the
@@ -17064,6 +17053,88 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.requeue_trade_fold();
 INSERT INTO shop.trade_fold_queue (trade_id, network)
 SELECT t.id, lower(t.network) FROM shop.trades t
 WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id);
+
+-- The trades the digest step owes a look (`trade_events::digest_candidates_sql`),
+-- under their network in lower case: each trade inserted, each trade whose
+-- network or contract an update changes, and each trade whose verdict is
+-- deleted (a rebuild). Statement triggers fill it whichever binary writes,
+-- and only the digest step drains it: after its pass, in one statement, it
+-- deletes the rows its snapshot shows need no step (a digest or a failure,
+-- no V3 contract, another network, no trade). Append-only, one row per
+-- change, so a change committed while the step runs keeps its own row. A
+-- verdict any fold writes before the step reaches its trade leaves the
+-- trade queued.
+CREATE TABLE shop.trade_digest_queue (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    trade_id uuid NOT NULL,
+    network text NOT NULL
+);
+
+-- The step's read and drain: WHERE network = $1.
+CREATE INDEX trade_digest_queue_network_idx ON shop.trade_digest_queue (network);
+
+CREATE FUNCTION shop.queue_trade_digest_inserted() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT id, lower(network) FROM inserted;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_queue_digest
+AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_inserted();
+
+-- A trade an update moves to another network or contract (an import's
+-- correction) may now be a V3 trade the step has not seen.
+CREATE FUNCTION shop.queue_trade_digest_updated() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT n.id, lower(n.network)
+    FROM updated n JOIN previous o ON o.id = n.id
+    WHERE lower(n.network) IS DISTINCT FROM lower(o.network)
+       OR lower(n.contract) IS DISTINCT FROM lower(o.contract);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_requeue_digest
+AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS previous NEW TABLE AS updated
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_updated();
+
+-- A deleted verdict takes its digest with it: the trade is queued under the
+-- network it is on now, which may not be the one the verdict was stored
+-- under (a rebuild deletes by that one). A trade deleted with its verdict
+-- has no row left to join.
+CREATE FUNCTION shop.queue_trade_digest_unfolded() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT t.id, lower(t.network)
+    FROM removed r JOIN shop.trades t ON t.id = r.trade_id;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_queue_digest
+AFTER DELETE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS removed
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_unfolded();
+
+-- An upgraded database queues, once, every trade without a verdict and every
+-- verdict with neither a digest nor a failure (the failures index names the
+-- rest when due): the trades of every contract, which the step's first pass
+-- reads and drains. It runs only when the object pass creates the queue,
+-- after the triggers, whose locks on both tables hold back concurrent
+-- writes until the migration commits.
+INSERT INTO shop.trade_digest_queue (trade_id, network)
+SELECT t.id, lower(t.network) FROM shop.trades t
+LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
+WHERE s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL);
 
 -- The Rentals contract's log on Ethereum (the `rentals` chain index,
 -- src/shop/rentals/index.rs), the

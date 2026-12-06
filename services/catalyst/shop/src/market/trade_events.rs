@@ -560,27 +560,21 @@ fn v3_contracts(chain_id: i64) -> Vec<String> {
 /// one from before failures were marked). They are read where they are
 /// recorded, not by testing every trade of the network (a pass that found
 /// none read 30k buffers on Polygon):
-/// - the queued trades (`shop.trade_fold_queue`): a trade without a verdict
-///   row is queued from its insert, and the fold keeps the row of a V3 trade
-///   until this step has settled it (a digest or a failure), so one the fold
-///   reached first is still named here;
-/// - the failures due again, through `trade_chain_state_digest_failed_idx`;
-/// - every V3 trade of the network, once, until the network is in
-///   `shop.trade_digest_scanned`: the handoff from the scan, for a row an
-///   earlier binary's fold wrote that no queue row names.
+/// - `shop.trade_digest_queue`, which triggers fill whichever binary writes:
+///   a trade inserted, a trade whose network or contract an update changes,
+///   a trade whose verdict is deleted. Only this step drains it
+///   ([`DIGEST_QUEUE_DRAIN_SQL`]), so a trade whose verdict a fold of any
+///   binary wrote before the step reached it is still named here;
+/// - the failures due again, through `trade_chain_state_digest_failed_idx`.
 fn digest_candidates_sql() -> String {
     format!(
         "SELECT t.id, lower(t.contract) AS contract, t.signer, t.signature, t.trade_digest \
          FROM ( \
-             SELECT q.trade_id AS id FROM shop.trade_fold_queue q WHERE q.network = $1 \
+             SELECT q.trade_id AS id FROM shop.trade_digest_queue q WHERE q.network = $1 \
              UNION \
              SELECT s.trade_id FROM shop.trade_chain_state s \
              WHERE s.digest IS NULL AND s.digest_failed_at IS NOT NULL \
                AND s.digest_failed_at <= timezone('UTC', now()) - interval '{DIGEST_RETRY}' \
-             UNION \
-             SELECT t.id FROM shop.trades t \
-             WHERE lower(t.network) = $1 AND lower(t.contract) = ANY($2) \
-               AND NOT EXISTS (SELECT 1 FROM shop.trade_digest_scanned d WHERE d.network = $1) \
          ) c \
          JOIN shop.trades t ON t.id = c.id \
          LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id \
@@ -591,6 +585,18 @@ fn digest_candidates_sql() -> String {
          LIMIT $3"
     )
 }
+
+/// The digest step's queue rows of `$1` that need no step any more, on the
+/// statement's snapshot: the trade is gone, on another network (its update
+/// queued it there), on none of the network's V3 contracts (`$2`), or its
+/// verdict has a digest or a failure (the failures index names it when it is
+/// due again). A row whose trade is still a candidate stays. A row queued
+/// after the snapshot is not seen: the queue is append-only, so a change
+/// committed meanwhile keeps its own row.
+const DIGEST_QUEUE_DRAIN_SQL: &str = "DELETE FROM shop.trade_digest_queue q WHERE q.network = $1 \
+     AND NOT EXISTS (SELECT 1 FROM shop.trades t LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id \
+         WHERE t.id = q.trade_id AND lower(t.network) = $1 AND lower(t.contract) = ANY($2) \
+           AND (s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL)))";
 
 /// The digest step: each candidate ([`digest_candidates_sql`]) gets its digest: the stored one
 /// when the signature recovers the signer over it, else the one rebuilt from
@@ -677,13 +683,10 @@ async fn fill_v3_digests(
 /// that found none read 274k buffers on Polygon):
 /// - the trades inserted since the last fold, in `shop.trade_fold_queue`. A
 ///   trigger on `shop.trades` fills it, and another queues a trade again
-///   under its new network when an update changes it. It folds those that
-///   still have no folded row (one an earlier binary already folded is left
-///   as it is), and deletes the rows it read on its own snapshot, so a trade
-///   queued meanwhile waits for the next pass. It keeps the row of a V3
-///   trade (`$4`, the network's V3 contracts) that the digest step has not
-///   settled yet, with neither a digest nor a failure: the next pass's step
-///   reads it there;
+///   under its new network when an update changes it. The statement deletes
+///   the network's rows on its own snapshot, so a trade queued meanwhile
+///   waits for the next pass. It folds those that still have no folded row:
+///   one an earlier binary already folded is left as it is;
 /// - the verdicts at `folded_block = -1` (a new digest, a rewind) whose trade
 ///   is on the network, through `trade_chain_state_unfolded_idx`. The trade's
 ///   network decides, as it did for the scan, not the one the verdict was
@@ -705,15 +708,7 @@ async fn fill_v3_digests(
 /// 0.9 s, `METRICS.md` "Trade-events fold").
 const FOLD_SQL: &str = "
 WITH queued AS (
-    SELECT trade_id FROM shop.trade_fold_queue WHERE network = $1
-),
-dequeued AS (
-    DELETE FROM shop.trade_fold_queue q WHERE q.network = $1 AND q.trade_id IN (SELECT trade_id FROM queued)
-      AND NOT EXISTS (
-        SELECT 1 FROM shop.trades t
-        WHERE t.id = q.trade_id AND lower(t.contract) = ANY($4)
-          AND NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s
-                          WHERE s.trade_id = t.id AND (s.digest IS NOT NULL OR s.digest_failed_at IS NOT NULL)))
+    DELETE FROM shop.trade_fold_queue WHERE network = $1 RETURNING trade_id
 ),
 touched AS (
     SELECT q.trade_id AS id FROM queued q
@@ -799,20 +794,17 @@ pub async fn fold(
     sqlx::query("SET LOCAL statement_timeout = '1800s'")
         .execute(&mut *tx)
         .await?;
-    // The step left no candidate: the network's handoff from the scan is
-    // done (a no-op once it is).
-    sqlx::query(
-        "INSERT INTO shop.trade_digest_scanned (network) VALUES ($1) ON CONFLICT DO NOTHING",
-    )
-    .bind(net.db_name())
-    .execute(&mut *tx)
-    .await?;
+    // The step left no candidate: its queue rows that need no step go.
+    sqlx::query(DIGEST_QUEUE_DRAIN_SQL)
+        .bind(net.db_name())
+        .bind(v3_contracts(chain_id))
+        .execute(&mut *tx)
+        .await?;
     super::chain_walk::analyze_if_stale(&mut tx, "shop", "trade_event", since.is_none()).await?;
     let written = sqlx::query(FOLD_SQL)
         .bind(net.db_name())
         .bind(since.unwrap_or(-1))
         .bind(upto)
-        .bind(v3_contracts(chain_id))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -899,19 +891,6 @@ impl ChainIndex for TradeEventsIndex {
             .bind(self.net.db_name())
             .execute(&mut *conn)
             .await?;
-        // The digests went with the verdicts: every trade of the network is
-        // queued again, for the digest step to name its V3 trades (the fold
-        // that follows refolds every trade and drops the rows it settles).
-        // This walk's owner is the only one draining the network's rows, and
-        // it does so after this transaction.
-        sqlx::query(
-            "INSERT INTO shop.trade_fold_queue (trade_id, network) \
-             SELECT id, lower(network) FROM shop.trades WHERE lower(network) = $1 \
-             ON CONFLICT (trade_id) DO NOTHING",
-        )
-        .bind(self.net.db_name())
-        .execute(&mut *conn)
-        .await?;
         Ok(())
     }
     async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
@@ -2367,8 +2346,7 @@ ON CONFLICT (trade_id) DO UPDATE SET
 
     /// Folds `net` with main's statement, rolled back, then with this one,
     /// committed. Both write the same rows and leave the same verdicts, and
-    /// this one leaves no trade of `net` queued but the V3 trades the digest
-    /// step has not settled. Returns the rows written.
+    /// this one leaves no trade of `net` queued. Returns the rows written.
     async fn fold_both(pool: &PgPool, net: ChainNet, since: i64, upto: i64) -> u64 {
         let mut tx = pool.begin().await.unwrap();
         let main = sqlx::query(MAIN_FOLD_SQL)
@@ -2386,7 +2364,6 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .bind(net.db_name())
             .bind(since)
             .bind(upto)
-            .bind(v3_contracts(net.chain_id()))
             .execute(&mut *tx)
             .await
             .unwrap()
@@ -2395,20 +2372,9 @@ ON CONFLICT (trade_id) DO UPDATE SET
         tx.commit().await.unwrap();
         assert_eq!(got, want, "{net:?} since {since}: the verdicts");
         assert_eq!(written, main, "{net:?} since {since}: the rows written");
-        let left: Vec<String> = sqlx::query_scalar(
-            "SELECT q.trade_id::text FROM shop.trade_fold_queue q JOIN shop.trades t ON t.id = q.trade_id \
-             WHERE q.network = $1 AND NOT (lower(t.contract) = ANY($2) AND NOT EXISTS ( \
-                 SELECT 1 FROM shop.trade_chain_state s \
-                 WHERE s.trade_id = t.id AND (s.digest IS NOT NULL OR s.digest_failed_at IS NOT NULL)))",
-        )
-        .bind(net.db_name())
-        .bind(v3_contracts(net.chain_id()))
-        .fetch_all(pool)
-        .await
-        .unwrap();
         assert!(
-            left.is_empty(),
-            "{net:?} since {since}: a trade other than an unsettled V3 one is left queued: {left:?}"
+            !queued(pool).await.iter().any(|(_, n)| n == net.db_name()),
+            "{net:?} since {since}: a trade is left queued"
         );
         written
     }
@@ -2844,13 +2810,35 @@ ON CONFLICT (trade_id) DO UPDATE SET
                     OR s.digest_failed_at <= timezone('UTC', now()) - interval '10 minutes'))) \
          LIMIT $3";
 
-    /// The candidates of `sql` on Matic, as a sorted set of trade ids.
-    async fn candidates(pool: &PgPool, sql: &str) -> Vec<String> {
+    /// The marketplace-server import's trades upsert, verbatim, over a
+    /// `stage` of upstream rows: an id it already holds under the same
+    /// signature takes upstream's network and contract.
+    const IMPORT_UPSERT_SQL: &str = "INSERT INTO shop.trades
+    (id, network, chain_id, signature, hashed_signature, checks, signer, type,
+     expires_at, effective_since, contract, created_at, mirrored_from, mirrored_at, trade_digest)
+SELECT s.id, s.network, s.chain_id, s.signature, s.hashed_signature, s.checks, s.signer,
+       s.type::shop.trade_type,
+       s.expires_at AT TIME ZONE 'UTC', s.effective_since AT TIME ZONE 'UTC',
+       s.contract, s.created_at AT TIME ZONE 'UTC', NULL, NULL, s.trade_digest
+FROM stage s
+WHERE NOT EXISTS (
+    SELECT 1 FROM shop.trades t
+    WHERE (t.hashed_signature = s.hashed_signature OR t.signature = s.signature) AND t.id <> s.id)
+ON CONFLICT (id) DO UPDATE
+   SET network = EXCLUDED.network, chain_id = EXCLUDED.chain_id, checks = EXCLUDED.checks,
+       signer = EXCLUDED.signer, type = EXCLUDED.type, expires_at = EXCLUDED.expires_at,
+       effective_since = EXCLUDED.effective_since, contract = EXCLUDED.contract,
+       created_at = EXCLUDED.created_at, mirrored_from = NULL, mirrored_at = NULL,
+       trade_digest = COALESCE(EXCLUDED.trade_digest, shop.trades.trade_digest)
+ WHERE shop.trades.hashed_signature = EXCLUDED.hashed_signature";
+
+    /// The candidates of `sql` on `net`, as a sorted set of trade ids.
+    async fn candidates(pool: &PgPool, net: ChainNet, sql: &str) -> Vec<String> {
         let mut ids: Vec<String> = sqlx::query_scalar::<_, uuid::Uuid>(sqlx::AssertSqlSafe(
             format!("SELECT id FROM ({sql}) c"),
         ))
-        .bind(ChainNet::Matic.db_name())
-        .bind(v3_contracts(ChainNet::Matic.chain_id()))
+        .bind(net.db_name())
+        .bind(v3_contracts(net.chain_id()))
         .bind(DIGEST_BATCH)
         .fetch_all(pool)
         .await
@@ -2862,12 +2850,30 @@ ON CONFLICT (trade_id) DO UPDATE SET
         ids
     }
 
-    /// The queue-driven digest candidates are main's at every step, and the
-    /// fold keeps a V3 trade queued until the step has settled it: new V3
-    /// trades, the step settling them (a digest, failures), a trade inserted
-    /// between the step and the fold, a failure due again, a rebuild, a
-    /// deleted trade, and a row an earlier binary's fold wrote that no queue
-    /// row names (the handoff reads it once).
+    /// The digest step's drain of `net`, as the fold runs it after the step.
+    async fn drain(pool: &PgPool, net: ChainNet) {
+        sqlx::query(DIGEST_QUEUE_DRAIN_SQL)
+            .bind(net.db_name())
+            .bind(v3_contracts(net.chain_id()))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// The queue-driven digest candidates are main's at every step, on both
+    /// networks:
+    /// - new V3 trades, and the step settling them (a digest, failures);
+    /// - a V3 trade the fold reached first, inserted between the step and the
+    ///   fold;
+    /// - a failure due again;
+    /// - a rebuild, and a deleted trade;
+    /// - an earlier binary's pass between two of this one's: its full scan,
+    ///   a V3 trade inserted after it, and its fold (this statement, which
+    ///   the queue leaves as it was) folding the trade first;
+    /// - a same-network contract correction through the import's upsert;
+    /// - a rebuild of the network a settled or failed trade was folded on
+    ///   before an update moved it to the other;
+    /// - a correction committed while the drain runs, which keeps its own row.
     #[tokio::test]
     async fn the_digest_candidates_come_from_the_queue_as_from_the_scan() {
         let Some(db) = crate::market::tests::support::OwnDb::create("trade_digest_queue").await
@@ -2875,14 +2881,14 @@ ON CONFLICT (trade_id) DO UPDATE SET
             return;
         };
         let pool = &db.pool;
-        let m = ChainNet::Matic;
+        let (m, e) = (ChainNet::Matic, ChainNet::Ethereum);
         let v3 = v3_contracts(m.chain_id())[0].clone();
         const OTHER: &str = "0x00000000000000000000000000000000000000c1";
         let trade = async |n: u32, network: &str, contract: &str| {
             sqlx::query_scalar::<_, String>(
                 "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
                      expires_at, effective_since, contract) \
-                 VALUES ($1, 137, $2, $2, jsonb_build_object('uses', 1), \
+                 VALUES ($1, CASE lower($1) WHEN 'ethereum' THEN 1 ELSE 137 END, $2, $2, jsonb_build_object('uses', 1), \
                      '0x00000000000000000000000000000000000000a1', 'public_nft_order', \
                      timezone('UTC', now()) + interval '1 day', timezone('UTC', now()) - interval '1 day', $3) \
                  RETURNING id::text",
@@ -2894,7 +2900,8 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .await
             .unwrap()
         };
-        // What the digest step writes: a digest (refolded), or a failure.
+        // What the digest step writes: a digest (refolded), or a failure. A
+        // row the fold wrote keeps its network.
         let settle = async |id: &str, digest: Option<&str>, failed_ago: Option<&str>| {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO shop.trade_chain_state (trade_id, network, digest, digest_failed_at, status, folded_block) \
@@ -2911,63 +2918,62 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .await
             .unwrap();
         };
+        // Both networks agree with main; the Matic candidates.
         let same = async |step: &str| {
-            let main = candidates(pool, MAIN_DIGEST_CANDIDATES_SQL).await;
-            assert_eq!(
-                candidates(pool, &digest_candidates_sql()).await,
-                main,
-                "{step}: the candidates"
-            );
-            main
-        };
-        let mark = async || {
-            sqlx::query("INSERT INTO shop.trade_digest_scanned (network) VALUES ('matic') ON CONFLICT DO NOTHING")
-                .execute(pool)
-                .await
-                .unwrap();
+            let mut out = Vec::new();
+            for net in [m, e] {
+                let main = candidates(pool, net, MAIN_DIGEST_CANDIDATES_SQL).await;
+                assert_eq!(
+                    candidates(pool, net, &digest_candidates_sql()).await,
+                    main,
+                    "{step}: the {net:?} candidates"
+                );
+                if net == m {
+                    out = main;
+                }
+            }
+            out
         };
         let digest = |n: u32| format!("0x{:064x}", 0xd00 + n);
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
 
         let v1 = trade(1, "matic", &v3).await;
         let v2 = trade(2, "MATIC", &v3).await;
         let v3t = trade(3, "matic", &v3).await;
         trade(4, "matic", OTHER).await;
         trade(5, "polygon", &v3).await;
-        let mut want = vec![v1.clone(), v2.clone(), v3t.clone()];
-        want.sort();
-        assert_eq!(same("new trades").await, want);
+        assert_eq!(
+            same("new trades").await,
+            sorted(vec![v1.clone(), v2.clone(), v3t.clone()])
+        );
 
-        // The step settles them; then a V3 trade arrives before the fold.
+        // The step settles them; a V3 trade arrives before the drain, which
+        // keeps its row, and the fold, which folds it first.
         settle(&v1, Some(&digest(1)), None).await;
         settle(&v2, None, Some("1 minute")).await;
         settle(&v3t, None, Some("1 minute")).await;
         assert_eq!(same("settled").await, Vec::<String>::new());
         let v4 = trade(6, "matic", &v3).await;
+        drain(pool, m).await;
+        assert_eq!(same("arrived before the drain").await, vec![v4.clone()]);
         assert_eq!(fold_both(pool, m, 0, 10).await, 5);
-        mark().await;
-        assert_eq!(
-            queued(pool).await,
-            vec![
-                (v4.clone(), "matic".to_string()),
-                (
-                    sqlx::query_scalar::<_, String>(
-                        "SELECT id::text FROM shop.trades WHERE network = 'polygon'"
-                    )
-                    .fetch_one(pool)
-                    .await
-                    .unwrap(),
-                    "polygon".to_string()
-                )
-            ]
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>(),
-            "the fold kept the V3 trade the step had not reached, and the stray"
-        );
         assert_eq!(same("folded first").await, vec![v4.clone()]);
         settle(&v4, Some(&digest(4)), None).await;
         assert_eq!(same("settled again").await, Vec::<String>::new());
+        drain(pool, m).await;
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT network FROM shop.trade_digest_queue ORDER BY network")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            left,
+            vec!["polygon"],
+            "the drain leaves another network's rows"
+        );
         assert_eq!(
             fold_both(pool, m, 10, 11).await,
             1,
@@ -2982,15 +2988,14 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .unwrap();
         assert_eq!(same("a failure due").await, vec![v2.clone()]);
 
-        // A rebuild deletes the network's verdicts and queues every trade.
+        // A rebuild deletes the network's verdicts: their trades are queued.
         let mut conn = pool.acquire().await.unwrap();
         TradeEventsIndex::mainnet(m)
             .clear(&mut conn, 0)
             .await
             .unwrap();
         drop(conn);
-        let mut all = vec![v1.clone(), v2.clone(), v3t.clone(), v4.clone()];
-        all.sort();
+        let mut all = sorted(vec![v1.clone(), v2.clone(), v3t.clone(), v4.clone()]);
         assert_eq!(same("rebuilt").await, all);
 
         // A deleted trade leaves both.
@@ -3001,31 +3006,116 @@ ON CONFLICT (trade_id) DO UPDATE SET
             .unwrap();
         all.retain(|id| *id != v1);
         assert_eq!(same("deleted").await, all);
-
-        // A row an earlier binary's fold wrote before the step reached its
-        // trade, with no queue row: the handoff, until the network's mark
-        // exists, reads it.
         for id in &all {
             settle(id, Some(&digest(9)), None).await;
         }
+        drain(pool, m).await;
+        fold_both(pool, m, -1, 11).await;
+        assert_eq!(
+            same("settled after the rebuild").await,
+            Vec::<String>::new()
+        );
+
+        // An earlier binary's pass: its step (the full scan) finds nothing, a
+        // V3 trade arrives, and its fold, which is this statement, folds it
+        // first and drops its fold queue row. Its step never drains the
+        // digest queue, so this binary's next step names the trade.
+        assert_eq!(
+            candidates(pool, m, MAIN_DIGEST_CANDIDATES_SQL).await,
+            Vec::<String>::new()
+        );
         let v7 = trade(7, "matic", &v3).await;
-        sqlx::query("DELETE FROM shop.trade_fold_queue WHERE trade_id = $1::uuid")
-            .bind(&v7)
-            .execute(pool)
+        assert_eq!(fold_both(pool, m, 11, 12).await, 1);
+        assert!(
+            !queued(pool).await.iter().any(|(id, _)| *id == v7),
+            "its fold dropped the fold queue row"
+        );
+        assert_eq!(
+            same("an earlier binary folded first").await,
+            vec![v7.clone()]
+        );
+        settle(&v7, Some(&digest(7)), None).await;
+        drain(pool, m).await;
+        assert_eq!(same("settled").await, Vec::<String>::new());
+
+        // A same-network contract correction through the import's upsert:
+        // a folded trade of another contract becomes a V3 one.
+        let v8 = trade(8, "matic", OTHER).await;
+        fold_both(pool, m, 12, 13).await;
+        drain(pool, m).await;
+        assert_eq!(same("another contract").await, Vec::<String>::new());
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TEMP TABLE stage AS \
+             SELECT id, network, chain_id, signature, hashed_signature, checks, signer, type::text AS type, \
+                 expires_at AT TIME ZONE 'UTC' AS expires_at, effective_since AT TIME ZONE 'UTC' AS effective_since, \
+                 '{v3}'::text AS contract, created_at AT TIME ZONE 'UTC' AS created_at, trade_digest \
+             FROM shop.trades WHERE id = '{v8}'::uuid"
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let corrected = sqlx::query(IMPORT_UPSERT_SQL)
+            .execute(&mut *conn)
             .await
-            .unwrap();
+            .unwrap()
+            .rows_affected();
+        assert_eq!(corrected, 1);
+        drop(conn);
+        assert_eq!(same("an import's correction").await, vec![v8.clone()]);
+        settle(&v8, Some(&digest(8)), None).await;
+        drain(pool, m).await;
+
+        // Two Ethereum trades folded there, then moved to Polygon's V3
+        // contract and settled there (a digest, a recent failure): their
+        // verdicts keep the network they were folded on. A rebuild of
+        // Ethereum deletes them, and Polygon's step names both trades again.
+        let e1 = trade(21, "ethereum", OTHER).await;
+        let e2 = trade(22, "ethereum", OTHER).await;
+        assert_eq!(fold_both(pool, e, 0, 10).await, 2);
         sqlx::query(
-            "INSERT INTO shop.trade_chain_state (trade_id, network, status, folded_block) VALUES ($1::uuid, 'matic', 'open', 10)",
+            "UPDATE shop.trades SET network = 'matic', contract = $2 WHERE id = ANY($1::uuid[])",
         )
-        .bind(&v7)
+        .bind(vec![e1.clone(), e2.clone()])
+        .bind(&v3)
         .execute(pool)
         .await
         .unwrap();
-        sqlx::query("DELETE FROM shop.trade_digest_scanned")
-            .execute(pool)
+        settle(&e1, Some(&digest(21)), None).await;
+        settle(&e2, None, Some("1 minute")).await;
+        drain(pool, m).await;
+        drain(pool, e).await;
+        assert_eq!(same("moved and settled").await, Vec::<String>::new());
+        let mut conn = pool.acquire().await.unwrap();
+        TradeEventsIndex::mainnet(e)
+            .clear(&mut conn, 0)
             .await
             .unwrap();
-        assert_eq!(same("the handoff").await, vec![v7.clone()]);
+        drop(conn);
+        assert_eq!(
+            same("the old network rebuilt").await,
+            sorted(vec![e1.clone(), e2.clone()])
+        );
+        settle(&e1, Some(&digest(21)), None).await;
+        settle(&e2, Some(&digest(22)), None).await;
+        drain(pool, m).await;
+        assert_eq!(same("settled on Polygon").await, Vec::<String>::new());
+
+        // A correction committed while the drain runs: the drain deletes the
+        // row it sees (the trade was on another contract in its snapshot),
+        // and the correction's own row stays.
+        let v9 = trade(9, "matic", OTHER).await;
+        fold_both(pool, m, 13, 14).await;
+        let mut correction = pool.begin().await.unwrap();
+        sqlx::query("UPDATE shop.trades SET contract = $2 WHERE id = $1::uuid")
+            .bind(&v9)
+            .bind(&v3)
+            .execute(&mut *correction)
+            .await
+            .unwrap();
+        drain(pool, m).await;
+        correction.commit().await.unwrap();
+        assert_eq!(same("corrected during the drain").await, vec![v9.clone()]);
         db.drop().await;
     }
 
