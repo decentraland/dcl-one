@@ -3212,11 +3212,20 @@ mod lease_tests {
             .connect_with(options.host("127.0.0.1").port(port))
             .await
             .unwrap();
-        let leases = Arc::new(Leases::new(relayed, settings("silent")));
+        let settings = unhurried("silent");
+        let leases = Arc::new(Leases::new(relayed, settings.clone()));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
 
+        // Silent, the relay never answers: the statement ends only at the
+        // client's bound, which the paused clock reaches without waiting it out.
         frozen.store(true, Ordering::SeqCst);
-        let polled = tokio::time::timeout(Duration::from_secs(5), leases.try_acquire("b")).await;
+        tokio::time::pause();
+        let polled = tokio::time::timeout(
+            settings.keepalive + Duration::from_secs(1),
+            leases.try_acquire("b"),
+        )
+        .await;
+        tokio::time::resume();
         assert!(
             matches!(polled, Ok(Err(_))),
             "the lock statement must fail within the keepalive"
