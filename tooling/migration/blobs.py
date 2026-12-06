@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -521,7 +522,10 @@ def copy_all(source, store, keys, workers, window=None, copy=copy_one):
 #
 # Badge art is addressed by path, not by hash: the catalog's `assets` documents hold
 # `<badge>[/<tier slot>]/{2d,3d}/<texture>.png`, relative to upstream's CDN_HOST, and the node
-# serves `BADGES_ASSETS_DIR/<same path>`. Each file is written through a staging file and a rename.
+# serves `BADGES_ASSETS_DIR/<same path>`. `ArtDir` publishes with the node's own rules
+# (`services/catalyst/social/src/badges/assets.rs`, `BadgeArt`): the directory must already exist,
+# no link beneath it is followed, each file goes through a unique synced staging sibling renamed
+# over the target, and the directory sync must succeed before the file counts as copied.
 
 # Upstream's production CDN_HOST, the node's default asset base.
 BADGE_ART_BASE = 'https://assets-cdn.decentraland.org/'
@@ -585,18 +589,79 @@ class FolderArtSource:
 class ArtDir:
     """The node's `BADGES_ASSETS_DIR`."""
 
-    def __init__(self, root, refresh=False):
+    def __init__(self, root, refresh=False, sync_dir=None):
         self.root = Path(root)
         self.refresh = refresh
+        self.sync_dir = sync_dir or fsync_dir
 
     def path(self, path):
         return self.root / path
 
+    def _beneath(self, path, create=False):
+        """The directory holding `path`, every directory beneath the root a real one (a link
+        raises); `create` makes the missing ones and syncs each new entry into its parent."""
+        parent = self.root
+        for segment in Path(path).parts[:-1]:
+            child = parent / segment
+            if create:
+                try:
+                    child.mkdir()
+                    self.sync_dir(parent)
+                except FileExistsError:
+                    pass
+            mode = child.lstat().st_mode
+            if not stat.S_ISDIR(mode):
+                raise NotADirectoryError(f'{child} is a link or not a directory')
+            parent = child
+        return parent
+
+    def read(self, path):
+        """The bytes of the regular file at `path`, opened without following a link."""
+        final = self._beneath(path) / Path(path).name
+        fd = os.open(final, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise IsADirectoryError(f'{final} is not a regular file')
+            return fh.read()
+
     def has(self, path):
         try:
-            return self.path(path).stat().st_size > 0
+            final = self._beneath(path) / Path(path).name
+            info = final.lstat()
         except (FileNotFoundError, NotADirectoryError):
             return False
+        return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+    def publish(self, path, data):
+        """Writes `data` at `path` whole, through a synced staging sibling renamed over the target,
+        and syncs the directory; then reads it back. Raises when any step, including either sync
+        or the read-back, fails, so a file is never reported copied before it is durable."""
+        if not self.root.is_dir():
+            raise FileNotFoundError(f'{self.root} is missing: mount or create it first')
+        parent = self._beneath(path, create=True)
+        final = parent / Path(path).name
+        staged = parent / f'.{final.name}.{os.getpid()}.{next(_seq)}.{uuid.uuid4().hex}.tmp'
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(staged, final)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        self.sync_dir(parent)
+        if self.read(path) != data:
+            raise OSError(f'{final} reads back different bytes')
+
+
+def fsync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def copy_art(source, art_dir, path):
@@ -620,18 +685,10 @@ def copy_art(source, art_dir, path):
             time.sleep(RETRY_DELAY * 2 ** attempt)
     if not data.startswith(PNG_MAGIC):
         return Outcome(path, 'corrupt', reason='not a PNG')
-    final.parent.mkdir(parents=True, exist_ok=True)
-    staged = final.parent / f'.{final.name}.{os.getpid()}.{next(_seq)}.tmp'
-    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
-        with os.fdopen(fd, 'wb') as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(staged, final)
-    except BaseException:
-        staged.unlink(missing_ok=True)
-        raise
+        art_dir.publish(path, data)
+    except OSError as e:
+        return Outcome(path, 'failed', reason=f'not stored: {e}')
     return Outcome(path, 'copied', path, len(data))
 
 

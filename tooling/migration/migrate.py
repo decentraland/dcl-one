@@ -2002,6 +2002,8 @@ def cmd_badge_art(args):
         return 1 if lacking else 0
     if args.from_s3:
         raise MigrationError('badge art reads from the CDN (--from-url) or a local copy (--from-dir)')
+    if not art_dir.root.is_dir():
+        raise MigrationError(f'{art_dir.root} is missing: mount or create the badge art directory first')
     try:
         upstream = blobs.FolderArtSource(args.from_dir) if args.from_dir else blobs.HttpArtSource(
             args.from_url or blobs.BADGE_ART_BASE)

@@ -48,6 +48,9 @@ in-app purchases cannot be clawed back by a later Apple refund
   every texture the imported catalog's `assets` name from upstream's CDN (or
   `--from-dir`, a local copy laid out by path) into the node's badge art
   directory; `--verify` lists the ones it lacks (`sources/badges/MAPPING.md`).
+  It writes with the node's upload rules: the directory must already exist,
+  no link beneath it is followed, and a texture counts as copied only once
+  its directory is synced and it reads back whole.
 - **Community thumbnails.** After `run social-service-ea`, `migrate.py blobs social-service-ea
   --to "$STORAGE_ROOT_FOLDER"` reads each imported community's picture from upstream's CDN
   (`social/communities/<id>/raw-thumbnail.png` under `https://assets-cdn.decentraland.org/`, or

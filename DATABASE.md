@@ -6073,7 +6073,11 @@ catalog rows, and the bootstrap seed reaches only new databases.
    /badges/assets/{path}` with the admin bearer and the PNG as the body (204;
    only a path the badge or one of its tiers names, else 404). The upload is
    written on the process that receives it, so every process serving the
-   badges routes must mount the same directory (a shared volume).
+   badges routes must mount the same directory (a shared volume). The
+   directory must already exist: while it is missing the upload answers 503
+   and nothing is created. A link beneath it is never followed. The file is
+   replaced whole through a synced temporary sibling, and the upload answers
+   204 only once the directory sync succeeds.
 3. `PATCH /badges/badges/{id}` `{"published": true}`. The badge is listed and
    awardable. An active badge with no evaluator, backfill import or presence
    configuration (`social.presence_badges`) is named in a warning at startup,

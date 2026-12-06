@@ -855,6 +855,7 @@ class BadgeArt(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / 'art').mkdir()
         self.art = blobs.ArtDir(self.tmp / 'art')
         self.calls = []
         self.answers = {}
@@ -906,6 +907,52 @@ class BadgeArt(unittest.TestCase):
         self.answers['https://cdn.example/a/2d/normal.png'] = [b'<html>']
         self.assertEqual(blobs.copy_art(self.source, self.art, 'a/2d/normal.png').status, 'corrupt')
         self.assertFalse((self.tmp / 'art/a').exists())
+
+    def test_when_the_art_directory_is_missing_it_should_store_nothing_and_not_create_it(self):
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC]
+        missing = blobs.ArtDir(self.tmp / 'unmounted')
+        self.assertEqual(blobs.copy_art(self.source, missing, 'a/2d/normal.png').status, 'failed')
+        self.assertFalse((self.tmp / 'unmounted').exists())
+
+    def test_when_a_directory_on_the_path_is_a_link_it_should_write_nothing_outside(self):
+        outside = self.tmp / 'outside'
+        (outside / '2d').mkdir(parents=True)
+        (outside / '2d/normal.png').write_bytes(b'theirs')
+        (self.tmp / 'art/a').symlink_to(outside)
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC + b'x']
+        self.assertFalse(self.art.has('a/2d/normal.png'))
+        outcome = blobs.copy_art(self.source, self.art, 'a/2d/normal.png')
+        self.assertEqual(outcome.status, 'failed')
+        self.assertEqual((outside / '2d/normal.png').read_bytes(), b'theirs')
+        self.assertEqual(sorted(p.name for p in (outside / '2d').iterdir()), ['normal.png'])
+
+    def test_when_the_texture_is_a_link_it_should_replace_the_link_and_not_its_target(self):
+        (self.tmp / 'art/a/2d').mkdir(parents=True)
+        (self.tmp / 'theirs.png').write_bytes(b'theirs')
+        (self.tmp / 'art/a/2d/normal.png').symlink_to(self.tmp / 'theirs.png')
+        self.assertFalse(self.art.has('a/2d/normal.png'))
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC + b'x']
+        self.assertEqual(blobs.copy_art(self.source, self.art, 'a/2d/normal.png').status, 'copied')
+        self.assertEqual((self.tmp / 'theirs.png').read_bytes(), b'theirs')
+        self.assertFalse((self.tmp / 'art/a/2d/normal.png').is_symlink())
+        self.assertEqual(self.art.read('a/2d/normal.png'), blobs.PNG_MAGIC + b'x')
+
+    def test_when_the_directory_sync_fails_it_should_not_report_the_texture_copied(self):
+        def refuse(directory):
+            raise OSError('sync refused')
+        art = blobs.ArtDir(self.tmp / 'art', refresh=True, sync_dir=refuse)
+        (self.tmp / 'art/a/2d').mkdir(parents=True)
+        self.answers['https://cdn.example/a/2d/normal.png'] = [blobs.PNG_MAGIC + b'x']
+        outcome = blobs.copy_art(self.source, art, 'a/2d/normal.png')
+        self.assertEqual((outcome.status, outcome.reason), ('failed', 'not stored: sync refused'))
+
+    def test_when_refreshing_it_should_replace_the_whole_file_and_leave_no_staging(self):
+        art = blobs.ArtDir(self.tmp / 'art', refresh=True)
+        for body in (blobs.PNG_MAGIC + b'old' * 100, blobs.PNG_MAGIC + b'new'):
+            self.answers['https://cdn.example/a/2d/normal.png'] = [body]
+            self.assertEqual(blobs.copy_art(self.source, art, 'a/2d/normal.png').status, 'copied')
+            self.assertEqual(art.read('a/2d/normal.png'), body)
+        self.assertEqual([p.name for p in (self.tmp / 'art/a/2d').iterdir()], ['normal.png'])
 
 
 class CommunityThumbnails(unittest.TestCase):
@@ -2304,6 +2351,13 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         code, out = self.migrate('blobs', 'badges', '--to', str(art), '--verify', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
         self.assertIn(f'{len(expected)} textures checked', out)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, out = self.migrate('blobs', 'badges', '--to', str(art), '--from-dir', str(upstream),
+                                     sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn('is missing', err.getvalue())
+        self.assertFalse(art.exists())
+        art.mkdir()
         code, out = self.migrate('blobs', 'badges', '--to', str(art), '--from-dir', str(upstream),
                                  sources_dir=migrate.SOURCES)
         self.assertEqual(code, 1, out)
