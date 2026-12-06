@@ -165,12 +165,14 @@ after the last reference is collected may return 404. For in-flight uploads
 and renders, the sweeper must check ownership or use an enforced maximum
 lifetime shorter than its stale threshold, including processing after receipt.
 
-The current collector enumerates the content and item-files trees and tests
-both against the same set of CIDs. A private reference can therefore keep a
-public copy alive. A new evidence tree would be skipped. The periodic staging
-sweep currently visits only the primary content root. The CLI and admin GC,
-immediate reclaim and staging sweep must all use the namespace bindings before
-enabling the corresponding cleanup in the new layout.
+The storage registry binds the content and item-files CID trees, whose collector
+uses separate reference catalogs. Its periodic staging sweep visits both trees.
+The runtime retains the compatibility directory settings; those settings do not
+verify expected backing-volume identity. The report-evidence declaration is not
+yet a bound CID tree. Bind its authorized readers and writers, conditional
+reference catalog and every collection path together. Complete active-work and
+delayed-open protection before enabling the corresponding cleanup in a mounted
+layout.
 [Collector](../../services/catalyst/storage/src/gc.rs) ·
 [Staging sweep](../../services/catalyst/src/serve.rs) ·
 [Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)
