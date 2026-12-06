@@ -386,6 +386,48 @@ pub async fn active_scenes(pool: &PgPool) -> Result<Vec<ActiveScene>, sqlx::Erro
         .collect())
 }
 
+/// The scene active at one Genesis City parcel, as a scene reward is judged
+/// on it (`shop::credits::scene_rewards`, through `serve`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewardScene {
+    pub entity_id: String,
+    /// Lowercased.
+    pub deployer: String,
+    pub base: Option<String>,
+    pub pointers: Vec<String>,
+}
+
+/// The scene active at `pointer` (`x,y`) on the caller's connection, or
+/// `None` when none is, or when the operator or a remote source denied it:
+/// a denied scene pays nobody.
+pub async fn reward_scene_on(
+    conn: &mut sqlx::PgConnection,
+    pointer: &str,
+) -> Result<Option<RewardScene>, sqlx::Error> {
+    let row: Option<(String, String, Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT dep.entity_id, lower(dep.deployer_address),
+                CASE WHEN json_typeof(dep.entity_metadata -> 'v' -> 'scene' -> 'base') = 'string'
+                     THEN dep.entity_metadata -> 'v' -> 'scene' ->> 'base' END,
+                dep.entity_pointers
+         FROM content.active_pointers ap
+         INNER JOIN content.deployments dep ON dep.entity_id = ap.entity_id
+         WHERE ap.pointer = $1 AND dep.entity_type = 'scene' AND dep.deleter_deployment IS NULL
+           AND NOT EXISTS (SELECT 1 FROM content.denylist d WHERE lower(d.id) = lower(dep.entity_id))
+           AND NOT EXISTS (SELECT 1 FROM content.denylist_remote d WHERE d.id = dep.entity_id)",
+    )
+    .bind(pointer)
+    .fetch_optional(conn)
+    .await?;
+    Ok(
+        row.map(|(entity_id, deployer, base, pointers)| RewardScene {
+            entity_id,
+            deployer,
+            base,
+            pointers,
+        }),
+    )
+}
+
 /// Active selection with the metadata order retained by the stored JSON text.
 /// Ordinary content reads keep their existing JSON value projection.
 #[cfg(any(test, feature = "test-support"))]

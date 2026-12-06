@@ -18,24 +18,35 @@
 //! 3. a request from anywhere but the program's pin, or for a program that
 //!    names no deployer, is `NOT_AUTHORIZED`, as is a Genesis City program
 //!    without an approval that still describes it;
-//! 4. the scene asking must be the one active at the pin in this node's
-//!    worlds (`worlds.world_scenes`, local publishes only): one replaced or
-//!    gone is `NOT_AVAILABLE`, one deployed by a wallet the program does not
-//!    name `NOT_AUTHORIZED`;
+//! 4. the scene asking must be the one active at the pin, as the area that
+//!    owns it says ([`SceneEvidence`]: a world's local publishes, Genesis
+//!    City's content): one replaced, gone, denied or, in Genesis City, whose
+//!    parcels are not exactly the approved footprint is `NOT_AVAILABLE`, one
+//!    deployed by a wallet the program does not name `NOT_AUTHORIZED`; a node
+//!    without that evidence attached pays nothing new (`NOT_AVAILABLE`);
 //! 5. a reward an earlier deployment at the pin was paid is answered with its
 //!    receipt;
-//! 6. new rewards need `CREDITS_SCENE_REWARDS_ENABLED`, and a program whose
-//!    evidence this node cannot gather (Genesis City land roles, NAME
-//!    holdings) pays nothing new: `NOT_AVAILABLE`;
+//! 6. new rewards need `CREDITS_SCENE_REWARDS_ENABLED` (`NOT_AVAILABLE`);
 //! 7. the player connected (`RECIPIENT_NOT_CONNECTED`), the program active
 //!    (`PROGRAM_PAUSED`) and, for a calendar, the outcome a payable door
 //!    (`OUTSIDE_SCHEDULE`);
 //! 8. under the studio's row lock, then the program's, everything is judged
 //!    again: the revision the request was prepared on (else `UNAVAILABLE`,
 //!    and the scene retries), the observation, the receipt, the status,
-//!    eligibility (deployers, denylist, multi-accounting flag), the program's
-//!    ceiling and the studio's balance (`BUDGET_EXHAUSTED`), the program's day
-//!    cap and the player's caps.
+//!    eligibility (deployers, denylist, multi-accounting flag, then any role
+//!    over the location: a world's owner here, its on-chain NAME holder and
+//!    its deployment and streaming permission holders; in Genesis City any
+//!    LAND or Estate role over the approved footprint, now and
+//!    [`LAND_LOOKBACK_MINUTES`] ago), the NAME a program requiring one pays
+//!    on (an owned NAME token not yet rewarded by this program that UTC
+//!    reward day, whoever held it then), the program's ceiling and the
+//!    studio's balance (`BUDGET_EXHAUSTED`), the program's day cap and the
+//!    player's caps.
+//!
+//! Evidence the node cannot gather or that is incomplete (an index not
+//! current, a lookup that failed) is `UNAVAILABLE`: it neither proves a
+//! recipient ineligible nor pays them. Every evidence read under the locks
+//! runs on the grant's own transaction, never on a second pooled connection.
 //!
 //! The lock order is the studio grants' (`studio_grants.rs`): studio row,
 //! then the program row, then the recipient's wallet row. Admin changes take
@@ -66,6 +77,11 @@ pub const MAX_APPROVED_PARCELS: usize = 400;
 /// A grant body is `{ recipient, outcomeId, recipientConnected }`.
 pub const MAX_GRANT_BODY_BYTES: usize = 2048;
 const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+/// How far back a Genesis City recipient's LAND and Estate roles are also
+/// read: a role given up just before a reward still excludes it.
+pub const LAND_LOOKBACK_MINUTES: i64 = 5;
+/// The most NAME tokens of one recipient a grant considers, in token order.
+pub const MAX_NAME_CANDIDATES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Calendar {
@@ -720,7 +736,91 @@ pub struct GrantAsk {
     pub recipient_connected: bool,
 }
 
-/// The scene active at a pin, as observed.
+/// The scene active at a parcel, as the area that owns it observes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneSeen {
+    pub scene_id: String,
+    /// Lowercased.
+    pub deployer: String,
+    pub base: Option<String>,
+    pub parcels: Vec<String>,
+    /// Published on this node (always so in Genesis City).
+    pub local: bool,
+}
+
+/// A NAME token, as the NAME authority answers it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NameToken {
+    pub contract: String,
+    pub token_id: String,
+}
+
+/// The NAMEs a wallet holds, and the block the authority folded through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldNames {
+    pub tokens: Vec<NameToken>,
+    pub observed_block: Option<i64>,
+}
+
+/// Evidence the node could not gather now: neither eligible nor not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceUnknown(pub String);
+
+impl From<EvidenceUnknown> for GrantRefusal {
+    fn from(EvidenceUnknown(why): EvidenceUnknown) -> Self {
+        tracing::warn!(why, "scene reward: evidence unavailable");
+        Self::Unavailable
+    }
+}
+
+/// What a grant is judged on that other areas own, attached by `serve`
+/// (`src/serve_adapters.rs`). Every read runs on the caller's connection.
+#[async_trait::async_trait]
+pub trait SceneEvidence: Send + Sync {
+    /// The newest scene of `world` covering `parcel`.
+    async fn world_scene(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        world: &str,
+        parcel: &str,
+    ) -> Result<Option<SceneSeen>, EvidenceUnknown>;
+
+    /// The Genesis City scene active at `parcel`, `None` when denied.
+    async fn genesis_scene(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        parcel: &str,
+    ) -> Result<Option<SceneSeen>, EvidenceUnknown>;
+
+    /// Whether `wallet` owns `world` (here or as its NAME on chain) or holds
+    /// its deployment or streaming permission.
+    async fn world_role(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        world: &str,
+        wallet: &str,
+    ) -> Result<bool, EvidenceUnknown>;
+
+    /// Whether `wallet` holds a LAND or Estate role over `parcels` now or
+    /// `lookback` ago.
+    async fn land_role(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        parcels: &[(i32, i32)],
+        wallet: &str,
+        lookback: Duration,
+    ) -> Result<bool, EvidenceUnknown>;
+
+    /// The NAMEs `wallet` holds, for an authorization, under the NAME
+    /// publication the caller's transaction commits under.
+    async fn held_names(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        wallet: &str,
+    ) -> Result<HeldNames, EvidenceUnknown>;
+}
+
+/// The scene a grant is judged on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Observation {
     scene_id: String,
@@ -812,56 +912,71 @@ fn map_program(row: &PgRow) -> Program {
     }
 }
 
-/// The scene active at `world` covering `parcel`, among local publishes
-/// (a mirrored world grants nobody authority here), with its base parcel.
-async fn observe<'e, E: sqlx::PgExecutor<'e>>(
-    executor: E,
-    world: &str,
-    parcel: &str,
-) -> Result<Option<(Observation, Option<String>, bool)>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT entity_id, deployer, mirror_source IS NULL AS local, \
-                entity->'metadata'->'scene'->>'base' AS base \
-         FROM worlds.world_scenes WHERE world_name = $1 AND $2 = ANY(parcels) \
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(world)
-    .bind(parcel)
-    .fetch_optional(executor)
-    .await?;
-    Ok(row.map(|r| {
-        (
-            Observation {
-                scene_id: r.get("entity_id"),
-                deployer: r.get::<String, _>("deployer").to_ascii_lowercase(),
-            },
-            r.get::<Option<String>, _>("base")
-                .as_deref()
-                .and_then(canonical_parcel),
-            r.get("local"),
-        )
-    }))
+/// The scene active at the program's pin, from the area that owns it.
+async fn observe(
+    evidence: &dyn SceneEvidence,
+    conn: &mut sqlx::PgConnection,
+    program: &Program,
+) -> Result<Option<SceneSeen>, EvidenceUnknown> {
+    if program.world == GENESIS {
+        evidence.genesis_scene(conn, &program.base_parcel).await
+    } else {
+        evidence
+            .world_scene(conn, &program.world, &program.base_parcel)
+            .await
+    }
+}
+
+/// Canonical parcels, sorted, without repeats; `None` when one is not one.
+fn parcel_set(parcels: &[String]) -> Option<Vec<String>> {
+    let mut set = parcels
+        .iter()
+        .map(|p| canonical_parcel(p))
+        .collect::<Option<Vec<_>>>()?;
+    set.sort();
+    set.dedup();
+    Some(set)
+}
+
+/// A canonical parcel as its coordinates.
+fn coordinates(parcel: &str) -> Option<(i32, i32)> {
+    let (x, y) = parcel.split_once(',')?;
+    Some((x.parse().ok()?, y.parse().ok()?))
 }
 
 /// Judges the observation for `program` and the claimed scene.
 fn judge_observation(
     program: &Program,
     claim_scene: &str,
-    observed: Option<(Observation, Option<String>, bool)>,
+    observed: Option<SceneSeen>,
 ) -> Result<Observation, GrantRefusal> {
-    let Some((observation, base, local)) = observed else {
+    let Some(seen) = observed else {
         return Err(GrantRefusal::NotAvailable);
     };
-    if !local
-        || observation.scene_id != claim_scene
-        || base.as_deref() != Some(&program.base_parcel)
+    if !seen.local
+        || seen.scene_id != claim_scene
+        || seen.base.as_deref().and_then(canonical_parcel).as_deref() != Some(&program.base_parcel)
     {
         return Err(GrantRefusal::NotAvailable);
     }
-    if !program.deployers.contains(&observation.deployer) {
+    if program.world == GENESIS {
+        // The footprint ops approved, exactly: a scene that grew, shrank or
+        // moved onto other parcels is not the one approved.
+        let approved = program
+            .approval
+            .as_ref()
+            .and_then(|a| parcel_set(&a.parcels));
+        if approved.is_none() || parcel_set(&seen.parcels) != approved {
+            return Err(GrantRefusal::NotAvailable);
+        }
+    }
+    if !program.deployers.contains(&seen.deployer) {
         return Err(GrantRefusal::NotAuthorized);
     }
-    Ok(observation)
+    Ok(Observation {
+        scene_id: seen.scene_id,
+        deployer: seen.deployer,
+    })
 }
 
 struct Receipt {
@@ -893,6 +1008,50 @@ async fn receipt<'e, E: sqlx::PgExecutor<'e>>(
         scene_id: r.get("scene_id"),
         base_parcel: r.get("base_parcel"),
     }))
+}
+
+/// The first NAME `recipient` holds, in token order, that `program` has not
+/// rewarded on `day`, and the block the authority answered at. Holding none
+/// is not eligible; every one held already rewarded that day is the
+/// player's cap.
+async fn unrewarded_name(
+    evidence: &dyn SceneEvidence,
+    conn: &mut sqlx::PgConnection,
+    program: &str,
+    day: NaiveDate,
+    recipient: &str,
+) -> Result<(NameToken, Option<i64>), GrantRefusal> {
+    let mut held = evidence.held_names(conn, recipient).await?;
+    held.tokens.sort();
+    held.tokens.dedup();
+    held.tokens.truncate(MAX_NAME_CANDIDATES);
+    if held.tokens.is_empty() {
+        return Err(GrantRefusal::RecipientNotEligible);
+    }
+    let contracts: Vec<&str> = held.tokens.iter().map(|t| t.contract.as_str()).collect();
+    let ids: Vec<&str> = held.tokens.iter().map(|t| t.token_id.as_str()).collect();
+    let used: Vec<(String, String)> = sqlx::query_as(
+        "SELECT d.name_contract, d.name_token_id FROM credits.scene_reward_name_days d \
+         JOIN unnest($3::text[], $4::text[]) AS t(contract, token_id) \
+           ON d.name_contract = t.contract AND d.name_token_id = t.token_id \
+         WHERE d.program_id = $1::uuid AND d.reward_day = $2",
+    )
+    .bind(program)
+    .bind(day)
+    .bind(&contracts)
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let observed = held.observed_block;
+    held.tokens
+        .into_iter()
+        .find(|t| {
+            !used
+                .iter()
+                .any(|(c, id)| *c == t.contract && *id == t.token_id)
+        })
+        .map(|token| (token, observed))
+        .ok_or(GrantRefusal::PlayerCapReached)
 }
 
 fn replay(receipt: Receipt) -> Paid {
@@ -1092,6 +1251,7 @@ impl Credits {
         let rows = sqlx::query(
             "SELECT program_id::text AS program_id, outcome_id, recipient, ledger_id::text AS credit_id, usd_cents, \
                     world_name, scene_id, base_parcel, deployer, program_revision, reward_day, \
+                    name_contract, name_token_id, name_observed_block, \
                     (extract(epoch FROM created_at) * 1000)::bigint AS created_ms \
              FROM credits.scene_reward_receipts WHERE program_id = $1::uuid \
              ORDER BY created_at DESC, outcome_id, recipient LIMIT $2 OFFSET $3",
@@ -1125,8 +1285,9 @@ impl Credits {
                     },
                     "programRevision": r.get::<i32, _>("program_revision"),
                     "rewardDay": r.get::<NaiveDate, _>("reward_day").to_string(),
-                    "nameTokenId": null,
-                    "observedBlock": null,
+                    "nameContract": r.get::<Option<String>, _>("name_contract"),
+                    "nameTokenId": r.get::<Option<String>, _>("name_token_id"),
+                    "observedBlock": r.get::<Option<i64>, _>("name_observed_block"),
                     "lookbackBlock": null,
                     "deployer": r.get::<String, _>("deployer"),
                     "pinPolicy": PIN_POLICY,
@@ -1171,21 +1332,25 @@ impl Credits {
         {
             return Err(GrantRefusal::NotAuthorized);
         }
-        if program.world == GENESIS {
-            if !program.approval_describes() {
-                return Err(GrantRefusal::NotAuthorized);
-            }
-            // The land roles and the footprint a Genesis City reward is
-            // judged on are not observed by this node: it pays none.
-            return Err(GrantRefusal::NotAvailable);
+        if program.world == GENESIS && !program.approval_describes() {
+            return Err(GrantRefusal::NotAuthorized);
         }
-        let observed = observe(&self.pool, &program.world, &program.base_parcel).await?;
+        let evidence = self
+            .scene_evidence
+            .get()
+            .cloned()
+            .ok_or(GrantRefusal::NotAvailable)?;
+        // One connection, given back before the grant's transaction takes
+        // its own, so a pool of one never waits on itself.
+        let observed = {
+            let mut conn = self.pool.acquire().await?;
+            observe(evidence.as_ref(), &mut conn, &program).await?
+        };
         let observation = judge_observation(&program, &ask.claim.scene_id, observed)?;
         if let Some(paid) = receipt(&self.pool, &ask).await? {
             return Ok(Prepare::Answered(replay(paid)));
         }
-        // Nor are NAME holdings, which a program requiring a NAME pays on.
-        if !writes_enabled || program.requires_name {
+        if !writes_enabled {
             return Err(GrantRefusal::NotAvailable);
         }
         if !ask.recipient_connected {
@@ -1215,6 +1380,11 @@ impl Credits {
             observation,
             reward_day,
         } = prepared;
+        let evidence = self
+            .scene_evidence
+            .get()
+            .cloned()
+            .ok_or(GrantRefusal::NotAvailable)?;
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
@@ -1236,7 +1406,7 @@ impl Credits {
         if program.revision != seen.revision {
             return Err(GrantRefusal::Unavailable);
         }
-        let observed = observe(&mut *tx, &program.world, &program.base_parcel).await?;
+        let observed = observe(evidence.as_ref(), &mut tx, &program).await?;
         if judge_observation(&program, &ask.claim.scene_id, observed).as_ref() != Ok(observation) {
             return Err(GrantRefusal::Unavailable);
         }
@@ -1259,6 +1429,49 @@ impl Credits {
         if flagged {
             return Err(GrantRefusal::RecipientNotEligible);
         }
+        let controls = if program.world == GENESIS {
+            let parcels = program
+                .approval
+                .as_ref()
+                .map(|a| {
+                    a.parcels
+                        .iter()
+                        .map(|p| coordinates(p))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .unwrap_or_default()
+                .filter(|parcels| !parcels.is_empty())
+                .ok_or(GrantRefusal::Unavailable)?;
+            evidence
+                .land_role(
+                    &mut tx,
+                    &parcels,
+                    &ask.recipient,
+                    Duration::minutes(LAND_LOOKBACK_MINUTES),
+                )
+                .await?
+        } else {
+            evidence
+                .world_role(&mut tx, &program.world, &ask.recipient)
+                .await?
+        };
+        if controls {
+            return Err(GrantRefusal::RecipientNotEligible);
+        }
+        let name = if program.requires_name {
+            Some(
+                unrewarded_name(
+                    evidence.as_ref(),
+                    &mut tx,
+                    &program.id,
+                    *reward_day,
+                    &ask.recipient,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let amount = program.usd_cents_per_reward;
         if program.issued_cents + amount > program.ceiling_cents
             || balance_cents(&mut tx, &program.studio_id)
@@ -1341,8 +1554,8 @@ impl Credits {
         sqlx::query(
             "INSERT INTO credits.scene_reward_receipts \
                  (program_id, outcome_id, recipient, ledger_id, usd_cents, world_name, scene_id, base_parcel, \
-                  deployer, program_revision, reward_day) \
-             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                  deployer, program_revision, reward_day, name_contract, name_token_id, name_observed_block) \
+             VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(&program.id)
         .bind(&ask.outcome_id)
@@ -1355,8 +1568,28 @@ impl Credits {
         .bind(&observation.deployer)
         .bind(program.revision)
         .bind(reward_day)
+        .bind(name.as_ref().map(|(token, _)| &token.contract))
+        .bind(name.as_ref().map(|(token, _)| &token.token_id))
+        .bind(name.as_ref().and_then(|(_, block)| *block))
         .execute(&mut *tx)
         .await?;
+        if let Some((token, _)) = &name {
+            // The key, not only the program's row lock, keeps one NAME to one
+            // reward of the program a day.
+            sqlx::query(
+                "INSERT INTO credits.scene_reward_name_days \
+                     (program_id, reward_day, name_contract, name_token_id, outcome_id, recipient) \
+                 VALUES ($1::uuid, $2, $3, $4, $5, $6)",
+            )
+            .bind(&program.id)
+            .bind(reward_day)
+            .bind(&token.contract)
+            .bind(&token.token_id)
+            .bind(&ask.outcome_id)
+            .bind(&ask.recipient)
+            .execute(&mut *tx)
+            .await?;
+        }
         sqlx::query(
             "UPDATE credits.scene_reward_programs SET issued_cents = issued_cents + $2 WHERE id = $1::uuid",
         )

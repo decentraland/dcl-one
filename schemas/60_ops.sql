@@ -359,6 +359,12 @@ CREATE TABLE credits.scene_reward_receipts (
     deployer text NOT NULL,
     program_revision integer NOT NULL,
     reward_day date NOT NULL,
+    -- The NAME a program requiring one paid on (its token, as the NAME
+    -- authority answered it, and the block it had folded through); NULL for
+    -- a program requiring none.
+    name_contract text,
+    name_token_id text,
+    name_observed_block bigint,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT scene_reward_receipts_pkey PRIMARY KEY (program_id, outcome_id, recipient),
     CONSTRAINT scene_reward_receipts_program_fkey FOREIGN KEY (program_id)
@@ -368,7 +374,10 @@ CREATE TABLE credits.scene_reward_receipts (
     CONSTRAINT scene_reward_receipts_ledger_uidx UNIQUE (ledger_id),
     CONSTRAINT scene_reward_receipts_amount_check CHECK (usd_cents > 0),
     CONSTRAINT scene_reward_receipts_wallets_check CHECK (
-        recipient ~ '^0x[0-9a-f]{40}$' AND deployer ~ '^0x[0-9a-f]{40}$')
+        recipient ~ '^0x[0-9a-f]{40}$' AND deployer ~ '^0x[0-9a-f]{40}$'),
+    CONSTRAINT scene_reward_receipts_name_check CHECK (
+        (name_contract IS NULL) = (name_token_id IS NULL)
+        AND (name_token_id IS NOT NULL OR name_observed_block IS NULL))
 );
 
 -- The caps: a program's rewards of a day, and a player's of a day.
@@ -380,6 +389,25 @@ CREATE INDEX scene_reward_receipts_recipient_idx
 -- The receipts page, newest first.
 CREATE INDEX scene_reward_receipts_created_idx
     ON credits.scene_reward_receipts (program_id, created_at);
+
+-- The NAME tokens a program rewarded on a UTC reward day: one token pays at
+-- most one reward of a program a day, whoever holds it, so a NAME passed to
+-- another wallet pays nothing more that day. Written with the receipt it
+-- names, under the program's row lock; never deleted.
+CREATE TABLE credits.scene_reward_name_days (
+    program_id uuid NOT NULL,
+    reward_day date NOT NULL,
+    name_contract text NOT NULL,
+    name_token_id text NOT NULL,
+    outcome_id text NOT NULL,
+    recipient text NOT NULL,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT scene_reward_name_days_pkey PRIMARY KEY (program_id, reward_day, name_contract, name_token_id),
+    CONSTRAINT scene_reward_name_days_receipt_fkey FOREIGN KEY (program_id, outcome_id, recipient)
+        REFERENCES credits.scene_reward_receipts (program_id, outcome_id, recipient),
+    CONSTRAINT scene_reward_name_days_token_check CHECK (
+        name_contract ~ '^0x[0-9a-f]{40}$' AND name_token_id ~ '^[0-9]{1,78}$')
+);
 
 -- Buyable Credit packs; `credits` is the numeric Credits granted on
 -- purchase, `price_cents` the fiat charge in minor units. Product

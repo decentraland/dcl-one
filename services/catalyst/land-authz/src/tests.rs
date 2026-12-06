@@ -6570,3 +6570,104 @@ async fn transfers_indexed_without_their_parties_are_repaired_up_to_the_checkpoi
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
 }
+
+/// A scene reward's LAND evidence: who holds a role now, who gave one up
+/// inside the lookback, and an index that cannot answer, which is no answer.
+#[tokio::test]
+async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_answers_none() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = state_over(pool.clone(), Settings::for_tests());
+    let token = land_token(3, 4);
+    let now = Utc::now().timestamp();
+    let mut minted = ev(9, 0, KIND_TRANSFER, Some(&token), Some(ALICE), None, None);
+    minted.block_time = now - 3600;
+    let mut operated = ev(
+        9,
+        1,
+        KIND_UPDATE_OPERATOR,
+        Some(&token),
+        None,
+        Some(CARL),
+        None,
+    );
+    operated.block_time = now - 3600;
+    let mut sold = ev(10, 0, KIND_TRANSFER, Some(&token), Some(BOB), None, None);
+    sold.block_time = now - 120;
+    insert(pool, &[minted, operated, sold]).await;
+    let five = chrono::Duration::minutes(5);
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        state
+            .holds_role_on(&mut conn, &[(3, 4)], BOB, five)
+            .await
+            .unwrap(),
+        None,
+        "no published fold: unknown, never a refusal or a pass"
+    );
+    fold_all(pool).await;
+    sqlx::query(
+        "UPDATE land_authz.index_cursor SET last_block = 10, folded_block = 10, \
+         folded_at = timezone('UTC', now()), full_replay_started = true WHERE network = $1",
+    )
+    .bind(NETWORK_MAINNET)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        state
+            .holds_role_on(&mut conn, &[(3, 4)], BOB, five)
+            .await
+            .unwrap(),
+        None,
+        "block times not repaired yet: the past cannot be read"
+    );
+    sqlx::query(
+        "UPDATE land_authz.index_cursor SET history_timestamps_ready = true WHERE network = $1",
+    )
+    .bind(NETWORK_MAINNET)
+    .execute(pool)
+    .await
+    .unwrap();
+    let holds = |wallet: &'static str, lookback: chrono::Duration, parcels: Vec<(i32, i32)>| {
+        let state = state.clone();
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            state
+                .holds_role_on(&mut conn, &parcels, wallet, lookback)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        holds(BOB, five, vec![(3, 4)]).await,
+        Some(true),
+        "the owner now"
+    );
+    assert_eq!(
+        holds(ALICE, five, vec![(3, 4)]).await,
+        Some(true),
+        "the owner five minutes ago"
+    );
+    assert_eq!(
+        holds(CARL, five, vec![(3, 4)]).await,
+        Some(true),
+        "the update operator five minutes ago, cleared by the sale since"
+    );
+    assert_eq!(
+        holds(ALICE, chrono::Duration::minutes(1), vec![(3, 4)]).await,
+        Some(false),
+        "sold before the lookback"
+    );
+    assert_eq!(holds(DANA, five, vec![(3, 4)]).await, Some(false));
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4), (90, 90)]).await,
+        None,
+        "a parcel the index holds no token for"
+    );
+    drop(conn);
+    db.drop().await;
+}

@@ -11392,18 +11392,29 @@ Explore's local-over-mirror deny decision directly through Explore's owner query
 
 ## Scene reward programs and receipts
 
-`credits.scene_reward_programs` and `credits.scene_reward_receipts` hold what
+`credits.scene_reward_programs`, `credits.scene_reward_receipts` and
+`credits.scene_reward_name_days` hold what
 ops approved for a studio's scene to pay players and every reward paid
-(`shop::credits::scene_rewards`). Both arrive through the additive object pass.
+(`shop::credits::scene_rewards`). All three arrive through the additive object pass.
 
 - Workload: programs are a handful per studio, written by operators a few
   times a day. Receipts grow by one row per reward paid, bounded by each
   program's ceiling and caps (estimate: thousands per program per day at
   most, unmeasured). A grant reads one program and one receipt by primary
-  key, the active scene at the pin (`worlds.world_scenes` by its world key and
-  parcel), the studio's balance from `studio_budget_entries_studio_idx`, and
-  three receipt counts over `(program_id, reward_day, recipient)` and
-  `(program_id, recipient)`.
+  key, the studio's balance from `studio_budget_entries_studio_idx`, three
+  receipt counts over `(program_id, reward_day, recipient)` and
+  `(program_id, recipient)`, and, for a program requiring a NAME, the
+  recipient's tokens (at most 256) in `credits.scene_reward_name_days` by its
+  primary key. Its location evidence comes through the owners' queries that
+  `serve` attaches (`serve_adapters::SceneRewardEvidence`), on the grant's
+  own connection: the active scene at the pin (`worlds.world_scenes` by its
+  world key and parcel, or `content.active_pointers` and
+  `content.deployments` for Genesis City, unless denied), a world's owner and
+  deployment or streaming permission holders (two primary-key probes), and
+  the LAND and Estate roles over at most 400 approved parcels, now from
+  `land_authz.token_right` and five minutes earlier from
+  `land_authz.authz_event` by `authz_event_token_idx` and
+  `authz_event_account_idx`. The Shop reads none of those tables itself.
 - Invariants: a reward is paid at most once per (program, outcome,
   recipient), enforced by the receipt's primary key; its credit is one
   `credits.ledger` row (unique `ledger_id`) and one `grant` entry of the
@@ -11412,8 +11423,12 @@ ops approved for a studio's scene to pay players and every reward paid
   the studio row, then the program row, then the wallet row, so concurrent
   grants of one studio serialize and a budget is never overdrawn. A Genesis
   City approval is all set or all null and only on a `main` program.
+  `credits.scene_reward_name_days` keys one NAME token to at most one
+  reward of a program per UTC reward day, whoever holds the token; its row
+  is written with the receipt it names, under the program's row lock, and
+  the receipt keeps the token and the block the NAME authority answered at.
 - Omitted relationship constraint: the receipt's `scene_id` and `deployer`
-  are the observation of `worlds.world_scenes` at payment time, kept as
+  are the observation of the location's scene at payment time, kept as
   facts without a foreign key, since the scene is retired by a later publish.
   Neither table is ever deleted from.
 - Operator creates and changes record the authenticated actor and program

@@ -230,6 +230,454 @@ fn the_wallet_digest_ignores_order_case_and_repeats() {
     assert_eq!(GrantRefusal::BudgetExhausted.code(), "BUDGET_EXHAUSTED");
 }
 
+/// A world scene row: entity, deployer, base, parcels, published here.
+type SceneRow = (String, String, Option<String>, Vec<String>, bool);
+
+/// Evidence as the tests set it: a world's scene read from its table (as
+/// the worlds core reads it), the rest as each test says.
+#[derive(Default)]
+struct Evidence {
+    genesis: std::sync::Mutex<Option<SceneSeen>>,
+    roles: std::sync::Mutex<Vec<String>>,
+    names: std::sync::Mutex<std::collections::HashMap<String, Vec<NameToken>>>,
+    unknown: std::sync::atomic::AtomicBool,
+}
+
+impl Evidence {
+    fn known(&self) -> Result<(), EvidenceUnknown> {
+        if self.unknown.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EvidenceUnknown("the test's index is not current".into()));
+        }
+        Ok(())
+    }
+
+    fn hold(&self, wallet: &str, tokens: &[&str]) {
+        self.names.lock().unwrap().insert(
+            wallet.into(),
+            tokens
+                .iter()
+                .map(|t| NameToken {
+                    contract: NAMES.into(),
+                    token_id: (*t).into(),
+                })
+                .collect(),
+        );
+    }
+}
+
+const NAMES: &str = "0x2a187453064356c898cae034eaed119e1663acb8";
+
+#[async_trait::async_trait]
+impl SceneEvidence for Evidence {
+    async fn world_scene(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        world: &str,
+        parcel: &str,
+    ) -> Result<Option<SceneSeen>, EvidenceUnknown> {
+        let row: Option<SceneRow> = sqlx::query_as(
+            "SELECT entity_id, lower(deployer), entity->'metadata'->'scene'->>'base', parcels, mirror_source IS NULL \
+             FROM worlds.world_scenes WHERE world_name = $1 AND $2 = ANY(parcels) ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(world)
+        .bind(parcel)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| EvidenceUnknown(e.to_string()))?;
+        Ok(
+            row.map(|(scene_id, deployer, base, parcels, local)| SceneSeen {
+                scene_id,
+                deployer,
+                base,
+                parcels,
+                local,
+            }),
+        )
+    }
+
+    async fn genesis_scene(
+        &self,
+        _conn: &mut sqlx::PgConnection,
+        _parcel: &str,
+    ) -> Result<Option<SceneSeen>, EvidenceUnknown> {
+        Ok(self.genesis.lock().unwrap().clone())
+    }
+
+    async fn world_role(
+        &self,
+        _conn: &mut sqlx::PgConnection,
+        _world: &str,
+        wallet: &str,
+    ) -> Result<bool, EvidenceUnknown> {
+        self.known()?;
+        Ok(self.roles.lock().unwrap().iter().any(|r| r == wallet))
+    }
+
+    async fn land_role(
+        &self,
+        _conn: &mut sqlx::PgConnection,
+        parcels: &[(i32, i32)],
+        wallet: &str,
+        lookback: chrono::Duration,
+    ) -> Result<bool, EvidenceUnknown> {
+        self.known()?;
+        assert_eq!(lookback, chrono::Duration::minutes(5));
+        assert_eq!(parcels, [(10, 10), (10, 11)], "the approved footprint");
+        Ok(self.roles.lock().unwrap().iter().any(|r| r == wallet))
+    }
+
+    async fn held_names(
+        &self,
+        _conn: &mut sqlx::PgConnection,
+        wallet: &str,
+    ) -> Result<HeldNames, EvidenceUnknown> {
+        self.known()?;
+        Ok(HeldNames {
+            tokens: self
+                .names
+                .lock()
+                .unwrap()
+                .get(wallet)
+                .cloned()
+                .unwrap_or_default(),
+            observed_block: Some(21_000_000),
+        })
+    }
+}
+
+/// A funded studio and its credits state over `pool`, scene rewards on.
+async fn reward_state(pool: &sqlx::PgPool) -> (super::SharedState, String) {
+    let mut state = super::tests::grant_state(pool.clone(), Some(10_000));
+    std::sync::Arc::get_mut(&mut state)
+        .unwrap()
+        .settings
+        .scene_rewards_enabled = true;
+    let studio: String = sqlx::query_scalar(
+        "INSERT INTO credits.studios (name, created_by) VALUES ($1, 'test') RETURNING id::text",
+    )
+    .bind(format!("scene-rewards-{}", uuid::Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO credits.studio_budget_entries (studio_id, usd_cents, kind, created_by) VALUES ($1::uuid, 1000, 'deposit', 'test')")
+        .bind(&studio)
+        .execute(pool)
+        .await
+        .unwrap();
+    (state, studio)
+}
+
+/// Prepares and pays as the grant route does.
+async fn pay(credits: &super::store::Credits, ask: GrantAsk) -> Result<Paid, GrantRefusal> {
+    match credits.prepare_scene_reward(ask, true, Utc::now()).await? {
+        Prepare::Answered(paid) => Ok(paid),
+        Prepare::Ready(prepared) => credits.pay_scene_reward(&prepared).await,
+    }
+}
+
+/// A world with one scene a program's deployer published at `0,0`, and an
+/// active program there that requires a NAME and lets a player earn five
+/// rewards a day.
+async fn named_world_program(
+    pool: &sqlx::PgPool,
+    credits: &super::store::Credits,
+    studio: &str,
+) -> (String, String) {
+    let world = format!(
+        "n{}.dcl.eth",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(&world)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+         VALUES ($1, 'bafknamed', '[]', $2, $3, ARRAY['0,0'], 1)",
+    )
+    .bind(&world)
+    .bind(json!({ "metadata": { "scene": { "base": "0,0", "parcels": ["0,0"] } } }))
+    .bind(DEPLOYER)
+    .execute(pool)
+    .await
+    .unwrap();
+    let program = parse_new_program(
+        &object(json!({
+            "studioId": studio, "name": "Named", "world": world, "parcel": "0,0", "deployers": [DEPLOYER],
+            "creditsPerReward": 1, "ceilingCredits": 100, "requiresName": true, "playerDailyLimit": 5,
+        })),
+        "0xadmin",
+    )
+    .unwrap();
+    let program = credits.create_scene_reward_program(&program).await.unwrap();
+    credits
+        .change_scene_reward_program(&program.id, "0xadmin", |p| {
+            apply_status(
+                p,
+                &object(json!({ "status": "active", "expectedRevision": 1 })),
+            )
+        })
+        .await
+        .unwrap();
+    (program.id, world)
+}
+
+fn world_ask(program: &str, world: &str, outcome: &str, recipient: &str) -> GrantAsk {
+    GrantAsk {
+        program_id: program.into(),
+        claim: DelegationScope {
+            world: world.into(),
+            scene_id: "bafknamed".into(),
+            parcel: "0,0".into(),
+        },
+        recipient: recipient.into(),
+        outcome_id: outcome.into(),
+        recipient_connected: true,
+    }
+}
+
+/// One NAME pays one reward of a program a UTC day, whoever holds it: the
+/// holder's second reward and the wallet it passes to are refused until
+/// another NAME is held; the receipt keeps the token. A controller of the
+/// world is never paid, unknown evidence neither pays nor refuses, and a
+/// node without evidence pays nothing new.
+#[tokio::test]
+async fn a_name_pays_once_a_day_and_controllers_and_unknown_evidence_are_not_paid() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let (state, studio) = reward_state(&pool).await;
+    let credits = &state.credits;
+    let (program, world) = named_world_program(&pool, credits, &studio).await;
+    let ask = |outcome: &str, recipient: &str| world_ask(&program, &world, outcome, recipient);
+    let (alice, bob) = (
+        "0x00000000000000000000000000000000000000b1",
+        "0x00000000000000000000000000000000000000b2",
+    );
+    assert_eq!(
+        pay(credits, ask("o1", alice)).await,
+        Err(GrantRefusal::NotAvailable)
+    );
+
+    let evidence = std::sync::Arc::new(Evidence::default());
+    credits.attach_scene_evidence(evidence.clone());
+    assert_eq!(
+        pay(credits, ask("o1", alice)).await,
+        Err(GrantRefusal::RecipientNotEligible),
+        "no NAME held"
+    );
+    evidence.hold(alice, &["7"]);
+    let first = pay(credits, ask("o1", alice)).await.unwrap();
+    assert!(!first.replayed);
+    assert_eq!(
+        pay(credits, ask("o1", alice)).await.unwrap(),
+        Paid {
+            replayed: true,
+            ..first.clone()
+        }
+    );
+    assert_eq!(
+        pay(credits, ask("o2", alice)).await,
+        Err(GrantRefusal::PlayerCapReached),
+        "the only NAME already paid today"
+    );
+    evidence.hold(alice, &[]);
+    evidence.hold(bob, &["7"]);
+    assert_eq!(
+        pay(credits, ask("o3", bob)).await,
+        Err(GrantRefusal::PlayerCapReached),
+        "the NAME passed to another wallet pays nothing more today"
+    );
+    evidence.hold(bob, &["7", "9"]);
+    assert!(!pay(credits, ask("o3", bob)).await.unwrap().replayed);
+
+    let carol = "0x00000000000000000000000000000000000000b3";
+    evidence.hold(carol, &["11"]);
+    evidence.roles.lock().unwrap().push(carol.into());
+    assert_eq!(
+        pay(credits, ask("o4", carol)).await,
+        Err(GrantRefusal::RecipientNotEligible),
+        "the world's owner or a permission holder"
+    );
+    evidence.roles.lock().unwrap().clear();
+    evidence
+        .unknown
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        pay(credits, ask("o4", carol)).await,
+        Err(GrantRefusal::Unavailable)
+    );
+    assert_eq!(
+        pay(credits, ask("o1", alice)).await.unwrap(),
+        Paid {
+            replayed: true,
+            ..first
+        },
+        "a paid reward is answered again whatever the evidence"
+    );
+
+    let (receipts, total) = credits
+        .scene_reward_receipts(&program, 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(total, 2);
+    let tokens: std::collections::BTreeSet<_> = receipts
+        .iter()
+        .map(|r| {
+            (
+                r["recipient"].as_str().unwrap().to_string(),
+                r["nameTokenId"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tokens,
+        [
+            (alice.to_string(), "7".to_string()),
+            (bob.to_string(), "9".to_string())
+        ]
+        .into(),
+    );
+    assert!(receipts.iter().all(|r| r["observedBlock"] == 21_000_000));
+    let days: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credits.scene_reward_name_days WHERE program_id = $1::uuid",
+    )
+    .bind(&program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(days, 2);
+}
+
+/// A Genesis City program pays the scene its deployer published over
+/// exactly the approved footprint, and nobody holding a LAND role there.
+#[tokio::test]
+async fn a_genesis_grant_needs_the_approved_footprint_and_no_land_role() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    let (state, studio) = reward_state(&pool).await;
+    let credits = &state.credits;
+    let evidence = std::sync::Arc::new(Evidence::default());
+    credits.attach_scene_evidence(evidence.clone());
+    let program = parse_new_program(
+        &object(json!({
+            "studioId": studio, "name": "Plaza", "world": "main", "parcel": "10,10", "deployers": [DEPLOYER],
+            "creditsPerReward": 1, "ceilingCredits": 100,
+        })),
+        "0xadmin",
+    )
+    .unwrap();
+    let id = credits
+        .create_scene_reward_program(&program)
+        .await
+        .unwrap()
+        .id;
+    credits
+        .change_scene_reward_program(&id, "0xadmin", |p| {
+            apply_approval(
+                p,
+                &object(json!({
+                    "expectedRevision": 1, "parcel": "10,10", "deployers": [DEPLOYER],
+                    "parcels": ["10,10", "10,11"], "denylist": [], "requiresName": true,
+                    "validatorProfile": VALIDATOR_PROFILE,
+                })),
+                "0xadmin",
+                1,
+            )?;
+            apply_status(
+                p,
+                &object(json!({ "status": "active", "expectedRevision": 2 })),
+            )
+        })
+        .await
+        .unwrap();
+    let scene = |id: &str, parcels: &[&str]| SceneSeen {
+        scene_id: id.into(),
+        deployer: DEPLOYER.into(),
+        base: Some("10,10".into()),
+        parcels: parcels.iter().map(|p| (*p).to_string()).collect(),
+        local: true,
+    };
+    let player = "0x00000000000000000000000000000000000000c1";
+    let lord = "0x00000000000000000000000000000000000000c2";
+    evidence.hold(player, &["21"]);
+    evidence.hold(lord, &["22"]);
+    let ask = |scene: &str, recipient: &str| GrantAsk {
+        program_id: id.clone(),
+        claim: DelegationScope {
+            world: "main".into(),
+            scene_id: scene.into(),
+            parcel: "10,10".into(),
+        },
+        recipient: recipient.into(),
+        outcome_id: "door".into(),
+        recipient_connected: true,
+    };
+    *evidence.genesis.lock().unwrap() = Some(scene("bafkplaza", &["10,10"]));
+    assert_eq!(
+        pay(credits, ask("bafkplaza", player)).await,
+        Err(GrantRefusal::NotAvailable),
+        "a footprint other than the approved one"
+    );
+    *evidence.genesis.lock().unwrap() = Some(scene("bafkplaza", &["10,11", "10,10"]));
+    assert_eq!(
+        pay(credits, ask("bafkold", player)).await,
+        Err(GrantRefusal::NotAvailable),
+        "a scene replaced since"
+    );
+    evidence.roles.lock().unwrap().push(lord.into());
+    assert_eq!(
+        pay(credits, ask("bafkplaza", lord)).await,
+        Err(GrantRefusal::RecipientNotEligible)
+    );
+    evidence
+        .unknown
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        pay(credits, ask("bafkplaza", player)).await,
+        Err(GrantRefusal::Unavailable)
+    );
+    evidence
+        .unknown
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let paid = pay(credits, ask("bafkplaza", player)).await.unwrap();
+    assert!(!paid.replayed);
+    *evidence.genesis.lock().unwrap() = None;
+    assert_eq!(
+        pay(credits, ask("bafkplaza", player)).await.unwrap(),
+        Paid {
+            replayed: true,
+            ..paid
+        },
+        "the paid scene is answered again even once it is gone"
+    );
+}
+
+/// A grant on a pool of one connection finishes: the evidence reads under
+/// the locks run on the grant's own transaction.
+#[tokio::test]
+async fn a_grant_on_a_single_connection_pool_does_not_wait_on_itself() {
+    let Some(pool) = crate::db::scratch::pool(1).await else {
+        return;
+    };
+    let (state, studio) = reward_state(&pool).await;
+    let credits = &state.credits;
+    let evidence = std::sync::Arc::new(Evidence::default());
+    credits.attach_scene_evidence(evidence.clone());
+    let (program, world) = named_world_program(&pool, credits, &studio).await;
+    let player = "0x00000000000000000000000000000000000000e1";
+    evidence.hold(player, &["31"]);
+    let paid = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        pay(credits, world_ask(&program, &world, "o1", player)),
+    )
+    .await
+    .expect("a grant on one connection never waits on a second");
+    assert!(!paid.unwrap().replayed);
+}
+
 /// A world program pays once per outcome and player, answers a retry with
 /// the same receipt, stops at the ceiling, and refuses a replaced scene.
 #[tokio::test]
@@ -243,6 +691,7 @@ async fn a_world_grant_is_paid_once_and_bounded_by_the_ceiling() {
     settings.scene_rewards_enabled = true;
     settings.scene_rewards_trusted_roots = vec![root.address()];
     let credits = &state.credits;
+    credits.attach_scene_evidence(std::sync::Arc::new(Evidence::default()));
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let world = format!("q{}.dcl.eth", &suffix[..12]);
     let studio: String = sqlx::query_scalar(

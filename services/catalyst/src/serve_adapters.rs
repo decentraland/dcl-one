@@ -348,6 +348,146 @@ impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     }
 }
 
+/// The worlds core, Genesis City content, the LAND index and the NAME
+/// authority as what a scene reward is judged on
+/// (`shop::credits::scene_rewards`). Each read runs on the grant's own
+/// connection; an index that cannot answer is evidence unknown, never a
+/// grant or a refusal.
+pub(super) struct SceneRewardEvidence {
+    pub(super) land: Arc<crate::land_authz::LandAuthzState>,
+    pub(super) names: Option<Arc<dyn crate::chain_index::names::NameAuthority>>,
+}
+
+impl SceneRewardEvidence {
+    fn names(
+        &self,
+    ) -> Result<
+        &dyn crate::chain_index::names::NameAuthority,
+        shop::credits::scene_rewards::EvidenceUnknown,
+    > {
+        self.names.as_deref().ok_or_else(|| {
+            shop::credits::scene_rewards::EvidenceUnknown("no NAME authority is selected".into())
+        })
+    }
+}
+
+fn evidence_unknown(e: impl std::fmt::Display) -> shop::credits::scene_rewards::EvidenceUnknown {
+    shop::credits::scene_rewards::EvidenceUnknown(e.to_string())
+}
+
+#[async_trait::async_trait]
+impl shop::credits::scene_rewards::SceneEvidence for SceneRewardEvidence {
+    async fn world_scene(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        world: &str,
+        parcel: &str,
+    ) -> Result<
+        Option<shop::credits::scene_rewards::SceneSeen>,
+        shop::credits::scene_rewards::EvidenceUnknown,
+    > {
+        let scene = worlds::core::rewards::active_scene_on(conn, world, parcel)
+            .await
+            .map_err(evidence_unknown)?;
+        Ok(scene.map(|s| shop::credits::scene_rewards::SceneSeen {
+            scene_id: s.entity_id,
+            deployer: s.deployer,
+            base: s.base,
+            parcels: s.parcels,
+            local: s.local,
+        }))
+    }
+
+    async fn genesis_scene(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        parcel: &str,
+    ) -> Result<
+        Option<shop::credits::scene_rewards::SceneSeen>,
+        shop::credits::scene_rewards::EvidenceUnknown,
+    > {
+        let scene = content::queries::reward_scene_on(conn, parcel)
+            .await
+            .map_err(evidence_unknown)?;
+        Ok(scene.map(|s| shop::credits::scene_rewards::SceneSeen {
+            scene_id: s.entity_id,
+            deployer: s.deployer,
+            base: s.base,
+            parcels: s.pointers,
+            local: true,
+        }))
+    }
+
+    async fn world_role(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        world: &str,
+        wallet: &str,
+    ) -> Result<bool, shop::credits::scene_rewards::EvidenceUnknown> {
+        if worlds::core::rewards::holds_role_on(conn, world, wallet)
+            .await
+            .map_err(evidence_unknown)?
+        {
+            return Ok(true);
+        }
+        let label = world.strip_suffix(".dcl.eth").unwrap_or(world);
+        let names = self.names()?;
+        names
+            .hold_publication_on(conn)
+            .await
+            .map_err(evidence_unknown)?;
+        let holder = names
+            .name_owner_on(conn, label, crate::chain_index::names::Purpose::Authorize)
+            .await
+            .map_err(evidence_unknown)?;
+        Ok(holder.value.is_some_and(|h| h.eq_ignore_ascii_case(wallet)))
+    }
+
+    async fn land_role(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        parcels: &[(i32, i32)],
+        wallet: &str,
+        lookback: chrono::Duration,
+    ) -> Result<bool, shop::credits::scene_rewards::EvidenceUnknown> {
+        self.land
+            .holds_role_on(conn, parcels, wallet, lookback)
+            .await
+            .map_err(evidence_unknown)?
+            .ok_or_else(|| evidence_unknown("the LAND index cannot answer now"))
+    }
+
+    async fn held_names(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        wallet: &str,
+    ) -> Result<
+        shop::credits::scene_rewards::HeldNames,
+        shop::credits::scene_rewards::EvidenceUnknown,
+    > {
+        let names = self.names()?;
+        names
+            .hold_publication_on(conn)
+            .await
+            .map_err(evidence_unknown)?;
+        let owned = names
+            .owned_names_on(conn, wallet, crate::chain_index::names::Purpose::Authorize)
+            .await
+            .map_err(evidence_unknown)?;
+        Ok(shop::credits::scene_rewards::HeldNames {
+            tokens: owned
+                .value
+                .iter()
+                .map(|n| shop::credits::scene_rewards::NameToken {
+                    contract: n.contract_address.to_ascii_lowercase(),
+                    token_id: n.token_id.clone(),
+                })
+                .collect(),
+            observed_block: owned.observation.map(|o| o.folded_block),
+        })
+    }
+}
+
 /// Builder's publication fee as what a publication paid with Shop credits
 /// costs and whose it is.
 pub(super) struct BuilderPublications(pub(super) builder::SharedState);
@@ -1040,5 +1180,156 @@ mod shop_buyable_items_tests {
                 ItemLookupError::Transient(_)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod scene_reward_evidence_tests {
+    use super::SceneRewardEvidence;
+    use crate::shop::credits::scene_rewards::SceneEvidence;
+    use std::sync::Arc;
+
+    /// The production evidence reads each owner's tables on the grant's
+    /// connection: a world's local scene and its owner and permission
+    /// holders, a Genesis City scene unless denied; a NAME, or a LAND index
+    /// that cannot answer, is unknown, never a refusal or a pass.
+    #[tokio::test]
+    async fn the_scene_reward_evidence_reads_each_owner_and_unknown_is_unknown() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let evidence = SceneRewardEvidence {
+            land: Arc::new(crate::land_authz::LandAuthzState::new(
+                pool.clone(),
+                crate::http::Outbound::for_tests(),
+                crate::land_authz::Settings::for_tests(),
+            )),
+            names: None,
+        };
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let world = format!("e{}.dcl.eth", &suffix[..12]);
+        let (owner, streamer, stranger) = (
+            "0x00000000000000000000000000000000000000f1",
+            "0x00000000000000000000000000000000000000f2",
+            "0x00000000000000000000000000000000000000f3",
+        );
+        sqlx::query("INSERT INTO worlds.worlds (name, owner) VALUES ($1, $2)")
+            .bind(&world)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO worlds.world_permissions (world_name, permission, address) VALUES ($1, 'streaming', $2)",
+        )
+        .bind(&world)
+        .bind(streamer)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+             VALUES ($1, 'bafkevidence', '[]', $2, '0x00000000000000000000000000000000000000D1', ARRAY['0,0','0,1'], 1)",
+        )
+        .bind(&world)
+        .bind(serde_json::json!({ "metadata": { "scene": { "base": "0,0" } } }))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let scene = evidence
+            .world_scene(&mut conn, &world, "0,1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                scene.scene_id.as_str(),
+                scene.deployer.as_str(),
+                scene.base.as_deref(),
+                scene.local
+            ),
+            (
+                "bafkevidence",
+                "0x00000000000000000000000000000000000000d1",
+                Some("0,0"),
+                true
+            )
+        );
+        assert_eq!(
+            evidence
+                .world_scene(&mut conn, &world, "5,5")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(evidence.world_role(&mut conn, &world, owner).await.unwrap());
+        assert!(
+            evidence
+                .world_role(&mut conn, &world, streamer)
+                .await
+                .unwrap()
+        );
+        assert!(
+            evidence
+                .world_role(&mut conn, &world, stranger)
+                .await
+                .is_err(),
+            "the on-chain NAME holder cannot be read without a NAME authority"
+        );
+        assert!(evidence.held_names(&mut conn, stranger).await.is_err());
+        assert!(
+            evidence
+                .land_role(
+                    &mut conn,
+                    &[(i32::MAX, i32::MAX)],
+                    stranger,
+                    chrono::Duration::minutes(5)
+                )
+                .await
+                .is_err()
+        );
+
+        let x = 1000 + i32::from_str_radix(&suffix[..4], 16).unwrap();
+        let pointer = format!("{x},-{x}");
+        let entity = format!("bafkgenesis{}", &suffix[..12]);
+        sqlx::query(
+            "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, \
+                 entity_timestamp, entity_pointers, local_timestamp, auth_chain) \
+             VALUES ('0x00000000000000000000000000000000000000D1', 'v3', 'scene', $1, $2, now(), $3, now(), '[]')",
+        )
+        .bind(&entity)
+        .bind(serde_json::json!({ "v": { "scene": { "base": pointer } } }))
+        .bind(vec![pointer.clone()])
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, 'scene')")
+            .bind(&pointer)
+            .bind(&entity)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let genesis = evidence
+            .genesis_scene(&mut conn, &pointer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(genesis.scene_id, entity);
+        assert_eq!(
+            genesis.deployer,
+            "0x00000000000000000000000000000000000000d1"
+        );
+        assert_eq!(genesis.parcels, std::slice::from_ref(&pointer));
+        sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+            .bind(&entity)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            evidence.genesis_scene(&mut conn, &pointer).await.unwrap(),
+            None,
+            "a denied scene pays nobody"
+        );
     }
 }

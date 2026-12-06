@@ -414,6 +414,103 @@ impl LandAuthzState {
         }
     }
 
+    /// Whether `wallet` (lowercased) holds any LAND or Estate role over
+    /// `parcels` (at most a few hundred) now or `lookback` ago, on the
+    /// caller's connection: owner, operator, update operator, update manager
+    /// or approved for all, of each parcel and of the estate it sat in.
+    /// The present is the published fold; the past is the log replayed up to
+    /// the last block mined `lookback` before the database clock, counting a
+    /// leg a later transfer cleared as still held, so it errs on holding.
+    /// `None` when the index cannot answer: not ready, its block times not
+    /// repaired yet, or a parcel it has no token for.
+    pub async fn holds_role_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        parcels: &[(i32, i32)],
+        wallet: &str,
+        lookback: chrono::Duration,
+    ) -> Result<Option<bool>, sqlx::Error> {
+        let Some(observation) =
+            indexer::cursor_observed(&mut *conn, &self.settings.network).await?
+        else {
+            return Ok(None);
+        };
+        if !indexer::observation_ready_within(
+            &observation,
+            &self.settings.land_registry,
+            &self.settings.estate_registry,
+            READY_WINDOW,
+        ) {
+            return Ok(None);
+        }
+        let timestamps: Option<bool> = sqlx::query_scalar(
+            "SELECT history_timestamps_ready FROM land_authz.index_cursor WHERE network = $1",
+        )
+        .bind(&self.settings.network)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if timestamps != Some(true) {
+            return Ok(None);
+        }
+        let rights = self.store().deploy_rights_batch_on(conn, parcels).await?;
+        if rights.iter().any(Option::is_none) {
+            return Ok(None);
+        }
+        if rights.iter().flatten().any(|r| {
+            r.flags_for(wallet).grants_deploy() || r.deploy_flags_for(wallet).grants_deploy()
+        }) {
+            return Ok(Some(true));
+        }
+        let at = (observation.observed_at.and_utc() - lookback).timestamp();
+        let xs: Vec<i32> = parcels.iter().map(|p| p.0).collect();
+        let ys: Vec<i32> = parcels.iter().map(|p| p.1).collect();
+        let held: bool = sqlx::query_scalar(
+            "WITH lands AS ( \
+                 SELECT DISTINCT t.token_id FROM unnest($1::int[], $2::int[]) AS c(x, y) \
+                 JOIN land_authz.token_right t ON t.token_address = $3 AND t.x = c.x AND t.y = c.y), \
+             estates AS ( \
+                 SELECT DISTINCT m.estate_id AS token_id FROM lands l \
+                 CROSS JOIN LATERAL ( \
+                     SELECT e.kind, e.estate_id FROM land_authz.authz_event e \
+                     WHERE e.token_address = $4 AND e.token_id = l.token_id \
+                       AND e.kind IN ('add_land', 'remove_land') AND e.block_time <= $6 \
+                     ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) m \
+                 WHERE m.kind = 'add_land'), \
+             tokens AS (SELECT $3::text AS registry, token_id FROM lands \
+                        UNION ALL SELECT $4::text, token_id FROM estates), \
+             legs AS ( \
+                 SELECT k.registry, \
+                   (SELECT e.account FROM land_authz.authz_event e WHERE e.token_address = k.registry \
+                      AND e.token_id = k.token_id AND e.kind = 'transfer' AND e.block_time <= $6 \
+                      ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) AS owner, \
+                   (SELECT e.operator FROM land_authz.authz_event e WHERE e.token_address = k.registry \
+                      AND e.token_id = k.token_id AND e.kind = 'approval' AND e.block_time <= $6 \
+                      ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) AS operator, \
+                   (SELECT e.operator FROM land_authz.authz_event e WHERE e.token_address = k.registry \
+                      AND e.token_id = k.token_id AND e.kind = 'update_operator' AND e.block_time <= $6 \
+                      ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) AS update_operator \
+                 FROM tokens k) \
+             SELECT EXISTS ( \
+                 SELECT 1 FROM legs g \
+                 WHERE lower(g.owner) = $5 OR lower(g.operator) = $5 OR lower(g.update_operator) = $5 \
+                    OR (SELECT e.approved FROM land_authz.authz_event e WHERE e.token_address = g.registry \
+                          AND e.account = g.owner AND e.operator = $5 AND e.kind = 'update_manager' \
+                          AND e.block_time <= $6 ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1) \
+                    OR (SELECT e.approved FROM land_authz.authz_event e WHERE e.token_address = g.registry \
+                          AND e.account = g.owner AND e.operator = $5 AND e.kind = 'approved_for_all' \
+                          AND e.block_time <= $6 ORDER BY e.block_number DESC, e.log_index DESC LIMIT 1))",
+        )
+        .bind(&xs)
+        .bind(&ys)
+        .bind(&self.settings.land_registry)
+        .bind(&self.settings.estate_registry)
+        .bind(wallet)
+        .bind(at)
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(Some(held))
+    }
+
     /// One indexed coordinate lookup on the caller's connection, including the
     /// publication check in the same SQL snapshot on the database clock (as
     /// `ready`). Event edits already hold a connection and must not acquire
