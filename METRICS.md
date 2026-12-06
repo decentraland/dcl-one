@@ -87,6 +87,58 @@ A page notified an available competing writer after acquiring the cursor. The pa
 
 These gate runs used a local archive response, no competing writer, and real cadence sleeps and publication commits. Timing started at the final archive window. Earlier archive catch-up time depends on provider history and the walk's spare budget. The last page completed the archive marker. The next ordinary publication acknowledged the book writes. Cold runs evicted the private database files and began with zero Shop shared buffers.
 
+## Bids fold (2026-12-05)
+
+**Fault:** the bids fold runs about four times a minute per network. Each
+pass re-derived, over all history, two facts that change only on specific
+events, and found nothing:
+- the open bids with a later acceptance (Polygon 12,842 buffers in an earlier
+  capture, 17,397 in this one);
+- on Ethereum, the 21,134 bids without a seller, each probed in `nft_event`
+  for an earlier transfer (271,933 buffers).
+
+The events-past-the-cursor arm also took the partial bidder index over every
+Ethereum key (1,191 buffers), and on Polygon under a generic plan (3,112
+buffers, 1.4 s).
+
+**Fix:**
+- The acceptances past the cursor are read first, then joined to their
+  token's open bids.
+- The seller-less bids are revisited only when the walk passed them, a
+  transfer was written below the walk or the mark, or their contract stopped
+  being owed a backfill: a mark and two trigger-fed queues. Acceptances a
+  repair writes below the sales walk are queued by a trigger too.
+- The events past the cursor are read as a range of the primary key.
+
+**Method:**
+- The arms ran on the development deployment's database as SELECTs,
+  read-only, at the sales cursor's `fold_through`, with prepared statements
+  under the custom and the generic plan. The before rows of the Ethereum
+  seller arm and the whole statement are the 12-04 capture.
+- The new statement's idle pass ran on a local copy of that database's
+  `nft_bid` (91,320 rows) and bid events (155,585), on PostgreSQL 17, with the
+  new objects, the mark at the walk's block and the queues empty, inside a
+  rolled-back transaction. An idle pass touches no key, so it reads no
+  `nft_event`.
+
+| Arm | Plan | Polygon before | Polygon after | Ethereum before | Ethereum after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Events past the cursor | custom | 3 | 3 | 1,195 | 3 |
+| Events past the cursor | generic | 3,112 | 3 | 1,191 | 3 |
+| Open bids an acceptance dropped | custom | 17,397 | 2 | 1,855 | 2 |
+| Open bids an acceptance dropped | generic | | 2 | | 2 |
+| Seller-less bids | custom | 46 | marks and queues | 271,933 | marks and queues |
+| Whole statement, idle | custom | 17,566 | 24 (1.0 ms) | 276,179 (2.2 s) | 18 (0.2 ms) |
+| Whole statement, idle | generic | | 18 (0.2 ms) | | 18 (0.1 ms) |
+
+The acceptances arm joined in one statement took 2,775 buffers on Polygon
+under a generic plan, and 1,105 on Ethereum. Reading the acceptances first
+fixed both. The work per dirty key is the unchanged per-key statement, about
+21 buffers per key on Ethereum and 7 on Polygon: the cost of 100 recent bid
+keys over one, on the development database. The first fold after the
+upgrade revisits every seller-less bid at or below the walk, and every open
+bid with a later acceptance, once, as each pass did before.
+
 ## Marketplace legacy book publication
 
 Local PostgreSQL 17.6 held 1M synthetic Matic shadow rows and 1,000
@@ -378,6 +430,24 @@ From outside, the request answered 503 at the 10 s bound when cold, and 4–6 s 
 | every right's first transfer | 16,934 | 1.6 s | the migration step and a re-initialisation |
 
 As the fold runs them, `the_rank_maintenance_of_a_changed_fold_is_bounded` measures the estate sizes at 36 buffers and the rank upsert with both counts at 453. That's on 20,000 parcels, one owner each, and 400 estates. A fold with nothing to fold writes only the rank row's height. On the dev database, 240 LAND events fell in 48 blocks over about seven days, so changed folds cost on the order of 48 × 3.5k ≈ 170k buffers a week.
+
+## Factory list hint revalidation
+
+On 2026-12-05, the collections walk held 6,250 verified hints and had zero
+pending. Read-only plans measured 6,661 shared buffer accesses for the
+legacy proof and 6,655 for the recorded-height join. An exact pending-hint
+guard reduced each to 327. The release-shaped recorded `EXISTS` read went
+from 6,664 to 327. With one high-ordinal hint made pending in the query,
+the guarded positive proof still ranked the creations and used 6,335
+buffers against the single-hint budget of 20.
+
+On a PostgreSQL 17.6 fixture with 6,250 hints, 6,250 creations in two
+factories and 301 cursors, the four release updates together used 802
+buffers on an empty pass. The guard and partial index reduced this to 8
+with a generic plan and 6 with a custom plan. None of the three window
+nodes ran. The full hint rows and pending counts matched the previous
+updates for empty, legacy, recorded, wrong-address and future-height cases
+in both plan modes.
 
 ## Ethereum collections-v1 first walk
 
@@ -881,6 +951,29 @@ Each statement made 63,102 `trades_pkey` probes before. After, a primary read ma
 **Results didn't change.** Each statement returned the same rows before and after. With the previous SQL, the LAND map, a contract-scoped catalogue read, trending's enrichment and three `/v3/catalog/items` reads kept their plans and buffers whether or not the two indexes existed. With this change, trending's item lookup by key (`build_items_by_keys_sql`) passes reads like the feeds, so it reads each kind apart too, and its plan and buffers can change; its rows don't.
 
 **Size.** `idx_trades_type_expires` is 952 kB and built in 61 ms with the heap cached; `idx_trade_assets_received_usd` is 40 kB and built in 8 ms.
+
+## Trade verdict fold (2026-12-05)
+
+**The fault.** Each trade-events pass on the dev database, about four a minute per network, tested every trade of the network against its verdict to find the ones never folded. On December 5 that arm found none, yet it read 274,481 buffers on Polygon (186 ms) and 66,553 on Ethereum. All 81,420 verdicts were folded, and the trades without one name no walked network. The signature arm, a join, also hashed every trade when the planner expected many events past the cursor: 7,670 buffers on Ethereum with a custom plan, and 12,265 on each network with a generic plan (189 ms on Polygon, 4,600 blocks read from disk).
+
+**The fix.** The fold reads the trades never folded from `shop.trade_fold_queue`, which a trigger fills on insert, and the verdicts waiting for a refold from `trade_chain_state_unfolded_idx`. The signature arm looks up each event's trade by its unique hash. See [DATABASE.md](DATABASE.md#shop-trade-verdicts).
+
+**Method.**
+- **Dev database.** Read-only: the arms other than the never-folded one, before and after, as SELECTs with the cursor's `since`. The queue and the new index don't exist there yet.
+- **Local copy.** The whole statement, before and after, inside a rolled-back transaction, on a copy of the dev database's trade tables (December 4 snapshot, 81,255 trades) built from `schemas/`.
+
+| Statement | Plan | Polygon before | Polygon after | Ethereum before | Ethereum after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Other arms (dev database) | custom | 13 | 8 | 7,670 | 13 |
+| Other arms (dev database) | generic | 12,265 | 13 | 12,265 | 13 |
+| Whole fold (local copy) | custom | 273,615 | 11 | 66,282 | 17 |
+| Whole fold (local copy) | generic | 273,618 | 17 | 66,282 | 17 |
+
+An idle pass on the local copy ran in under 1 ms after, against 20–250 ms before across runs. With 100 new Polygon trades queued in a rolled-back transaction, both statements folded all 100; main's read 276,352 buffers and this one 2,814, about 28 per new trade.
+
+**Results didn't change.** A test runs main's statement and this one on the same database, rolling back main's. It covers new trades, an idle pass, new events, a new digest, a rewind, a rebuild and deleted trades, on both networks. Both statements write the same rows and leave the same verdicts.
+
+**Not measured.** The whole statement on the dev database, which needs the deploy. The trigger's cost on a bulk trade import, which is one extra INSERT per statement.
 
 ## Latest sale per token
 
@@ -1589,12 +1682,47 @@ Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 m
 
 ## Explorer map marks
 
-The map's build job reads Shop's marks every 5 s (`land_map::marks_sql`). On the dev deployment (PostgreSQL 18.6, 2026-12-05, shared buffers warm) the statement read 8,590 buffers a poll in 47.5 ms: 6,350 for the open-trade digest, 814 for the count of live LAND and Estate orders, 814 for their newest order (a primary-key scan of all 14,190 and a sort), and 302 each for the count and the newest of the 12,467 names (two sequential scans). The same statement with the next expiry and the newest positions read by registry, run there before the two position indexes existed, read 7,782 buffers in 32.2 ms. Its next expiry was 7 buffers, an index-only seek of `nft_order_open_idx` per registry.
+The map's build job reads Shop's marks every 5 s (`land_map::marks_sql`). On the dev deployment (PostgreSQL 18.6, 2026-12-05, shared buffers warm) the statement as built with the trade listing legs read (`TRADE_LISTING_LEGS_READS` on, the default in tests) read 8,590 buffers a poll in 47.5 ms: 6,350 for the open-trade digest, 814 for the count of live LAND and Estate orders, 814 for their newest order (a primary-key scan of all 14,190 and a sort), and 302 each for the count and the newest of the 12,467 names (two sequential scans). The same statement with the next expiry and the newest positions read by registry, run there before the two position indexes existed, read 7,782 buffers in 32.2 ms. Its next expiry was 7 buffers, an index-only seek of `nft_order_open_idx` per registry.
 
 With the indexes, a PostgreSQL 17.6 copy at the same volumes (316,901 Polygon orders, 35,650 Ethereum orders of which 14,190 on the two registries, 12,467 names) read 20 buffers for the next expiry and the two positions together: one index-only seek per registry each, backward for the positions. `nft_order_position_idx`, partial on Ethereum, took 3,032 KiB, and `land_data_position_idx` 1,072 KiB. The poll is therefore the trade digest plus about 30 buffers.
+
+The dev deployment runs with `TRADE_LISTING_LEGS_READS` unset, so its open-trade digest reads the trades live. In `pg_stat_statements` on 2026-12-06, the statement before the indexes averaged 78,781 buffers and 228 ms over 85,650 polls; with them, 74,540 buffers and 193 ms over 307. There, the next expiry and the two positions read 24 buffers together, all index-only seeks, and the live trade digest the remaining 74,500 or so. The same statement built with the legs read, run there, read 6,403 buffers.
 
 Both indexes cover `updated_block` and `updated_log`, which a fold write changes whenever it applies a newer event, so with them such an update of either table is no longer a HOT update. A replay that writes the same position can still be HOT when its page has room. The dev deployment's table statistics on 2026-12-05, before the indexes, showed 551 updates of `shop.nft_order`, none of them HOT, and 13 of `shop.land_data`, 6 of them HOT, against 352,551 and 14,912 inserted rows.
 
 ### Continued passes
 
-A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the PostgreSQL 17.6 copy described above, the orders and names past a position took 7 and 25 buffers for 6 rows each: one range of each position index per registry, plus a log probe per name. Trades and rentals are read whole.
+A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 7 for a day back (1 order), 10 for a month (4) and 21 for a year (15), as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
+
+## Polygon curation repair counts and rows
+
+At a published collections height, the count and rowless queries each probed
+16,791 historical receipts. Their top-level plans touched 89,574 and 73,139
+shared buffers in 308 and 228 ms respectively. Filtering receipts first
+still examined 89,048 collection events and checked the item histories of
+1,610 receiptless rescues. Every one failed the eligibility rule. That rewrite
+used 49,952 and 49,955 buffers for empty debt. Replaying only the collection
+with the most add, rescue and approval events at that height (249) used 725
+buffers and 2.02 ms in a generic plan, with 225 receipt probes.
+
+An isolated PostgreSQL 17 fixture contained 48,000 adds, 17,800 rescues and
+7,400 approvals across 800 collections. The status job's initial publication
+checked all 23,600 eligible positions. The following measurements sum shared
+hits and reads in warm generic plans. Removing one receipt made one collection
+dirty and left one row to repair.
+
+| Query | Published, empty | One dirty collection | Full replay, same dirty fixture |
+| --- | ---: | ---: | ---: |
+| Count and distinct unknown collections | 6 | 212 | 72,242 |
+| Ordered rowless positions and original event payload | 11 | 213 | 72,242 |
+
+Published empty reads touched no historical event or receipt. The dirty reads
+probed 31 receipts in the affected collection. Immediately after inserting
+and consuming the initial 23,600 receipt marks and 2,400 collection marks,
+the empty reads touched 165 and 166 buffers. Marking all 800 collections
+dirty cost 156,600 and 156,605 buffers to replay their histories separately.
+
+A separate local database restart before each steady empty read gave 0.22 ms
+execution for counts and 0.21 ms for repair rows, with 3 and 3 shared reads
+respectively. The operating system retained its file cache. A first fill or chain
+switch still incurs a full replay.

@@ -6536,6 +6536,51 @@ bids") reads a pending row too: it sets aside the stored seller of a bid
 the next fold will infer again and reads it from the rewound log, as that
 fold will.
 
+A bid with no seller is revisited only when its answer can change, not on
+every pass. The seller lookup reads the nft walk's last block, the token's
+transfers before the bid, and whether the contract is still owed a backfill.
+So a fold touches the seller-less bids in three cases:
+- **The walk passed the bid since the last fold.** These are bids created
+  past `shop.bid_fold_mark` (the walk's block the previous fold read, written
+  by the fold's own statement) and at or below the walk. They are read
+  through `nft_bid_seller_unknown_created_idx`. A rewind of the nft walk,
+  by any binary, lowers the mark to the block it rewound to, and the walk
+  leaving service (diverged, quarantined, or bound to another chain, when
+  every fold reads its block as -1) lowers it to -1. Each counts itself (a
+  trigger on `shop.chain_cursor`). So the bids past it are revisited as the
+  walk passes them again, or once it is back, whichever binary's fold ran
+  meanwhile. A fold raises the mark only when no such change came after its
+  snapshot.
+- **A transfer was written below the walk or the mark.** A statement trigger
+  on `shop.nft_event` queues the token in `shop.bid_seller_queue` for each
+  transfer inserted at or below the higher of that network's nft cursor and
+  the mark: a backfill, a sales history repair, a window read after a
+  publication, or the walk again over blocks a rewind took back while the
+  mark stayed (an earlier binary's fold read the rewind). The forward walk
+  writes its window before it advances the cursor, so a row past both queues
+  nothing, and a bid it precedes was created past the mark.
+- **The contract stopped being owed a backfill.** Its backfill completed, or
+  a rewind deleted its row. Statement triggers on `shop.nft_contract` queue it
+  in `shop.bid_seller_recheck_contract`.
+
+The open bids an acceptance drops are read from the acceptances past the
+fold's cursor, and from `shop.bid_acceptance_queue`: a statement trigger on
+`shop.sale_event` queues every acceptance written at or below the sales
+walk's last block (a sales history repair). A full fold reads every
+acceptance, so a database folded before that rule converges at its next
+rebuild.
+
+Triggers fill the three queues whichever binary writes, appending one row per
+writing statement, never merging into a row already queued. The fold deletes
+the rows of its network that its statement's snapshot sees, so a writer still
+in flight keeps its own row, with the change it reports, for the next fold. A
+database that gains the mark revisits every seller-less bid at or below the
+walk, and every open bid with a later acceptance, on its first fold (the
+mark's `folded` is false until a fold of this schema commits it), and from
+then on only these. That first fold reads what an earlier binary's fold read
+on every pass, once: a change written before the triggers existed is not
+left behind.
+
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is
 the cursor itself, so a reorg seen before the second advance rewinds to the
@@ -6698,6 +6743,42 @@ digest when the signature recovers the signer over it. Otherwise it rebuilds
 the digest from the row on the same condition. A trade that gains a digest
 is refolded (`folded_block = -1`). A trade that cannot get one is marked
 `digest_failed_at`.
+
+The verdict fold touches:
+- the trades with no folded verdict;
+- the trades a traded or cancelled signature past the cursor names, by hash
+  or digest;
+- every trade of a signer or contract whose signature index moved past the
+  cursor;
+- on a rebuild, every trade of the network.
+
+The trades with no folded verdict are read from two places, not found by
+testing every trade:
+- **`shop.trade_fold_queue`.** It holds one row per trade inserted since
+  the fold last ran on its network, keyed by the trade's network in lower
+  case. A statement trigger on `shop.trades` fills it for every writer.
+  Another queues a trade again under its new network when an update
+  changes it, moving its row. The fold deletes its network's rows on its
+  statement's snapshot and folds the trades among them that still have no
+  folded verdict. A trade on no walked network stays queued.
+- **`trade_chain_state_unfolded_idx`.** It indexes the verdicts at
+  `folded_block = -1`: a new digest, or a rewind. The fold takes those whose
+  trade is on its network, by the trade's network as the full scan read it,
+  not by the network stored on the verdict.
+
+A rebuild deletes the network's verdicts and refolds every trade, so it
+needs neither. The signature arm looks up each event's trade by its unique
+`hashed_signature`. A join let the planner hash every trade whenever it
+expected many events past the cursor.
+
+When the object pass creates the queue on an upgraded database, it queues
+every trade with no verdict row. It runs after the triggers, whose lock on
+`shop.trades` holds back concurrent writes until the migration commits. The
+migration sets READ COMMITTED before its first statement, whatever the
+database's default, so the seed's own snapshot sees every trade committed
+while the lock was awaited. A fold from an earlier binary leaves the queue in
+place. The next fold drops those rows without refolding the trades it already
+folded.
 
 Invariants:
 
@@ -6992,6 +7073,15 @@ reach. A provisional address that a reorg replaced stays as a hint the
 filter takes in vain, and the address read at the finalized block is added
 beside it. Once every list is final up to the finalized block, a refresh
 costs the four `collectionsSize()` reads.
+
+Before ranking the factory's `ProxyCreated` logs, revalidation checks for
+an eligible finalized, unverified hint on the full-history cursor's network.
+A legacy hint lacks a read hash or height. A recorded hint has a hash and
+its read height must be at or below the cursor. The guard and the update
+use the same eligibility predicate and statement snapshot. The partial
+`collection_hint_pending_idx` on `(network, read_block)` covers both
+lookups. The missing-objects step of `catalyst schema migrate` installs
+this index on existing databases and preserves their hints.
 
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,
@@ -7402,16 +7492,36 @@ correctly indexed view of the same Polygon deployment.
   refresh, so its commit waits for none.
 
   The Builder's queue reads per-collection readiness, not these counts.
-- **Workload.** Two statements read the candidates' whole history:
-  `rowless_candidates` (the owed rows) and `repair_counts` (the counts). Both
-  run the shared candidates rule: every pre-start `set_approved` event, and a
-  window over every `add_item` and `rescue_item` event, by item.
-  - **Where they run.** `rowless_candidates` runs once per gate attempt that
-    has work; the negatives check reuses its rows. `repair_counts` runs in
-    the status summary's job, every thirty seconds (cut at ten), and once at
-    startup on an owner without a subgraph. It runs on a
-    `/v1/indexes` read only on a node with no summary yet (shared for thirty
-    seconds, cut at two).
+- **Repair reads.** The status job publishes the unsettled candidate positions
+  for its chain's rescue-start block into `shop.curation_repair_debt`. Each
+  position carries its collection and reason (rowless, unresolved or unchecked).
+  Counts filter these positions by the caller's height. Repair pages fetch the
+  original event fields for the oldest rowless positions up to their limit.
+  - **Writes and rewinds.** Event and receipt statement triggers mark the
+    affected Polygon collections in `shop.curation_repair_dirty` or the receipt
+    positions in `shop.curation_repair_dirty_receipt` in the same transaction.
+    Readers resolve receipt positions to their current collection in their
+    own snapshot. Settlement therefore needs only its receipt lock. A change
+    to an earlier add or rescue can change the eligibility
+    of a later rescue. The job replaces the debt of the whole marked collection
+    using the item history in chain order. Each source transaction inserts its
+    own mark per changed key. The publisher consumes the marks visible in its
+    snapshot, and a concurrent writer can commit a mark for the same key
+    throughout publication. Receipt retry bookkeeping leaves the marks alone.
+  - **Coverage.** Each read combines the published positions for clean collections
+    with live replay for marked collections on its snapshot. The first fill, a
+    different rescue-start block, or truncation of either source requires full
+    replay until publication. Truncating a source also truncates the publication
+    marker so older snapshots observe the same visibility for both. Repair
+    reads and status publication take shared relation locks on the sources
+    before opening the marker. Ordinary event and receipt writes can proceed.
+    The schema object pass installs the tables,
+    functions and triggers on existing databases. The first status refresh fills
+    all heights from existing history.
+  - **Callers.** The collections gate reads rowless positions up to finality.
+    The status summary job reads counts every thirty seconds, and a node without
+    that summary can count on a status request. A Polygon owner without a
+    subgraph reads counts at startup.
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago
     (`debt_checked_at`), this one reads nothing else. Otherwise it checks
@@ -7429,9 +7539,9 @@ correctly indexed view of the same Polygon deployment.
     unread or read before it was owed, so a new scan is pinned and the pages
     are read again. Any debt, whatever stored it,
     therefore shows up within a minute. The steady state costs one debt
-    check a minute (100 to 160 ms), a residual of disputes included, apart
+    check a minute, a residual of disputes included, apart
     from the daily re-scan.
-  - **Measured cost.** On mainnet's volume, synthetic (about 3 million
+  - **Full replay cost.** On mainnet's volume, synthetic (about 3 million
     `issue` events, 150,000 other events, 48,000 `add_item`, 17,800
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
     160 ms. They read about 66,000 rows through
@@ -7441,11 +7551,11 @@ correctly indexed view of the same Polygon deployment.
     through the rule measured the same: the planner already drops the
     columns the counts don't read. So the rule keeps one shape for every
     reader.
-  - **No new index.** A partial index on `(network, contract_address,
+  - **Whole-history index experiment.** A partial index on `(network, contract_address,
     item_id, block_number, log_index) WHERE kind IN ('add_item',
     'rescue_item')` measured no gain: 100 to 110 ms with it, because the
     window's sort dominates.
-  - **Row counts.** The repair's own tables hold at most one row per
+  - **Row counts.** The attestation tables hold at most one row per
     candidate (about 25,000 on mainnet), and the staging at most one per
     curation (about 15,000). They are cleared at each new pin, which writes
     the coverage, one row per candidate, in its own transaction.
@@ -8028,6 +8138,19 @@ alone would not move when a newer network's pass does), and each owned
 network's publication and projection generation. The creator directory is a
 display aggregate that keeps its stated staleness (15 minutes, kept up to an hour), so it is filed
 under which source serves each network: an ownership change files it anew.
+
+The top-creators rail enriches up to 60 ranked addresses. With no usable
+directory it seeks active profile pointers, approved items through
+`items_creator_lower_idx`, and the profile NAME through `nft_ens_label_idx`.
+A full-directory refresh can run alongside this seek. Waiting for the node's
+single profile reader, catalogue admission, profile SQL and transaction
+cleanup share a 500 ms budget. Callers waiting for the same page can use it
+as soon as it is ready. A node keeps successful raw rows for two seconds
+across up to 64 source-and-page keys and checks the denylist for each response.
+A stalled database exchange discards its connection and allows an immediate
+retry. For a 30-address page with 28 profiles, the owner-driven query used
+65,285 shared buffers in 2,753 ms. The label seek with the approval check
+used 875 buffers in 115 ms on first measurement and 848 in 6.8 ms on repeat.
 
 The NFT and Polygon sales walks take their collection addresses from the
 chain-bound rows in `shop.collections`. On a network the index owns, the
@@ -8839,7 +8962,13 @@ builds it from its own indexes.
   while the nft cursor's counters are the held ones: the orders and names
   written past the held positions, one range per registry of
   `nft_order_position_idx` and `land_data_position_idx`, each the token's
-  current row, written over the held one. The newest positions themselves
+  current row, written over the held one. Each range is closed at the
+  newest block read in the same snapshot, which selects no fewer rows but
+  lets the planner estimate it: `updated_block`'s statistics cover every
+  network, and Polygon's block numbers run higher than Ethereum's, so an
+  open range past an Ethereum block looks like most of `shop.nft_order`
+  and the planner filters every order of the registries by primary key
+  instead. The newest positions themselves
   are one backward seek per registry of the same indexes. A row changes
   only with a newer position or a raised counter, as the marks above rely
   on (with their one edge, an estate repair's refold after a crash), and an order's expiry is the build's to apply, so no order is read

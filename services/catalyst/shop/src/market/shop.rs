@@ -1961,7 +1961,7 @@ pub async fn get_top_creators(
     // the same one, so a ranking can't cross a UTC midnight.
     let from = super::items::midnight_days_ago(top_creators_clamp_days(days));
     let mut fetched: Option<Vec<SignalSale>> = None;
-    let (ranked, directory, published) = loop {
+    let (mut data, sources, published) = loop {
         let mut read = match priced_preflight(&state, None).await {
             Ok(read) => read,
             Err(r) => return r,
@@ -1981,11 +1981,11 @@ pub async fn get_top_creators(
             // this one.
             drop(read);
             stamp.note(&state);
-            break (
-                creators_of(&value).map(|ranked| first_creators(ranked, first)),
-                directory_snapshot(&state, &sources).await,
-                published,
-            );
+            let ranked = match creators_of(&value) {
+                Ok(data) => first_creators(data, first),
+                Err(r) => return r,
+            };
+            break (ranked, sources, published);
         }
         let sales = match (&published, &fetched) {
             (Some(published), _) => CreatorSales::Published(published),
@@ -2015,39 +2015,26 @@ pub async fn get_top_creators(
                 // Released before the directory, which may read the pool.
                 drop(held);
                 stamp.note(&state);
-                break (
-                    Ok(data),
-                    directory_snapshot(&state, &sources).await,
-                    published,
-                );
+                break (data, sources, published);
             }
             Ok(None) => continue,
             Err(r) => return r,
         }
     };
-    // A ranking, memoized or not, answers only while the sales history this
-    // request's snapshot took is still published.
+    let ids: Vec<_> = data.iter().map(|creator| creator.id.clone()).collect();
+    let profiles = super::search::ranked_profiles(&state, &sources, &ids).await;
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
     }
-    match ranked {
-        Ok(mut data) => {
-            let Some(directory) = directory.as_deref() else {
-                return (brief_cache(), Json(TopCreatorsResponseBody { data })).into_response();
-            };
-            let ids = data.iter().map(|c| c.id.clone()).collect();
-            let profiles = creator_profiles(directory, &ids, &state.denylist);
-            for creator in &mut data {
-                creator.profile = profiles.get(&creator.id).cloned();
-            }
-            (
-                profiles_revalidate(),
-                Json(TopCreatorsResponseBody { data }),
-            )
-                .into_response()
+    let cache = if let Some(mut profiles) = profiles {
+        for creator in &mut data {
+            creator.profile = profiles.remove(&creator.id);
         }
-        Err(r) => r,
-    }
+        profiles_revalidate()
+    } else {
+        brief_cache()
+    };
+    (cache, Json(TopCreatorsResponseBody { data })).into_response()
 }
 
 #[cfg(test)]
