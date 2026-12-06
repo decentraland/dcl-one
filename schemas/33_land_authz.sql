@@ -260,17 +260,20 @@ FOR EACH ROW EXECUTE FUNCTION land_authz.remember_folded_block_hash();
 -- folded rights vanish while the cursor still publishes them, and the next
 -- fold folds only past the cursor, so it never restores them. A TRUNCATE of
 -- the folded rights is therefore an offline reset only: refused unless the
--- session sets `land_authz.offline_reset = on` (with the readers stopped).
--- A permitted reset unpublishes every cursor (`folded_block` NULL: the next
--- fold rebuilds every right from the log, then publishes) and raises
--- `rewrites`, as a replay does, so a reader keyed on the cursor (the rank,
--- the Shop's LAND on-sale offers) reads as before until the rebuilt rights
--- are published.
+-- session sets `land_authz.offline_reset = on`, with the readers and the
+-- LAND index writer stopped. A permitted reset unpublishes every cursor
+-- (`folded_block` NULL: the next fold rebuilds every right from the log,
+-- then publishes) and raises `rewrites`, as a replay does, so a reader keyed
+-- on the cursor (the rank, the Shop's LAND on-sale offers) reads as before
+-- until the rebuilt rights are published. A pass that folded before the
+-- reset publishes nothing: its publication requires the `rewrites` it read
+-- with its fold's lower bound. Restart the writer, and reopen reads once the
+-- cursor is published again.
 CREATE FUNCTION land_authz.refuse_online_truncate() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     IF current_setting('land_authz.offline_reset', true) IS DISTINCT FROM 'on' THEN
-        RAISE EXCEPTION 'TRUNCATE of %.% is an offline reset: stop the readers and set land_authz.offline_reset = on', TG_TABLE_SCHEMA, TG_TABLE_NAME;
+        RAISE EXCEPTION 'TRUNCATE of %.% is an offline reset: stop the readers and the LAND index writer and set land_authz.offline_reset = on; then restart the writer and reopen reads once the cursor is published again', TG_TABLE_SCHEMA, TG_TABLE_NAME;
     END IF;
     RETURN NULL;
 END;

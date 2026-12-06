@@ -10983,8 +10983,15 @@ ordinary page that can still serve item metadata.
 
 A `TRUNCATE` of the folded rights (`land_authz.token_right`, `estate_land`, `account_right`) is not MVCC-safe. A read whose snapshot predates it sees the rights vanish while the cursor still publishes them. The next fold folds only past the cursor, so it never restores them.
 
-- **Online:** refused (`land_authz.refuse_online_truncate`). A rights reset is an offline operation: stop the readers and set `land_authz.offline_reset = on` in the session.
+- **Online:** refused (`land_authz.refuse_online_truncate`).
 - **Offline:** the reset unpublishes every cursor (`folded_block` NULL) and raises `rewrites`, as a replay does (`land_authz.unpublish_reset_rights`). The next fold rebuilds every right from the log and then publishes. Until then, readers keyed on the cursor read as before: the rank, the map's LAND marks and the Shop's LAND on-sale offers.
+- **A pass caught mid-way publishes nothing.** An index pass reads the cursor's `folded_block` (its fold's lower bound) and `rewrites` in one statement, and its publication requires that same `rewrites` (`indexer::mark_folded_unrewritten`). A pass that folded before a reset, or before a rewind, leaves the cursor as the rewrite left it, and the next pass folds from what it then reads.
+
+The procedure:
+1. Stop the readers and the LAND index writer, including a pass still between its fold and its publication.
+2. In one session, `SET land_authz.offline_reset = on`, then `TRUNCATE` the rights.
+3. Restart the writer.
+4. Reopen reads once the cursor is published again (`folded_block` not NULL).
 
 ### The LAND on-sale offers: the LAND page's recently listed reads
 
