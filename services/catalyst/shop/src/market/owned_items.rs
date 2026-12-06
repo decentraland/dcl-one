@@ -601,18 +601,34 @@ fn parse_catalogue_urn(urn: &str, catalogue: Catalogue) -> Option<ItemRef> {
     }
 }
 
+/// The v2 pairs' tokens, index-only on `nft_owner_items_idx`'s four keys.
+/// `transferred_block >= 0` is that index's predicate (true of every row,
+/// stated only by the profile reads, so no other reader's plan uses it).
 const TOKENS_V2_SQL: &str = "\
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
 FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS r(owner, urn, network, contract, item) \
 JOIN shop.nft n ON n.network = r.network AND n.contract_address = r.contract AND n.item_id = r.item::numeric AND n.owner = r.owner \
+  AND n.transferred_block >= 0 \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
+/// The v1 pairs' tokens. The collections resolve once (`shop.collections`
+/// has no index on `urn`, and Ethereum's are few); each pair then probes
+/// `nft_owner_items_idx` by owner, Ethereum and its collection's contract
+/// behind a fence (`OFFSET 0`), so the planner cannot read an owner's whole
+/// Ethereum range, or a collection's every token, before knowing the
+/// contract (`transferred_block >= 0`: the index's predicate, as in
+/// [`TOKENS_V2_SQL`]). `wearable_id` is compared in full on the row. The
+/// same joins, equalities and order as a plain join of the three.
 const TOKENS_V1_SQL: &str = "\
+WITH r AS MATERIALIZED (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable)), \
+     c AS MATERIALIZED (SELECT c.urn, c.contract_address FROM shop.collections c \
+                        WHERE c.network = 'ethereum' AND c.urn IN (SELECT collection FROM r)) \
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
-FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable) \
-JOIN shop.collections c ON c.network = 'ethereum' AND c.urn = r.collection \
-JOIN shop.nft n ON n.network = 'ethereum' AND n.contract_address = c.contract_address \
-  AND n.wearable_id = r.wearable AND n.owner = r.owner \
+FROM r JOIN c ON c.urn = r.collection \
+CROSS JOIN LATERAL (SELECT n.token_id, n.transferred_block, n.transferred_log FROM shop.nft n \
+                    WHERE n.network = 'ethereum' AND n.contract_address = c.contract_address \
+                      AND n.wearable_id = r.wearable AND n.owner = r.owner AND n.transferred_block >= 0 \
+                    OFFSET 0) n \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
 /// The parseable `(owner, URN)` pairs of `requested`, by kind, and the
@@ -878,6 +894,10 @@ pub(crate) mod test_support {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "owned_items_tests.rs"]
+mod token_read_tests;
 
 #[cfg(test)]
 mod tests {
