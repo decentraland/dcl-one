@@ -10349,7 +10349,7 @@ The online TRUNCATE guard applies from schema installation, including before
 the first build. For a physical reset or rewrite, drain readers, writers
 and snapshot exporters. In the maintenance transaction retire the current
 generations by clearing the active and building generation pointers, setting
-`serving=false` and incrementing the state version. Set
+`serving=false` and incrementing the state version. Use
 `SET LOCAL shop.account_listing_offline_reset = on` for a physical reset.
 Build a fresh generation before reactivating ranked reads.
 Ordinary source resets use MVCC deletes so an open page retains its snapshot.

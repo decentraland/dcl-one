@@ -398,7 +398,34 @@ asset seeks were included in fixed work. The budget allocates four buffers
 per parcel, twenty per open listing and two per period in addition to the
 500 fixed buffers. The four resident-data HTTP calls took 16–37 ms.
 
-In the same 1,409-order synthetic collection, a competing source transaction
+A second PostgreSQL 17.6 rehearsal used the two captured sellers’ orders,
+NFTs, items, collections and watches, with addresses remapped consistently.
+The catalogue held about 5.5 million NFTs and 157,686 trades. Its legacy
+order table contained the 1,410 captured orders. Synthetic sales publication
+covered 6,251 Polygon collection watches and 234 backfills. Each timed
+loopback HTTP GET ran after an independent PostgreSQL restart and file-cache
+eviction. A maintenance connection found zero target-database shared buffers
+before the request. Timing ended on receipt of the complete body. Separate
+cold requests supplied execution buffers. The temporary construction index
+and staging tables had been removed before measurement.
+
+| Seller and reader | Cold HTTP | Pre-page buffers | Page and orders | Returned / total |
+| --- | ---: | ---: | ---: | ---: |
+| Large, exact | 1,085.6 ms | 21,050 | 1,699,415 | 24 / 1,409 |
+| Large, ranked | 185.5 ms | 21,052 | 468 | 24 / 1,409 |
+| Small, exact | 148.2 ms | 21,050 | 2,325 | 1 / 1 |
+| Small, ranked | 90.0 ms | 21,052 | 80 | 1 / 1 |
+
+Each response matched its exact counterpart byte for byte, including its
+winning orders. Both sellers returned zero parcels, rental listings and
+periods. The large ranked page used 7 buffers to select source variants,
+61 for ranks and totals and 400 for hydration. The two missing-watch checks
+used 1,681 and 19,120 buffers. Deducting both leaves 251 other admission
+buffers, including 211 for backfill comparisons. The corresponding fixed
+work is 719 buffers on the large route and 331 on the small route. The
+complete large route exceeds the 500-buffer target.
+
+In the single-collection synthetic writer test, a competing source transaction
 was already waiting on the publication lock when the measured mutation
 started. Twenty single-token transfers took 89 ms at p95 and 127 ms worst
 through the competing commit. Six whole-collection deletions and restorations
