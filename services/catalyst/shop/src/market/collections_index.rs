@@ -4957,6 +4957,227 @@ mod tests {
         assert!(key.contains("matic:index@97895000#"), "{key}");
     }
 
+    /// `Chain`, read through an endpoint whose nodes disagree: every finalized
+    /// read after the first answers `behind` blocks lower, the head reads
+    /// `ahead` blocks past the chain's, and the header at `other_at` answers
+    /// another hash on its first `other_reads` reads.
+    struct Skewed<'a> {
+        chain: &'a Chain,
+        behind: u64,
+        ahead: u64,
+        other_at: Option<u64>,
+        other_reads: usize,
+        finalized_reads: std::sync::atomic::AtomicUsize,
+        header_reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl<'a> Skewed<'a> {
+        fn new(chain: &'a Chain) -> Self {
+            Self {
+                chain,
+                behind: 0,
+                ahead: 0,
+                other_at: None,
+                other_reads: 0,
+                finalized_reads: Default::default(),
+                header_reads: Default::default(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LogSource for Skewed<'_> {
+        async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
+            self.chain.chain_id().await
+        }
+        async fn head(&self) -> Result<Read<u64>, RpcError> {
+            let head = self.chain.head().await?;
+            Ok(Read {
+                value: head.value + self.ahead,
+                requests: head.requests,
+            })
+        }
+        async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
+            let first = self
+                .finalized_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0;
+            let number = if first {
+                self.chain.finalized
+            } else {
+                self.chain.finalized - self.behind
+            };
+            Ok(Read {
+                value: header(number),
+                requests: 1,
+            })
+        }
+        async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
+            if self.other_at == Some(number)
+                && self
+                    .header_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    < self.other_reads
+            {
+                return Ok(Read {
+                    value: BlockHeader {
+                        hash: format!("0x{:064x}", u64::MAX - number),
+                        ..header(number)
+                    },
+                    requests: 1,
+                });
+            }
+            self.chain.header(number).await
+        }
+        async fn window(
+            &self,
+            from: u64,
+            to: u64,
+            groups: &[LogGroup],
+            chunk: &mut usize,
+        ) -> Result<Window, RpcError> {
+            self.chain.window(from, to, groups, chunk).await
+        }
+        async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
+            self.chain.block_times(logs).await
+        }
+    }
+
+    /// A walk with its whole history, published at 97,700,000, short of the
+    /// collection the fixture creates (no gate runs here).
+    async fn published_walk(
+        pool: &PgPool,
+        ix: &CollectionsIndex,
+        settings: &chain_walk::IndexSettings,
+        owner: &Owner,
+    ) {
+        let below = header(97_000_000).hash;
+        hint_read(pool, 0, OLDER, 97_000_000, &below).await;
+        for (finalized, publishes) in [(97_600_000, false), (97_700_000, true)] {
+            if publishes {
+                whole_history(pool).await;
+            }
+            let chain = Chain {
+                logs: fixture(),
+                finalized,
+            };
+            let out = chain_walk::run_pass(pool, &chain, ix, settings, owner, None, &|_| {})
+                .await
+                .unwrap();
+            assert_eq!(out.published, publishes, "{out:?}");
+        }
+    }
+
+    /// The cursor's published fold, its last block and whether it diverged.
+    async fn publication(pool: &PgPool) -> (Option<i64>, i64, bool) {
+        sqlx::query_as(
+            "SELECT folded_block, last_block, diverged_at IS NOT NULL FROM shop.chain_cursor \
+             WHERE indexer = 'collections' AND network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The close publishes against the higher of the pass's safe head and its
+    /// read after the fold: a node behind answering that read (Polygon's
+    /// finalized block never goes back) withdraws nothing. A head too far
+    /// past the fold still withdraws the publication.
+    #[tokio::test]
+    async fn a_lower_safe_head_after_the_fold_withdraws_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let settings = walk_settings();
+        let ix = CollectionsIndex::new();
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_walk(&pool, &ix, &settings, &owner).await;
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_702_000,
+        };
+        let behind = Skewed {
+            behind: 30,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &behind, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (Some(97_702_000), 97_702_000, false)
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_704_000,
+        };
+        let far = Skewed {
+            ahead: 200,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &far, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (None, 97_704_000, false),
+            "264 blocks behind the head: withdrawn"
+        );
+    }
+
+    /// One read of the cursor block on another hash withdraws nothing when a
+    /// fresh read answers the stored one; two in a row withdraw the
+    /// publication and recover, as a reorg past the confirmation depth does.
+    #[tokio::test]
+    async fn one_read_of_another_hash_at_the_cursor_withdraws_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let settings = walk_settings();
+        let ix = CollectionsIndex::new();
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_walk(&pool, &ix, &settings, &owner).await;
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_702_000,
+        };
+        let once = Skewed {
+            other_at: Some(97_700_000),
+            other_reads: 1,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &once, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (Some(97_702_000), 97_702_000, false)
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_704_000,
+        };
+        let twice = Skewed {
+            other_at: Some(97_702_000),
+            other_reads: 2,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &twice, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        let (folded, last, _) = publication(&pool).await;
+        assert_eq!(folded, None, "withdrawn");
+        assert!(last < 97_702_000, "recovered below the cursor: {last}");
+    }
+
     /// A list row at or below the cursor of a walk with its full history is
     /// decided by the walk's own log, with no header asked: the row of a
     /// collection the walk created by that height is proven, the row of one

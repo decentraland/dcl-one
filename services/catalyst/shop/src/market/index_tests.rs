@@ -5178,7 +5178,7 @@ const PINNED_OUTCOMES: &[&str] = &[
     "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published true rewound None",
-    "requests 3 logs 0 rows 0 to +30036 paused false published false rewound Some(19999)",
+    "requests 4 logs 0 rows 0 to +30036 paused false published false rewound Some(19999)",
     "requests 10 logs 1 rows 1 to +29999 paused true published false rewound None",
     "requests 7 logs 0 rows 0 to +29999 paused true published false rewound None",
     "requests 6 logs 0 rows 0 to +29999 paused true published false rewound None",
@@ -5257,6 +5257,7 @@ const PINNED_CALLS: &[&str] = &[
     "header s+30036",
     "head",
     "finalized",
+    "header s+30036",
     "header s+30036",
     "header s+29936",
     "header s+19999",
@@ -13736,11 +13737,12 @@ mod recovery {
         let mark = chain.calls.lock().len();
         let rewound = pass(&st, &url, &MANA).await;
         assert_eq!(rewound.reorg_rewound_to, Some(499), "{rewound:?}");
-        // The tip's check, then the points below it, newest first, until
-        // one is on the chain.
+        // The tip's check, read twice (one read on another hash is not taken
+        // as a fork), then the points below it, newest first, until one is
+        // on the chain.
         assert_eq!(
             calls_since(&chain, mark),
-            headers([998, 899, 799, 699, 599, 499])
+            headers([998, 998, 899, 799, 699, 599, 499])
         );
         assert_eq!(
             at(&db.pool, INDEXER_MANA).await,
@@ -13779,7 +13781,7 @@ mod recovery {
         assert_eq!(rewound.reorg_rewound_to, Some(-1), "{rewound:?}");
         assert_eq!(
             calls_since(&chain, mark),
-            headers([998, 899, 799, 699, 599, 499, 399, 299, 199, 99])
+            headers([998, 998, 899, 799, 699, 599, 499, 399, 299, 199, 99])
         );
         assert!(points(&db.pool, INDEXER_MANA).await.is_empty());
         assert_eq!(at(&db.pool, INDEXER_MANA).await, (-1, None));
@@ -13809,7 +13811,7 @@ mod recovery {
         let mark = chain.calls.lock().len();
         let rewound = pass(&st, &url, &MANA).await;
         assert_eq!(rewound.reorg_rewound_to, Some(-1), "{rewound:?}");
-        assert_eq!(calls_since(&chain, mark), headers([998]));
+        assert_eq!(calls_since(&chain, mark), headers([998, 998]));
         db.drop().await;
     }
 

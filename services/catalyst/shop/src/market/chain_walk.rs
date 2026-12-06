@@ -2141,6 +2141,22 @@ pub(crate) async fn open(
                     header.value
                 }
             };
+        // One read on another hash may be an endpoint answering from
+        // another node: the cursor is taken as diverged only when a fresh
+        // read of its block agrees.
+        let header = if header.hash == stored {
+            header
+        } else {
+            let again = source
+                .header(casts::to_u64(cur.last_block)?)
+                .await
+                .context("eth_getBlockByNumber at the cursor, read again")?;
+            out.requests += again.requests;
+            if again.value.hash == stored {
+                tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
+            }
+            again.value
+        };
         if header.hash != stored {
             tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, chain = %header.hash, "marketplace index: the cursor block's hash changed (a reorg past the confirmation depth); its publication is withdrawn");
             withdraw(
@@ -2607,6 +2623,7 @@ async fn walk(
         Close {
             fold_since: cur.fold_through,
             remaining,
+            safe_head,
         },
         &mut out,
     )
@@ -2647,13 +2664,21 @@ async fn diverged(
 pub struct Close {
     pub fold_since: Option<i64>,
     pub remaining: usize,
+    /// The safe head the pass walked toward, read before its windows. The
+    /// close publishes against the higher of it and its own read after the
+    /// fold: a safe head (Polygon's finalized block, Ethereum's head less its
+    /// confirmations) does not go back, so a lower read is an endpoint
+    /// answering from a node behind, not the chain.
+    pub safe_head: u64,
 }
 
 /// The close of a pass that reached its target at `out.indexed_to`: the fold
 /// of what was touched since `fold_since`, its record, a fresh read of the
-/// heads, and the publish (or its withdrawal) against them. A publish the
-/// index holds back ([`ChainIndex::publish`]) withdraws nothing: the standing
-/// publication serves until a later pass publishes.
+/// heads, and the publish (or its withdrawal) against them: the higher of
+/// that read and the pass's own safe head ([`Close::safe_head`]). Every
+/// withdrawal is logged with its reason. A publish the index holds back
+/// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
+/// serves until a later pass publishes.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -2677,7 +2702,7 @@ pub(crate) async fn close(
         .context("eth_blockNumber after the fold")?;
     out.requests += latest.requests;
     let latest = latest.value;
-    let latest_safe = match net {
+    let read_safe = match net {
         ChainNet::Matic => {
             let finalized = source
                 .finalized()
@@ -2688,17 +2713,50 @@ pub(crate) async fn close(
         }
         ChainNet::Ethereum => latest.saturating_sub(net.confirmations()),
     };
+    let latest_safe = read_safe.max(close.safe_head);
     let held_short = stop.is_some_and(|s| s < latest_safe);
-    if may_publish
-        && !held_short
-        && u64::try_from(out.indexed_to)
-            .is_ok_and(|b| b <= latest_safe && within_publish_lag(net, latest, b))
-    {
+    let indexed = u64::try_from(out.indexed_to).ok();
+    let withheld = if !may_publish {
+        Some("the fold still owes work")
+    } else if held_short {
+        Some("the walk is held at its stop block")
+    } else if indexed.is_none_or(|b| b > latest_safe) {
+        Some("the fold is past the safe head")
+    } else if indexed.is_some_and(|b| !within_publish_lag(net, latest, b)) {
+        Some("the fold is too far behind the head")
+    } else {
+        None
+    };
+    if withheld.is_none() {
         out.published = mark_folded(pool, ix, owner, out.indexed_to).await?;
         if out.published {
             ix.published(pool, out.indexed_to).await;
         }
     } else {
+        let why = withheld.unwrap_or_default();
+        // Owed work and a stop block are states the walk is in for a while;
+        // the head checks failing are what a reader sees as a gap.
+        if may_publish && !held_short {
+            tracing::warn!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                head = latest,
+                safe = latest_safe,
+                read_safe,
+                pass_safe = close.safe_head,
+                why,
+                "marketplace index: the fold is not published; its publication is withdrawn"
+            );
+        } else {
+            tracing::info!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                why,
+                "marketplace index: the fold is not published; its publication is withdrawn"
+            );
+        }
         unpublish(pool, owner, out.indexed_to).await?;
     }
     if out.published && close.remaining > 0 {
