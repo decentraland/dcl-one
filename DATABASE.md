@@ -10750,7 +10750,7 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
 
-**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+**The shapes ranked**, each "all" status, newest first or by name, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
 
 | Shape | Rows |
 | --- | --- |
@@ -10759,6 +10759,16 @@ The first transfer's block then orders as its time, and a block's tokens order b
 | `category=estate` | owned estates with members |
 
 **The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Name order.** The same default sections and publication gate serve `sortBy=name`.
+`land_authz.token_name_rank` joins two independently written facts by registry and numeric token ID.
+The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
+
+Each registry seeks its eligible keys in name order, NULLs last. All LAND merges the parcel and nonempty-estate windows, with registry address and numeric token ID breaking ties. The reader applies the offset once and fetches details for the winning keys. Metadata names can exceed the B-tree key-size limit. The regular indexes accept up to 2,000 bytes. Longer names have a separate ordered index per eligible section, on an ordinal the metadata writer keeps for every oversize name of a registry, including names waiting for a right. Ordinals start 2^32 apart and equal names share one. The writer places a new or changed oversize name by binary search over its registry's ordinals: at most 63 index probes, each comparing the original names in the database collation. It then takes an equal name's ordinal, or one between the neighbours. When no integer is left in a gap, the registry's ordinals are respaced in their current order without comparing names. A statement that writes more than 256 oversize names in a registry, and more than a quarter of the registry's, ranks that registry by name once instead. Writers changing oversized names serialize on one row. A stale repeatable-read writer retries. Removing or shortening a name leaves the other ordinals in place. The read takes at most one window from each index and compares the original names when merging them.
+
+**Writer cost.** The rank maintenance is per changed row: an upsert of the token's rank row, and a delete when the row no longer carries a right or a name. A transfer between owners changes no eligibility and returns early. An oversize name adds its placement. Neither the rights fold nor the metadata fold holds the advisory lock across network calls: each takes it at its first source statement and releases it at commit. The figures are in `METRICS.md` ("LAND sorted by name"). Returned member coordinates scale with the number of parcels in the selected estates.
+
+The schema object pass installs the source triggers and seeds the new table from both sources in a READ COMMITTED transaction, even if the session default is REPEATABLE READ. The seed then sees writers that committed while trigger installation waited for them. Source writes wait while it installs and seeds the rank. It requires no numbered migration.
 
 **Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
 

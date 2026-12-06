@@ -243,6 +243,294 @@ SELECT c.network, c.land_registry, c.estate_registry, c.rewrites, c.folded_block
          WHERE r.token_address = c.estate_registry AND r.owner IS NOT NULL AND r.estate_size > 0)
 FROM land_authz.index_cursor c;
 
+-- Ordered membership of the LAND name page. The two folds publish independently.
+-- A name can precede its right; a right can exist without any metadata.
+CREATE TABLE land_authz.token_name_rank (
+    token_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    name text,
+    long_order bigint,
+    owned boolean NOT NULL DEFAULT false,
+    nonempty boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (token_address, token_id)
+);
+
+-- LAND metadata has no protocol length bound. Oversize values stay out of B-tree
+-- keys. Their ordinal uses the same collation and is set by the name writer.
+CREATE INDEX token_name_owned_idx ON land_authz.token_name_rank (token_address, name ASC NULLS LAST, token_id)
+    WHERE owned AND (name IS NULL OR octet_length(name) <= 2000);
+CREATE INDEX token_name_estate_idx ON land_authz.token_name_rank (token_address, name ASC NULLS LAST, token_id)
+    WHERE owned AND nonempty AND (name IS NULL OR octet_length(name) <= 2000);
+CREATE INDEX token_name_long_idx ON land_authz.token_name_rank (token_address, long_order, token_id)
+    WHERE owned AND octet_length(name) > 2000;
+CREATE INDEX token_name_long_estate_idx ON land_authz.token_name_rank (token_address, long_order, token_id)
+    WHERE owned AND nonempty AND octet_length(name) > 2000;
+-- The name writer's probes: every oversize name of a registry by ordinal,
+-- owned or not, so a name that precedes its right is already placed.
+CREATE INDEX token_name_long_writer_idx ON land_authz.token_name_rank (token_address, long_order)
+    WHERE octet_length(name) > 2000;
+
+-- Only an insertion or change of an oversize name needs a new ordinal.
+-- A conflicting repeatable-read writer must retry with a fresh snapshot.
+CREATE TABLE land_authz.long_name_writer (
+    singleton boolean PRIMARY KEY CHECK (singleton)
+);
+
+-- Folds can visit the same keys in opposite orders. Acquire one lock
+-- before either source statement locks its first token. Readers never
+-- take the writer lock.
+CREATE FUNCTION land_authz.lock_name_rank_writer() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('land_authz.token_name_rank', 0));
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER lock_right_name_rank BEFORE INSERT OR DELETE OR TRUNCATE OR UPDATE OF token_address, token_id, owner, estate_size ON land_authz.token_right
+    FOR EACH STATEMENT EXECUTE FUNCTION land_authz.lock_name_rank_writer();
+CREATE TRIGGER lock_metadata_name_rank BEFORE INSERT OR DELETE OR TRUNCATE OR UPDATE OF token_address, token_id, name ON shop.land_data
+    FOR EACH STATEMENT EXECUTE FUNCTION land_authz.lock_name_rank_writer();
+
+CREATE FUNCTION land_authz.rank_right_for_name() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        UPDATE land_authz.token_name_rank SET owned = false, nonempty = false WHERE owned;
+        DELETE FROM land_authz.token_name_rank WHERE NOT owned AND name IS NULL;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'UPDATE' AND (OLD.token_address, OLD.token_id, OLD.owner IS NOT NULL, OLD.estate_size > 0)
+          IS NOT DISTINCT FROM (NEW.token_address, NEW.token_id, NEW.owner IS NOT NULL, NEW.estate_size > 0) THEN
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND
+        (OLD.token_address, OLD.token_id) <> (NEW.token_address, NEW.token_id)) THEN
+        UPDATE land_authz.token_name_rank SET owned = false, nonempty = false
+        WHERE token_address = OLD.token_address AND token_id = OLD.token_id;
+        DELETE FROM land_authz.token_name_rank WHERE token_address = OLD.token_address
+            AND token_id = OLD.token_id AND NOT owned AND name IS NULL;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO land_authz.token_name_rank (token_address, token_id, owned, nonempty)
+        VALUES (NEW.token_address, NEW.token_id, NEW.owner IS NOT NULL, NEW.owner IS NOT NULL AND COALESCE(NEW.estate_size > 0, false))
+        ON CONFLICT (token_address, token_id) DO UPDATE SET owned = EXCLUDED.owned, nonempty = EXCLUDED.nonempty;
+        IF NEW.owner IS NULL THEN
+            DELETE FROM land_authz.token_name_rank WHERE token_address = NEW.token_address
+                AND token_id = NEW.token_id AND NOT owned AND name IS NULL;
+        END IF;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION land_authz.rank_land_name() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        UPDATE land_authz.token_name_rank SET name = NULL WHERE name IS NOT NULL;
+        DELETE FROM land_authz.token_name_rank WHERE NOT owned AND name IS NULL;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'UPDATE' AND (OLD.token_address, OLD.token_id, OLD.name)
+          IS NOT DISTINCT FROM (NEW.token_address, NEW.token_id, NEW.name) THEN
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND
+        (OLD.token_address, OLD.token_id) <> (NEW.token_address, NEW.token_id)) THEN
+        UPDATE land_authz.token_name_rank SET name = NULL
+        WHERE token_address = OLD.token_address AND token_id = OLD.token_id;
+        DELETE FROM land_authz.token_name_rank WHERE token_address = OLD.token_address
+            AND token_id = OLD.token_id AND NOT owned AND name IS NULL;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO land_authz.token_name_rank (token_address, token_id, name)
+        VALUES (NEW.token_address, NEW.token_id, NEW.name)
+        ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name;
+        IF NEW.name IS NULL THEN
+            DELETE FROM land_authz.token_name_rank WHERE token_address = NEW.token_address
+                AND token_id = NEW.token_id AND NOT owned AND name IS NULL;
+        END IF;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- Oversize names order by ordinals 2^32 apart: equal names share one, and
+-- the reader breaks ties by token id. A registry respaces by name, or keeping
+-- its order without comparing names when a gap has run out.
+CREATE FUNCTION land_authz.respace_long_names(registry varchar, by_name boolean) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF by_name THEN
+        UPDATE land_authz.token_name_rank r SET long_order = o.position
+        FROM (SELECT token_id, dense_rank() OVER (ORDER BY name) * 4294967296 AS position
+              FROM land_authz.token_name_rank
+              WHERE token_address = registry AND octet_length(name) > 2000) o
+        WHERE r.token_address = registry AND r.token_id = o.token_id AND r.long_order IS DISTINCT FROM o.position;
+    ELSE
+        UPDATE land_authz.token_name_rank r SET long_order = o.position
+        FROM (SELECT token_id, dense_rank() OVER (ORDER BY long_order) * 4294967296 AS position
+              FROM land_authz.token_name_rank
+              WHERE token_address = registry AND octet_length(name) > 2000 AND long_order IS NOT NULL) o
+        WHERE r.token_address = registry AND r.token_id = o.token_id AND r.long_order IS DISTINCT FROM o.position;
+    END IF;
+END;
+$$;
+
+-- Place one oversize name, its ordinal cleared, among its registry's others:
+-- a binary search over the ordinals (one index seek and one comparison in the
+-- column's collation per step, 63 at most), then an equal name's ordinal or
+-- one between its neighbours. Only a gap with no integer left respaces.
+CREATE FUNCTION land_authz.place_long_name(registry varchar, id numeric) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    spacing constant bigint := 4294967296;
+    ceiling constant bigint := 4611686018427387904;
+    x text;
+    lo bigint;
+    hi bigint;
+    mid bigint;
+    probe_order bigint;
+    probe_name text;
+    succ_order bigint;
+    succ_name text;
+    pred_order bigint;
+    pos bigint;
+    respaced boolean := false;
+BEGIN
+    SELECT r.name INTO x FROM land_authz.token_name_rank r WHERE r.token_address = registry AND r.token_id = id;
+    LOOP
+        SELECT min(r.long_order), max(r.long_order) INTO lo, hi FROM land_authz.token_name_rank r
+        WHERE r.token_address = registry AND octet_length(r.name) > 2000;
+        IF lo IS NULL THEN
+            pos := spacing;
+            EXIT;
+        END IF;
+        -- Ordinals below lo sort before x, ordinals above hi at or after it.
+        succ_order := NULL;
+        succ_name := NULL;
+        WHILE lo <= hi LOOP
+            mid := lo + (hi - lo) / 2;
+            probe_order := NULL;
+            SELECT r.long_order, r.name INTO probe_order, probe_name FROM land_authz.token_name_rank r
+            WHERE r.token_address = registry AND octet_length(r.name) > 2000 AND r.long_order >= mid
+            ORDER BY r.long_order LIMIT 1;
+            IF probe_order IS NULL OR probe_order > hi THEN
+                hi := mid - 1;
+            ELSIF probe_name < x THEN
+                lo := probe_order + 1;
+            ELSE
+                succ_order := probe_order;
+                succ_name := probe_name;
+                hi := mid - 1;
+            END IF;
+        END LOOP;
+        SELECT max(r.long_order) INTO pred_order FROM land_authz.token_name_rank r
+        WHERE r.token_address = registry AND octet_length(r.name) > 2000
+          AND r.long_order < COALESCE(succ_order, ceiling + 1);
+        IF succ_name = x THEN
+            pos := succ_order;
+            EXIT;
+        ELSIF succ_order IS NULL THEN
+            pos := pred_order + spacing;
+            EXIT WHEN pos <= ceiling;
+        ELSIF pred_order IS NULL THEN
+            pos := succ_order / 2;
+            EXIT WHEN pos >= 1;
+        ELSIF succ_order - pred_order >= 2 THEN
+            pos := pred_order + (succ_order - pred_order) / 2;
+            EXIT;
+        END IF;
+        IF respaced THEN
+            RAISE EXCEPTION 'no ordinal left for an oversize LAND name in %', registry;
+        END IF;
+        PERFORM land_authz.respace_long_names(registry, false);
+        respaced := true;
+    END LOOP;
+    UPDATE land_authz.token_name_rank SET long_order = pos WHERE token_address = registry AND token_id = id;
+END;
+$$;
+
+-- Order the oversize names a statement wrote in one registry, including names
+-- with no right yet: one by one, or by one ranking by name when they are more
+-- than 256 and than a quarter of the registry's oversize names, so each
+-- written name costs a bounded number of comparisons either way. Deleting or
+-- shortening a name leaves the other ordinals in place.
+CREATE FUNCTION land_authz.order_written_long_names(registry varchar, ids numeric[]) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    id numeric;
+    existing bigint;
+BEGIN
+    INSERT INTO land_authz.long_name_writer (singleton) VALUES (true)
+    ON CONFLICT (singleton) DO UPDATE SET singleton = EXCLUDED.singleton;
+    IF cardinality(ids) > 256 THEN
+        SELECT count(*) INTO existing FROM land_authz.token_name_rank
+        WHERE token_address = registry AND octet_length(name) > 2000;
+        IF cardinality(ids) * 4 > existing THEN
+            PERFORM land_authz.respace_long_names(registry, true);
+            RETURN;
+        END IF;
+    END IF;
+    UPDATE land_authz.token_name_rank SET long_order = NULL
+    WHERE token_address = registry AND token_id = ANY(ids);
+    FOREACH id IN ARRAY ids LOOP
+        PERFORM land_authz.place_long_name(registry, id);
+    END LOOP;
+END;
+$$;
+
+CREATE FUNCTION land_authz.order_long_names() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    batch record;
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        FOR batch IN
+            SELECT n.token_address, array_agg(n.token_id ORDER BY n.token_id) AS ids
+            FROM written n LEFT JOIN previous p USING (token_address, token_id)
+            WHERE octet_length(n.name) > 2000 AND n.name IS DISTINCT FROM p.name
+            GROUP BY n.token_address ORDER BY n.token_address
+        LOOP
+            PERFORM land_authz.order_written_long_names(batch.token_address, batch.ids);
+        END LOOP;
+    ELSE
+        FOR batch IN
+            SELECT n.token_address, array_agg(n.token_id ORDER BY n.token_id) AS ids
+            FROM written n WHERE octet_length(n.name) > 2000
+            GROUP BY n.token_address ORDER BY n.token_address
+        LOOP
+            PERFORM land_authz.order_written_long_names(batch.token_address, batch.ids);
+        END LOOP;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER rank_right_for_name AFTER INSERT OR UPDATE OR DELETE ON land_authz.token_right
+    FOR EACH ROW EXECUTE FUNCTION land_authz.rank_right_for_name();
+CREATE TRIGGER clear_rights_for_name AFTER TRUNCATE ON land_authz.token_right
+    FOR EACH STATEMENT EXECUTE FUNCTION land_authz.rank_right_for_name();
+CREATE TRIGGER rank_land_name AFTER INSERT OR UPDATE OR DELETE ON shop.land_data
+    FOR EACH ROW EXECUTE FUNCTION land_authz.rank_land_name();
+CREATE TRIGGER land_data_offline_truncate BEFORE TRUNCATE ON shop.land_data
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER clear_land_names AFTER TRUNCATE ON shop.land_data
+    FOR EACH STATEMENT EXECUTE FUNCTION land_authz.rank_land_name();
+
+CREATE TRIGGER order_inserted_long_names AFTER INSERT ON shop.land_data
+    REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION land_authz.order_long_names();
+CREATE TRIGGER order_updated_long_names AFTER UPDATE ON shop.land_data
+    REFERENCING OLD TABLE AS previous NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION land_authz.order_long_names();
+
+-- Both source triggers are installed before seeding the new table. The migration
+-- holds their relation locks through commit, including the initial copy.
+INSERT INTO land_authz.token_name_rank (token_address, token_id, name, long_order, owned, nonempty)
+SELECT token_address, token_id, d.name, o.position, r.owner IS NOT NULL, r.owner IS NOT NULL AND COALESCE(r.estate_size > 0, false)
+FROM land_authz.token_right r FULL JOIN shop.land_data d USING (token_address, token_id)
+LEFT JOIN (
+    SELECT token_address, token_id, dense_rank() OVER (PARTITION BY token_address ORDER BY name) * 4294967296 AS position
+    FROM shop.land_data WHERE octet_length(name) > 2000
+) o USING (token_address, token_id)
+WHERE r.owner IS NOT NULL OR d.name IS NOT NULL;
+
 -- Retain the published header identity while later windows advance the walk.
 CREATE OR REPLACE FUNCTION land_authz.remember_folded_block_hash() RETURNS trigger
 LANGUAGE plpgsql AS $$

@@ -421,6 +421,37 @@ From outside, the request answered 503 at the 10 s bound when cold, and 4–6 s 
 | a page at 1,000 | 469 |
 | the total | 3 |
 
+**LAND sorted by name.** On a PostgreSQL 17 fixture with 90,000 owned parcels, 6,500 owned estates, 3,250 memberships and 96,500 transfer events, the legacy and indexed queries returned the same 24 complete rows in order. Buffers below are shared hits plus reads.
+
+| Statement | Buffers | Execution |
+| --- | ---: | ---: |
+| Legacy All page | 1,167,969 | 28,140 ms |
+| Indexed All page in the same snapshot | 784 | 1.74 ms |
+| Indexed All page, first SELECT on a file-copy clone | 784 (30 reads) | 3.13 ms |
+| Legacy capped total | 400,368 | 153 ms |
+
+The file-copy clone starts with cold PostgreSQL shared buffers. Its host filesystem can cache the blocks. These SQL timings exclude HTTP, serialization and the separate query for member coordinates.
+
+On the dev database, the page touched 2,393,738 buffers and its total 504,737. Sorting only the candidate keys still touched 5,797 buffers. The published rank count took 9 buffers. Fetching coordinates for the 1,466 members of the selected estates took a further 178. The ordered page uses at most `first + skip` candidates per registry and name-length stream before fetching details for `first` keys.
+
+**Writer side.** On 90,000 owned parcels and 6,500 owned estates, with names on every eighth token, each source statement was run with and without the rank triggers (`EXPLAIN ANALYZE`, rolled back):
+
+| Statement | Rows | Without | With |
+| --- | ---: | ---: | ---: |
+| Withdrawal (owner to NULL) | 1 | 0.4 ms | 0.7 ms |
+| Withdrawal | 1,000 | 6.0 ms | 41.5 ms |
+| Withdrawal | 90,000 | 791 ms | 3,249 ms |
+| Transfer between owners | 90,000 | 1,213 ms | 1,256 ms |
+| Mint | 1,000 | 5.3 ms | 36.4 ms |
+| Mint | 90,000 | 628 ms | 3,128 ms |
+| Estate sizes | 6,500 | 60 ms | 262 ms |
+| Metadata upsert (renames) | 1,000 | 5.6 ms | 30.6 ms |
+| Metadata upsert (renames) | 90,000 | 1,005 ms | 3,379 ms |
+
+A row that changes eligibility or name costs about 30 µs more, whatever the table size. A transfer between owners costs about 1 µs. With 90,000 oversize names in one registry, one more oversize name took 2 to 11 ms to place, 256 in one statement 164 ms, and 1,000 in one statement 682 ms. A respace in the current order took 143 ms. Ranking every oversize name of that registry once instead took 3.6 s, so a statement does that only when it writes more than a quarter of the registry's oversize names.
+
+The advisory lock is held from a writer's first source statement to its commit. While a transaction withdrew all 96,500 rights (3.61 s), a metadata write started meanwhile waited for it to commit, and a concurrent read of the 24 indexed keys took 18 ms. On the dev database, LAND had 240 events in about seven days, so a fold usually holds the lock for milliseconds.
+
 **Fold side.** These are the statements a rank-maintaining fold runs, measured as SELECTs on the dev database (92,598 parcels, 6,535 estates, 65,117 memberships).
 
 | Statement | Buffers | Time | When it runs |
