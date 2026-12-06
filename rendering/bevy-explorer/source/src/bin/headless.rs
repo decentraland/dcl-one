@@ -43,9 +43,8 @@ use wallet::{
     sign_request, Wallet,
 };
 
-// On linux-gnu the engine runs on glibc's malloc: with mimalloc it held about twice its live heap
-// and kept the load-time peak. The choice is per build, so every run there has it; the settings
-// that go with it on a server are `tune_for_server`'s.
+// A linux-gnu build runs on glibc's malloc, whose arenas a server limits and trims
+// (`tune_for_server`); the choice is per build, so every run of that build has it.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -407,15 +406,9 @@ fn tune_for_server() {
 }
 
 /// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
-/// leaves its peak behind until it is trimmed back to the OS. An orchestrated server's system.
+/// leaves its peak behind until it is trimmed back to the OS.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn trim_freed_memory(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) {
-    const INTERVAL: Duration = Duration::from_secs(10);
-    let now = time.elapsed();
-    if last.is_some_and(|last| now.saturating_sub(last) < INTERVAL) {
-        return;
-    }
-    *last = Some(now);
+fn trim_freed_memory() {
     // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
     unsafe { libc::malloc_trim(0) };
 }
@@ -577,7 +570,12 @@ fn main() -> AppExit {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         if args.orchestrated {
-            app.add_systems(Last, trim_freed_memory);
+            app.add_systems(
+                Last,
+                trim_freed_memory.run_if(bevy::time::common_conditions::on_real_timer(
+                    Duration::from_secs(10),
+                )),
+            );
         }
     }
     #[cfg(unix)]
