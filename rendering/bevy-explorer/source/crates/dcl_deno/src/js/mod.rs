@@ -260,14 +260,14 @@ fn scene_heap_bytes(setting: Option<&str>) -> Result<usize, std::num::ParseIntEr
     Ok(mb.clamp(crate::MIN_SCENE_HEAP_MB, crate::MAX_SCENE_HEAP_MB) * 1024 * 1024)
 }
 
-/// The least a scene's heap limit rises past its cap while the scene is being terminated: about
-/// V8's largest single object (a 1 GiB array backing store).
+/// The least a scene's heap limit rises past its cap while the scene is being terminated, the
+/// room an allocation in flight has to fit in.
 const TERMINATION_HEADROOM: usize = 1024 * 1024 * 1024;
 
 /// The heap limit after a near-limit trip at `current`, for a scene capped at `max_heap`: the cap
 /// plus the larger of the cap and [`TERMINATION_HEADROOM`], at once. V8 stops the process when
 /// an allocation in flight does not fit under the limit, and it calls back only a few times for
-/// one allocation, so the whole room is granted on the first trip and the termination runs.
+/// one allocation, so the whole room is granted on the first trip.
 fn raised_heap_limit(current: usize, max_heap: usize) -> usize {
     max_heap
         .saturating_add(max_heap.max(TERMINATION_HEADROOM))
@@ -1584,7 +1584,7 @@ mod tests {
     // the first trip raises the limit to the cap plus the larger of the cap and the termination
     // headroom, and it is never lowered
     #[test]
-    fn the_raised_heap_limit_leaves_room_for_any_one_allocation() {
+    fn the_raised_heap_limit_is_granted_at_once() {
         use super::{raised_heap_limit, MAX_SCENE_HEAP_BYTES, TERMINATION_HEADROOM};
         let small = crate::MIN_SCENE_HEAP_MB * MIB;
         assert_eq!(
