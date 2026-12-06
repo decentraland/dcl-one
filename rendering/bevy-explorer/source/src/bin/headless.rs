@@ -50,8 +50,11 @@ use wallet::{
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
 const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
-/// Malloc arenas in the engine; the scene host has one per scene thread, and no fewer than this.
+/// Malloc arenas in the engine.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_ARENAS: u8 = 2;
+/// The fewest malloc arenas the scene host gets: it has one per scene thread.
+const MIN_SCENE_HOST_ARENAS: usize = 2;
 /// Seconds between returning freed memory to the OS, in the engine and in the scene host.
 const MALLOC_TRIM_SECS: u64 = 10;
 
@@ -390,8 +393,9 @@ fn disable_transparent_huge_pages() {
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
 /// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
-/// environment.
+/// other thread starts, so no malloc arena but the first exists when the engine's limit is set,
+/// and before the JS sidecar, which inherits the variables it sets. The trim thread it starts
+/// reads no environment.
 fn tune_for_server(args: &Args) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -422,7 +426,7 @@ fn tune_for_server(args: &Args) {
         // glibc reads its own variable when the sidecar starts; an operator's value stands
         if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
             // one per scene thread: with fewer, scene threads wait on each other's allocations
-            let arenas = scene_threads(args).max(usize::from(MALLOC_ARENAS));
+            let arenas = scene_threads(args).max(MIN_SCENE_HOST_ARENAS);
             std::env::set_var("MALLOC_ARENA_MAX", arenas.to_string());
         }
         if std::env::var_os(dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
