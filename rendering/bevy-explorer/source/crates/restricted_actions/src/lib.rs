@@ -2505,7 +2505,7 @@ fn validate_routed_signed_fetch(
 /// ([`common::storage_route::is_storage_request_with`]) from a scene holding an unexpired one.
 /// Anything else is signed with the engine wallet.
 fn storage_delegation<'a>(
-    delegations: Option<&'a wallet::delegation::StorageDelegations>,
+    delegations: &'a wallet::delegation::StorageDelegations,
     scene: &str,
     uri: &Uri,
     storage: &str,
@@ -2516,7 +2516,7 @@ fn storage_delegation<'a>(
     if !common::storage_route::is_storage_request_with(storage, server, &url) {
         return None;
     }
-    delegations?
+    delegations
         .get(scene)
         .filter(|delegation| !delegation.is_expired(now_millis))
 }
@@ -2598,17 +2598,19 @@ fn handle_sign_request(
 
             // world-storage requests from a delegated scene are signed with the
             // delegation's ephemeral key + scope header instead of the engine wallet
-            if let Some(delegation) = storage_delegation(
-                delegations.as_deref(),
-                scene,
-                &uri,
-                &common::base_domain::service(common::base_domain::Service::Storage),
-                common::storage_route::native_server(),
-                web_time::SystemTime::now()
-                    .duration_since(web_time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as i64,
-            ) {
+            if let Some(delegation) = delegations.as_deref().and_then(|delegations| {
+                storage_delegation(
+                    delegations,
+                    scene,
+                    &uri,
+                    &common::base_domain::service(common::base_domain::Service::Storage),
+                    common::storage_route::native_server(),
+                    web_time::SystemTime::now()
+                        .duration_since(web_time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as i64,
+                )
+            }) {
                 let method = method.clone();
                 let meta = delegation.meta.clone();
                 let scope_header = delegation.scope_header.clone();
@@ -3750,15 +3752,13 @@ mod signed_fetch_body_tests {
         .unwrap();
         assert_eq!(uri.host(), Some("storage.example"));
         assert_eq!(uri.to_string(), "https://storage.example/values/k?x=1");
-        let delegation = storage_delegation(Some(&delegations), "scene", &uri, STORAGE, true, 0)
+        let delegation = storage_delegation(&delegations, "scene", &uri, STORAGE, true, 0)
             .expect("the rerouted request carries the delegation");
         // the hardcoded host is never delegated while the server reroutes it
         let hardcoded: Uri = "https://storage.decentraland.org/values/k?x=1"
             .parse()
             .unwrap();
-        assert!(
-            storage_delegation(Some(&delegations), "scene", &hardcoded, STORAGE, true, 0).is_none()
-        );
+        assert!(storage_delegation(&delegations, "scene", &hardcoded, STORAGE, true, 0).is_none());
 
         let headers = bevy::tasks::block_on(wallet::delegation::sign_delegated(
             "GET",
