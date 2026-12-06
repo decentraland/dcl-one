@@ -392,7 +392,7 @@ fn refusal(refusal: GrantRefusal) -> Response {
     (status, Json(json!({ "ok": false, "code": refusal.code() }))).into_response()
 }
 
-/// The signed metadata's `hashPayload`, when it is the only spelling.
+/// The signed metadata's `hashPayload`.
 fn signed_payload_hash(headers: &HeaderMap) -> Option<(String, Option<String>)> {
     let raw = headers.get("x-identity-metadata")?.to_str().ok()?;
     let metadata = parse_metadata(raw).ok()?;

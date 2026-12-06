@@ -646,6 +646,31 @@ async fn a_genesis_grant_needs_the_approved_footprint_and_no_land_role() {
         pay(credits, ask("bafkplaza", player)).await,
         Err(GrantRefusal::Unavailable)
     );
+    let writes: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM credits.scene_reward_receipts WHERE program_id = $1::uuid), \
+                (SELECT count(*) FROM credits.ledger WHERE address = $2 AND kind = 'grant'), \
+                (SELECT count(*) FROM credits.studio_budget_entries WHERE studio_id = $3::uuid AND kind = 'grant')",
+    )
+    .bind(&id)
+    .bind(player)
+    .bind(&studio)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        writes,
+        (0, 0, 0),
+        "unknown LAND evidence writes no reward state"
+    );
+    assert_eq!(
+        credits
+            .scene_reward_program(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .issued_cents,
+        0
+    );
     evidence
         .unknown
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1021,4 +1046,81 @@ fn delegated_grant_headers(
         );
     }
     headers
+}
+
+/// Concurrent payouts honor each active cap while older days do not spend
+/// a daily cap and disabled optional caps do not restrict the player.
+#[tokio::test]
+async fn concurrent_grants_keep_daily_and_lifetime_caps_atomic() {
+    let Some(pool) = crate::db::scratch::pool(8).await else {
+        return;
+    };
+    for (daily, player_daily, total, same_player, expected, refusal) in [
+        (Some(1), 5, None, false, 1, GrantRefusal::ProgramCapReached),
+        (None, 1, None, true, 1, GrantRefusal::PlayerCapReached),
+        (None, 5, Some(2), true, 1, GrantRefusal::PlayerCapReached),
+        (None, 5, None, true, 2, GrantRefusal::PlayerCapReached),
+    ] {
+        let (state, studio) = reward_state(&pool).await;
+        let credits = &state.credits;
+        credits.attach_scene_evidence(std::sync::Arc::new(Evidence::default()));
+        let (program, world) = named_world_program(&pool, credits, &studio).await;
+        credits
+            .change_scene_reward_program(&program, "0xadmin", |p| {
+                let revision = p.revision;
+                apply_update(
+                    p,
+                    &object(json!({
+                        "expectedRevision": revision,
+                        "requiresName": false,
+                        "dailyLimit": daily,
+                        "playerDailyLimit": player_daily,
+                        "playerTotalLimit": total,
+                    })),
+                )
+            })
+            .await
+            .unwrap();
+        let player = "0x00000000000000000000000000000000000000e1";
+        let other = "0x00000000000000000000000000000000000000e2";
+        pay(credits, world_ask(&program, &world, "yesterday", player))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE credits.scene_reward_receipts SET reward_day = reward_day - 1 WHERE program_id = $1::uuid")
+            .bind(&program).execute(&pool).await.unwrap();
+        let one = world_ask(&program, &world, "one", player);
+        let two = world_ask(
+            &program,
+            &world,
+            "two",
+            if same_player { player } else { other },
+        );
+        let (one, two) = tokio::join!(pay(credits, one), pay(credits, two));
+        let results = [one, two];
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            expected
+        );
+        for result in results.iter().filter(|result| result.is_err()) {
+            assert_eq!(result.as_ref().unwrap_err(), &refusal);
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.scene_reward_receipts WHERE program_id = $1::uuid",
+        )
+        .bind(&program)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let issued = credits
+            .scene_reward_program(&program)
+            .await
+            .unwrap()
+            .unwrap()
+            .issued_cents;
+        assert_eq!(count, i64::try_from(expected + 1).unwrap());
+        assert_eq!(issued, count * 10);
+        let debits: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.studio_budget_entries WHERE studio_id = $1::uuid AND kind = 'grant'")
+            .bind(&studio).fetch_one(&pool).await.unwrap();
+        assert_eq!(debits, count);
+    }
 }

@@ -88,6 +88,18 @@ pub use indexer::{Cursor, HEAD_LAG_BLOCKS, READY_WINDOW, index_ready};
 // leave one minute for pass execution. Sustained failures age out the fold.
 const LAMBDAS_FOLD_WINDOW: chrono::Duration = chrono::Duration::minutes(10);
 
+/// Maximum pause between healthy indexing passes.
+pub const MAX_INDEX_INTERVAL_SECS: u64 = 240;
+/// Deadline for a pass refreshing an already published index, through publication.
+pub(crate) const LIVE_PASS_TIME_LIMIT: Duration = Duration::from_secs(60);
+/// Scene rewards allow the maximum pause, live pass and historical repair.
+pub const SCENE_REWARD_FOLD_WINDOW: Duration = Duration::from_secs(330);
+
+/// Keep the index pause within the freshness windows of its consumers.
+pub fn index_interval(seconds: u64) -> Duration {
+    Duration::from_secs(seconds.clamp(30, MAX_INDEX_INTERVAL_SECS))
+}
+
 fn index_schedule(interval: Duration) -> PeriodicCfg {
     PeriodicCfg::every(interval)
         .with_jitter(Duration::from_secs(15))
@@ -418,7 +430,8 @@ impl LandAuthzState {
     /// before the database clock. One statement observes readiness, both
     /// histories and all role legs at the same snapshot. Transfers clear
     /// token approvals and update operators, as in the current-rights fold.
-    /// Missing history or a publication older than 30 seconds is unknown.
+    /// Missing history or a publication older than [`SCENE_REWARD_FOLD_WINDOW`]
+    /// (330 seconds: the maximum pause, live pass and repair) is unknown.
     pub async fn holds_role_on(
         &self,
         conn: &mut sqlx::PgConnection,
@@ -434,7 +447,7 @@ impl LandAuthzState {
                 WHERE network = $1 AND land_registry = $2 AND estate_registry = $3
                   AND full_replay_started AND history_timestamps_ready
                   AND folded_block IS NOT NULL
-                  AND folded_at BETWEEN timezone('UTC', now()) - interval '30 seconds'
+                  AND folded_at BETWEEN timezone('UTC', now()) - make_interval(secs => $8)
                                     AND timezone('UTC', now())
                   AND COALESCE((SELECT max(e.block_number) FROM land_authz.authz_event e)
                                <= c.folded_block, true)),
@@ -500,6 +513,7 @@ impl LandAuthzState {
         .bind(&ys)
         .bind(wallet)
         .bind(lookback.num_seconds())
+        .bind(SCENE_REWARD_FOLD_WINDOW.as_secs_f64())
         .fetch_one(conn)
         .await
     }

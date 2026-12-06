@@ -2069,7 +2069,10 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
 /// ([`check_cursor_block`]), catch up to the confirmed head under the request
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
 /// confirmed head, with no `stop_block` holding the index short) publish.
-pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+async fn run_pass_to_publication(
+    state: &LandAuthzState,
+    ctx: &JobContext,
+) -> anyhow::Result<(PassOutcome, bool)> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
         bail!("ETH_RPC_URL is unset: the land-authz indexer has no log source");
@@ -2090,7 +2093,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
             .await
             .context("beginning the replay")?;
         if !replay_begun(state, started)? {
-            return Ok(PassOutcome::default());
+            return Ok((PassOutcome::default(), false));
         }
     }
     let mut row = match ensure_cursor(pool, settings).await {
@@ -2102,7 +2105,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
                 .is_some_and(lock_not_available) =>
         {
             tracing::warn!(network = %settings.network, "land-authz: the cursor waits on another pass admitting one; retrying next pass");
-            return Ok(PassOutcome::default());
+            return Ok((PassOutcome::default(), false));
         }
         row => row?,
     };
@@ -2112,7 +2115,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
                 .await
                 .context("beginning the replay")?;
             if !replay_begun(state, started)? {
-                return Ok(PassOutcome::default());
+                return Ok((PassOutcome::default(), false));
             }
         }
         row = cursor(pool, &settings.network)
@@ -2125,11 +2128,14 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .await
         .context("checking the cursor block's hash")?
     {
-        return Ok(PassOutcome {
-            indexed_to: to,
-            reorg_rewound_to: Some(to),
-            ..Default::default()
-        });
+        return Ok((
+            PassOutcome {
+                indexed_to: to,
+                reorg_rewound_to: Some(to),
+                ..Default::default()
+            },
+            false,
+        ));
     }
     let head = rpc.head_block().await.context("eth_blockNumber")?;
     // Every height the pass handles is at most the head ([`row_block`]).
@@ -2158,7 +2164,7 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
         .await
         .context("eth_getLogs")?;
         if outcome.paused {
-            return Ok(outcome);
+            return Ok((outcome, false));
         }
     }
     // The fold's lower bound and the cursor's `rewrites`, read in one
@@ -2190,13 +2196,13 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     let held_short = settings.stop_block.is_some_and(|s| s < latest_confirmed);
     if held_short {
         ctx.progress(format!("indexed to {target}, head {latest}: LAND_AUTHZ_STOP_BLOCK holds the index short, not published"));
-        return Ok(outcome);
+        return Ok((outcome, false));
     }
     if latest_confirmed.saturating_sub(target) > HEAD_LAG_BLOCKS {
         ctx.progress(format!(
             "folded at {target} but the head moved to {latest}; publishing after the next catch-up"
         ));
-        return Ok(outcome);
+        return Ok((outcome, false));
     }
     // The publication commits under the fence too: a pass that lost its
     // lease does not publish LAND rights on its own reading.
@@ -2212,6 +2218,48 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
     if !outcome.published {
         tracing::warn!(network = %settings.network, target, "land-authz: fold not published (cursor moved or rewritten, or no full replay recorded)");
     }
+    ctx.progress(format!(
+        "folded at block {target} (head {latest}): {} tokens, {} account rights, {} estate lands; published={}",
+        counts.tokens, counts.accounts, counts.estate_lands, outcome.published
+    ));
+    Ok((outcome, true))
+}
+
+async fn publication_pass(
+    refreshing: bool,
+    deadline: tokio::time::Instant,
+    pass: impl std::future::Future<Output = anyhow::Result<(PassOutcome, bool)>>,
+) -> anyhow::Result<(PassOutcome, bool)> {
+    if refreshing {
+        tokio::time::timeout_at(deadline, pass)
+            .await
+            .context("LAND live pass exceeded its publication deadline")?
+    } else {
+        pass.await
+    }
+}
+
+/// Refresh a publication within its live deadline, then repair history.
+/// A first replay without a publication keeps the full bootstrap fold budget.
+pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+    let deadline = tokio::time::Instant::now() + crate::LIVE_PASS_TIME_LIMIT;
+    let refreshing = cursor(&state.pool, &state.settings.network)
+        .await?
+        .is_some_and(|cursor| cursor.folded_block.is_some());
+    let pass = run_pass_to_publication(state, ctx);
+    // A first full replay can need the existing long fold budget. It cannot
+    // supply financial evidence until it publishes. Live refreshes are bounded
+    // so their publication gap has a finite freshness allowance.
+    let (mut outcome, repair) = publication_pass(refreshing, deadline, pass).await?;
+    if !repair {
+        return Ok(outcome);
+    }
+    let settings = &state.settings;
+    let rpc_url = settings
+        .rpc_url
+        .as_deref()
+        .context("ETH_RPC_URL is unset")?;
+    let rpc = Rpc::at(&state.http, rpc_url);
     // Publish ordinary ownership before potentially slow historical repair.
     // A cancelled/timed-out repair retains committed chunks and leaves its
     // collaborator gate false until a subsequent pass observes an empty set.
@@ -2240,10 +2288,6 @@ pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Resul
             }
         }
     }
-    ctx.progress(format!(
-        "folded at block {target} (head {latest}): {} tokens, {} account rights, {} estate lands; published={}",
-        counts.tokens, counts.accounts, counts.estate_lands, outcome.published
-    ));
     Ok(outcome)
 }
 
@@ -2254,6 +2298,19 @@ pub const ESTATE_KINDS: [&str; 2] = [KIND_ADD_LAND, KIND_REMOVE_LAND];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_pass_has_a_deadline_but_bootstrap_can_take_longer() {
+        let slow = || async {
+            tokio::time::sleep(crate::LIVE_PASS_TIME_LIMIT + std::time::Duration::from_secs(1))
+                .await;
+            Ok((PassOutcome::default(), false))
+        };
+        let deadline = tokio::time::Instant::now() + crate::LIVE_PASS_TIME_LIMIT;
+        let error = publication_pass(true, deadline, slow()).await.unwrap_err();
+        assert!(error.to_string().contains("publication deadline"));
+        publication_pass(false, deadline, slow()).await.unwrap();
+    }
 
     #[test]
     fn production_rebind_lock_timeout_is_five_seconds() {

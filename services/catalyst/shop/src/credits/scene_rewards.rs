@@ -1483,34 +1483,43 @@ impl Credits {
         {
             return Err(GrantRefusal::BudgetExhausted);
         }
-        let counts = sqlx::query(
-            "SELECT count(*) FILTER (WHERE reward_day = $2) AS day, \
-                    count(*) FILTER (WHERE reward_day = $2 AND recipient = $3) AS player_day, \
-                    count(*) FILTER (WHERE recipient = $3) AS player_total \
-             FROM credits.scene_reward_receipts WHERE program_id = $1::uuid",
+        if let Some(limit) = program.daily_limit {
+            let day: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM credits.scene_reward_receipts \
+                 WHERE program_id = $1::uuid AND reward_day = $2",
+            )
+            .bind(&program.id)
+            .bind(reward_day)
+            .fetch_one(&mut *tx)
+            .await?;
+            if day >= i64::from(limit) {
+                return Err(GrantRefusal::ProgramCapReached);
+            }
+        }
+        let player_day: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credits.scene_reward_receipts \
+             WHERE program_id = $1::uuid AND reward_day = $2 AND recipient = $3",
         )
         .bind(&program.id)
         .bind(reward_day)
         .bind(&ask.recipient)
         .fetch_one(&mut *tx)
         .await?;
-        let (day, player_day, player_total): (i64, i64, i64) = (
-            counts.get("day"),
-            counts.get("player_day"),
-            counts.get("player_total"),
-        );
-        if program
-            .daily_limit
-            .is_some_and(|limit| day >= i64::from(limit))
-        {
-            return Err(GrantRefusal::ProgramCapReached);
-        }
-        if player_day >= i64::from(program.player_daily_limit)
-            || program
-                .player_total_limit
-                .is_some_and(|limit| player_total >= i64::from(limit))
-        {
+        if player_day >= i64::from(program.player_daily_limit) {
             return Err(GrantRefusal::PlayerCapReached);
+        }
+        if let Some(limit) = program.player_total_limit {
+            let player_total: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM credits.scene_reward_receipts \
+                 WHERE program_id = $1::uuid AND recipient = $2",
+            )
+            .bind(&program.id)
+            .bind(&ask.recipient)
+            .fetch_one(&mut *tx)
+            .await?;
+            if player_total >= i64::from(limit) {
+                return Err(GrantRefusal::PlayerCapReached);
+            }
         }
 
         let credits = (amount / USD_CENTS_PER_CREDIT).to_string();

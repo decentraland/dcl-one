@@ -11767,9 +11767,11 @@ ops approved for a studio's scene to pay players and every reward paid
   times a day. Receipts grow by one row per reward paid, bounded by each
   program's ceiling and caps (estimate: thousands per program per day at
   most, unmeasured). A grant reads one program and one receipt by primary
-  key, the studio's balance from `studio_budget_entries_studio_idx`, three
-  receipt counts over `(program_id, reward_day, recipient)` and
-  `(program_id, recipient)`, and, for a program requiring a NAME, the
+  key, the studio's balance from `studio_budget_entries_studio_idx`, receipt
+  counts restricted to the active caps' day and recipient over
+  `(program_id, reward_day, recipient)` and `(program_id, recipient)`
+  (the optional daily and lifetime counts are skipped when their caps are
+  off), and, for a program requiring a NAME, the
   recipient's tokens (at most 256) in `credits.scene_reward_name_days` by its
   primary key. Its location evidence comes through the owners' queries that
   `serve` attaches (`serve_adapters::SceneRewardEvidence`), on the grant's
@@ -11790,7 +11792,12 @@ ops approved for a studio's scene to pay players and every reward paid
   `authz_event_account_idx`. A single statement reads both histories and
   readiness; transfers clear token approvals and update operators. Missing
   history, unpublished authorization changes or a publication older than
-  30 seconds leave eligibility unknown. The publication follows the index
+  `land_authz::SCENE_REWARD_FOLD_WINDOW` (330 seconds) leave eligibility
+  unknown. This covers the maximum 240-second pause, the 60-second live
+  pass deadline and 30 seconds of historical repair. A live pass exceeding
+  its deadline ends without extending the publication; an initial replay
+  with no published fold keeps its existing longer fold budget and cannot
+  supply eligibility. The publication follows the index
   confirmation policy; it does not claim the unconfirmed chain head. The
   Shop reads none of those tables itself.
 - Invariants: a reward is paid at most once per (program, outcome,

@@ -6813,7 +6813,19 @@ async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_an
         Some(false),
         "the parcel already left that estate before this cutoff"
     );
-    sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - interval '31 seconds'")
+    // A healthy producer can pause for 240 seconds, spend up to 60 seconds
+    // refreshing the publication, and run 30 seconds of legacy repair.
+    for seconds in [120.0, 240.0, SCENE_REWARD_FOLD_WINDOW.as_secs_f64() - 1.0] {
+        sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - make_interval(secs => $1)")
+            .bind(seconds).execute(pool).await.unwrap();
+        assert_eq!(
+            holds(DANA, five, vec![(3, 4)]).await,
+            Some(true),
+            "a healthy publication remains usable at {seconds} seconds"
+        );
+    }
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - make_interval(secs => $1)")
+        .bind(SCENE_REWARD_FOLD_WINDOW.as_secs_f64() + 1.0)
         .execute(pool).await.unwrap();
     assert_eq!(
         holds(DANA, five, vec![(3, 4)]).await,
@@ -6821,6 +6833,19 @@ async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_an
         "stale financial evidence is unknown"
     );
     sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now())")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_block = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        None,
+        "an offline reset cannot leave usable financial evidence"
+    );
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_block = 10")
         .execute(pool)
         .await
         .unwrap();
@@ -6834,4 +6859,17 @@ async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_an
     );
     drop(conn);
     db.drop().await;
+}
+
+/// The consumer's allowance must cover the producer at its slowest supported
+/// healthy cadence, including repair after the previous publication.
+#[test]
+fn scene_reward_freshness_covers_the_healthy_publication_gap() {
+    let schedule = index_schedule(index_interval(u64::MAX));
+    assert_eq!(schedule.interval.as_secs(), MAX_INDEX_INTERVAL_SECS);
+    assert!(
+        schedule.interval + LIVE_PASS_TIME_LIMIT + indexer::LEGACY_REPAIR_TIME_LIMIT
+            <= SCENE_REWARD_FOLD_WINDOW,
+        "the reward freshness bound must cover every healthy publication gap"
+    );
 }
