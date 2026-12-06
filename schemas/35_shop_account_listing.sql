@@ -863,6 +863,8 @@ CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_event
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_contract
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
+CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_watch_missing
+FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collections
 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
 CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.items

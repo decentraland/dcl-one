@@ -1096,6 +1096,66 @@ mod undiscovered_tests {
         )
     }
 
+    #[tokio::test]
+    async fn an_open_account_reader_keeps_the_missing_watch_across_a_reseed() {
+        use crate::market::account_listing::{Mode, mode};
+        use crate::market::tests::support::OwnDb;
+
+        let Some(db) = OwnDb::create("account_watch_reset").await else {
+            return;
+        };
+        cursor(&db.pool, "matic", Some(100)).await;
+        run(
+            &db.pool,
+            &collection("matic", "0x00000000000000000000000000000000000000a1", 100),
+        )
+        .await;
+        let mut reader = db.pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        assert!(matches!(
+            mode(&mut reader, None).await.unwrap(),
+            Mode::Exact("pre_cutover")
+        ));
+
+        // The reader has its snapshot and has yet to open the missing-watch table.
+        let error = sqlx::query("TRUNCATE shop.nft_watch_missing")
+            .execute(&db.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55000")
+        );
+
+        let mut writer = db.pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "DELETE FROM shop.nft_watch_missing;
+            INSERT INTO shop.nft_watch_missing(network,contract_address,created_at)
+            SELECT c.network,c.contract_address,c.created_at FROM shop.collections c
+            WHERE NOT EXISTS (SELECT FROM shop.nft_contract w
+                WHERE (w.network,w.contract_address)=(c.network,c.contract_address))",
+        )
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        writer.commit().await.unwrap();
+        for query in [super::UNDISCOVERED_SQL, ANTI_JOIN] {
+            assert!(
+                sqlx::query_scalar::<_, bool>(query)
+                    .bind("matic")
+                    .fetch_one(&mut *reader)
+                    .await
+                    .unwrap()
+            );
+        }
+        reader.commit().await.unwrap();
+        assert_eq!(both(&db.pool, "after reseed").await, [true, false]);
+        db.drop().await;
+    }
+
     /// The check reads what the anti-join read, on both networks, around the
     /// nft walk's time: an unwatched collection created at that time counts,
     /// one created after it does not, a watched one never does, and neither
