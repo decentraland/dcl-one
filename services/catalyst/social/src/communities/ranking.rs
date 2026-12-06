@@ -298,11 +298,15 @@ tokio::task_local! {
     static DISABLE_ENDED_STATEMENT_TIMEOUT: ();
 }
 
+/// A cancelled statement (SQLSTATE 57014). The job never cancels its own
+/// statements (a dropped future sends no cancel), so this is its statement
+/// timeout or an operator's cancel, and both are handled alike: the drain
+/// halves its chunk, the credit credits nothing. The SQLSTATE alone decides,
+/// so a server's `lc_messages` does not matter.
 fn is_statement_timeout(error: &sqlx::Error) -> bool {
-    error.as_database_error().is_some_and(|error| {
-        error.code().as_deref() == Some("57014")
-            && error.message() == "canceling statement due to statement timeout"
-    })
+    error
+        .as_database_error()
+        .is_some_and(|error| error.code().as_deref() == Some("57014"))
 }
 
 async fn bounded(pool: &PgPool) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
