@@ -1116,6 +1116,14 @@ async fn settle_one(
             slot.invitable = false;
             slot.line = why;
         }
+        Attempt::Ran(Err(err)) if chain_walk::admission_fence_held(&err) => {
+            ctx.pass_done();
+            slot.due = now + cfg.interval;
+            slot.checkpoint = None;
+            slot.invitable = false;
+            slot.line = "a sales admission fence was held; the next pass retries".into();
+            tracing::info!(lease = %projection.lease, acquisition = number, error = %format!("{err:#}"), "marketplace chain index pass met a held sales admission fence; the next pass retries");
+        }
         Attempt::Ran(Err(err)) => {
             ctx.pass_done();
             acquisition.failures += 1;
@@ -1702,7 +1710,13 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                     let (state, url) = (state.clone(), url.clone());
                     async move {
                         let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
-                        super::sale_fold::pass(&state.pool, &rpc, net).await
+                        match super::sale_fold::pass(&state.pool, &rpc, net).await {
+                            Err(error) if chain_walk::admission_fence_held(&error) => {
+                                tracing::info!(network = net.db_name(), error = %format!("{error:#}"), "sales accounting met a held sales admission fence; the next pass retries");
+                                Ok(())
+                            }
+                            out => out,
+                        }
                     }
                 },
             );

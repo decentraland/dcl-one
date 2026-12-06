@@ -65,6 +65,23 @@ pub(super) fn locks_cursor_before_projection_write(indexer: &str) -> bool {
     CURSOR_FIRST_INDEXERS.contains(&indexer)
 }
 
+/// Whether `error` is a sales admission fence another writer held. The
+/// triggers that keep the admission's state claim their fence without
+/// waiting (`shop.claim_nft_watch_fence`, `shop.claim_store_sale_issue_fence`)
+/// and fail at once with lock_not_available; the pass runs again at its next
+/// interval, an ordinary outcome rather than a failure.
+pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .is_some_and(|d| {
+                d.code().as_deref() == Some("55P03")
+                    && d.message().contains("held by another writer")
+            })
+    })
+}
+
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
 /// The two chains the marketplace indexes walk; the `network` column's spelling.

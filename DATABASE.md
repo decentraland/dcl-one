@@ -8216,6 +8216,98 @@ The schema object pass creates the tables, the function and the triggers,
 with no migration step. It seeds the fence rows and the set after both
 tables' triggers exist, so a write the seed waited for is already in the set.
 
+### Sales admission state
+
+Every read that admits a published sale (`sale_fold::inputs`, through the
+sales snapshot, `published` and the latest-sale networks) checks two things
+whose sources grow without bound. Statement triggers keep each answer exact
+at every commit, whichever binary writes, so the read probes a few rows:
+
+- **Late collections.** These are watches with a `backfill_from_block`. The
+  read needs their count, whether any key's current backfill differs from the
+  one the publication covered (`shop.sale_covered_collection`), and whether
+  any is still owed a backfill or a refold.
+  - `shop.sale_backfill_state` holds each network's count.
+  - `shop.sale_backfill_change` holds the keys whose current and covered
+    backfills differ (NULL when either row is missing).
+  - The partial index `nft_contract_backfill_owed_idx` answers the owed
+    probe. Its predicate is `nft_index::BACKFILL_PENDING_SQL` over the late
+    collections, and the read writes the same text.
+  - A network without its state row withholds.
+  - The sales pass reads the count, the owed flag, the earliest changed block
+    and the changed keys (`address/current/covered`, in address order) in one
+    statement, so its bare pooled connection reads them in one snapshot.
+- **Polygon store coverage.** An unchecked store line (no Issue log, not
+  checked) whose issuer is listed by then owes an Issue repair. Listed means a
+  catalogue row on matic/137 created at or before the line's time, or a
+  factory creation at or before its block.
+  - `shop.store_sale_issue_owed` holds each issuer that owes one, with its
+    lowest owed block. The read probes the first entry of
+    `store_sale_issue_owed_first_idx` at or below the cutoff.
+  - The unchecked lines above the factory proof are the two ends of
+    `store_sale_unmatched` in that range.
+
+The triggers:
+
+- **`shop.nft_contract`.** Only rows whose network, address or backfill
+  changed count. A backfill's progress or a refold takes nothing.
+- **`shop.sale_covered_collection`.** Every change recomputes its keys.
+- **`shop.store_sale_line`.** Only statements touching a line unchecked
+  before or after count. Lines with their Issue take nothing.
+- **`shop.collections`.** Only rows on matic/137 whose network, address,
+  chain or creation time changed count.
+- **`shop.collection_event`.** Only matic `proxy_created` rows count.
+
+Each trigger recomputes the affected keys or issuers from the tables as they
+stand. An issuer's recomputation scans its unchecked lines in block order up
+to the first owed one (`store_sale_unmatched_contract`). The writer's work is
+bounded by those lines, and it may read all of them when the issuer keeps a
+listing but no line qualifies. Only an issuer with neither a catalogue row nor
+a creation is skipped without a scan.
+
+**Fences.** Before reading another table, each trigger claims a fence:
+- the backfill triggers claim the network's row of `shop.nft_watch_fence`,
+  through `shop.claim_nft_watch_fence`;
+- the store triggers claim the one row of `shop.store_sale_issue_fence`.
+
+A claim never waits. It takes the row with `FOR NO KEY UPDATE NOWAIT`, so a
+writer that does not already hold it fails at once with lock_not_available
+(55P03). The message says the fence is held by another writer.
+`chain_walk::admission_fence_held` recognises it, and the chain index
+supervisor, the sales accounting job and the mirror log it at info and run the
+pass again at their next interval, without counting a failure. Each claim also
+bumps the row's generation. A waiting claim would close cycles with
+lock orders already in the tree:
+- the sale pass locks the collections, nft, sales and trade_events cursors;
+- the nft and sales walks lock their cursor first;
+- the collections walk's windows lock theirs last.
+
+A row the writer's snapshot cannot see, or one updated after its REPEATABLE
+READ snapshot, is a serialization failure (40001). The missing-watch triggers above
+still take the watch fence by waiting, so a watch insert whose statement
+already holds the row never fails on the claim that follows. The collections
+hand-back, a manual operation, retries its whole transaction on 55P03 or
+40001 a bounded number of times.
+
+**TRUNCATE.** None of `shop.sale_covered_collection`, `shop.store_sale_line`
+or `shop.collection_event` is truncated online. TRUNCATE is not MVCC-safe: a
+snapshot taken before it sees the source empty while the kept state is still
+the old one. A BEFORE TRUNCATE trigger on each refuses it, so delete the rows
+instead. A truncation during drained maintenance needs these triggers
+disabled and the state rebuilt afterwards:
+
+```sql
+DELETE FROM shop.sale_backfill_state;
+DELETE FROM shop.sale_backfill_change;
+DELETE FROM shop.store_sale_issue_owed;
+-- then the seed statements that follow the triggers in schemas/30_shop.sql
+```
+
+The schema object pass creates the tables, the indexes, the functions and
+the triggers, with no migration step. It seeds the state, the fence row and
+the owed issuers after the triggers exist, so a write the seed waited for is
+already in them.
+
 ### Mainnet catalogue cutover
 
 The mainnet mirror posture defaults to `matic,ethereum` with the
