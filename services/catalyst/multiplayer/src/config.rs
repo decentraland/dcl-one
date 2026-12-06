@@ -602,6 +602,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn storage_composed_from_the_base_domain_is_an_https_origin() {
+        for domain in ["example.org", "scenes.example.org", "example-1.org"] {
+            let cli = parse(&["--engine-service-urls", &format!("base-domain={domain}")]).unwrap();
+            let args = crate::pods::PodTemplate::from_cli(&cli)
+                .unwrap()
+                .engine_args;
+            // no --storage: the engine composes it as `https://storage.<base-domain>`
+            assert!(!args.iter().any(|arg| arg == "--storage"));
+            let at = args.iter().position(|arg| arg == "--base-domain").unwrap();
+            let composed = url::Url::parse(&format!("https://storage.{}", args[at + 1])).unwrap();
+            assert!(https_origin(&composed), "{composed}");
+        }
+    }
+
+    #[test]
     fn services_left_on_production_hosts_are_named() {
         let urls = |v: &str| {
             parse(&["--engine-service-urls", v])
