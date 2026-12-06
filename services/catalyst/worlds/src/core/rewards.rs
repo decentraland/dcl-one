@@ -22,22 +22,35 @@ pub struct RewardScene {
 }
 
 /// The scene of `world` (its stored lowercase key) covering `parcel`
-/// (canonical `x,y`), newest first, or `None`.
+/// (canonical `x,y`), newest first, or `None`. World blocking, the shared
+/// name policy and content moderation apply before a retained scene can
+/// authorize a new payment. Every database read uses the grant's connection.
 pub async fn active_scene_on(
     conn: &mut PgConnection,
     world: &str,
     parcel: &str,
+    names: &super::names::NameDenyList,
+    denylist: &crate::content::Denylist,
 ) -> Result<Option<RewardScene>, sqlx::Error> {
+    if !names.check_name_deny_list_on(conn, world).await {
+        return Ok(None);
+    }
     let row: Option<SceneRow> = sqlx::query_as(
-        "SELECT entity_id, lower(deployer), entity->'metadata'->'scene'->>'base', parcels, \
-                mirror_source IS NULL \
-         FROM worlds.world_scenes WHERE world_name = $1 AND $2 = ANY(parcels) \
-         ORDER BY created_at DESC LIMIT 1",
+        "SELECT s.entity_id, lower(s.deployer), s.entity->'metadata'->'scene'->>'base', s.parcels, \
+                s.mirror_source IS NULL \
+         FROM worlds.world_scenes s JOIN worlds.worlds w ON w.name = s.world_name \
+         WHERE s.world_name = $1 AND $2 = ANY(s.parcels) AND w.blocked_since IS NULL \
+         ORDER BY s.created_at DESC LIMIT 1",
     )
     .bind(world)
     .bind(parcel)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
+    if let Some((entity_id, ..)) = &row
+        && (entity_id.is_empty() || denylist.contains_authoritative_on(conn, entity_id).await?)
+    {
+        return Ok(None);
+    }
     Ok(
         row.map(|(entity_id, deployer, base, parcels, local)| RewardScene {
             entity_id,

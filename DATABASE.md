@@ -11467,11 +11467,18 @@ ops approved for a studio's scene to pay players and every reward paid
   primary key. Its location evidence comes through the owners' queries that
   `serve` attaches (`serve_adapters::SceneRewardEvidence`), on the grant's
   own connection: the active scene at the pin (`worlds.world_scenes` by its
-  world key and parcel, or `content.active_pointers` and
-  `content.deployments` for Genesis City, unless denied), a world's owner and
-  deployment or streaming permission holders (two primary-key probes), and
-  the LAND and Estate roles over at most 400 approved parcels, at the
-  current publication and five minutes before the database clock, replayed
+  world key and parcel, joined to `worlds.worlds.blocked_since`, or
+  `content.active_pointers` and `content.deployments` for Genesis City,
+  unless denied). World rewards also apply the shared World name policy
+  (`BLOCKED_WORLD_NAMES` and the memoized `banned-names` list) and the
+  content denylist's authoritative read on that connection. A scene or
+  content authority read that fails leaves evidence unavailable; the name
+  list retains its shared refresh and fallback policy. These checks run
+  before preparation and again under the payment locks. Other location
+  evidence includes a world's owner and deployment or streaming permission
+  holders (two primary-key probes), and the LAND and Estate roles over at
+  most 400 approved parcels, at the current publication and five minutes
+  before the database clock, replayed
   from `land_authz.authz_event` by `authz_event_token_idx` and
   `authz_event_account_idx`. A single statement reads both histories and
   readiness; transfers clear token approvals and update operators. Missing

@@ -1061,6 +1061,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .attach_scene_evidence(Arc::new(adapters::SceneRewardEvidence {
             land: land.clone(),
             names: market.authorizing_names.clone(),
+            world_names: worlds.names.clone(),
+            denylist: content.denylist.clone(),
         }));
 
     // The worlds permission core: ONE instance for the worlds product

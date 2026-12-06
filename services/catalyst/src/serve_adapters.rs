@@ -421,6 +421,8 @@ impl comms::interfaces::NameOwnerReader for ShopNameOwners {
 pub(super) struct SceneRewardEvidence {
     pub(super) land: Arc<crate::land_authz::LandAuthzState>,
     pub(super) names: Option<Arc<dyn crate::chain_index::names::NameAuthority>>,
+    pub(super) world_names: Arc<worlds::core::names::NameDenyList>,
+    pub(super) denylist: Arc<content::Denylist>,
 }
 
 impl SceneRewardEvidence {
@@ -451,9 +453,15 @@ impl shop::credits::scene_rewards::SceneEvidence for SceneRewardEvidence {
         Option<shop::credits::scene_rewards::SceneSeen>,
         shop::credits::scene_rewards::EvidenceUnknown,
     > {
-        let scene = worlds::core::rewards::active_scene_on(conn, world, parcel)
-            .await
-            .map_err(evidence_unknown)?;
+        let scene = worlds::core::rewards::active_scene_on(
+            conn,
+            world,
+            parcel,
+            &self.world_names,
+            &self.denylist,
+        )
+        .await
+        .map_err(evidence_unknown)?;
         Ok(scene.map(|s| shop::credits::scene_rewards::SceneSeen {
             scene_id: s.entity_id,
             deployer: s.deployer,
@@ -1254,6 +1262,251 @@ mod scene_reward_evidence_tests {
     use crate::shop::credits::scene_rewards::SceneEvidence;
     use std::sync::Arc;
 
+    use crate::chain_index::names::{
+        Answer, NameAuthority, NamesError, Observation, OwnedName, Purpose,
+    };
+    use crate::shop::credits::scene_rewards::{
+        GrantAsk, GrantRefusal, Prepare, apply_status, parse_new_program,
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    /// This fixture's world NAME has no holder. All scene and moderation
+    /// reads still go through the production adapter and owner APIs.
+    struct UnownedName;
+
+    #[async_trait::async_trait]
+    impl NameAuthority for UnownedName {
+        async fn owned_names(
+            &self,
+            _: &str,
+            _: Purpose,
+        ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
+            Ok(Answer {
+                value: Arc::default(),
+                observation: None,
+            })
+        }
+
+        async fn name_owner(
+            &self,
+            _: &str,
+            _: Purpose,
+        ) -> Result<Answer<Option<String>>, NamesError> {
+            Ok(Answer {
+                value: None,
+                observation: None,
+            })
+        }
+
+        async fn name_owners(
+            &self,
+            _: &[String],
+            _: Purpose,
+        ) -> Result<Answer<HashMap<String, Option<String>>>, NamesError> {
+            Ok(Answer {
+                value: HashMap::new(),
+                observation: None,
+            })
+        }
+
+        async fn still_current(&self, _: &Observation, _: Purpose) -> Result<bool, NamesError> {
+            Ok(true)
+        }
+
+        fn observes(&self) -> bool {
+            false
+        }
+    }
+
+    fn reward_credits(
+        pool: &sqlx::PgPool,
+        blocked_name: &str,
+        denylist: Arc<crate::content::Denylist>,
+    ) -> crate::shop::credits::Credits {
+        let credits = crate::shop::credits::Credits::new(pool.clone());
+        credits.attach_scene_evidence(Arc::new(SceneRewardEvidence {
+            land: Arc::new(crate::land_authz::LandAuthzState::new(
+                pool.clone(),
+                crate::http::Outbound::for_tests(),
+                crate::land_authz::Settings::for_tests(),
+            )),
+            names: Some(Arc::new(UnownedName)),
+            world_names: Arc::new(crate::worlds::core::names::NameDenyList::new(blocked_name)),
+            denylist,
+        }));
+        credits
+    }
+
+    async fn reward_totals(
+        pool: &sqlx::PgPool,
+        studio: &str,
+        program: &str,
+    ) -> (i64, i64, i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM credits.ledger l JOIN ops.admin_audit a ON a.id = l.admin_audit_id WHERE a.actor = 'scene-reward:' || $2), \
+                    (SELECT coalesce(sum(usd_cents), 0)::bigint FROM credits.studio_budget_entries WHERE studio_id = $1::uuid), \
+                    issued_cents, \
+                    (SELECT count(*) FROM credits.scene_reward_receipts WHERE program_id = $2::uuid) \
+             FROM credits.scene_reward_programs WHERE id = $2::uuid",
+        )
+        .bind(studio)
+        .bind(program)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Moderation must stop a retained scene both before preparation and
+    /// after preparation, at payment. Neither refusal changes accounting;
+    /// the receipt for a reward paid before moderation remains replayable.
+    #[tokio::test]
+    async fn world_moderation_refuses_new_rewards_without_spending_and_preserves_receipts() {
+        const DEPLOYER: &str = "0x00000000000000000000000000000000000000d1";
+        const PLAYER: &str = "0x00000000000000000000000000000000000000b1";
+        for moderation in [
+            "world",
+            "configured-name",
+            "stored-name",
+            "entity",
+            "remote-entity",
+        ] {
+            // One session also proves the evidence never needs a second checkout.
+            let Some(pool) = crate::db::scratch::pool(1).await else {
+                return;
+            };
+            let world = format!(
+                "r{}.dcl.eth",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            );
+            let entity = format!("bafkrewardmoderation{}", uuid::Uuid::new_v4().simple());
+            sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+                .bind(&world)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) \
+                 VALUES ($1, $2, '[]', $3, $4, ARRAY['0,0'], 1)",
+            )
+            .bind(&world).bind(&entity)
+            .bind(json!({"metadata":{"scene":{"base":"0,0","parcels":["0,0"]}}}))
+            .bind(DEPLOYER).execute(&pool).await.unwrap();
+            let studio: String = sqlx::query_scalar(
+                "INSERT INTO credits.studios (name, created_by) VALUES ($1, 'test') RETURNING id::text",
+            ).bind(&world).fetch_one(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO credits.studio_budget_entries (studio_id, usd_cents, kind, created_by) \
+                 VALUES ($1::uuid, 1000, 'deposit', 'test')",
+            ).bind(&studio).execute(&pool).await.unwrap();
+            let denylist = Arc::new(crate::content::Denylist::default());
+            denylist.bind_authority(pool.clone());
+            let credits = reward_credits(&pool, "", denylist.clone());
+            let body = json!({
+                "studioId": studio, "name":"Quest", "world":world, "parcel":"0,0", "deployers":[DEPLOYER],
+                "creditsPerReward":1, "ceilingCredits":100, "requiresName":false, "playerDailyLimit":5,
+            });
+            let program = parse_new_program(body.as_object().unwrap(), "admin").unwrap();
+            let program = credits.create_scene_reward_program(&program).await.unwrap();
+            credits
+                .change_scene_reward_program(&program.id, "admin", |p| {
+                    apply_status(
+                        p,
+                        json!({"status":"active", "expectedRevision":1})
+                            .as_object()
+                            .unwrap(),
+                    )
+                })
+                .await
+                .unwrap();
+            let ask = |outcome: &str| GrantAsk {
+                program_id: program.id.clone(),
+                claim: crate::shared::authoritative_delegation::DelegationScope {
+                    world: world.clone(),
+                    scene_id: entity.clone(),
+                    parcel: "0,0".into(),
+                },
+                recipient: PLAYER.into(),
+                outcome_id: outcome.into(),
+                recipient_connected: true,
+            };
+            let Prepare::Ready(first) = credits
+                .prepare_scene_reward(ask("paid"), true, chrono::Utc::now())
+                .await
+                .unwrap()
+            else {
+                panic!("first reward must be ready")
+            };
+            let paid = credits.pay_scene_reward(&first).await.unwrap();
+            assert!(!paid.replayed);
+            let Prepare::Ready(pending) = credits
+                .prepare_scene_reward(ask("pending"), true, chrono::Utc::now())
+                .await
+                .unwrap()
+            else {
+                panic!("second reward must be ready before moderation")
+            };
+            let before = reward_totals(&pool, &studio, &program.id).await;
+            assert_eq!(before, (1, 990, 10, 1));
+            let mut configured = "";
+            match moderation {
+                "world" => {
+                    sqlx::query("UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1")
+                        .bind(&world).execute(&pool).await.unwrap();
+                }
+                "configured-name" => configured = &world,
+                "stored-name" => {
+                    crate::explore::api::lists::set_local(
+                        &pool,
+                        "banned-names",
+                        world.strip_suffix(".dcl.eth").unwrap(),
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                }
+                "entity" => {
+                    crate::content::denylist::add(&pool, &entity, "test")
+                        .await
+                        .unwrap();
+                }
+                "remote-entity" => denylist.set_remote("test", [entity.clone()]),
+                _ => unreachable!(),
+            }
+            // A fresh adapter represents the authorities in effect after the
+            // name policy's normal refresh (or a configuration restart).
+            let moderated = reward_credits(&pool, configured, denylist);
+            assert_eq!(
+                moderated.pay_scene_reward(&pending).await,
+                Err(GrantRefusal::Unavailable),
+                "{moderation}"
+            );
+            assert!(
+                matches!(
+                    moderated
+                        .prepare_scene_reward(ask("new"), true, chrono::Utc::now())
+                        .await,
+                    Err(GrantRefusal::NotAvailable)
+                ),
+                "{moderation}"
+            );
+            let Prepare::Answered(replayed) = moderated
+                .prepare_scene_reward(ask("paid"), true, chrono::Utc::now())
+                .await
+                .unwrap()
+            else {
+                panic!("a paid receipt must survive {moderation}")
+            };
+            assert_eq!(replayed.receipt_id, paid.receipt_id);
+            assert!(replayed.replayed);
+            assert_eq!(
+                reward_totals(&pool, &studio, &program.id).await,
+                before,
+                "{moderation}"
+            );
+        }
+    }
+
     /// The production evidence reads each owner's tables on the grant's
     /// connection: a world's local scene and its owner and permission
     /// holders, a Genesis City scene unless denied; a NAME, or a LAND index
@@ -1270,6 +1523,8 @@ mod scene_reward_evidence_tests {
                 crate::land_authz::Settings::for_tests(),
             )),
             names: None,
+            world_names: Arc::default(),
+            denylist: Arc::default(),
         };
         let suffix = uuid::Uuid::new_v4().simple().to_string();
         let world = format!("e{}.dcl.eth", &suffix[..12]);
