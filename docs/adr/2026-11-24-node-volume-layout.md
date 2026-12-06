@@ -132,7 +132,11 @@ MLS payload with its owner before assigning it to a restricted tree.
   volume. Before enabling a generator, verify that its work volume is separate
   from uploads and that confinement is supported and enforced. Refuse generation
   when either check fails. This separation is an accepted placement choice;
-  its implementation and deployment validation remain prerequisites for activation.
+  deployment validation remains a prerequisite for activation. The node offers
+  `GENERATOR_CONFINEMENT=strict` for the Bevy avatar renderer and the direct
+  imposter baker; it preserves the callers' work claims and refuses unsupported
+  work mounts or confinement. The default is `off`; see the
+  [generator work requirements](../../services/catalyst/docs/storage.md#generator-work-volumes).
   Evict completed cache files before refusing new
   work. Each pod sweeps its recognized abandoned work while protecting active
   owners. Keep imposter bake demand, locks and quarantine under the existing

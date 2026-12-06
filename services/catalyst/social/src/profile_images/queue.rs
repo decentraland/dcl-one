@@ -216,10 +216,24 @@ impl RenderQueue {
             }
         };
 
+        let job = match self.inner.renderer.confined() {
+            Some(volume) => match volume.prepare_claimed_job(
+                &claim.dir,
+                crate::shared::generator_work::GpuAccess::CharDevices,
+            ) {
+                Ok(job) => Some(job),
+                Err(e) => return RenderOutcome::Failed(format!("render confinement: {e}")),
+            },
+            None => None,
+        };
+        let work = match &job {
+            Some(job) => super::render::RenderWork::Confined(job),
+            None => super::render::RenderWork::Unconfined(&claim.dir),
+        };
         let result = self
             .inner
             .renderer
-            .render(entity, &avatar, &self.inner.content_base, &claim.dir)
+            .render(entity, &avatar, &self.inner.content_base, work)
             .await;
 
         let outcome = match result {

@@ -111,3 +111,32 @@ Worlds uploads and Builder videos, protect active work even when a process
 pauses beyond the stale threshold. Cleanup preserves unrecognized entries and
 uncertain ownership. Destination-staging ownership and total scratch capacity
 remain requirements for the mounted-layout rollout.
+
+## Generator work volumes
+
+`GENERATOR_CONFINEMENT=off` (the default) preserves the configured renderer and
+baker behavior. `GENERATOR_CONFINEMENT=strict` requires Linux Landlock ABI 3 or
+newer, a supported ext4 or XFS block filesystem and a separate work volume for
+each enabled generator. Set `PROFILE_IMAGES_RENDER_WORKDIR` for the Bevy avatar
+renderer and `IMPOSTER_BAKES_DIR` for the imposter baker to existing absolute
+directories on those volumes. Strict mode refuses the Godot avatar renderer and
+a baker display wrapper. It refuses startup when the work mount shares its
+filesystem with the configured blob trees, uploads, caches, publications or the
+other enabled generator. Missing protected directories are checked using their
+nearest existing ancestor; mount all final storage before starting the node.
+
+Each caller keeps its existing ownership lock through execution, reading the
+result and publication. The child and its descendants receive write access only
+inside that claimed job directory (plus the selected GPU character devices).
+HOME, TMPDIR and XDG paths point inside the job. Standard output and error are
+drained continuously with at most 64 KiB retained per stream. A timeout or
+cancellation kills the child process group; the abandoned-work collector cannot
+claim the work while its owner holds the lock.
+
+The mount-table and filesystem checks establish local separation, not the cloud
+volume's configured capacity or expected physical identity. Before activation,
+verify a fixed-size backing volume, production kernel support and replacement
+behavior. These checks do not reserve capacity for uploads or bound the combined
+use of upload spools, peer snapshots and caches. That admission policy and
+shared-filesystem lock recovery remain deployment blockers under the
+[node-volume decision](../../../docs/adr/2026-11-24-node-volume-layout.md).

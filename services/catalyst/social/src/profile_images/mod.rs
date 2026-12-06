@@ -47,7 +47,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::shared::routing::get;
-use anyhow::bail;
+use anyhow::{Context, bail};
 use axum::Router;
 use sqlx::PgPool;
 
@@ -69,6 +69,8 @@ pub const DEFAULT_RENDER_TIMEOUT_SECONDS: u64 = 120;
 pub struct RawSettings {
     /// `PROFILE_IMAGES_CACHE_DIR` (empty: [`DEFAULT_CACHE_DIR`]): render scratch only.
     pub cache_dir: String,
+    /// Strict generator confinement: protected storage roots; None leaves it off.
+    pub confine: Option<Vec<PathBuf>>,
     /// `PROFILE_IMAGES_CACHE_TTL_SECONDS` (86400; 0 = never expires).
     pub cache_ttl_seconds: u64,
     /// `PROFILE_IMAGES_CACHE_MAX_BYTES` (0 = unbounded): the images' blob budget.
@@ -198,6 +200,34 @@ impl Settings {
                     (godot_bin, Some(work_root))
                 }
             };
+            let workdir_root = non_empty(&raw.render_workdir)
+                .unwrap_or_else(|| format!("{cache_dir}/.render-tmp"));
+            let confined = if let Some(protected) = &raw.confine {
+                anyhow::ensure!(
+                    backend == RenderBackend::Bevy,
+                    "GENERATOR_CONFINEMENT=strict supports only the bevy avatar renderer"
+                );
+                anyhow::ensure!(
+                    !raw.render_workdir.trim().is_empty(),
+                    "GENERATOR_CONFINEMENT=strict requires PROFILE_IMAGES_RENDER_WORKDIR"
+                );
+                anyhow::ensure!(
+                    std::path::Path::new(&workdir_root).is_absolute(),
+                    "PROFILE_IMAGES_RENDER_WORKDIR must be absolute in strict mode"
+                );
+                let mut protected = protected.clone();
+                protected.push(PathBuf::from(&cache_dir));
+                Some(std::sync::Arc::new(
+                    crate::shared::generator_work::open_confined(
+                        std::path::Path::new(&workdir_root),
+                        &protected,
+                        crate::shared::generator_work::GpuAccess::CharDevices,
+                    )
+                    .context("PROFILE_IMAGES_RENDER_WORKDIR confinement")?,
+                ))
+            } else {
+                None
+            };
             Some(RenderSettings {
                 backend,
                 bin,
@@ -219,8 +249,8 @@ impl Settings {
                     raw.render_timeout_seconds
                 },
                 max_concurrent: crate::casts::to_usize(raw.render_max_concurrent.max(1)),
-                workdir_root: non_empty(&raw.render_workdir)
-                    .unwrap_or_else(|| format!("{cache_dir}/.render-tmp")),
+                workdir_root,
+                confined,
             })
         } else {
             None

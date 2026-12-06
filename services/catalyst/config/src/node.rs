@@ -64,6 +64,10 @@ pub struct NodeConfig {
     #[command(flatten)]
     pub storage: StorageConfig,
 
+    /// Require Linux Landlock and separate block work volumes for enabled generators.
+    #[arg(long, env = "GENERATOR_CONFINEMENT", default_value = "off", value_parser = ["off", "strict"])]
+    pub generator_confinement: String,
+
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     pub rust_log: String,
 

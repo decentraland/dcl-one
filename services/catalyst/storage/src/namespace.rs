@@ -185,9 +185,6 @@ const CLAIMED_WORK_OPS: &[FsOp] = &[
     FsOp::ExclusiveLock,
     FsOp::ListAndStat,
 ];
-/// Local work without a file claim.
-const WORK_OPS: &[FsOp] = &[FsOp::CreateNew, FsOp::Fsync, FsOp::ListAndStat];
-
 /// Every namespace of the node, in [`Namespace`] order.
 pub const REGISTRY: &[NamespaceSpec] = &[
     NamespaceSpec {
@@ -338,7 +335,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         key: KeyFormat::WorkDir,
         cleanup: Cleanup::LocalOwner,
         backing: BackingStore::PodLocal,
-        fs_ops: WORK_OPS,
+        fs_ops: CLAIMED_WORK_OPS,
     },
     NamespaceSpec {
         namespace: Namespace::ImposterBakes,

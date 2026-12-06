@@ -36,7 +36,7 @@
 //! error instead of running the command unconfined.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use imp::{GeneratorJob, GeneratorWorkVolume};
 
@@ -72,6 +72,100 @@ pub enum GpuAccess {
 pub enum ChildOutput {
     Discard,
     Capture,
+}
+
+/// Opens the work volume of a caller that opted into confinement, so a node
+/// that cannot confine its generator refuses to start instead of failing its
+/// first job. `work_root` must exist and pass [`GeneratorWorkVolume::verify`]
+/// against `protected`, and a probe job, removed again, proves the Landlock
+/// ruleset can be built. A protected directory not created yet is checked at
+/// its nearest existing ancestor, the filesystem it would be created on.
+pub fn open_confined(
+    work_root: &Path,
+    protected: &[PathBuf],
+    gpu: GpuAccess,
+) -> Result<GeneratorWorkVolume, GeneratorWorkError> {
+    let existing = protected
+        .iter()
+        .map(|path| nearest_existing(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&Path> = existing.iter().map(PathBuf::as_path).collect();
+    let volume = GeneratorWorkVolume::verify(work_root, &refs)?;
+    let probe = volume.create_job(&format!("probe-{}", uuid::Uuid::new_v4().simple()), gpu)?;
+    let _ = std::fs::remove_dir_all(probe.path());
+    Ok(volume)
+}
+
+/// Waits for a generator while draining its pipes, retaining only a bounded
+/// tail per stream. Cancelling the wait kills the generator's process group.
+/// The child must have been spawned in a new process group with kill_on_drop.
+pub async fn wait_bounded(
+    mut child: tokio::process::Child,
+) -> std::io::Result<std::process::Output> {
+    struct Group(Option<u32>);
+    impl Drop for Group {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
+                // The child owns this group, and its id is never supplied by a request.
+                #[allow(
+                    unsafe_code,
+                    reason = "kill the generator process group on cancellation"
+                )]
+                // SAFETY: kill takes only integers; the positive child id names its own process group.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = self.0;
+        }
+    }
+    async fn tail<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> std::io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let Some(mut pipe) = pipe else {
+            return Ok(Vec::new());
+        };
+        const LIMIT: usize = 64 * 1024;
+        let mut result = Vec::new();
+        let mut chunk = [0; 8192];
+        loop {
+            let n = pipe.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            let drop = (result.len() + n).saturating_sub(LIMIT);
+            result.drain(..drop);
+            result.extend_from_slice(&chunk[..n]);
+        }
+        Ok(result)
+    }
+    let _group = Group(child.id());
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (status, stdout, stderr) = tokio::try_join!(child.wait(), tail(stdout), tail(stderr))?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn nearest_existing(path: &Path) -> Result<PathBuf, GeneratorWorkError> {
+    path.ancestors()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .find(|p| p.exists())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| GeneratorWorkError::Unverified {
+            path: path.to_path_buf(),
+            reason: "neither the directory nor any ancestor exists".into(),
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -215,6 +309,29 @@ mod imp {
                 let _ = fs::remove_dir_all(&dir);
             }
             job
+        }
+
+        /// Prepares a fresh directory whose ownership lock the caller holds
+        /// through child execution, publication and removal. The caller must
+        /// prevent renames or replacement while this handle exists.
+        pub fn prepare_claimed_job(
+            &self,
+            dir: &Path,
+            gpu: GpuAccess,
+        ) -> Result<GeneratorJob, GeneratorWorkError> {
+            require_abi(landlock_abi())?;
+            let canonical = fs::canonicalize(dir).map_err(io_error("resolving claimed job"))?;
+            if canonical != dir || canonical == self.root || !canonical.starts_with(&self.root) {
+                return Err(GeneratorWorkError::Unverified {
+                    path: dir.to_path_buf(),
+                    reason: "the claimed job must be a canonical child of the verified root".into(),
+                });
+            }
+            let ruleset = self.prepare_job(dir, gpu)?;
+            Ok(GeneratorJob {
+                dir: canonical,
+                ruleset,
+            })
         }
 
         fn prepare_job(&self, dir: &Path, gpu: GpuAccess) -> Result<OwnedFd, GeneratorWorkError> {
@@ -1019,6 +1136,70 @@ mod imp {
             ));
         }
 
+        #[test]
+        fn open_confined_refuses_one_filesystem_and_a_missing_root() {
+            let fixture = Fixture::new();
+            // A protected directory not created yet is checked where it would be.
+            assert!(matches!(
+                super::super::open_confined(
+                    &fixture.work(),
+                    &[fixture.uploads().join("not/yet")],
+                    GpuAccess::None
+                ),
+                Err(GeneratorWorkError::SharedFilesystem { .. }
+                    | GeneratorWorkError::Unverified { .. })
+            ));
+            assert!(matches!(
+                super::super::open_confined(
+                    &fixture.base.join("missing"),
+                    &[fixture.uploads()],
+                    GpuAccess::None
+                ),
+                Err(GeneratorWorkError::Io { .. })
+            ));
+            let entries: Vec<_> = fs::read_dir(fixture.work()).expect("work").collect();
+            assert_eq!(entries.len(), 1, "no probe job is left");
+        }
+
+        #[test]
+        fn a_missing_directory_is_checked_at_its_nearest_ancestor() {
+            let fixture = Fixture::new();
+            assert_eq!(
+                super::super::nearest_existing(&fixture.uploads().join("a/b")).expect("ancestor"),
+                fixture.uploads()
+            );
+            assert_eq!(
+                super::super::nearest_existing(Path::new("no-such-dir/x")).expect("ancestor"),
+                Path::new(".")
+            );
+        }
+
+        /// With `GENERATOR_WORK_TEST_PROTECTED_DIR`, a verified volume opens,
+        /// its probe job proves the ruleset and is removed again.
+        #[test]
+        fn open_confined_probes_and_leaves_no_job() {
+            let Some(protected) = std::env::var_os("GENERATOR_WORK_TEST_PROTECTED_DIR") else {
+                skip(
+                    "open_confined_probes_and_leaves_no_job",
+                    "GENERATOR_WORK_TEST_PROTECTED_DIR is unset",
+                );
+                return;
+            };
+            if !landlock_ready("open_confined_probes_and_leaves_no_job") {
+                return;
+            }
+            let fixture = Fixture::new();
+            let volume = super::super::open_confined(
+                &fixture.work(),
+                &[PathBuf::from(protected).join("not-created")],
+                GpuAccess::CharDevices,
+            )
+            .expect("separate filesystems");
+            let entries: Vec<_> = fs::read_dir(fixture.work()).expect("work").collect();
+            assert_eq!(entries.len(), 1, "the probe job is removed");
+            volume.create_job("job-1", GpuAccess::None).expect("job");
+        }
+
         /// Set `GENERATOR_WORK_TEST_PROTECTED_DIR` to a directory on another
         /// block filesystem than `TMPDIR` to run verification end to end.
         #[tokio::test]
@@ -1036,7 +1217,24 @@ mod imp {
             let fixture = Fixture::new();
             let volume = GeneratorWorkVolume::verify(&fixture.work(), &[Path::new(&protected)])
                 .expect("separate filesystems");
-            let job = volume.create_job("job-1", GpuAccess::None).expect("job");
+            let claimed = fixture.work().join("staging/claimed");
+            fs::create_dir_all(&claimed).unwrap();
+            let job = volume
+                .prepare_claimed_job(&claimed, GpuAccess::None)
+                .expect("claimed job");
+            assert!(
+                volume
+                    .prepare_claimed_job(&fixture.work(), GpuAccess::None)
+                    .is_err()
+            );
+            assert!(
+                volume
+                    .prepare_claimed_job(
+                        &fixture.work().join("staging/../staging/claimed"),
+                        GpuAccess::None
+                    )
+                    .is_err()
+            );
             let out = run(&job, "echo ok > out", &[]).await;
             assert!(out.status.success());
             assert_denied(&job, r#"echo x > "$1""#, &fixture.work().join("sibling/f")).await;
@@ -1066,6 +1264,14 @@ mod imp {
             ))
         }
 
+        pub fn prepare_claimed_job(
+            &self,
+            _dir: &Path,
+            _gpu: GpuAccess,
+        ) -> Result<GeneratorJob, GeneratorWorkError> {
+            match self.0 {}
+        }
+
         pub fn create_job(
             &self,
             _name: &str,
@@ -1087,5 +1293,63 @@ mod imp {
         ) -> Result<Child, GeneratorWorkError> {
             match self.0 {}
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod output_tests {
+    use std::process::Stdio;
+
+    #[tokio::test]
+    async fn generator_output_is_drained_with_bounded_tails() {
+        let child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", "head -c 200000 /dev/zero; printf end; head -c 200000 /dev/zero >&2; printf err >&2"])
+            .process_group(0).kill_on_drop(true)
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let out = super::wait_bounded(child).await.unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 65536);
+        assert_eq!(out.stderr.len(), 65536);
+        assert!(out.stdout.ends_with(b"end"));
+        assert!(out.stderr.ends_with(b"err"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelling_generator_wait_kills_descendants() {
+        use tokio::io::AsyncBufReadExt;
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .process_group(0)
+            .kill_on_drop(true)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
+        child.stdout = Some(stdout.into_inner());
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                super::wait_bounded(child)
+            )
+            .await
+            .is_err()
+        );
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .is_some_and(|s| s.rsplit(") ").next().is_some_and(|s| !s.starts_with('Z')))
+        };
+        for _ in 0..100 {
+            if !alive() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("generator descendant outlived cancellation");
     }
 }

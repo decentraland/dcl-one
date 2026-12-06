@@ -8,6 +8,18 @@ pub(super) fn imposters_bake_settings(config: &Config) -> explore::imposters::Ra
     let non_empty = Config::non_empty;
     explore::imposters::RawBakeSettings {
         enabled: config.imposters.bvimposters_bake_enabled,
+        confine: generator_confinement(config).map(|mut paths| {
+            if config.social.profile_images_render_enabled
+                && !config
+                    .social
+                    .profile_images_render_workdir
+                    .trim()
+                    .is_empty()
+            {
+                paths.push(config.social.profile_images_render_workdir.clone().into());
+            }
+            paths
+        }),
         wrapper: non_empty(&config.imposters.bvimposters_bake_wrapper),
         impost_bin: non_empty(&config.imposters.bvimposters_impost_bin),
         impost_server: non_empty(&config.imposters.bvimposters_impost_server),
@@ -253,10 +265,73 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
     }
 }
 
+/// Storage roots a generator must never share its write filesystem with.
+pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::PathBuf>> {
+    if config.node.generator_confinement != "strict" {
+        return None;
+    }
+    let storage = &config.node.storage;
+    let mut paths = vec![
+        std::path::PathBuf::from(&storage.storage_root_folder),
+        std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
+        std::path::PathBuf::from(&config.imposters.bvimposters_store_root),
+        std::path::PathBuf::from(&config.social.profile_images_cache_dir),
+    ];
+    paths.extend(
+        [
+            storage.storage_content_dir.clone(),
+            storage.storage_item_files_dir.clone(),
+            storage.storage_report_evidence_dir.clone(),
+            storage.storage_scratch_dir.clone(),
+            config.content.upload_spool_folder.clone(),
+            config
+                .social
+                .badges_assets_dir
+                .as_ref()
+                .map(std::path::PathBuf::from),
+            config.explore.asset_bundles_dir.clone(),
+            config.imposters.imposters_dir.clone(),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    Some(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn strict_generators_protect_independent_storage_bindings() {
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("GENERATOR_CONFINEMENT", "strict"),
+            ("STORAGE_CONTENT_DIR", "/mnt/content"),
+            ("STORAGE_ITEM_FILES_DIR", "/mnt/items"),
+            ("STORAGE_REPORT_EVIDENCE_DIR", "/mnt/evidence"),
+            ("STORAGE_SCRATCH_DIR", "/mnt/uploads"),
+            ("UPLOAD_SPOOL_FOLDER", "/mnt/spool"),
+        ])
+        .unwrap();
+        let paths = super::generator_confinement(&config).unwrap();
+        for expected in [
+            "/mnt/content",
+            "/mnt/items",
+            "/mnt/evidence",
+            "/mnt/uploads",
+            "/mnt/spool",
+        ] {
+            assert!(
+                paths.iter().any(|p| p == std::path::Path::new(expected)),
+                "{expected}"
+            );
+        }
+        let mut off = config;
+        off.node.generator_confinement = "off".into();
+        assert!(super::generator_confinement(&off).is_none());
+    }
 
     #[test]
     fn cleanup_standby_requires_leases_livekit_and_nats() {

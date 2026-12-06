@@ -106,6 +106,7 @@ fn filesystem_contracts_name_what_their_writers_need() {
         Namespace::WorldSceneUploads,
         Namespace::ItemVideoUploads,
         Namespace::PeerSnapshots,
+        Namespace::AvatarRenders,
         Namespace::ImposterBakes,
         Namespace::PulseReplay,
     ] {

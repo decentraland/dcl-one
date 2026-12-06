@@ -44,8 +44,8 @@
 //! answers `/about` with 200 (a bootstrapping node answers 503, and the
 //! renderer then never loads a scene); until then the tile is dropped
 //! without counting against it, and the next miss asks again. The
-//! renderer's output goes to `impost.log` in the staging directory, and a
-//! failed bake carries its last lines.
+//! renderer's output is drained into bounded memory tails; a failed bake
+//! carries those tails.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,6 +78,7 @@ pub struct BakeConfig {
     /// `BVIMPOSTERS_BAKE_WRAPPER`: a command prefix giving the renderer its
     /// display (e.g. `xvfb-run -a`); empty runs it directly.
     pub wrapper: String,
+    pub confined: Option<Arc<crate::shared::generator_work::GeneratorWorkVolume>>,
     /// `BVIMPOSTERS_IMPOST_BIN`.
     pub bin: String,
     /// `BVIMPOSTERS_IMPOST_SERVER`: the realm the renderer loads.
@@ -691,23 +692,6 @@ pub fn bake_args(tile: TileKey, cfg: &BakeConfig, staging: &Path) -> Vec<String>
     args
 }
 
-/// Kills the process group a bake child leads (`process_group(0)`).
-#[cfg(unix)]
-#[allow(unsafe_code, reason = "libc killpg on the bake process group")]
-fn kill_group(pid: u32) {
-    let Ok(pgid) = i32::try_from(pid) else {
-        tracing::warn!(
-            pid,
-            "bake process id is out of range; not killing its group"
-        );
-        return;
-    };
-    // SAFETY: killpg takes plain integers and touches no memory.
-    unsafe {
-        libc::killpg(pgid, libc::SIGKILL);
-    }
-}
-
 pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> Result<usize> {
     // The lock is held until this function returns: through the bake, the
     // harvest and the removal of the directory, so no sweep takes it
@@ -725,54 +709,78 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
     let program = argv.remove(0);
 
     tracing::info!(tile = %tile.label(), %program, args = ?argv, "bake starting");
-    let log_path = staging.join("impost.log");
-    let log = std::fs::File::create(&log_path)
-        .with_context(|| format!("creating {}", log_path.display()))?;
-    let log_err = log.try_clone().context("cloning the bake log handle")?;
     let mut cmd = tokio::process::Command::new(&program);
-    cmd.args(&argv)
-        .env("XDG_DATA_HOME", staging.join("xdg/data"))
-        .env("XDG_CACHE_HOME", staging.join("xdg/cache"))
-        .env("XDG_CONFIG_HOME", staging.join("xdg/config"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(log_err));
+    cmd.args(&argv);
     #[cfg(unix)]
     cmd.process_group(0);
     cmd.kill_on_drop(true);
-    let spawned = cmd.spawn();
-    // The command holds the log handles until it drops; close them here as before.
-    drop(cmd);
-    let mut child = match spawned {
+    let job = match cfg
+        .confined
+        .as_ref()
+        .map(|volume| {
+            volume.prepare_claimed_job(
+                &staging,
+                crate::shared::generator_work::GpuAccess::CharDevices,
+            )
+        })
+        .transpose()
+    {
+        Ok(job) => job,
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(e).context("preparing confined bake");
+        }
+    };
+    let spawned = match &job {
+        Some(job) => job
+            .spawn(cmd, crate::shared::generator_work::ChildOutput::Capture)
+            .map_err(anyhow::Error::from),
+        None => {
+            cmd.env("XDG_DATA_HOME", staging.join("xdg/data"))
+                .env("XDG_CACHE_HOME", staging.join("xdg/cache"))
+                .env("XDG_CONFIG_HOME", staging.join("xdg/config"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd.spawn().map_err(anyhow::Error::from)
+        }
+    };
+    let child = match spawned {
         Ok(child) => child,
         Err(e) => {
             let _ = tokio::fs::remove_dir_all(&staging).await;
             return Err(e).with_context(|| format!("spawning {program}"));
         }
     };
-    #[cfg(unix)]
-    let pid = child.id();
-
-    let status = match tokio::time::timeout(cfg.timeout, child.wait()).await {
-        Ok(waited) => waited.context("waiting for bake process")?,
-        Err(_) => {
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                kill_group(pid);
-            }
-            // No process groups here: kill the child itself.
-            #[cfg(not(unix))]
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            let tail = log_tail(&log_path).await;
+    let output = tokio::time::timeout(
+        cfg.timeout,
+        crate::shared::generator_work::wait_bounded(child),
+    )
+    .await;
+    match output {
+        Ok(Ok(output)) if output.status.success() => {}
+        result => {
             let _ = tokio::fs::remove_dir_all(&staging).await;
-            return Err(anyhow!("bake timed out after {:?}{tail}", cfg.timeout));
+            return Err(match result {
+                Ok(Ok(output)) => {
+                    let text = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    let lines: Vec<_> = text
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .rev()
+                        .take(3)
+                        .collect();
+                    let tail = lines.into_iter().rev().collect::<Vec<_>>().join(" | ");
+                    anyhow!("bake exited with {}; impost: {tail}", output.status)
+                }
+                Ok(Err(e)) => anyhow!(e).context("waiting for bake process"),
+                Err(_) => anyhow!("bake timed out after {:?}", cfg.timeout),
+            });
         }
-    };
-    if !status.success() {
-        let tail = log_tail(&log_path).await;
-        let _ = tokio::fs::remove_dir_all(&staging).await;
-        return Err(anyhow!("bake exited with {status}{tail}"));
     }
 
     let harvested = {
@@ -792,19 +800,6 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
 }
 
 /// Lands every verified zip under `staging/imposters/realms/*/{0..=max_level}/`.
-/// The renderer's last lines, for the failure it caused.
-async fn log_tail(path: &Path) -> String {
-    let Ok(text) = tokio::fs::read_to_string(path).await else {
-        return String::new();
-    };
-    let lines: Vec<&str> = text.lines().rev().take(3).collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    let lines: Vec<&str> = lines.into_iter().rev().collect();
-    format!("; impost: {}", lines.join(" | "))
-}
-
 pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<usize> {
     let store: &FileCache = &target.store;
     let mut count = 0;
@@ -870,6 +865,7 @@ mod tests {
 
     fn test_cfg(bin: &str) -> BakeConfig {
         BakeConfig {
+            confined: None,
             // Through sh, not exec: exec of the just-written script fails with
             // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".to_string(),
@@ -1543,5 +1539,84 @@ mod tests {
             source = e.source();
         }
         assert!(chain.iter().any(|e| e.contains("RFC 6761")), "{chain:?}");
+    }
+    /// A confined bake writes its zips, and HOME, TMPDIR and the XDG dirs,
+    /// inside its job; the harvest lands them in the store; a write into the
+    /// store, beside the job or into the store's tmp/ is refused; and the job
+    /// is gone afterwards.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires GENERATOR_WORK_TEST_PROTECTED_DIR on a separate block filesystem"]
+    async fn a_confined_bake_writes_only_inside_its_job() {
+        let dir = tempdir("bake-confined");
+        let store = store(&dir);
+        let work = dir.0.join("work");
+        let fixtures = dir.0.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::write(
+            fixtures.join("2,4.777.zip"),
+            zips::test_zip_bytes(2, 4, 777),
+        )
+        .unwrap();
+        let escapes = [
+            store.store_dir().join("escaped"),
+            store.tmp_dir().join("escaped"),
+            work.join("escaped"),
+            dir.0.join("escaped"),
+        ];
+        let body = format!(
+            "out=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--zip-output\" ]; then out=\"$2\"; fi\n  shift\ndone\n\
+             [ \"$PWD\" = \"$out\" ] || exit 7\n\
+             case \"$HOME|$TMPDIR|$XDG_CACHE_HOME\" in \"$out/home|$out/tmp|$out/home/.cache\") ;; *) exit 8 ;; esac\n\
+             for f in '{}' '{}' '{}' '{}'; do echo x > \"$f\" && exit 9; done\n\
+             mkdir -p \"$out/imposters/realms/enc/1\" \"$TMPDIR/scratch\"\n\
+             cp '{f}/2,4.777.zip' \"$out/imposters/realms/enc/1/\"",
+            escapes[0].display(),
+            escapes[1].display(),
+            escapes[2].display(),
+            escapes[3].display(),
+            f = fixtures.display()
+        );
+        let script = write_script(&dir.0, "confined-impost.sh", &body);
+        let Some(protected) = std::env::var_os("GENERATOR_WORK_TEST_PROTECTED_DIR") else {
+            panic!(
+                "set GENERATOR_WORK_TEST_PROTECTED_DIR to run the confined bake acceptance test"
+            );
+        };
+        std::fs::create_dir_all(&work).unwrap();
+        let volume = crate::shared::generator_work::open_confined(
+            &work,
+            &[PathBuf::from(protected)],
+            crate::shared::generator_work::GpuAccess::CharDevices,
+        )
+        .unwrap();
+        let mut cfg = test_cfg(&script);
+        cfg.wrapper.clear();
+        cfg.confined = Some(Arc::new(volume));
+        let target = BakeTarget::new(store.clone(), Some(work.clone()), None);
+        let tile = TileKey::new(1, 2, 4).unwrap();
+        let mut result = run_bake(&cfg, &target, tile).await;
+        for _ in 0..20 {
+            if !result
+                .as_ref()
+                .is_err_and(|e| format!("{e:#}").contains("Text file busy"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            result = run_bake(&cfg, &target, tile).await;
+        }
+        let harvested = result.unwrap();
+        assert_eq!(harvested, 1);
+        assert!(store.store_dir().join("1").join("2,4.777.zip").exists());
+        for escape in &escapes {
+            assert!(!escape.exists(), "{} was written", escape.display());
+        }
+        assert_eq!(
+            std::fs::read_dir(&target.staging_dir).unwrap().count(),
+            0,
+            "the claimed job is removed"
+        );
+        assert_eq!(staging_entries(&store), 0);
     }
 }

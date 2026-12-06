@@ -110,6 +110,8 @@ pub struct RawSettings {
 #[derive(Clone, Debug, Default)]
 pub struct RawBakeSettings {
     pub enabled: bool,
+    /// Strict generator confinement: protected storage roots; None leaves it off.
+    pub confine: Option<Vec<PathBuf>>,
     pub wrapper: Option<String>,
     pub impost_bin: Option<String>,
     pub impost_server: Option<String>,
@@ -198,7 +200,31 @@ impl Settings {
         let bake = if raw.bake.enabled {
             let server = non_empty(&raw.bake.impost_server)
                 .context("BVIMPOSTERS_IMPOST_SERVER (the realm the renderer loads) is required with BVIMPOSTERS_BAKE_ENABLED")?;
+            let confined = if let Some(protected) = &raw.bake.confine {
+                anyhow::ensure!(
+                    non_empty(&raw.bake.wrapper).is_none(),
+                    "GENERATOR_CONFINEMENT=strict requires the imposter baker without a display wrapper"
+                );
+                let root = raw
+                    .bake_dir
+                    .as_ref()
+                    .context("GENERATOR_CONFINEMENT=strict requires IMPOSTER_BAKES_DIR")?;
+                let mut protected = protected.clone();
+                protected.push(store_root.clone());
+                protected.extend(raw.publication_dir.iter().cloned());
+                Some(Arc::new(
+                    crate::shared::generator_work::open_confined(
+                        root,
+                        &protected,
+                        crate::shared::generator_work::GpuAccess::CharDevices,
+                    )
+                    .context("IMPOSTER_BAKES_DIR confinement")?,
+                ))
+            } else {
+                None
+            };
             Some(bake::BakeConfig {
+                confined,
                 wrapper: non_empty(&raw.bake.wrapper).unwrap_or_default(),
                 bin: non_empty(&raw.bake.impost_bin).unwrap_or_else(|| "impost".to_string()),
                 server,
@@ -758,6 +784,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, realm).await });
         let mut settings = Settings::for_tests(dir.0.join("root"));
         settings.bake = Some(bake::BakeConfig {
+            confined: None,
             // Through sh, not exec: exec of the just-written script fails with
             // ETXTBSY while a sibling test's forked child still holds its write fd.
             wrapper: "/bin/sh".into(),
@@ -966,6 +993,25 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert!(!stored.exists());
+    }
+
+    #[test]
+    fn strict_bake_refuses_implicit_work_or_display_wrapper() {
+        let raw = || RawSettings {
+            bake: RawBakeSettings {
+                enabled: true,
+                confine: Some(vec![]),
+                impost_server: Some("http://localhost".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let error = Settings::resolve(raw()).unwrap_err().to_string();
+        assert!(error.contains("IMPOSTER_BAKES_DIR"), "{error}");
+        let mut wrapped = raw();
+        wrapped.bake.wrapper = Some("xvfb-run".into());
+        let error = Settings::resolve(wrapped).unwrap_err().to_string();
+        assert!(error.contains("display wrapper"), "{error}");
     }
 
     #[test]
@@ -1267,6 +1313,7 @@ mod tests {
 
     fn test_bake(server: &str) -> bake::BakeConfig {
         bake::BakeConfig {
+            confined: None,
             wrapper: String::new(),
             bin: "impost".to_string(),
             server: server.to_string(),
