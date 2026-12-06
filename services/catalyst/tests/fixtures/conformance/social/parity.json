@@ -833,18 +833,18 @@
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
-          "test": "cyclic_scan_reconsiders_duration_edits_new_backdated_rows_and_recurrence_changes",
-          "scope": "Target PostgreSQL collector cycles revisit late/backdated keys, duration edits and appended recurrence windows; durable receipts retain counter idempotence. Native scheduling is an implementation difference, not a source timing capture."
+          "test": "the_pending_set_follows_every_writer_schedule",
+          "scope": "Target PostgreSQL writers journal every change (late or backdated inserts, duration edits, appended recurrence dates, promotions, receipts written or removed elsewhere, resets of the derived tables); after each drain the pending set equals the event's expansion, and durable receipts retain counter idempotence. Native scheduling is an implementation difference, not a source timing capture."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
-          "test": "failed_and_cancelled_pages_retain_the_cursor_and_roll_back_receipts_with_counters",
-          "scope": "Actual PostgreSQL failure and cancellation barriers preserve the current cursor and atomic producer receipt/counter transaction; restart replays committed receipts safely."
+          "test": "an_uncommitted_receipt_defers_its_key_until_it_resolves",
+          "scope": "Actual PostgreSQL: each credit inserts its producer receipt and changes the counters in one savepoint; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
-          "test": "pass_shares_one_deadline_and_receipt_budget_across_pages_without_losing_progress",
-          "scope": "The existing leased collector shares one three-second pass deadline across at most1024 source-key pages and100 new occurrences; a real occupied pool and100+100+5 effects exercise resume. Production freshness remains unverified."
+          "test": "a_long_series_drains_in_windows_and_is_credited_to_its_end",
+          "scope": "The leased collector drains the journal within a three-second pass budget and credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
         },
         {
           "path": "services/catalyst/camera-reel/src/tests.rs",
@@ -1688,18 +1688,18 @@
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
-          "test": "cyclic_scan_reconsiders_duration_edits_new_backdated_rows_and_recurrence_changes",
-          "scope": "Target PostgreSQL collector cycles revisit late/backdated keys, duration edits and appended recurrence windows; durable receipts retain counter idempotence. Native scheduling is an implementation difference, not a source timing capture."
+          "test": "the_pending_set_follows_every_writer_schedule",
+          "scope": "Target PostgreSQL writers journal every change (late or backdated inserts, duration edits, appended recurrence dates, promotions, receipts written or removed elsewhere, resets of the derived tables); after each drain the pending set equals the event's expansion, and durable receipts retain counter idempotence. Native scheduling is an implementation difference, not a source timing capture."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
-          "test": "failed_and_cancelled_pages_retain_the_cursor_and_roll_back_receipts_with_counters",
-          "scope": "Actual PostgreSQL failure and cancellation barriers preserve the current cursor and atomic producer receipt/counter transaction; restart replays committed receipts safely."
+          "test": "an_uncommitted_receipt_defers_its_key_until_it_resolves",
+          "scope": "Actual PostgreSQL: each credit inserts its producer receipt and changes the counters in one savepoint; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
-          "test": "pass_shares_one_deadline_and_receipt_budget_across_pages_without_losing_progress",
-          "scope": "The existing leased collector shares one three-second pass deadline across at most1024 source-key pages and100 new occurrences; a real occupied pool and100+100+5 effects exercise resume. Production freshness remains unverified."
+          "test": "a_long_series_drains_in_windows_and_is_credited_to_its_end",
+          "scope": "The leased collector drains the journal within a three-second pass budget and credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
         },
         {
           "path": "services/catalyst/camera-reel/src/tests.rs",
