@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -26,6 +26,7 @@ use bevy::{
     },
     platform::time::Instant,
 };
+use common::sync::MutexExt;
 use dcl_types::SceneId;
 use ipfs::{
     ipfs_path::{IpfsPath, IpfsType},
@@ -47,7 +48,13 @@ const LOAD_SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 #[derive(Clone, Default)]
 struct BoxGltfLoader {
     loads: Arc<AtomicUsize>,
+    /// Each glTF also depends on [`MISSING_DEPENDENCY`], which no scene holds.
+    failing_dependency: bool,
+    /// The dependencies' handles, kept so their loads are not dropped.
+    dependencies: Arc<Mutex<Vec<Handle<Gltf>>>>,
 }
+
+const MISSING_DEPENDENCY: &str = "missing-dependency.glb";
 
 impl AssetLoader for BoxGltfLoader {
     type Asset = Gltf;
@@ -61,6 +68,11 @@ impl AssetLoader for BoxGltfLoader {
         context: &mut LoadContext<'_>,
     ) -> Result<Gltf, Self::Error> {
         self.loads.fetch_add(1, Ordering::Relaxed);
+        if self.failing_dependency {
+            self.dependencies
+                .lock_ignore_poison()
+                .push(context.load(MISSING_DEPENDENCY));
+        }
         let mesh = context.add_labeled_asset(
             "Mesh0/Primitive0".to_owned(),
             Mesh::from(bevy::math::primitives::Cuboid::default()),
@@ -137,11 +149,14 @@ struct Fixture {
 
 /// A scene whose content holds [`MODEL`], or lacks it.
 fn scene(with_model: bool) -> Fixture {
+    scene_loading_with(with_model, BoxGltfLoader::default())
+}
+
+fn scene_loading_with(with_model: bool, loader: BoxGltfLoader) -> Fixture {
     let files = Dir::default();
     if with_model {
         files.insert_asset(&model_path(), Vec::new());
     }
-    let loader = BoxGltfLoader::default();
     let loads = loader.loads.clone();
 
     let mut app = App::new();
@@ -372,6 +387,37 @@ fn a_collider_waiting_on_a_gltf_is_built_once_the_gltf_loads() {
 }
 
 #[test]
+fn a_missing_mesh_name_warns_once() {
+    let mut scene = scene(true);
+    let collider = scene.spawn_collider(gltf_mesh("missing"));
+    let warnings = Warnings::default();
+
+    with_default(registry().with(warnings.clone()), || {
+        scene.update_until("the build never failed", |scene| scene.failed(collider));
+        scene.update_for(10);
+    });
+
+    assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_failed_build_is_forgotten_once_its_definition_is_removed() {
+    let mut scene = scene(false);
+    let cylinder = scene.spawn_collider(degenerate_cylinder());
+    scene.update_for(2);
+    assert!(scene.failed(cylinder));
+
+    scene
+        .app
+        .world_mut()
+        .entity_mut(cylinder)
+        .remove::<MeshCollider<CtCollider>>();
+    scene.update_for(2);
+
+    assert!(!scene.failed(cylinder));
+}
+
+#[test]
 fn a_gltf_without_the_named_mesh_is_loaded_once() {
     let mut scene = scene(true);
     let collider = scene.spawn_collider(gltf_mesh("missing"));
@@ -414,6 +460,56 @@ fn a_collider_whose_gltf_failed_is_built_once_the_gltf_loads() {
         scene.built(collider)
     });
     assert!(!scene.failed(collider));
+    assert_eq!(scene.loads(), 1);
+}
+
+#[test]
+fn a_collider_whose_gltf_failed_is_built_once_a_reload_loads_it_with_a_failing_dependency() {
+    let mut scene = scene_loading_with(
+        false,
+        BoxGltfLoader {
+            failing_dependency: true,
+            ..Default::default()
+        },
+    );
+    let collider = scene.spawn_collider(gltf_mesh(MESH));
+    scene.update_until("the build never failed", |scene| scene.failed(collider));
+    let model = scene
+        .app
+        .world()
+        .get::<ColliderBuildFailed<CtCollider>>(collider)
+        .unwrap()
+        .gltf
+        .as_ref()
+        .unwrap()
+        .handle
+        .clone();
+
+    // the file is repaired and reloaded
+    scene.files.insert_asset(&model_path(), Vec::new());
+    scene
+        .app
+        .world()
+        .resource::<AssetServer>()
+        .reload(model_path());
+
+    scene.update_until("the collider was never built", |scene| {
+        scene.built(collider)
+    });
+    assert!(!scene.failed(collider));
+    // its dependencies never all loaded, so no `LoadedWithDependencies` was sent for it
+    scene.update_until("the dependency never failed", |scene| {
+        let server = scene.app.world().resource::<AssetServer>();
+        matches!(
+            server.recursive_dependency_load_state(&model),
+            bevy::asset::RecursiveDependencyLoadState::Failed(_)
+        )
+    });
+    assert!(scene
+        .app
+        .world()
+        .resource::<AssetServer>()
+        .is_loaded(&model));
     assert_eq!(scene.loads(), 1);
 }
 

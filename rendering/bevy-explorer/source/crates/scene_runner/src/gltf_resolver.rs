@@ -112,15 +112,16 @@ impl GltfMeshResolver<'_, '_> {
     }
 
     /// The mesh as [`Self::resolve_mesh`] gives it, and the glTF's handle once its load has
-    /// ended: the file stays loaded while the caller keeps the handle.
-    pub fn resolve_mesh_and_gltf(
+    /// ended, with whether it loaded: the file stays loaded while the caller keeps the handle. A
+    /// failure is warned here.
+    pub(crate) fn resolve_mesh_and_gltf(
         &mut self,
         gltf_src: &str,
         scene_hash: &str,
         name: &str,
     ) -> (
         Result<Option<Handle<Mesh>>, anyhow::Error>,
-        Option<Handle<Gltf>>,
+        Option<(Handle<Gltf>, bool)>,
     ) {
         let Some((h_gltf, loaded)) = self.gltf_resolver.settled_gltf(gltf_src, scene_hash) else {
             return (Ok(None), None);
@@ -129,13 +130,14 @@ impl GltfMeshResolver<'_, '_> {
             match self.gltf_resolver.gltfs.get(h_gltf.id()) {
                 Some(gltf) => self
                     .mesh_in(gltf, gltf_src, name)
-                    .map(|(mesh, _)| Some(mesh)),
+                    .map(|(mesh, _)| Some(mesh))
+                    .inspect_err(|e| warn!("{e}")),
                 None => Ok(None),
             }
         } else {
             Err(anyhow!("failed to load gltf for mesh"))
         };
-        (mesh, Some(h_gltf))
+        (mesh, Some((h_gltf, loaded)))
     }
 
     /// `name`'s mesh in `gltf`, and whether a node of the glTF skins it.

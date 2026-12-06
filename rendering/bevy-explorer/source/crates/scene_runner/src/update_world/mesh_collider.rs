@@ -1935,19 +1935,71 @@ pub struct HasTrigger(pub ColliderId);
 /// changes, or when an asset held here loads or changes; the glTF held here stays loaded, so
 /// building again does not load it again.
 #[derive(Component)]
-pub struct ColliderBuildFailed<T: ColliderType> {
-    gltf: Option<Handle<Gltf>>,
-    mesh: Option<Handle<Mesh>>,
+pub(crate) struct ColliderBuildFailed<T: ColliderType> {
+    gltf: Option<HeldAsset<Gltf>>,
+    mesh: Option<HeldAsset<Mesh>>,
     _p: PhantomData<fn() -> T>,
 }
 
 impl<T: ColliderType> ColliderBuildFailed<T> {
-    fn new(gltf: Option<Handle<Gltf>>, mesh: Option<Handle<Mesh>>) -> Self {
+    fn new(gltf: Option<HeldAsset<Gltf>>, mesh: Option<HeldAsset<Mesh>>) -> Self {
         Self {
             gltf,
             mesh,
             _p: PhantomData,
         }
+    }
+
+    fn awaits_any_of(&self, gltfs: &AssetChanges<Gltf>, meshes: &AssetChanges<Mesh>) -> bool {
+        self.gltf.as_ref().is_some_and(|h| h.awaits_any_of(gltfs))
+            || self.mesh.as_ref().is_some_and(|h| h.awaits_any_of(meshes))
+    }
+}
+
+/// An asset a failed build holds. One that had loaded is awaited until it changes, one that had
+/// not until it loads: its own load events, sent after the build failed, are not a change.
+struct HeldAsset<A: Asset> {
+    handle: Handle<A>,
+    loaded: bool,
+}
+
+impl<A: Asset> HeldAsset<A> {
+    fn awaits_any_of(&self, changes: &AssetChanges<A>) -> bool {
+        changes.modified.contains(&self.handle.id())
+            || !self.loaded && changes.loaded.contains(&self.handle.id())
+    }
+}
+
+/// The assets this frame's events say have loaded, and those they say have changed.
+struct AssetChanges<A: Asset> {
+    loaded: HashSet<AssetId<A>>,
+    modified: HashSet<AssetId<A>>,
+}
+
+impl<A: Asset> AssetChanges<A> {
+    /// `Added` covers an asset that loads while a dependency fails, which never sends
+    /// `LoadedWithDependencies`.
+    fn read(events: &mut EventReader<AssetEvent<A>>) -> Self {
+        let mut changes = Self {
+            loaded: HashSet::default(),
+            modified: HashSet::default(),
+        };
+        for event in events.read() {
+            match event {
+                AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id } => {
+                    changes.loaded.insert(*id);
+                }
+                AssetEvent::Modified { id } => {
+                    changes.modified.insert(*id);
+                }
+                _ => (),
+            }
+        }
+        changes
+    }
+
+    fn is_empty(&self) -> bool {
+        self.loaded.is_empty() && self.modified.is_empty()
     }
 }
 
@@ -1959,14 +2011,6 @@ type ColliderDefinition<'a, T> = (
     Has<HasCollider<T>>,
     Has<ColliderBuildFailed<T>>,
 );
-
-/// The asset an event says has loaded or changed.
-fn loaded_or_changed<A: Asset>(event: &AssetEvent<A>) -> Option<AssetId<A>> {
-    match event {
-        AssetEvent::LoadedWithDependencies { id } | AssetEvent::Modified { id } => Some(*id),
-        _ => None,
-    }
-}
 
 pub(crate) fn update_colliders<T: ColliderType>(
     mut commands: Commands,
@@ -1981,7 +2025,11 @@ pub(crate) fn update_colliders<T: ColliderType>(
     >,
     // any of those whose build failed, once an asset it holds has loaded or changed
     retried_colliders: Query<ColliderDefinition<T>, With<ColliderBuildFailed<T>>>,
-    failed_builds: Query<(Entity, &ColliderBuildFailed<T>, Has<MeshCollider<T>>)>,
+    failed_builds: Query<(Entity, &ColliderBuildFailed<T>), With<MeshCollider<T>>>,
+    failed_without_definition: Query<
+        Entity,
+        (With<ColliderBuildFailed<T>>, Without<MeshCollider<T>>),
+    >,
     mut gltf_events: EventReader<AssetEvent<Gltf>>,
     mut mesh_events: EventReader<AssetEvent<Mesh>>,
     // remove colliders
@@ -1999,26 +2047,22 @@ pub(crate) fn update_colliders<T: ColliderType>(
 ) {
     gltf_mesh_resolver.begin_frame();
 
+    for ent in failed_without_definition.iter() {
+        commands.entity(ent).try_remove::<ColliderBuildFailed<T>>();
+    }
+
     let mut retried = Vec::new();
     if failed_builds.is_empty() {
         gltf_events.clear();
         mesh_events.clear();
     } else {
-        let gltfs: HashSet<_> = gltf_events.read().filter_map(loaded_or_changed).collect();
-        let changed_meshes: HashSet<_> = mesh_events.read().filter_map(loaded_or_changed).collect();
-        for (ent, failed, has_definition) in failed_builds.iter() {
-            let asset_changed = failed
-                .gltf
-                .as_ref()
-                .is_some_and(|h| gltfs.contains(&h.id()))
-                || failed
-                    .mesh
-                    .as_ref()
-                    .is_some_and(|h| changed_meshes.contains(&h.id()));
-            if !has_definition {
-                commands.entity(ent).try_remove::<ColliderBuildFailed<T>>();
-            } else if asset_changed && !new_colliders.contains(ent) {
-                retried.push(ent);
+        let gltfs = AssetChanges::read(&mut gltf_events);
+        let meshes = AssetChanges::read(&mut mesh_events);
+        if !gltfs.is_empty() || !meshes.is_empty() {
+            for (ent, failed) in failed_builds.iter() {
+                if failed.awaits_any_of(&gltfs, &meshes) && !new_colliders.contains(ent) {
+                    retried.push(ent);
+                }
             }
         }
     }
@@ -2089,30 +2133,40 @@ pub(crate) fn update_colliders<T: ColliderType>(
                 let Ok((Some(scene), _)) = scene_data.get(container.root) else {
                     continue;
                 };
-                let (mesh, h_gltf) =
+                let (mesh, gltf) =
                     gltf_mesh_resolver.resolve_mesh_and_gltf(gltf_src, &scene.hash, name);
+                let gltf = gltf.map(|(handle, loaded)| HeldAsset { handle, loaded });
                 let h_mesh = match mesh {
                     Ok(Some(h_mesh)) => h_mesh,
                     // still loading
                     Ok(None) => continue,
+                    // the resolver warned
                     Err(_) => {
                         commands
                             .entity(ent)
-                            .try_insert(ColliderBuildFailed::<T>::new(h_gltf, None));
+                            .try_insert(ColliderBuildFailed::<T>::new(gltf, None));
                         continue;
                     }
                 };
                 let Some(mesh) = meshes.get(&h_mesh) else {
+                    let mesh = HeldAsset {
+                        handle: h_mesh,
+                        loaded: false,
+                    };
                     commands
                         .entity(ent)
-                        .try_insert(ColliderBuildFailed::<T>::new(h_gltf, Some(h_mesh)));
+                        .try_insert(ColliderBuildFailed::<T>::new(gltf, Some(mesh)));
                     continue;
                 };
                 let Some(shape) = mesh_to_parry_shape(mesh) else {
                     warn!("gltf collider mesh has no usable positions; skipping");
+                    let mesh = HeldAsset {
+                        handle: h_mesh,
+                        loaded: true,
+                    };
                     commands
                         .entity(ent)
-                        .try_insert(ColliderBuildFailed::<T>::new(h_gltf, Some(h_mesh)));
+                        .try_insert(ColliderBuildFailed::<T>::new(gltf, Some(mesh)));
                     continue;
                 };
                 ColliderBuilder::new(shape)
