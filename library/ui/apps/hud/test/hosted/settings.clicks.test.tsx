@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { SettingsPanel, resetSettingsTab } from '../../features/settings/SettingsPanel'
+import { SettingsPanel } from '../../features/settings/SettingsPanel'
+import { setSettingsTab } from '../../features/settings/settingsTab'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { SettingsState } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
@@ -49,7 +50,7 @@ describe('settings panel controls', () => {
   let settings: SettingsState
   // the panel opens on Graphics; the toggle and the slider are in the engine's General category
   beforeEach(async () => {
-    resetSettingsTab()
+    setSettingsTab(null)
     settings = renderPanel()
     await userEvent.click(screen.getByRole('tab', { name: 'General' }))
   })
@@ -131,7 +132,7 @@ describe('settings panel microphone', () => {
     <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
   )
 
-  beforeEach(() => resetSettingsTab())
+  beforeEach(() => setSettingsTab(null))
 
   it('a lone choice opens as a list with it selected, and picking it sets it', async () => {
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [DEFAULT_ONLY], set: vi.fn() }
@@ -210,7 +211,7 @@ describe('settings panel disabled controls', () => {
 })
 
 describe('performance tab sections', () => {
-  beforeEach(() => resetSettingsTab())
+  beforeEach(() => setSettingsTab(null))
 
   it('groups the rows under General, Avatars and Scene Loading, in that order', async () => {
     const distant = base({ name: 'Distant Scene Rendering', category: 'performance', namedVariants: ['Off', 'Normal', 'Ultra'].map((name) => ({ name, description: '' })), value: 1, maxValue: 2 })
@@ -242,7 +243,7 @@ describe('performance tab sections', () => {
 })
 
 describe('compact settings', () => {
-  beforeEach(() => resetSettingsTab())
+  beforeEach(() => setSettingsTab(null))
 
   const compact = (settings: SettingsState): React.JSX.Element => (
     <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} compact />
@@ -268,7 +269,7 @@ describe('compact settings', () => {
 
 // The browser's question before the page goes, where the host can ask it (CAN_ASK_BEFORE_LEAVING).
 describe('ask before leaving the page', () => {
-  beforeEach(() => resetSettingsTab())
+  beforeEach(() => setSettingsTab(null))
 
   it('is off, only in the Gameplay tab, stored when turned on, and off again after the tab reset', async () => {
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [SELECT, base({ name: 'Constrain Scene Uis', category: 'Gameplay' })], set: vi.fn() }

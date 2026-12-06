@@ -57,6 +57,7 @@ import { registerWorldAccess } from './domains/worldAccess'
 import { registerItemPurchase } from './domains/itemPurchase'
 import { registerShopRequest } from './domains/shopRequest'
 import { registerPlatformBan } from './domains/platformBan'
+import { registerAutoGraphics } from './domains/autoGraphics'
 import { registerSceneBan } from './domains/sceneBan'
 import { registerEditor } from './domains/editor'
 
@@ -112,6 +113,7 @@ export function main(): void {
     registerItemPurchase(ctx)
     registerShopRequest(ctx)
     registerPlatformBan(ctx)
+    registerAutoGraphics(ctx)
     registerSceneBan(ctx)
     registerEditor(ctx)
     registerAvatarPreview(ctx)

@@ -897,6 +897,19 @@ pub struct PlatformBanNotice {
     pub expires_at: Option<String>,
 }
 
+/// What Auto Graphics has lowered for the session, sent each time it settles on lower graphics.
+/// The player's saved settings are unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct AutoGraphicsNotice {
+    pub shadows_off: bool,
+    /// The render resolution as a percentage; absent when it was not lowered
+    pub render_scale_percent: Option<u32>,
+    pub bloom_off: bool,
+}
+
 /// What refused the signed-in wallet as banned: the scene, or the world it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
