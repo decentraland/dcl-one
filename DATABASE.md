@@ -7116,6 +7116,15 @@ sizes the pending index returned only the changed hints, and the slot
 lookup used 12, 36 and 52 accesses for the three batches. Doubling the
 history added at most 1.50 accesses per changed hint in these measurements.
 
+On the 6,250-hint fixture, the first proof after a PostgreSQL restart
+used 27 buffers for a match and 25 for a displaced ordinal when one hint
+was already pending on disk, above the target of 20. When the source and
+hint were written after startup, the same proofs used 18 and 16 buffers.
+For eight hints already pending at restart, the totals were 84 and 69
+against a target of 104. The OS cache was retained. Both outcomes remove
+the decided hint from the pending index, so later passes skip it until it
+becomes pending again.
+
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,
 and the provisional ones get what is left. While those final indexes are
