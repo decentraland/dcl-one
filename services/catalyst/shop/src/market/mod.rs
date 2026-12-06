@@ -84,6 +84,7 @@ pub mod collections_v1;
 pub mod committee_index;
 pub mod compare_sources;
 pub mod contracts;
+mod creator_rail;
 pub mod curation_attestation;
 pub mod definitions;
 pub mod ethereum_bid_history;
