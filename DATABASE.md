@@ -4753,7 +4753,8 @@ out. Every 64 nonces the same statement deletes the
 wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
 count read just before it. A definite not-sent answer (an error before the
 send, a lock session that ended, a node refusal answered as not sent) writes
-nothing. `rebroadcast` writes nothing. Both statements run on the lock's
+nothing. `rebroadcast` allocates no nonce; it writes only while a recorded
+transaction waits behind a free nonce (below). Both statements run on the lock's
 transaction, so they commit when the lock is released, and a session that ends
 early loses them with it. The send, the write and the commit run in a task of
 their own, and that task logs the outcome, so a dropped caller cannot roll
@@ -4764,8 +4765,19 @@ by sending a transaction at it. See the
 [stored nonce ADR](docs/adr/2026-12-02-relayer-stored-nonce.md).
 
 The re-send of a recorded transaction (`rebroadcast`) takes the same lock
-around its send. Under the lock it does not send the recorded bytes when the
-`pending` count has passed their nonce and the node does not know them.
+around its send. Under the lock it sends the recorded bytes only when the
+`pending` count equals their nonce. At any other count it sends nothing: when
+the node finds the recorded transaction it answers that it is known, and
+otherwise it answers a retryable timeout, since past the count a transaction
+holds the nonce and below it a lower nonce is free, so the count cannot show
+whether another transaction holds the recorded nonce. While it waits below the
+count, one statement on the lock's transaction sets `sent_at` of the
+`shop.relayer_sent_nonces` row at the recorded nonce to the clock, only when
+that row still holds the recorded hash and the wallet's `max_pending` is still
+below the nonce. A gap fill then passes over that nonce while the transaction
+is retried. Once any process has read the count at that nonce (or a fill
+brought `max_pending` there), a lagging backend's waits no longer restart it,
+and the nonce can be filled after the window.
 
 Workload: one lock transaction per relayed, signed or re-sent transaction, with
 one primary-key read-and-update of `shop.relayer_nonces` and one statement
