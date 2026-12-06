@@ -5,7 +5,6 @@ use bevy::{
 
 use crate::{
     permissions::Permission, renderer_context::RendererSceneContext, ContainingScene, SceneEntity,
-    Toaster,
 };
 use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
@@ -100,7 +99,6 @@ pub fn update_camera_mode_area(
     mut current_permissions: Local<HashMap<Entity, PermissionState>>,
     mut camera: Query<&mut PrimaryCamera>,
     mut perms: Permission<Entity>,
-    mut toaster: Toaster,
 ) {
     let Ok(mut camera) = camera.single_mut() else {
         return;
@@ -299,9 +297,5 @@ pub fn update_camera_mode_area(
         // no camera areas
         camera.scene_override = None;
         camera.scene_override_owner = None;
-    }
-
-    if current_areas.is_empty() {
-        toaster.clear_toast(format!("{:?}", PermissionType::ForceCamera).as_str());
     }
 }
