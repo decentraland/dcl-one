@@ -337,7 +337,9 @@ fn storage_settings_of(argv: &[&str]) -> Option<catalyst::config::StorageConfig>
     match cli.command {
         crate::Command::Serve(config) => Some(config.node.storage),
         crate::Command::Storage {
-            command: crate::StorageCommand::Gc { storage, .. },
+            command:
+                crate::StorageCommand::Gc { storage, .. }
+                | crate::StorageCommand::MigrateReportEvidence { storage, .. },
         }
         | crate::Command::CameraReel {
             command: crate::CameraReelCommand::Import { storage, .. },
@@ -355,6 +357,7 @@ fn storage_commands(extra: &[&'static str]) -> Vec<Vec<&'static str>> {
     [
         vec!["catalyst", "serve"],
         vec!["catalyst", "storage", "gc"],
+        vec!["catalyst", "storage", "migrate-report-evidence"],
         vec![
             "catalyst",
             "camera-reel",
@@ -393,6 +396,8 @@ fn every_command_opening_the_store_binds_the_same_directories() {
             "/shared/content",
             "--storage-item-files-dir",
             "/shared/item-files",
+            "--storage-report-evidence-dir",
+            "/shared/report-evidence",
             "--storage-scratch-dir",
             "/local/scratch",
         ];
@@ -410,7 +415,10 @@ fn every_command_opening_the_store_binds_the_same_directories() {
                         Some("/shared/content".into()),
                         Some("/shared/item-files".into()),
                         Some("/local/scratch".into()),
-                    ),
+                    )
+                    .with_report_evidence(Some(catalyst::storage::TreeBinding::any(
+                        "/shared/report-evidence",
+                    ))),
             ),
         ] {
             for argv in storage_commands(extra) {
@@ -432,11 +440,13 @@ fn every_command_opening_the_store_reads_the_same_variables() {
             "STORAGE_ROOT_FOLDER",
             "STORAGE_CONTENT_DIR",
             "STORAGE_ITEM_FILES_DIR",
+            "STORAGE_REPORT_EVIDENCE_DIR",
             "STORAGE_SCRATCH_DIR",
         ];
         for path in [
             &["serve"][..],
             &["storage", "gc"],
+            &["storage", "migrate-report-evidence"],
             &["camera-reel", "import"],
             &["content", "repair-profile-snapshots"],
         ] {

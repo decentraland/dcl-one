@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The blob store's directories from the storage settings: `STORAGE_ROOT_FOLDER`'s layout,
-/// with each directory a `STORAGE_*_DIR` setting names in place of its default. The upload
+/// with each directory a `STORAGE_*_DIR` setting names in place of its default, and the
+/// restricted report-evidence tree only when `STORAGE_REPORT_EVIDENCE_DIR` names it. The upload
 /// spools keep their names under the scratch root. Refuses directories that overlap, so no
 /// route or collector of one tree reaches another's files.
 pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::StorageLayout> {
@@ -15,12 +16,21 @@ pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::Stora
             settings.storage_content_dir.clone(),
             settings.storage_item_files_dir.clone(),
             settings.storage_scratch_dir.clone(),
+        )
+        .with_report_evidence(
+            settings
+                .storage_report_evidence_dir
+                .clone()
+                .map(storage::TreeBinding::any),
         );
-    let dirs = [
+    let mut dirs = vec![
         ("content", layout.content().dir.as_path()),
         ("item-files", layout.item_files().dir.as_path()),
         ("scratch", layout.scratch()),
     ];
+    if let Some(evidence) = layout.report_evidence() {
+        dirs.push(("report-evidence", evidence.dir.as_path()));
+    }
     for (i, (a, dir_a)) in dirs.iter().enumerate() {
         for (b, dir_b) in &dirs[i + 1..] {
             anyhow::ensure!(
@@ -341,6 +351,45 @@ mod tests {
         }
     }
 
+    /// The restricted evidence tree is bound only when named; new evidence goes to the content
+    /// tree only while it is the legacy `<root>/contents`, and is refused once it moved.
+    #[test]
+    fn the_report_evidence_tree_binds_only_when_named() {
+        use storage::namespace::EvidencePlacement;
+        let root = ["--storage-root-folder", "/srv/node"];
+        let legacy = storage_layout(&storage_settings(&root)).unwrap();
+        assert_eq!(legacy.report_evidence(), None);
+        assert_eq!(
+            legacy.report_evidence_placement(),
+            EvidencePlacement::LegacyContent
+        );
+        let moved = storage_layout(&storage_settings(
+            &[&root[..], &["--storage-content-dir", "/shared/content"]].concat(),
+        ))
+        .unwrap();
+        assert_eq!(
+            moved.report_evidence_placement(),
+            EvidencePlacement::Unbound
+        );
+        let bound = storage_layout(&storage_settings(
+            &[
+                &root[..],
+                &["--storage-content-dir", "/shared/content"],
+                &["--storage-report-evidence-dir", "/shared/report-evidence"],
+            ]
+            .concat(),
+        ))
+        .unwrap();
+        assert_eq!(
+            bound.report_evidence(),
+            Some(&storage::TreeBinding::any("/shared/report-evidence"))
+        );
+        assert_eq!(
+            bound.report_evidence_placement(),
+            EvidencePlacement::Restricted
+        );
+    }
+
     /// Overlapping directories would let one tree's routes or collector reach another's files.
     #[test]
     fn overlapping_storage_directories_are_refused() {
@@ -355,6 +404,12 @@ mod tests {
                 "--storage-item-files-dir",
                 "/shared/blobs/private",
             ],
+            // Report evidence inside the public tree would be served by CID.
+            &[
+                "--storage-report-evidence-dir",
+                "/srv/node/contents/evidence",
+            ],
+            &["--storage-report-evidence-dir", "/srv/node"],
         ] {
             let settings =
                 storage_settings(&[&["--storage-root-folder", "/srv/node"][..], args].concat());

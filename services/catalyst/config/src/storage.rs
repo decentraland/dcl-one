@@ -30,6 +30,13 @@ pub struct StorageConfig {
     #[arg(long, env = "STORAGE_ITEM_FILES_DIR", value_parser = absolute_dir)]
     pub storage_item_files_dir: Option<PathBuf>,
 
+    /// The restricted player-report evidence tree (`<shard>/<cid>`); absolute, apart from every
+    /// other tree, and never aliased by a gateway. Unset, new evidence goes to the content tree
+    /// as before while the content tree is `<STORAGE_ROOT_FOLDER>/contents`, and is refused once
+    /// `STORAGE_CONTENT_DIR` moves it. Evidence already stored keeps the tree its row names.
+    #[arg(long, env = "STORAGE_REPORT_EVIDENCE_DIR", value_parser = absolute_dir)]
+    pub storage_report_evidence_dir: Option<PathBuf>,
+
     /// The upload scratch root in place of `<STORAGE_ROOT_FOLDER>/tmp`; absolute. Its spools
     /// keep their names (`content-uploads`, `worlds-uploads`, `item-videos`). On another
     /// filesystem than a blob tree, storing a spooled part copies it instead of linking.
@@ -44,6 +51,10 @@ impl StorageConfig {
         for (name, dir) in [
             ("STORAGE_CONTENT_DIR", &self.storage_content_dir),
             ("STORAGE_ITEM_FILES_DIR", &self.storage_item_files_dir),
+            (
+                "STORAGE_REPORT_EVIDENCE_DIR",
+                &self.storage_report_evidence_dir,
+            ),
             ("STORAGE_SCRATCH_DIR", &self.storage_scratch_dir),
         ] {
             if let Some(dir) = dir {
@@ -83,6 +94,7 @@ mod tests {
         assert_eq!(storage.storage_root_folder, "/var/lib/catalyst/content");
         assert!(storage.storage_content_dir.is_none());
         assert!(storage.storage_item_files_dir.is_none());
+        assert!(storage.storage_report_evidence_dir.is_none());
         assert!(storage.storage_scratch_dir.is_none());
         assert_eq!(
             storage.describe(),
@@ -97,6 +109,8 @@ mod tests {
             "/shared/content",
             "--storage-item-files-dir",
             "/shared/item-files",
+            "--storage-report-evidence-dir",
+            "/shared/report-evidence",
             "--storage-scratch-dir",
             "/local/scratch",
         ])
@@ -120,11 +134,17 @@ mod tests {
             "STORAGE_ROOT_FOLDER=/var/lib/catalyst/content \
              STORAGE_CONTENT_DIR=/shared/content \
              STORAGE_ITEM_FILES_DIR=/shared/item-files \
+             STORAGE_REPORT_EVIDENCE_DIR=/shared/report-evidence \
              STORAGE_SCRATCH_DIR=/local/scratch"
+        );
+        assert_eq!(
+            storage.storage_report_evidence_dir.as_deref(),
+            Some(Path::new("/shared/report-evidence"))
         );
         for flag in [
             "--storage-content-dir",
             "--storage-item-files-dir",
+            "--storage-report-evidence-dir",
             "--storage-scratch-dir",
         ] {
             for value in ["contents", "./scratch", ""] {
@@ -141,6 +161,7 @@ mod tests {
             ("STORAGE_ROOT_FOLDER", "/srv/node"),
             ("STORAGE_CONTENT_DIR", "/shared/content"),
             ("STORAGE_ITEM_FILES_DIR", "/shared/item-files"),
+            ("STORAGE_REPORT_EVIDENCE_DIR", "/shared/report-evidence"),
             ("STORAGE_SCRATCH_DIR", "/local/scratch"),
         ])
         .unwrap()

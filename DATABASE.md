@@ -10100,10 +10100,11 @@ size, the client address bucket `source_key`) in one transaction; each
 evidence `PUT` (at most 5 MiB, the node's cap and half the form's 10 MB;
 exactly the declared size, the declared type in the header and a first bytes
 that match that type) claims the slot under its row lock (`content_hash` and
-`uploaded_at`, set only while they are empty) and then stores the bytes in
-the shared hash-addressed blob store; the filing locks the slots
+`uploaded_at`, set only while they are empty, and `storage_namespace`, the
+tree the bytes go to, in the same update) and then stores the bytes in
+that tree; the filing locks the slots
 (`FOR UPDATE`), checks every planned key is claimed with its bytes in the
-store and inserts the `player_reports` row (`status`
+tree it records and inserts the `player_reports` row (`status`
 `open`, `evidence_keys` the slot keys in order). Volume is a few reports a
 day; every statement of these three steps is a primary-key read or write,
 beside the limit counts below. The moderator read
@@ -10112,7 +10113,7 @@ filed reports newest first (`player_reports_created_idx`), optionally for one
 reported wallet (`player_reports_reported_idx`), and loads their evidence
 rows with one `= ANY` by report id, in `evidence_keys` order (50 reports a
 page, at most 200, so one answer holds at most 1,000 evidence rows); the
-evidence bytes come from the store by `content_hash`, as a download the
+evidence bytes come from the tree the row records, by `content_hash`, as a download the
 browser neither sniffs nor runs (`nosniff`, `Content-Disposition:
 attachment`, `Content-Security-Policy: sandbox`).
 
@@ -10217,6 +10218,28 @@ bytes are content-addressed and rooted by `content_hash`
 (`services/catalyst/storage/src/gc.rs`), so two reports attaching the same
 file share one blob and a report's deletion never removes bytes another one
 references.
+
+`storage_namespace` (`text NOT NULL DEFAULT 'content'`, checked to
+`content` or `report-evidence`; step `0122_player_report_evidence_namespace`
+adds it with its constant default, so existing slots keep `content` without a
+rewrite) names the blob tree that holds a slot's bytes. New claims record
+`report-evidence` when `STORAGE_REPORT_EVIDENCE_DIR` binds the restricted
+tree, `content` in the legacy layout without it, and are refused (`503`, also
+at presign) once the content tree moved and no restricted tree is bound. A
+read, existence check or store goes to the recorded tree only; a process that
+does not bind it answers `503`, never another tree. The collector's catalogs
+read the column: `content_hash` keeps the content copy only on `content`
+rows and the restricted copy only on `report-evidence` rows, so a public copy
+of the same bytes lives by its own references; a catalog that names no tree
+counts every row. The collector refuses every tree while the column is
+missing. `catalyst storage migrate-report-evidence` moves legacy rows: per
+distinct `content_hash` (one range read of `content` rows, `LIMIT` a pass, at
+a few reports a day), it copies the content file to the restricted tree,
+checks both copies hash to the key, takes the store's shared lock, confirms
+the restricted copy and updates the rows of that hash in one statement
+(`WHERE content_hash = $1 AND storage_namespace = 'content'`; no index: the
+table holds a few rows a day). Nothing is deleted; the content tree's
+collector retires the old copy once nothing else names it.
 
 ## Sites pairing sessions workload
 

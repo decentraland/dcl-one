@@ -1,11 +1,14 @@
 //! The collector of the registered CID trees ([`Storage::cid_trees`]): the content tree, which
 //! every domain writes into (content files and entities, world scenes and thumbnails, posters,
 //! satellite regions, world manifests, community thumbnails and federated post bodies,
-//! camera-reel photos, player-report evidence, MLS commits and ciphertexts, snapshot files), and
-//! the Builder's private item-files tree ([`Storage::item_files`]). Each tree has a catalog of
+//! camera-reel photos, legacy player-report evidence, MLS commits and ciphertexts, snapshot
+//! files), the Builder's private item-files tree ([`Storage::item_files`]) and, when bound, the
+//! restricted report-evidence tree ([`Storage::report_evidence`]). Each tree has a catalog of
 //! its own ([`CONTENT_SOURCES`] with [`JSON_SOURCES`] and the configured global scenes;
-//! [`ITEM_FILES_SOURCES`]), so the same CID in both trees has two independent lifetimes: a
-//! private record never keeps a public copy, nor a public one a private copy. A namespace
+//! [`ITEM_FILES_SOURCES`]; [`REPORT_EVIDENCE_SOURCES`]), so the same CID in two trees has two
+//! independent lifetimes: a private record never keeps a public copy, nor a public one a private
+//! copy. A source whose rows record their tree ([`TREE_COLUMN_SOURCES`]) keeps a key alive only
+//! in the tree each row names. A namespace
 //! without a declared catalog, or a catalog whose columns are missing from the schema, refuses
 //! to unlink. Each tree is walked once; its aged files (untouched for the age floor: at least an
 //! hour and the upload + processing window, the widest gap between a writer storing a
@@ -233,12 +236,29 @@ pub const ITEM_FILES_SOURCES: &[&str] = &[
     "builder.uploaded_contents.hash",
 ];
 
+/// The column that keeps the restricted report-evidence tree's copy alive: an evidence row whose
+/// `storage_namespace` names that tree ([`TREE_COLUMN_SOURCES`]). It keeps no public copy.
+pub const REPORT_EVIDENCE_SOURCES: &[&str] = &["social.player_report_evidence.content_hash"];
+
+/// Sources listed in more than one tree's catalog whose rows each record the tree holding their
+/// copy, with that column: a row keeps a key alive only in the tree whose
+/// [`Namespace::name`] it stores, so legacy evidence in the content tree and evidence in the
+/// restricted tree have independent lifetimes, and switching a row to the restricted tree
+/// leaves its public copy to the content tree's other references. A catalog that names no tree
+/// ([`EVERY_TREE`]) counts every row.
+pub const TREE_COLUMN_SOURCES: &[(&str, &str)] = &[(
+    "social.player_report_evidence.content_hash",
+    "social.player_report_evidence.storage_namespace",
+)];
+
 /// One tree's reference catalog: the row sources that keep its copy of a key alive, and whether
 /// the scene content lists ([`JSON_SOURCES`]) and the configured global scenes ([`Pins`]) do too.
+/// `tree` is the tree it answers for, which restricts the [`TREE_COLUMN_SOURCES`] rows.
 #[derive(Debug, Clone, Copy)]
 struct Catalog {
     sources: &'static [&'static [&'static str]],
     scenes: bool,
+    tree: Option<Namespace>,
 }
 
 impl Catalog {
@@ -247,11 +267,13 @@ impl Catalog {
     }
 }
 
-/// Both trees' catalogs at once: what a caller that names no tree keeps
-/// ([`referenced_rows_among_on`]).
+/// Every tree's catalog at once: what a caller that names no tree keeps
+/// ([`referenced_rows_among_on`]). [`REPORT_EVIDENCE_SOURCES`] is in [`CONTENT_SOURCES`], read
+/// here for every row whichever tree it names.
 const EVERY_TREE: Catalog = Catalog {
     sources: &[CONTENT_SOURCES, ITEM_FILES_SOURCES],
     scenes: true,
+    tree: None,
 };
 
 /// The catalog of `namespace`'s tree. A namespace without one has no reference authority, so
@@ -261,10 +283,17 @@ fn catalog(namespace: Namespace) -> Result<Catalog, GcError> {
         Namespace::Content => Ok(Catalog {
             sources: &[CONTENT_SOURCES],
             scenes: true,
+            tree: Some(Namespace::Content),
         }),
         Namespace::ItemFiles => Ok(Catalog {
             sources: &[ITEM_FILES_SOURCES],
             scenes: false,
+            tree: Some(Namespace::ItemFiles),
+        }),
+        Namespace::ReportEvidence => Ok(Catalog {
+            sources: &[REPORT_EVIDENCE_SOURCES],
+            scenes: false,
+            tree: Some(Namespace::ReportEvidence),
         }),
         other => Err(GcError::Unreadable(format!(
             "no reference catalog is declared for the {} tree; refusing to unlink from it",
@@ -279,14 +308,24 @@ pub fn reference_sources(namespace: Namespace) -> Result<Vec<&'static str>, GcEr
     Ok(catalog(namespace)?.sources().collect())
 }
 
-/// Refuses a tree whose reference sources are not all in the schema: a missing column would
-/// otherwise read as a tree nothing names.
+/// Refuses a tree whose reference sources, or the tree columns of its
+/// [`TREE_COLUMN_SOURCES`], are not all in the schema: a missing column would otherwise read as
+/// a tree nothing names.
 async fn require_sources(
     pool: &PgPool,
     namespace: Namespace,
     catalog: Catalog,
 ) -> Result<(), GcError> {
-    let sources: Vec<&str> = catalog.sources().collect();
+    let mut sources: Vec<&str> = catalog.sources().collect();
+    if catalog.tree.is_some() {
+        sources.extend(
+            TREE_COLUMN_SOURCES
+                .iter()
+                .filter(|(source, _)| sources.contains(source))
+                .map(|(_, column)| *column)
+                .collect::<Vec<_>>(),
+        );
+    }
     let missing: Vec<String> = sqlx::query_scalar(
         "SELECT s FROM unnest($1::text[]) s WHERE NOT EXISTS ( \
            SELECT 1 FROM information_schema.columns c \
@@ -813,14 +852,23 @@ pub async fn fixed_references(
     Ok(keys)
 }
 
-/// Plain references are durable except for mirror-observed thumbnail aliases.
-fn reference_predicate(source: &str) -> &'static str {
-    match source {
+/// Plain references are durable except for mirror-observed thumbnail aliases, and a
+/// [`TREE_COLUMN_SOURCES`] row counts only for the tree it names when `tree` is one.
+fn reference_predicate(tree: Option<Namespace>, source: &str) -> String {
+    let mut predicate = match source {
         "worlds.thumbnail_aliases.blob_cid" => {
-            " AND (mirror_expires_at IS NULL OR mirror_expires_at > now())"
+            " AND (mirror_expires_at IS NULL OR mirror_expires_at > now())".to_string()
         }
-        _ => "",
+        _ => String::new(),
+    };
+    if let Some(tree) = tree
+        && let Some((_, column)) = TREE_COLUMN_SOURCES.iter().find(|(s, _)| *s == source)
+    {
+        let (_, column) = split_source(column);
+        // A registry name: lowercase letters and hyphens, never caller input.
+        predicate.push_str(&format!(" AND {column} = '{}'", tree.name()));
     }
+    predicate
 }
 
 /// Whether any domain names any key in any tree at all (the empty-set refusal: an empty
@@ -828,7 +876,7 @@ fn reference_predicate(source: &str) -> &'static str {
 async fn any_reference(pool: &PgPool) -> Result<bool, GcError> {
     for source in EVERY_TREE.sources() {
         let (table, column) = split_source(source);
-        let live = reference_predicate(source);
+        let live = reference_predicate(EVERY_TREE.tree, source);
         let present: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {table} WHERE {column} IS NOT NULL AND {column} <> ''{live})"
         )))
@@ -983,7 +1031,7 @@ async fn rows_among(
             continue;
         }
         let (table, column) = split_source(source);
-        let live = reference_predicate(source);
+        let live = reference_predicate(catalog.tree, source);
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT DISTINCT {column} FROM {table} WHERE {column} = ANY($1){live}"
         )))
@@ -1457,7 +1505,8 @@ mod tests {
         );
         let dir =
             std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
-        let storage = Storage::from_config(&dir).await.unwrap();
+        let storage = with_evidence_tree(&dir).await;
+        assert_eq!(storage.cid_trees().count(), 3);
         for tree in storage.cid_trees() {
             require_sources(&pool, tree.namespace(), catalog(tree.namespace()).unwrap())
                 .await
@@ -1487,11 +1536,42 @@ mod tests {
             content.len() + items.len(),
             "the compatibility check reads both catalogs"
         );
+        let evidence = reference_sources(Namespace::ReportEvidence).unwrap();
+        assert_eq!(evidence, ["social.player_report_evidence.content_hash"]);
+        // A source in two catalogs must say per row which tree its copy is in.
+        for source in content.iter().chain(&items) {
+            if evidence.contains(source) {
+                assert!(
+                    TREE_COLUMN_SOURCES.iter().any(|(s, _)| s == source),
+                    "{source}"
+                );
+            }
+        }
+        assert!(
+            evidence
+                .iter()
+                .all(|source| EVERY_TREE.sources().any(|s| s == *source)),
+            "the compatibility check reads the evidence rows of every tree"
+        );
+        assert_eq!(
+            reference_predicate(
+                Some(Namespace::ReportEvidence),
+                "social.player_report_evidence.content_hash"
+            ),
+            " AND storage_namespace = 'report-evidence'"
+        );
+        assert_eq!(
+            reference_predicate(None, "social.player_report_evidence.content_hash"),
+            ""
+        );
         for namespace in Namespace::ALL {
             let declared = catalog(namespace).is_ok();
             assert_eq!(
                 declared,
-                matches!(namespace, Namespace::Content | Namespace::ItemFiles),
+                matches!(
+                    namespace,
+                    Namespace::Content | Namespace::ItemFiles | Namespace::ReportEvidence
+                ),
                 "{namespace:?}"
             );
             if !declared {
@@ -1553,6 +1633,128 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    /// The legacy layout under `dir` with a restricted report-evidence tree beside it.
+    async fn with_evidence_tree(dir: &std::path::Path) -> Storage {
+        Storage::from_layout(
+            crate::StorageLayout::legacy(dir)
+                .with_report_evidence(Some(crate::TreeBinding::any(dir.join("report-evidence")))),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn insert_evidence(pool: &PgPool, hash: &str, tree: &str) {
+        sqlx::query(
+            "INSERT INTO social.player_report_evidence \
+               (report_id, evidence_key, reporter_address, filename, content_type, declared_size, \
+                content_hash, uploaded_at, storage_namespace) \
+             VALUES ($1, '0-shot.png', $2, 'shot.png', 'image/png', 1, $3, \
+                     timezone('UTC', now()), $4)",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(OWNER)
+        .bind(hash)
+        .bind(tree)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// Evidence rows keep only the copy in the tree each names: a legacy row the content copy,
+    /// a switched row the restricted copy, while an independent public reference (a poster of
+    /// the same bytes) keeps its content copy after the evidence row moved away.
+    #[tokio::test]
+    async fn evidence_rows_keep_only_the_copy_in_the_tree_they_name() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = with_evidence_tree(&dir).await;
+        let evidence = storage.report_evidence().unwrap();
+        let legacy = put_aged(&storage, b"legacy evidence").await;
+        put_aged(evidence, b"legacy evidence").await;
+        let moved = put_aged(&storage, b"moved evidence").await;
+        put_aged(evidence, b"moved evidence").await;
+        let shared = put_aged(&storage, b"evidence also a poster").await;
+        put_aged(evidence, b"evidence also a poster").await;
+        insert_evidence(&pool, &legacy, "content").await;
+        insert_evidence(&pool, &moved, "report-evidence").await;
+        insert_evidence(&pool, &shared, "report-evidence").await;
+        insert_poster(&pool, &shared).await;
+        let keys = vec![legacy.clone(), moved.clone(), shared.clone()];
+
+        let public = referenced_among(&pool, Pins::new(&storage, &[]), &keys)
+            .await
+            .unwrap();
+        assert_eq!(public, [legacy.clone(), shared.clone()].into());
+        let restricted = referenced_among(&pool, Pins::new(evidence, &[]), &keys)
+            .await
+            .unwrap();
+        assert_eq!(restricted, [moved.clone(), shared.clone()].into());
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            referenced_rows_among_in(&mut conn, Namespace::ReportEvidence, &keys)
+                .await
+                .unwrap(),
+            [moved.clone(), shared.clone()].into()
+        );
+        assert_eq!(
+            referenced_rows_among_on(&mut conn, &keys).await.unwrap(),
+            keys.iter().cloned().collect(),
+            "a caller naming no tree keeps every evidence row's key"
+        );
+        drop(conn);
+
+        let report = collect(&pool, &storage, &[], wet()).await.unwrap();
+        assert_eq!((report.removed, report.failed), (2, 0));
+        assert!(storage.exist(&legacy).await.unwrap());
+        assert!(!evidence.exist(&legacy).await.unwrap());
+        assert!(
+            !storage.exist(&moved).await.unwrap(),
+            "the old public copy is retired"
+        );
+        assert!(evidence.exist(&moved).await.unwrap());
+        assert!(
+            storage.exist(&shared).await.unwrap(),
+            "the poster keeps its copy"
+        );
+        assert!(evidence.exist(&shared).await.unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The evidence trees' catalogs depend on the row's tree column: without it in the schema the
+    /// collector refuses before unlinking from any tree.
+    #[tokio::test]
+    async fn a_missing_evidence_tree_column_refuses_to_unlink() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("catalyst-gc-{}", uuid::Uuid::new_v4().simple()));
+        let storage = with_evidence_tree(&dir).await;
+        let orphan = put_aged(storage.report_evidence().unwrap(), b"orphan evidence").await;
+        insert_poster(&pool, &put_aged(&storage, b"a poster").await).await;
+        sqlx::query("ALTER TABLE social.player_report_evidence DROP COLUMN storage_namespace")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let refused = collect(&pool, &storage, &[], wet()).await;
+        assert!(
+            matches!(&refused, Err(GcError::Unreadable(m)) if m.contains("storage_namespace")),
+            "{refused:?}"
+        );
+        assert!(
+            storage
+                .report_evidence()
+                .unwrap()
+                .exist(&orphan)
+                .await
+                .unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn wet() -> GcOptions {

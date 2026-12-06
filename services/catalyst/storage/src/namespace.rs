@@ -9,8 +9,8 @@
 //! legacy layout derives all three from `STORAGE_ROOT_FOLDER` exactly as before; an explicit
 //! layout names each one, so scratch never depends on a blob tree's parent. Nothing here moves
 //! files or probes the host for a topology: the caller picks the layout.
-//! Only content and item files are bound to blob handles here; the other declarations do not
-//! change their domains' existing file handling.
+//! Content, item files and, when a layout binds it, report evidence are bound to blob handles
+//! here; the other declarations do not change their domains' existing file handling.
 
 use std::path::{Path, PathBuf};
 
@@ -386,6 +386,14 @@ impl Namespace {
         self.spec().cleanup == Cleanup::CidCollector
     }
 
+    /// The namespace a stored [`name`](Self::name) denotes, such as a row's
+    /// `storage_namespace`; `None` for any other text.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|namespace| namespace.name() == name)
+    }
+
     /// The scratch directory name under `<STORAGE_ROOT_FOLDER>/tmp` that the legacy layout uses:
     /// the upload spools keep their current names, and peer snapshot downloads, which had no
     /// scratch directory before, take their namespace's name.
@@ -432,14 +440,34 @@ impl TreeBinding {
     }
 }
 
-/// The directories a [`Storage`](crate::Storage) binds: the content and item-files trees and
-/// the scratch root its upload spools live under.
+/// Where new player-report evidence goes ([`StorageLayout::report_evidence_placement`]). Each
+/// evidence row records the tree that holds its copy, so existing rows keep their reads whatever
+/// the placement of new ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidencePlacement {
+    /// The restricted report-evidence tree the layout binds: no content route or gateway alias
+    /// reaches it.
+    Restricted,
+    /// The common content tree, as before the restricted tree existed: the legacy layout with its
+    /// content tree at `<STORAGE_ROOT_FOLDER>/contents` and no report-evidence tree.
+    LegacyContent,
+    /// Nowhere: the content tree is on a mount of its own (an override or an explicit layout) and
+    /// no report-evidence tree is bound, so evidence writers refuse rather than publish new
+    /// attachments into the public tree.
+    Unbound,
+}
+
+/// The directories a [`Storage`](crate::Storage) binds: the content and item-files trees, the
+/// optional restricted report-evidence tree and the scratch root its upload spools live under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageLayout {
     content: TreeBinding,
     item_files: TreeBinding,
+    report_evidence: Option<TreeBinding>,
     scratch: PathBuf,
     legacy_spool_names: bool,
+    /// The content tree is still the legacy `<root>/contents`.
+    legacy_content: bool,
 }
 
 impl StorageLayout {
@@ -449,8 +477,10 @@ impl StorageLayout {
         Self {
             content: TreeBinding::any(root.join("contents")),
             item_files: TreeBinding::any(root.join("item-files")),
+            report_evidence: None,
             scratch: root.join("tmp"),
             legacy_spool_names: true,
+            legacy_content: true,
         }
     }
 
@@ -464,6 +494,7 @@ impl StorageLayout {
     ) -> Self {
         if let Some(dir) = content {
             self.content.dir = dir;
+            self.legacy_content = false;
         }
         if let Some(dir) = item_files {
             self.item_files.dir = dir;
@@ -474,18 +505,30 @@ impl StorageLayout {
         self
     }
 
+    /// Binds the restricted report-evidence tree (`STORAGE_REPORT_EVIDENCE_DIR`); `None` leaves
+    /// the binding as it is. Nothing is copied: rows naming the content tree keep reading it.
+    pub fn with_report_evidence(mut self, binding: Option<TreeBinding>) -> Self {
+        if binding.is_some() {
+            self.report_evidence = binding;
+        }
+        self
+    }
+
     /// Each directory named on its own; scratch spools are named after their namespace.
     pub fn explicit(content: TreeBinding, item_files: TreeBinding, scratch: PathBuf) -> Self {
         Self {
             content,
             item_files,
+            report_evidence: None,
             scratch,
             legacy_spool_names: false,
+            legacy_content: false,
         }
     }
 
-    /// The decision's container paths below `base` (`/` in the container): both blob trees
-    /// must be mount points, and scratch is `<base>/local/scratch`.
+    /// The decision's container paths below `base` (`/` in the container): the content,
+    /// item-files and report-evidence trees must be mount points, and scratch is
+    /// `<base>/local/scratch`.
     pub fn shared_mounts(base: &Path) -> Self {
         let under = |namespace: Namespace| {
             let path = namespace.container_path();
@@ -496,6 +539,7 @@ impl StorageLayout {
             TreeBinding::mounted(under(Namespace::ItemFiles)),
             base.join("local/scratch"),
         )
+        .with_report_evidence(Some(TreeBinding::mounted(under(Namespace::ReportEvidence))))
     }
 
     pub fn content(&self) -> &TreeBinding {
@@ -510,15 +554,36 @@ impl StorageLayout {
         &self.scratch
     }
 
-    /// Public content, private items and scratch must never share or contain each other's trees.
-    /// Resolve existing symlinks as well as `..` before opening anything; missing suffixes are
-    /// compared without creating directories in a tree another route might already serve.
+    /// The restricted report-evidence tree, when bound.
+    pub fn report_evidence(&self) -> Option<&TreeBinding> {
+        self.report_evidence.as_ref()
+    }
+
+    /// Where evidence writers put new attachments: the restricted tree when bound, the content
+    /// tree only in the legacy layout whose content tree has not moved, and nowhere otherwise.
+    pub fn report_evidence_placement(&self) -> EvidencePlacement {
+        if self.report_evidence.is_some() {
+            EvidencePlacement::Restricted
+        } else if self.legacy_content {
+            EvidencePlacement::LegacyContent
+        } else {
+            EvidencePlacement::Unbound
+        }
+    }
+
+    /// Public content, private items, report evidence and scratch must never share or contain
+    /// each other's trees. Resolve existing symlinks as well as `..` before opening anything;
+    /// missing suffixes are compared without creating directories in a tree another route might
+    /// already serve.
     pub(crate) fn validate(&self) -> std::io::Result<()> {
-        let paths = [
+        let mut paths = vec![
             ("content", resolved_directory(&self.content.dir)?),
             ("item-files", resolved_directory(&self.item_files.dir)?),
             ("scratch", resolved_directory(&self.scratch)?),
         ];
+        if let Some(binding) = &self.report_evidence {
+            paths.push(("report-evidence", resolved_directory(&binding.dir)?));
+        }
         for (index, (name, path)) in paths.iter().enumerate() {
             for (other_name, other) in &paths[index + 1..] {
                 if path.starts_with(other) || other.starts_with(path) {

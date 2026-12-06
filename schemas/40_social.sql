@@ -745,8 +745,12 @@ CREATE TABLE social.player_report_evidence (
     uploaded_at timestamp without time zone,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     source_key text,
+    -- The blob tree that holds the slot's bytes: 'content' (the common tree, legacy) or
+    -- 'report-evidence' (the restricted tree); the collector keeps only that tree's copy.
+    storage_namespace text NOT NULL DEFAULT 'content',
     CONSTRAINT player_report_evidence_pkey PRIMARY KEY (report_id, evidence_key),
-    CONSTRAINT player_report_evidence_upload_check CHECK ((uploaded_at IS NULL) = (content_hash IS NULL))
+    CONSTRAINT player_report_evidence_upload_check CHECK ((uploaded_at IS NULL) = (content_hash IS NULL)),
+    CONSTRAINT player_report_evidence_namespace_check CHECK (storage_namespace IN ('content', 'report-evidence'))
 );
 
 -- The per-reporter pending-slot quota.

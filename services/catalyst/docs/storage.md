@@ -8,6 +8,7 @@ The node keeps blobs in two trees and spools uploads in a scratch root.
 | Content tree (`<shard>/<cid>`) | `<STORAGE_ROOT_FOLDER>/contents` | `STORAGE_CONTENT_DIR` |
 | Builder item-files tree (`<shard>/<cid>`) | `<STORAGE_ROOT_FOLDER>/item-files` | `STORAGE_ITEM_FILES_DIR` |
 | Upload scratch root | `<STORAGE_ROOT_FOLDER>/tmp` | `STORAGE_SCRATCH_DIR` |
+| Restricted report-evidence tree (`<shard>/<cid>`) | none | `STORAGE_REPORT_EVIDENCE_DIR` |
 
 Each override is optional, takes an absolute path and selects only its own
 directory; the others stay under `STORAGE_ROOT_FOLDER`. With none set, the node
@@ -15,7 +16,16 @@ opens the same paths it always has. The upload spools keep their names under
 the scratch root: `content-uploads`, `worlds-uploads` and `item-videos`.
 `UPLOAD_SPOOL_FOLDER` still overrides the content upload spool.
 
-The three directories must not overlap: every command that opens the store
+The report-evidence tree exists only when `STORAGE_REPORT_EVIDENCE_DIR` names
+it. New player-report attachments then go there, and only the moderator
+evidence route reads them, so knowing a CID reveals nothing through the
+content routes or the gateway alias, which never alias this tree. Without it,
+new attachments go to the content tree as before while that tree is
+`<STORAGE_ROOT_FOLDER>/contents`; once `STORAGE_CONTENT_DIR` moves the content
+tree, the intake refuses new attachments (503) instead of publishing them there.
+Each evidence row records its tree, so stored attachments keep their reads.
+
+The directories must not overlap: every command that opens the store
 refuses two of them that are the same or one inside the other, so a content
 route, the gateway alias or the collector cannot reach another tree's files. When
 scratch is on another filesystem than a tree, storing a spooled part copies
@@ -23,11 +33,29 @@ it instead of hard-linking it.
 
 ## Commands that open the store
 
-`serve`, `storage gc`, `camera-reel import` and
-`content repair-profile-snapshots` read the same four settings, as
+`serve`, `storage gc`, `storage migrate-report-evidence`, `camera-reel import`
+and `content repair-profile-snapshots` read the same five settings, as
 variables or as `--storage-root-folder`, `--storage-content-dir`,
-`--storage-item-files-dir` and `--storage-scratch-dir`. Run maintenance
-with the environment `serve` uses, so it opens the same trees.
+`--storage-item-files-dir`, `--storage-report-evidence-dir` and
+`--storage-scratch-dir`. Run maintenance with the environment `serve` uses, so
+it opens the same trees.
+
+## Moving existing report attachments
+
+1. Bind `STORAGE_REPORT_EVIDENCE_DIR` to the same shared directory on every
+   `serve` replica and on the maintenance environment. A replica without it
+   keeps writing attachments to the content tree, and answers 503 for an
+   attachment another replica stored in the restricted tree.
+2. Run `catalyst storage migrate-report-evidence` and review its counts; it
+   writes nothing without `--apply`. With `--apply` it copies each attachment
+   still in the content tree, checks that the copy hashes to the recorded CID,
+   and only then switches the rows naming it to the restricted tree, under the
+   store lock. A missing, withheld or mismatched file stays where it is.
+   Repeat until `candidates` is 0.
+3. Run `catalyst storage gc` without `--delete` and check that it would remove
+   only the old public copies. Then run it with `--delete`. A copy that a
+   public record also names, such as a poster with the same bytes, stays in
+   the content tree.
 
 The blob copy of `tooling/migration` (`blobs … --to <root>`) writes
 below `<root>/contents` and reads no override. Import into that layout, then

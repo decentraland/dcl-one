@@ -54,6 +54,7 @@ pub struct Storage {
     /// has hard links.
     hard_link: fn(&Path, &Path) -> std::io::Result<()>,
     item_files: Option<Arc<Storage>>,
+    report_evidence: Option<Arc<Storage>>,
 }
 
 /// A successful moderation read for one response's blob and owning entity.
@@ -91,9 +92,10 @@ impl Storage {
         Self::from_layout(StorageLayout::legacy(root)).await
     }
 
-    /// Opens the trees and scratch root `layout` binds ([`StorageLayout`]). A tree bound to a
-    /// mount point must already be one: opening fails rather than writing to a directory the
-    /// pod would lose. Any other tree is created when missing. Nothing is moved or swept.
+    /// Opens the trees and scratch root `layout` binds ([`StorageLayout`]), including the
+    /// restricted report-evidence tree when bound. A tree bound to a mount point must already be
+    /// one: opening fails rather than writing to a directory the pod would lose. Any other tree is
+    /// created when missing. Nothing is moved or swept.
     pub async fn from_layout(layout: StorageLayout) -> Result<Self, StorageError> {
         let layout = tokio::task::spawn_blocking(move || {
             layout.validate()?;
@@ -108,17 +110,30 @@ impl Storage {
             Namespace::ItemFiles,
             layout.clone(),
             denylist.clone(),
-            None,
         )
         .await?;
-        Self::open_tree(
+        let report_evidence = match layout.report_evidence() {
+            Some(binding) => Some(Arc::new(
+                Self::open_tree(
+                    binding,
+                    Namespace::ReportEvidence,
+                    layout.clone(),
+                    denylist.clone(),
+                )
+                .await?,
+            )),
+            None => None,
+        };
+        let mut content = Self::open_tree(
             layout.content(),
             Namespace::Content,
             layout.clone(),
             denylist,
-            Some(Arc::new(item_files)),
         )
-        .await
+        .await?;
+        content.item_files = Some(Arc::new(item_files));
+        content.report_evidence = report_evidence;
+        Ok(content)
     }
 
     async fn open_tree(
@@ -126,7 +141,6 @@ impl Storage {
         namespace: Namespace,
         layout: Arc<StorageLayout>,
         denylist: Arc<Denylist>,
-        item_files: Option<Arc<Storage>>,
     ) -> Result<Self, StorageError> {
         let root = binding.dir.clone();
         match binding.mount {
@@ -149,7 +163,8 @@ impl Storage {
             denylist,
             staging: StagingNames::new(),
             hard_link: |src, dst| std::fs::hard_link(src, dst),
-            item_files,
+            item_files: None,
+            report_evidence: None,
         })
     }
 
@@ -160,25 +175,51 @@ impl Storage {
         self.item_files.as_ref()
     }
 
+    /// The restricted player-report evidence tree (`STORAGE_REPORT_EVIDENCE_DIR`), when the
+    /// layout binds one: a tree of its own with this store's denylist, which no content route,
+    /// deploy check or gateway alias reads, so knowing a CID reveals nothing there. Only the
+    /// moderator-authorized evidence route and its writers resolve it, through the tree each
+    /// evidence row names ([`tree`](Self::tree)). `None` when unbound and on the other trees.
+    pub fn report_evidence(&self) -> Option<&Arc<Storage>> {
+        self.report_evidence.as_ref()
+    }
+
+    /// The tree of `namespace` this store binds: itself for its own namespace, or its item-files
+    /// or report-evidence tree. `None` for a tree it does not bind; a caller resolving a row's
+    /// recorded tree must refuse then, never fall back to another tree.
+    pub fn tree(&self, namespace: Namespace) -> Option<&Storage> {
+        if namespace == self.namespace {
+            return Some(self);
+        }
+        match namespace {
+            Namespace::ItemFiles => self.item_files.as_deref(),
+            Namespace::ReportEvidence => self.report_evidence.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The namespace this tree holds: [`Namespace::Content`] or [`Namespace::ItemFiles`].
+    /// The namespace this tree holds: [`Namespace::Content`], [`Namespace::ItemFiles`] or
+    /// [`Namespace::ReportEvidence`].
     pub fn namespace(&self) -> Namespace {
         self.namespace
     }
 
-    /// The directories this store was opened with, shared by its item-files tree.
+    /// The directories this store was opened with, shared by its other trees.
     pub fn layout(&self) -> &StorageLayout {
         &self.layout
     }
 
-    /// The registered CID trees the blob collector may unlink from: this store and its
-    /// item-files tree, each checked against [`Namespace::collectable`].
+    /// The registered CID trees the blob collector and the staging sweep visit: this store, its
+    /// item-files tree and its report-evidence tree when bound, each checked against
+    /// [`Namespace::collectable`].
     pub fn cid_trees(&self) -> impl Iterator<Item = &Storage> {
         std::iter::once(self)
             .chain(self.item_files.as_deref())
+            .chain(self.report_evidence.as_deref())
             .filter(|tree| tree.namespace.collectable())
     }
 
