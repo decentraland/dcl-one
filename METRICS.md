@@ -500,12 +500,12 @@ That is on the order of 130 refreshes a week. It is an estimate: asset edits, ve
 
 The LAND page's on-sale read with its road and near-plaza filters: the same URL plus `adjacentToRoad=true`, or `minDistanceToPlaza=1&maxDistanceToPlaza=10`.
 
-**Before, on the dev database.** The route builder's statements, with their parameters inlined, run twice in one read-only transaction:
+**Before, on the dev database.** The route builder's statements as the dev database runs them (listing legs reads off), with their parameters inlined, run twice in one read-only transaction:
 
 | Statement | Buffers | First run | Repeat |
 | --- | ---: | ---: | ---: |
-| road page and total (24 of 94) | 462,688 (21,550 read) | 7.0 s | 1.9 s |
-| near-plaza page and total (20) | 794,954 (4,115 read) | 3.0 s | 1.7 s |
+| road page and total (24) | 523,755 (17,529 read) | 6.2 s | 1.9 s |
+| near-plaza page and total (20) | 844,880 (3,959 read) | 3.3 s | 1.8 s |
 
 From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1.74 s for near-plaza.
 
