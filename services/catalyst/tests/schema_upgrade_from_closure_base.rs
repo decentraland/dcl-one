@@ -2324,8 +2324,6 @@ fn linked_publications_release() -> String {
     .replace("\\set ON_ERROR_STOP on\n", "")
 }
 
-/// The columns, constraints and indexes of `tables`, as the catalog shows
-/// them, in column order.
 /// Every relation's storage parameters (`reloptions`), by name.
 async fn storage_parameters(pool: &PgPool) -> Vec<(String, String)> {
     sqlx::query_as(
@@ -2339,6 +2337,8 @@ async fn storage_parameters(pool: &PgPool) -> Vec<(String, String)> {
     .unwrap()
 }
 
+/// The columns, constraints and indexes of `tables`, as the catalog shows
+/// them, in column order.
 async fn layout(pool: &PgPool, tables: &[&str]) -> serde_json::Value {
     sqlx::query_scalar(
         "SELECT jsonb_build_object( \
