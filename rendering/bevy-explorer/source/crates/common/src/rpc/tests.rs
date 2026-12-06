@@ -414,3 +414,30 @@ fn grant_credits_answer_crosses_messagepack_bridge() {
         assert_eq!(rx.try_recv().unwrap(), answer);
     }
 }
+
+// a value positional encoding refuses is appended named, after what the buffer held
+#[test]
+fn rmp_encode_into_appends_a_refused_value_named_after_the_bytes_held() {
+    let mut bytes = vec![0xaa, 0xbb];
+    rmp_encode_into(&mut bytes, &RefusedOnce::default()).unwrap();
+
+    let mut expected = vec![0xaa, 0xbb];
+    expected.extend(rmp_serde::to_vec_named(&7u8).unwrap());
+    assert_eq!(bytes, expected);
+}
+
+/// Writes part of an array and fails the first time it is serialized, and is `7` after.
+#[derive(Default)]
+struct RefusedOnce(std::cell::Cell<bool>);
+
+impl Serialize for RefusedOnce {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeSeq};
+        if !self.0.replace(true) {
+            let mut seq = serializer.serialize_seq(Some(2))?;
+            seq.serialize_element(&1u8)?;
+            return Err(S::Error::custom("refused"));
+        }
+        serializer.serialize_u8(7)
+    }
+}

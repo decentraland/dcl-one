@@ -10,7 +10,7 @@ use bevy::{
     platform::collections::HashMap,
 };
 use common::rpc::{IpcMessage, RequestContext, SCENE_IPC_CONTEXT};
-use dcl_deno_ipc::{write_msg, EngineToScene, SceneToEngine};
+use dcl_deno_ipc::{write_msg, EngineToScene, FrameReader, FrameWriter, SceneToEngine};
 use dcl_types::{SceneId, SceneResponseReceiver, SceneResponseSender, TaggedSceneResponseSender};
 use interprocess::local_socket::{
     tokio::{RecvHalf, SendHalf, Stream},
@@ -19,7 +19,6 @@ use interprocess::local_socket::{
 };
 use std::{env, sync::Arc};
 use system_bridge::SystemApi;
-use tokio::io::AsyncReadExt;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -74,11 +73,12 @@ fn main() -> Result<()> {
 }
 
 async fn scene_ipc_out(
-    mut stream: SendHalf,
+    stream: SendHalf,
     mut scene_rx: SceneResponseReceiver,
     mut close_rx: tokio::sync::mpsc::UnboundedReceiver<u64>,
     mut system_api_rx: tokio::sync::mpsc::UnboundedReceiver<SystemApi>,
 ) {
+    let mut stream = FrameWriter::new(stream);
     loop {
         tokio::select! {
             scene_rx = scene_rx.recv() => {
@@ -116,7 +116,7 @@ async fn scene_ipc_out(
 }
 
 async fn scene_ipc_in(
-    mut stream: RecvHalf,
+    stream: RecvHalf,
     scene_sx: TaggedSceneResponseSender,
     system_api_sx: tokio::sync::mpsc::UnboundedSender<SystemApi>,
 ) {
@@ -125,13 +125,17 @@ async fn scene_ipc_in(
     // one broadcast channel per presence context; scenes subscribe to their own
     let mut global_senders: HashMap<u64, tokio::sync::broadcast::Sender<_>> = HashMap::new();
 
-    while let Ok(len) = stream.read_u64_le().await {
-        let mut buffer = vec![0u8; len as usize];
-        if let Err(e) = stream.read_exact(&mut buffer).await {
-            warn!("scene_ipc_in exit on truncated message: {e}");
-            break;
-        }
-        let msg: EngineToScene = match rmp_serde::from_slice(&buffer) {
+    let mut frames = FrameReader::new(stream);
+    loop {
+        let buffer = match frames.next().await {
+            Ok(Some(buffer)) => buffer,
+            Ok(None) => break,
+            Err(e) => {
+                warn!("scene_ipc_in exit on truncated message: {e}");
+                break;
+            }
+        };
+        let msg: EngineToScene = match rmp_serde::from_slice(buffer) {
             Ok(msg) => msg,
             Err(e) => {
                 error!("scene_ipc_in exit on undecodable message: {e}");
