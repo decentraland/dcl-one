@@ -63,4 +63,33 @@ describe('getAllComposites', () => {
       expect(result.withErrors).toBe(true)
     })
   })
+
+  describe('when every composite builds', () => {
+    beforeEach(async () => {
+      await fs.writeFile(path.join(directory, 'assets', 'scene', 'main.composite'), COMPOSITE)
+      await getAllComposites(components(), directory)
+    })
+
+    it('should write main.crdt', async () => {
+      expect(await fs.fileExists(path.join(directory, 'main.crdt'))).toBe(true)
+    })
+  })
+
+  describe('when a composite fails to build and main.crdt holds the last good build', () => {
+    const LAST_GOOD_CRDT = Buffer.from('last good build')
+
+    beforeEach(async () => {
+      await fs.writeFile(path.join(directory, 'main.crdt'), LAST_GOOD_CRDT)
+      await fs.writeFile(path.join(directory, 'assets', 'scene', 'main.composite'), '{ not json')
+      await getAllComposites(components(), directory)
+    })
+
+    it('should keep main.crdt as it was', async () => {
+      expect(await fs.readFile(path.join(directory, 'main.crdt'))).toEqual(LAST_GOOD_CRDT)
+    })
+
+    it('should say that main.crdt was not updated', () => {
+      expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('main.crdt was not updated'))
+    })
+  })
 })
