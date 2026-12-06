@@ -1657,16 +1657,17 @@ async fn run_cleanup(
     Ok(report)
 }
 
-/// Whether the stored file at `key` is at least `floor` old.
+/// Whether the stored file at `key` is at least `floor` old: absent, withheld, without a
+/// modification time or modified in the future is not. One stat through the store's handle.
 async fn aged(
     state: &CoreState,
     key: &str,
     floor: Duration,
     conn: Option<&mut PgConnection>,
 ) -> Result<bool, ReclaimError> {
-    let path = match conn {
-        Some(conn) => state.storage.file_path_on(conn, key).await,
-        None => state.storage.file_path(key).await,
+    let info = match conn {
+        Some(conn) => state.storage.file_info_on(conn, key).await,
+        None => state.storage.file_info(key).await,
     }
     .map_err(|e| match e {
         catalyst_storage::StorageError::Authority(error) => {
@@ -1674,13 +1675,13 @@ async fn aged(
         }
         other => ReclaimError::Failed(other.to_string()),
     })?;
-    let Some(path) = path else { return Ok(false) };
-    Ok(tokio::fs::metadata(&path)
-        .await
-        .ok()
-        .and_then(|m| m.modified().ok())
+    Ok(is_aged(info.and_then(|info| info.modified), floor))
+}
+
+fn is_aged(modified: Option<SystemTime>, floor: Duration) -> bool {
+    modified
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_some_and(|age| age >= floor))
+        .is_some_and(|age| age >= floor)
 }
 
 /// A batch of expired uploads under one store lock: `(reclaimed, failed)`, an upload failing
@@ -1821,6 +1822,18 @@ mod tests {
         assert!(query_declares_partial(&uri("/entities?a=1&partial=true")));
         assert!(!query_declares_partial(&uri("/entities?partial=false")));
         assert!(!query_declares_partial(&uri("/entities")));
+    }
+
+    /// The reclaim's age check reads the stored file's time from the store's handle: absent,
+    /// timeless or future is never old enough to unlink.
+    #[test]
+    fn only_a_file_modified_at_least_the_floor_ago_is_aged() {
+        let floor = Duration::from_secs(3600);
+        let now = SystemTime::now();
+        assert!(is_aged(Some(now - 2 * floor), floor));
+        assert!(!is_aged(Some(now), floor));
+        assert!(!is_aged(Some(now + floor), floor), "a future time is young");
+        assert!(!is_aged(None, floor), "absent or without a time");
     }
 
     #[test]

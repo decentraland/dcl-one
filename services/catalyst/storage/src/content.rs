@@ -579,7 +579,10 @@ impl Storage {
 
         Ok(stat_for_read(&self.known_shards, &path)
             .await?
-            .map(|meta| FileInfo { size: meta.len() }))
+            .map(|meta| FileInfo {
+                size: meta.len(),
+                modified: meta.modified().ok(),
+            }))
     }
 
     /// The on-disk path of a present id, under the same miss-vs-fault rules as [`exist`](Self::exist).
@@ -678,6 +681,9 @@ impl Storage {
 #[derive(Debug, Clone)]
 pub struct FileInfo {
     pub size: u64,
+    /// The file's modification time from the same stat, `None` where the platform has none.
+    /// A caller deciding whether a blob is old enough to unlink reads it here, never by path.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 pub struct OpenedContent {
