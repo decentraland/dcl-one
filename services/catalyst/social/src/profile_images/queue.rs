@@ -328,8 +328,7 @@ impl WorkClaim {
             .write(true)
             .create_new(true)
             .open(&claim_path)?;
-        // blocks only while a sweep probes this new claim
-        lock.lock()?;
+        hold_claim(&lock, &claim_path)?;
         let claim = Self {
             dir,
             claim_path,
@@ -338,6 +337,38 @@ impl WorkClaim {
         std::fs::create_dir(&claim.dir)?;
         Ok(claim)
     }
+}
+
+/// Locks a new claim file and checks it is still the one at `claim_path`.
+/// Until it is locked, a sweep takes it for an orphan claim if it is older
+/// than the unclaimed age (a process paused that long) and removes it; the
+/// lock then sits on a removed file and the claim fails, so no render works
+/// in a directory without a claim.
+fn hold_claim(lock: &std::fs::File, claim_path: &Path) -> std::io::Result<()> {
+    // blocks only while a sweep probes this new claim
+    lock.lock()?;
+    if same_file(lock, claim_path) {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the render claim was removed before it was held",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_file: &std::fs::File, path: &Path) -> bool {
+    path.exists()
 }
 
 impl Drop for WorkClaim {
@@ -530,6 +561,28 @@ mod tests {
         let (dir, claim_path) = (active.dir.clone(), active.claim_path.clone());
         drop(active);
         assert!(!dir.exists() && !claim_path.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A render paused between creating its claim file and locking it, past
+    /// the unclaimed age, finds the sweep removed the file and fails instead
+    /// of working in a directory without a claim.
+    #[test]
+    fn a_claim_swept_before_it_was_locked_is_refused() {
+        let root =
+            std::env::temp_dir().join(format!("render-pause-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let claim_path = claim_path_of(&workdir_for(&root, "paused"));
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&claim_path)
+            .unwrap();
+        age(&claim_path, 2 * STALE_WORKDIR_AGE);
+        assert_eq!(sweep_abandoned_workdirs(&root, STALE_WORKDIR_AGE), 0);
+        assert!(!claim_path.exists(), "taken for an orphan claim");
+        let refused = hold_claim(&lock, &claim_path).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotFound);
         let _ = std::fs::remove_dir_all(&root);
     }
 
