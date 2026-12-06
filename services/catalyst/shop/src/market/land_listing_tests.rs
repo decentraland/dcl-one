@@ -587,13 +587,24 @@ async fn the_offers_read_like_the_live_read() {
     ))
     .await;
     fx.compare("stale trade events").await;
+    // A rebuild while a cursor is stale keeps the offers: freshness is the
+    // reader's, so they come back with the cursor and no refresh.
+    fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+        .await;
+    fx.refresh().await;
+    fx.compare("rebuilt on stale trade events").await;
     crate::market::trade_events::tests::publish_cursors_at(&fx.pool, Some(clock(fx.now))).await;
+    fx.compare("trade events fresh again").await;
     fx.sql(&format!(
         "UPDATE land_authz.index_cursor SET folded_at = '{}'",
         clock(fx.now - 120 * MINUTE)
     ))
     .await;
     fx.compare("stale land").await;
+    fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+        .await;
+    fx.refresh().await;
+    fx.compare("rebuilt on a stale land fold").await;
     fx.sql(&format!(
         "UPDATE land_authz.index_cursor SET folded_at = '{}'",
         clock(fx.now)
@@ -953,6 +964,101 @@ async fn a_held_refresh_cannot_hide_a_drained_move() {
     .unwrap();
     assert_eq!(owed, (0, 0), "both journals drained");
     fx.compare("after the next refresh").await;
+    fx.drop().await;
+}
+
+/// Two refreshes never interleave: while one is held between staging and
+/// publishing, a second waits on the refresh lock, not on a journal row.
+/// It then publishes what arrived meanwhile at a later generation, so
+/// generations follow commit order.
+#[tokio::test]
+async fn a_second_refresh_waits_for_the_held_one() {
+    let Some(fx) = Fixture::new("landlistingserial", 6).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.settle().await;
+    // A new listing, drained, for the held refresh to consume.
+    fx.trade(2, A, LAND, "3", &[200], 1_000, day, -day).await;
+    trade_listing::drain(&fx.pool, ChainNet::Ethereum)
+        .await
+        .unwrap();
+    let staged = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let cutoff = clock(fx.now - 10 * MINUTE);
+    let mut held = tokio::spawn({
+        let (pool, staged, resume) = (fx.pool.clone(), staged.clone(), resume.clone());
+        async move {
+            land_listing::refresh_at(&pool, cutoff, AfterStaging::Wait { staged, resume })
+                .await
+                .unwrap()
+        }
+    });
+    tokio::select! {
+        () = staged.notified() => {}
+        ended = &mut held => panic!("the held refresh ended before staging: {:?}", ended.err()),
+    }
+    // Another listing, drained after the held refresh consumed the first.
+    fx.trade(3, A, LAND, "5", &[300], 2_000, day, -day).await;
+    trade_listing::drain(&fx.pool, ChainNet::Ethereum)
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let pool = fx.pool.clone();
+        async move {
+            land_listing::refresh_at(&pool, cutoff, AfterStaging::Publish)
+                .await
+                .unwrap()
+        }
+    });
+    loop {
+        assert!(
+            !second.is_finished(),
+            "the second refresh ran while the first was held"
+        );
+        let waits: Vec<String> = sqlx::query_scalar(
+            "SELECT wait_event FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_all(&fx.pool)
+        .await
+        .unwrap();
+        match waits.as_slice() {
+            [] => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            [only] if only == "advisory" => break,
+            other => panic!("the second refresh waited on {other:?}, not the refresh lock"),
+        }
+    }
+    resume.notify_one();
+    assert!(matches!(held.await.unwrap(), Refreshed::Built { .. }));
+    assert!(matches!(
+        second.await.unwrap(),
+        Refreshed::Built {
+            reason: "journal",
+            ..
+        }
+    ));
+    let generations = fx.generations().await;
+    let of = |token: &str| {
+        let prefix = format!("v3/{LAND}/{token}/");
+        let rows: Vec<i64> = generations
+            .rows
+            .iter()
+            .filter(|(row, _)| row.starts_with(&prefix))
+            .map(|(_, g)| *g)
+            .collect();
+        assert_eq!(rows.len(), 1, "one offer of token {token}");
+        rows[0]
+    };
+    let (built, first, second) = (of("1"), of("3"), of("5"));
+    assert!(
+        built < first && first < second,
+        "generations follow commit order: {built}, {first}, {second}"
+    );
+    assert_eq!(generations.state.0, second);
+    assert_eq!(fx.gate().await, None);
+    fx.compare("after both refreshes").await;
     fx.drop().await;
 }
 
