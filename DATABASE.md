@@ -3302,10 +3302,15 @@ lock, under pinned `DateStyle` and `TimeZone`:
   cap. The cursor moves past the last key the page examined, and past a held event's
   last value, so a held community costs a page its keys and never a scan. A due live
   key that loses the cap to earlier ones waits for the next cycle of the cursor,
-  as the 100-a-pass collector it replaced. Each credit inserts its receipt and
-  changes the counters in a savepoint under a 100 ms lock timeout; another writer's
-  uncommitted receipt defers that key for a pass. A credit removes the pending row of
-  its key whichever input named it.
+  as the 100-a-pass collector it replaced. Each credit inserts its receipt in a
+  savepoint under a 100 ms lock timeout; another writer's uncommitted receipt defers
+  that key for a pass. A credit removes the pending row of its key whichever input
+  named it. After the credits, the pass changes each credited community's counters
+  once, so a community's row gains one version a pass however many of its occurrences
+  the pass credits. A held xmin horizon keeps every version, so a version per credit
+  would grow the passes over one community's backlog toward the timeout. The receipt checks
+  probe the primary key once per key (`OFFSET 0` keeps them out of an anti-join,
+  which a session's generic plan could run over all of a community's receipts).
 
 Receipts and counter changes commit with the pass; a failed or cancelled pass
 retains durable deduplication, and the journal and the live cursor are the only

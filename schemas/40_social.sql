@@ -392,8 +392,9 @@ BEGIN
                   WHERE coalesce(social.ranking_relative_date(x.v), false) = relative) o
             CROSS JOIN LATERAL (SELECT ev.id || ':' || o.starts::text AS key) k
             WHERE o.starts + ev.duration_ms * interval '1 millisecond' >= ev.ranking_tracking_since
+            -- one primary-key probe per date (OFFSET 0), as in ranking_verify
             AND NOT EXISTS (SELECT 1 FROM social.community_ranking_events r WHERE r.kind = 'event'
-                AND r.event_key = k.key AND r.community_id = ev.cid)
+                AND r.event_key = k.key AND r.community_id = ev.cid OFFSET 0)
             ORDER BY k.key, o.ord;
     END LOOP;
 END $$;
@@ -458,14 +459,18 @@ BEGIN
     END IF;
     dates := CASE WHEN jsonb_typeof(doc->'recurrent_dates') = 'array' AND doc->'recurrent_dates' <> '[]'::jsonb
                   THEN doc->'recurrent_dates' ELSE jsonb_build_array(doc->'start_at') END;
+    -- OFFSET 0 keeps the receipt check one primary-key probe per ordinal: as
+    -- an anti-join, the session's generic plan can read every receipt of the
+    -- community for each ordinal.
     RETURN QUERY
-        SELECT ev.cid, ev.id || ':' || t.starts::text, t.starts + ev.duration_ms * interval '1 millisecond', ev.start_at, o.ord, o.v
+        SELECT ev.cid, k.key, t.starts + ev.duration_ms * interval '1 millisecond', ev.start_at, o.ord, o.v
         FROM (SELECT x.ord, dates->>x.ord AS v FROM unnest(ordinals) x(ord)) o
         CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(o.v, 'timestamp with time zone') THEN o.v::timestamptz AT TIME ZONE 'UTC' END AS starts) t
+        CROSS JOIN LATERAL (SELECT ev.id || ':' || t.starts::text AS key) k
         WHERE coalesce(social.ranking_relative_date(o.v), false) = relative
         AND t.starts + ev.duration_ms * interval '1 millisecond' >= ev.ranking_tracking_since
         AND NOT EXISTS (SELECT 1 FROM social.community_ranking_events rc WHERE rc.kind = 'event'
-            AND rc.event_key = ev.id || ':' || t.starts::text AND rc.community_id = ev.cid);
+            AND rc.event_key = k.key AND rc.community_id = ev.cid OFFSET 0);
 END $$;
 
 -- The number of dates the scan reads for an event.
@@ -679,7 +684,10 @@ END $$;
 -- savepoint under a short `lock_timeout` (another writer's uncommitted
 -- receipt defers the key); `local_delta`'s semantics; on an inserted receipt
 -- the matching pending row goes, whichever input named it, and a live row
--- stays (it recurs). The last row returns the live cursor to resume from
+-- stays (it recurs). The counters change once per community after the loop,
+-- in the same transaction: one row version per community a pass, however
+-- many of its occurrences the pass credits, so a held xmin horizon (which
+-- keeps every version) never grows a community's row by a pass's credits. The last row returns the live cursor to resume from
 -- (`outcome` 'cursor', `event_key` its event, `value` its value; NULLs: an
 -- empty live set): the last key the page examined, locked or not; when that
 -- key's community is held, the event's last value (one backward seek of the
@@ -693,6 +701,8 @@ DECLARE
     last_event text;
     last_value text;
     last_held boolean;
+    credited_communities uuid[] := '{}';
+    credited_attendees bigint[] := '{}';
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('social.community_ranking_due', 0));
     PERFORM set_config('DateStyle', 'ISO, MDY', true), set_config('TimeZone', 'UTC', true),
@@ -769,10 +779,10 @@ BEGIN
             SELECT 'event', r.event_key, c.id, r.ends_at FROM social.communities c WHERE c.id = r.community_id AND c.origin = 'local'
             ON CONFLICT DO NOTHING RETURNING community_id INTO inserted;
             IF inserted IS NOT NULL THEN
-                UPDATE social.communities SET
-                    ranking_events_count = LEAST(ranking_events_count::bigint + 1, 2147483647)::int4,
-                    ranking_events_total_attendees = LEAST(ranking_events_total_attendees::bigint + r.attendees, 2147483647)::int4
-                WHERE id = r.community_id;
+                -- the table lock the counters' UPDATE takes, taken here so a
+                -- conflicting lock defers this key; the pass already holds the
+                -- community's row, so the UPDATE after the loop waits on nothing
+                LOCK TABLE social.communities IN ROW EXCLUSIVE MODE;
                 -- the occurrence's pending row, whichever input named it: by
                 -- the row selected when it came from the pending set (only the
                 -- job writes it, under the advisory lock), else by its key
@@ -781,6 +791,9 @@ BEGIN
                 ELSE
                     DELETE FROM social.community_ranking_due d WHERE d.community_id = r.community_id AND d.event_key = r.event_key;
                 END IF;
+                -- last, since a rolled-back savepoint keeps variables
+                credited_communities := credited_communities || r.community_id;
+                credited_attendees := credited_attendees || r.attendees;
                 event_key := r.event_key; outcome := 'credited'; value := NULL; RETURN NEXT;
             END IF;
         EXCEPTION WHEN lock_not_available THEN
@@ -788,6 +801,14 @@ BEGIN
         END;
         inserted := NULL;
     END LOOP;
+    -- Increments are non-negative, so clamping the sum equals clamping each.
+    UPDATE social.communities c SET
+        ranking_events_count = LEAST(c.ranking_events_count::bigint + a.credits, 2147483647)::int4,
+        ranking_events_total_attendees = LEAST(c.ranking_events_total_attendees::bigint + a.attendees, 2147483647)::int4
+    FROM (SELECT u.community_id, count(*) AS credits, sum(u.attendees) AS attendees
+          FROM unnest(credited_communities, credited_attendees) u(community_id, attendees)
+          GROUP BY u.community_id) a
+    WHERE c.id = a.community_id;
     event_key := last_event; outcome := 'cursor'; value := last_value; RETURN NEXT;
 END $$;
 

@@ -516,19 +516,11 @@ async fn a_long_series_drains_in_windows_and_is_credited_to_its_end() {
     drained(&pool).await;
     assert_pending_matches(&pool, "huge", "after shrinking the head").await;
     assert_eq!(pending_and_expansion(&pool, "behind").await.0.len(), 1);
-    // Each credit updates the community's counters and removes a pending
-    // row; vacuum them as autovacuum would between passes a minute apart.
     let mut scan = EndedScan::default();
     let (mut credited, mut passes) = (0, 0);
     while credited < 5001 {
         passes += 1;
         assert!(passes <= 60, "5,001 occurrences in passes of at most 100");
-        if passes % 10 == 0 {
-            sqlx::query("VACUUM social.communities, social.community_ranking_due")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
         let got = credit(&pool, now, &mut scan).await.unwrap();
         assert!(got <= 100);
         credited += got;
@@ -537,6 +529,157 @@ async fn a_long_series_drains_in_windows_and_is_credited_to_its_end() {
     assert_eq!(credited, 5001);
     assert_eq!(counts(&pool, community).await, (5001, 0, 5001));
     remove(&pool, community).await;
+}
+
+/// `count` dates from `first`, `step` minutes apart and offset by `offset_s`
+/// seconds, as the events service stores them.
+fn minute_dates(first: NaiveDateTime, count: i64, step: i64, offset_s: i64) -> Vec<String> {
+    (0..count)
+        .map(|k| {
+            (first + Duration::minutes(k * step) + Duration::seconds(offset_s))
+                .and_utc()
+                .to_rfc3339()
+        })
+        .collect()
+}
+
+/// An old snapshot on another connection holds the xmin horizon for the whole
+/// run, so no row version can be pruned. 5,000 occurrences of one community,
+/// interleaved with 50 of another, are credited 100 a pass on one session, as
+/// a long-lived job session runs them (from the sixth call, with its cached
+/// generic plans):
+/// - no pass reaches the statement timeout (a timed-out pass credits none);
+/// - each pass writes each credited community's counters once (a write per
+///   credit made 100 versions of the busy row a pass, and the passes grew to
+///   about 0.9 s by the end);
+/// - the receipt checks read next to nothing from the receipt index, whatever
+///   plan the session settles on: a probe reads only the receipt it finds,
+///   and none of the verified keys has one yet (an anti-join that read the
+///   community's receipts for each ordinal grew the passes the same way).
+#[tokio::test]
+async fn under_a_held_horizon_a_pass_writes_each_community_once() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let (busy, other) = (community(&pool, now).await, community(&pool, now).await);
+    let first = now - Duration::days(29);
+    let busy_dates = minute_dates(first, 5000, 1, 0);
+    let other_dates = minute_dates(first, 50, 100, 30);
+    event_raw(
+        &pool,
+        busy,
+        "busy",
+        json!({"start_at": busy_dates[0], "recurrent_dates": busy_dates}),
+        1000,
+    )
+    .await;
+    event_raw(
+        &pool,
+        other,
+        "other",
+        json!({"start_at": other_dates[0], "recurrent_dates": other_dates}),
+        1000,
+    )
+    .await;
+    drained(&pool).await;
+    for statement in [
+        "CREATE TABLE public.counter_writes(community_id uuid NOT NULL, xact xid8 NOT NULL)",
+        "CREATE FUNCTION public.note_counter_write() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO public.counter_writes VALUES (NEW.id, pg_current_xact_id()); RETURN NULL; END $$",
+        "CREATE TRIGGER counter_writes AFTER UPDATE OF ranking_events_count, ranking_events_total_attendees
+         ON social.communities FOR EACH ROW EXECUTE FUNCTION public.note_counter_write()",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let mut snapshot = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *snapshot)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1")
+        .execute(&mut *snapshot)
+        .await
+        .unwrap();
+    let session = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    // The receipt index's entries read, as this session flushes them.
+    const RECEIPTS_READ: &str = "SELECT idx_tup_read FROM pg_stat_user_indexes WHERE indexrelid = 'social.community_ranking_events_pkey'::regclass";
+    let receipts_read_before: i64 = sqlx::query_scalar(RECEIPTS_READ)
+        .fetch_one(&session)
+        .await
+        .unwrap();
+    let mut scan = EndedScan::default();
+    let (mut credited, mut passes) = (0, 0);
+    while credited < 5050 {
+        passes += 1;
+        assert!(passes <= 51, "5,050 occurrences in passes of 100");
+        let got = credit(&session, now, &mut scan).await.unwrap();
+        assert_eq!(
+            got,
+            100.min(5050 - credited),
+            "pass {passes} credits a full batch (a timed-out pass credits none)"
+        );
+        credited += got;
+    }
+    assert_eq!(credit(&session, now, &mut scan).await.unwrap(), 0);
+    let mut conn = session.acquire().await.unwrap();
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let receipts_read = sqlx::query_scalar::<_, i64>(RECEIPTS_READ)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+        - receipts_read_before;
+    drop(conn);
+    assert!(
+        receipts_read <= 100,
+        "one receipt probe per ordinal, never the community's receipts: {receipts_read} entries read"
+    );
+    let old: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM public.counter_writes)")
+        .fetch_one(&mut *snapshot)
+        .await
+        .unwrap();
+    assert!(old, "the snapshot open throughout predates every pass");
+    let per_pass: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT community_id) FROM public.counter_writes GROUP BY xact",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    snapshot.rollback().await.unwrap();
+    assert_eq!(per_pass.len(), passes, "every pass wrote counters");
+    assert!(
+        per_pass
+            .iter()
+            .all(|(writes, communities)| writes == communities),
+        "one counter write per community a pass: {per_pass:?}"
+    );
+    assert!(
+        per_pass
+            .iter()
+            .filter(|(_, communities)| *communities == 2)
+            .count()
+            >= 25,
+        "most passes credit both communities: {per_pass:?}"
+    );
+    assert_eq!(counts(&pool, busy).await, (5000, 0, 5000));
+    assert_eq!(counts(&pool, other).await, (50, 0, 50));
+    for statement in [
+        "DROP TRIGGER counter_writes ON social.communities",
+        "DROP FUNCTION public.note_counter_write()",
+        "DROP TABLE public.counter_writes",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    remove(&pool, busy).await;
+    remove(&pool, other).await;
 }
 
 /// Stored and live credits share one cap of 100 with a held community; a
@@ -690,8 +833,6 @@ async fn a_large_live_set_is_paged_and_eventually_served() {
     // The 100th live key of the first pass lost the cap to the stored event:
     // the cursor has passed it, so it is credited on the next cycle (as the
     // scan this replaced credited at most 100 a pass).
-    // Each credit updates its community's counters; vacuum the row's versions
-    // as autovacuum would between passes a minute apart.
     let (mut credited, mut passes) = (100, 1);
     while credited < 20001 {
         passes += 1;
@@ -699,12 +840,6 @@ async fn a_large_live_set_is_paged_and_eventually_served() {
             passes <= 210,
             "every value within a cycle of the cursor and a pass"
         );
-        if passes % 10 == 0 {
-            sqlx::query("VACUUM social.communities, social.community_ranking_due")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
         let got = credit(&pool, now, &mut scan).await.unwrap();
         assert!(got <= 100);
         credited += got;

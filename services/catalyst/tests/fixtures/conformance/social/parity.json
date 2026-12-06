@@ -839,12 +839,17 @@
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "an_uncommitted_receipt_defers_its_key_until_it_resolves",
-          "scope": "Actual PostgreSQL: each credit inserts its producer receipt and changes the counters in one savepoint; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
+          "scope": "Actual PostgreSQL: each credit inserts its producer receipt in one savepoint, and the pass changes each credited community's counters once in the same transaction; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "a_long_series_drains_in_windows_and_is_credited_to_its_end",
           "scope": "The leased collector drains the journal within a three-second pass budget and credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "under_a_held_horizon_a_pass_writes_each_community_once",
+          "scope": "Actual PostgreSQL with an old snapshot held open for the whole run: 5,050 occurrences of two communities are credited 100 a pass on one long-lived session, no pass reaching the statement timeout; each pass writes each credited community's counters once, and the receipt checks probe the receipt index per key. Production horizons remain unverified."
         },
         {
           "path": "services/catalyst/camera-reel/src/tests.rs",
@@ -1694,12 +1699,17 @@
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "an_uncommitted_receipt_defers_its_key_until_it_resolves",
-          "scope": "Actual PostgreSQL: each credit inserts its producer receipt and changes the counters in one savepoint; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
+          "scope": "Actual PostgreSQL: each credit inserts its producer receipt in one savepoint, and the pass changes each credited community's counters once in the same transaction; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "a_long_series_drains_in_windows_and_is_credited_to_its_end",
           "scope": "The leased collector drains the journal within a three-second pass budget and credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "under_a_held_horizon_a_pass_writes_each_community_once",
+          "scope": "Actual PostgreSQL with an old snapshot held open for the whole run: 5,050 occurrences of two communities are credited 100 a pass on one long-lived session, no pass reaching the statement timeout; each pass writes each credited community's counters once, and the receipt checks probe the receipt index per key. Production horizons remain unverified."
         },
         {
           "path": "services/catalyst/camera-reel/src/tests.rs",
