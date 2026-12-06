@@ -870,45 +870,36 @@ fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() 
     );
 }
 
-/// Escrow leases are a dcl-one extension: the explorer backpack lists them
-/// and a local deploy counts them as item ownership only when the operator
-/// opts in, under every posture and without one.
+/// The escrow lease overlay, the server cart and the escrow broker are gone:
+/// no posture sets their variables, the binary reads none of them, and an
+/// environment that still sets them passes every posture's check, which looks
+/// only at keys the binary reads.
 #[test]
-fn escrow_leases_count_only_on_an_operator_opt_in() {
-    for posture in Posture::ALL {
-        for key in [
-            "EXPLORER_ESCROW_GRANTS_ENABLED",
-            "CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED",
-        ] {
-            assert_eq!(expanded(posture, &[])[key], "false", "{key}");
-        }
+fn the_retired_escrow_and_cart_variables_are_ignored_at_startup() {
+    let leftover = [
+        ("EXPLORER_ESCROW_GRANTS_ENABLED", "true"),
+        ("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED", "true"),
+        (
+            "LANDILER_ESCROW_ADDRESS",
+            "0x000000000000000000000000000000000000dead",
+        ),
+        ("ESCROW_LOCK_DAYS", "15"),
+        ("CHECKOUT_MAX_ATTEMPTS", "5"),
+        ("CREDITS_MOCK_FULFILLMENT", "true"),
+        ("CREDITS_REQUIRE_PURCHASE_INTENT", "true"),
+    ];
+    let read = Config::env_names_for_tests();
+    for (key, _) in leftover {
+        assert!(!read.contains(key), "{key} is read by the binary");
+        assert!(keys().all(|k| k != key), "{key} is in the posture table");
     }
-    let db = ("DATABASE_URL", "postgres:///catalyst");
     for posture in [None, Some("mirror"), Some("island"), Some("journey")] {
-        let mut pairs = vec![db];
+        let mut pairs = vec![("DATABASE_URL", "postgres:///catalyst")];
         pairs.extend(posture.map(|p| (ENV, p)));
-        let c = parsed(&pairs);
-        assert!(
-            !c.market_upstreams.explorer_escrow_grants_enabled,
-            "{posture:?}"
-        );
-        assert!(
-            !c.validator.content_escrow_lease_ownership_enabled,
-            "{posture:?}"
-        );
-        pairs.extend([
-            ("EXPLORER_ESCROW_GRANTS_ENABLED", "true"),
-            ("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED", "true"),
-        ]);
-        let c = parsed(&pairs);
-        assert!(
-            c.market_upstreams.explorer_escrow_grants_enabled,
-            "{posture:?}"
-        );
-        assert!(
-            c.validator.content_escrow_lease_ownership_enabled,
-            "{posture:?}"
-        );
+        let config = parsed(&pairs);
+        let mut environment = env(&pairs);
+        environment.extend(env(&leftover));
+        check(&config, &lookup(&environment)).unwrap_or_else(|e| panic!("{posture:?}: {e}"));
     }
 }
 
@@ -1073,7 +1064,10 @@ fn the_asset_bundle_function_is_off_under_every_posture() {
             "{}",
             posture.name()
         );
-        let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, posture.name())]);
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+        ]);
         assert!(
             Config::non_empty(&c.admin.abgen_lambda_function).is_none(),
             "{}",
