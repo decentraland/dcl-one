@@ -10345,8 +10345,13 @@ elapsed time. Cut over after all serving processes can report those reads.
 Source writers normally leave constraints deferred. Maintenance that sets
 constraints immediate must first drain competing writers or lock their
 whole source domain in a fixed order before taking any source row locks.
-Physical resets and rewrites require a maintenance window with readers,
-writers and exporting transactions drained, followed by a fresh build.
+The online TRUNCATE guard applies from schema installation, including before
+the first build. For a physical reset or rewrite, drain readers, writers
+and snapshot exporters. In the maintenance transaction retire the current
+generations by clearing the active and building generation pointers, setting
+`serving=false` and incrementing the state version. Set
+`SET LOCAL shop.account_listing_offline_reset = on` for a physical reset.
+Build a fresh generation before reactivating ranked reads.
 Ordinary source resets use MVCC deletes so an open page retains its snapshot.
 
 The `/v1/nfts` page without an owner reads each source's first `first +

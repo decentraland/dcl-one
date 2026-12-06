@@ -728,8 +728,10 @@ $$;
 
 CREATE FUNCTION shop.account_listing_guard_reset() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF shop.account_listing_capturing() THEN
-        RAISE EXCEPTION 'drain Account readers and builders before physically resetting %',TG_RELID::regclass
+    -- A pre-build exact reader can take its snapshot before it opens a detail table.
+    IF current_setting('shop.account_listing_offline_reset',true) IS DISTINCT FROM 'on'
+       OR shop.account_listing_capturing() THEN
+        RAISE EXCEPTION 'physical reset of % requires drained Account readers, retired generations and an offline reset',TG_RELID::regclass
             USING ERRCODE='55000';
     END IF;
     RETURN NULL;

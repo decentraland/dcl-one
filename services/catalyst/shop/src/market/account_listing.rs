@@ -360,6 +360,54 @@ mod tests {
     use crate::market::tests::support::OwnDb;
 
     #[tokio::test]
+    async fn an_exact_reader_keeps_late_hydration_across_the_first_publication() {
+        let Some(db) = OwnDb::create("account_initial_reset").await else {
+            return;
+        };
+        sqlx::query("INSERT INTO shop.land_data(token_address,token_id,name,updated_block,updated_log) VALUES ('parcel',1,'before',1,0)")
+            .execute(&db.pool).await.unwrap();
+        let mut reader = db.pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        assert!(matches!(
+            mode(&mut reader, None).await.unwrap(),
+            Mode::Exact(_)
+        ));
+        let reset = sqlx::query("TRUNCATE shop.land_data")
+            .execute(&db.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            reset.as_database_error().unwrap().code().as_deref(),
+            Some("55000")
+        );
+        let generation = build(&db.pool, None).await.unwrap();
+        activate(&db.pool, generation).await.unwrap();
+        sqlx::query("DELETE FROM shop.land_data")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT name FROM shop.land_data")
+                .fetch_one(&mut *reader)
+                .await
+                .unwrap(),
+            "before"
+        );
+        reader.commit().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.land_data")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+            0
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn staged_and_late_source_commits_publish_without_losing_an_open_reader() {
         let Some(db) = OwnDb::create("account_publish").await else {
             return;

@@ -2159,6 +2159,10 @@ async fn sales_category_pages_count_only_classified_rows() {
         assert_eq!(request.await.unwrap(), before);
 
         let mut writer = db.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL shop.account_listing_offline_reset = on")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
         sqlx::query(truncate).execute(&mut *writer).await.unwrap();
         let (status, error) = get_json(&app, path).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{error}");
