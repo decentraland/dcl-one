@@ -183,6 +183,16 @@ fn clip_table(
 #[derive(Resource, Default)]
 pub struct GltfNameCache(HashMap<AssetId<Gltf>, GltfNames>);
 
+impl GltfNameCache {
+    /// Caches the names in `gltf`'s source, which the caller then releases: from then on only the
+    /// cache has them.
+    fn read_from_source(&mut self, id: AssetId<Gltf>, gltf: &Gltf) -> GltfNames {
+        let names = GltfNames::extract(gltf);
+        self.0.insert(id, names.clone());
+        names
+    }
+}
+
 /// Keep the name cache honest across asset lifetime changes. `Modified` needs care: dropping
 /// the source is itself a mutation and fires it, so only a reload — which repopulates
 /// `source` — invalidates the entry.
@@ -228,7 +238,7 @@ fn release_gltf_sources(
         let Some(gltf) = gltfs.get_mut(*id) else {
             continue;
         };
-        cache.0.insert(*id, GltfNames::extract(gltf));
+        cache.read_from_source(*id, gltf);
         gltf.source = None;
     }
 }
@@ -1619,10 +1629,8 @@ pub(crate) fn update_ready_gltfs(
             let names = match name_cache.0.get(&id) {
                 Some(names) => names.clone(),
                 None => {
-                    let names = GltfNames::extract(gltf);
-                    name_cache.0.insert(id, names.clone());
                     drop_sources.push(id);
-                    names
+                    name_cache.read_from_source(id, gltf)
                 }
             };
             let GltfNames {

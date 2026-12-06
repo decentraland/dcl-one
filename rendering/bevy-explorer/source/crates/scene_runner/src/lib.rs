@@ -108,8 +108,9 @@ pub struct SceneUpdates {
     pub sender: TaggedSceneResponseSender,
     // on wasm this is std's mpsc Receiver, which is !Sync; SyncCell only hands it out through &mut
     receiver: SyncCell<SceneResponseReceiver>,
-    /// Replies the scene loop's wait for one took off the channel (`loop_pacing`, native).
-    pub(crate) stashed: VecDeque<(SceneId, SceneResponse)>,
+    /// The reply the scene loop's wait took off the channel (`loop_pacing`, native). A wait
+    /// follows a pass, which received every reply, so there is never a second.
+    pub(crate) stashed: Option<(SceneId, SceneResponse)>,
     pub jobs_in_flight: HashSet<Entity>,
     pub update_deadline: SystemTime,
     pub eligible_jobs: usize,
@@ -137,7 +138,7 @@ impl SceneUpdates {
     }
 
     fn next_reply(&mut self) -> Result<(SceneId, SceneResponse), TryRecvError> {
-        match self.stashed.pop_front() {
+        match self.stashed.take() {
             Some(reply) => Ok(reply),
             None => self.receiver.get().try_recv(),
         }
@@ -1904,19 +1905,15 @@ fn send_scene_updates(
     let scene_threads = dispatch.config.scene_threads;
     let starts = if batch.0 { scene_threads.max(1) } else { 1 };
     for _ in 0..starts {
-        if dispatch
-            .updates
-            .next_scene_to_start(scene_threads)
-            .is_none()
-        {
+        if !send_next_scene(&mut dispatch, realm_info_cache) {
             break;
         }
-        send_next_scene(&mut dispatch, realm_info_cache);
     }
 }
 
-/// Sends the highest-priority scene that can start its frame, and marks it in flight.
-fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCache) {
+/// Sends the highest-priority scene that can start its frame, and marks it in flight. False when
+/// no scene can start.
+fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCache) -> bool {
     let SceneDispatch {
         scenes,
         updates,
@@ -1934,7 +1931,7 @@ fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCac
 
     // peek at the next scene before popping
     let Some(ent) = updates.next_scene_to_start(config.scene_threads) else {
-        return;
+        return false;
     };
 
     updates.scene_queue.pop_front();
@@ -1943,7 +1940,7 @@ fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCac
 
     // only live scenes are queued, so this only fails if the scene broke this frame
     let Some(sender) = context.sender().cloned() else {
-        return;
+        return true;
     };
 
     // collect components
@@ -2127,6 +2124,7 @@ fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCac
     }
 
     updates.eligible_jobs -= 1;
+    true
 }
 
 // system to run the current active script
