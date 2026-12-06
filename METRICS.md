@@ -87,6 +87,58 @@ A page notified an available competing writer after acquiring the cursor. The pa
 
 These gate runs used a local archive response, no competing writer, and real cadence sleeps and publication commits. Timing started at the final archive window. Earlier archive catch-up time depends on provider history and the walk's spare budget. The last page completed the archive marker. The next ordinary publication acknowledged the book writes. Cold runs evicted the private database files and began with zero Shop shared buffers.
 
+## Bids fold (2026-12-05)
+
+**Fault:** the bids fold runs about four times a minute per network. Each
+pass re-derived, over all history, two facts that change only on specific
+events, and found nothing:
+- the open bids with a later acceptance (Polygon 12,842 buffers in an earlier
+  capture, 17,397 in this one);
+- on Ethereum, the 21,134 bids without a seller, each probed in `nft_event`
+  for an earlier transfer (271,933 buffers).
+
+The events-past-the-cursor arm also took the partial bidder index over every
+Ethereum key (1,191 buffers), and on Polygon under a generic plan (3,112
+buffers, 1.4 s).
+
+**Fix:**
+- The acceptances past the cursor are read first, then joined to their
+  token's open bids.
+- The seller-less bids are revisited only when the walk passed them, a
+  transfer was written below the walk or the mark, or their contract stopped
+  being owed a backfill: a mark and two trigger-fed queues. Acceptances a
+  repair writes below the sales walk are queued by a trigger too.
+- The events past the cursor are read as a range of the primary key.
+
+**Method:**
+- The arms ran on the development deployment's database as SELECTs,
+  read-only, at the sales cursor's `fold_through`, with prepared statements
+  under the custom and the generic plan. The before rows of the Ethereum
+  seller arm and the whole statement are the 12-04 capture.
+- The new statement's idle pass ran on a local copy of that database's
+  `nft_bid` (91,320 rows) and bid events (155,585), on PostgreSQL 17, with the
+  new objects, the mark at the walk's block and the queues empty, inside a
+  rolled-back transaction. An idle pass touches no key, so it reads no
+  `nft_event`.
+
+| Arm | Plan | Polygon before | Polygon after | Ethereum before | Ethereum after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Events past the cursor | custom | 3 | 3 | 1,195 | 3 |
+| Events past the cursor | generic | 3,112 | 3 | 1,191 | 3 |
+| Open bids an acceptance dropped | custom | 17,397 | 2 | 1,855 | 2 |
+| Open bids an acceptance dropped | generic | | 2 | | 2 |
+| Seller-less bids | custom | 46 | marks and queues | 271,933 | marks and queues |
+| Whole statement, idle | custom | 17,566 | 24 (1.0 ms) | 276,179 (2.2 s) | 18 (0.2 ms) |
+| Whole statement, idle | generic | | 18 (0.2 ms) | | 18 (0.1 ms) |
+
+The acceptances arm joined in one statement took 2,775 buffers on Polygon
+under a generic plan, and 1,105 on Ethereum. Reading the acceptances first
+fixed both. The work per dirty key is the unchanged per-key statement, about
+21 buffers per key on Ethereum and 7 on Polygon: the cost of 100 recent bid
+keys over one, on the development database. The first fold after the
+upgrade revisits every seller-less bid at or below the walk, and every open
+bid with a later acceptance, once, as each pass did before.
+
 ## Marketplace legacy book publication
 
 Local PostgreSQL 17.6 held 1M synthetic Matic shadow rows and 1,000
