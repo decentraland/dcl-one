@@ -1,5 +1,31 @@
 # Measured query workloads
 
+## Community ranking event reads (2026-12-06)
+
+The `community-ranking-events` job, every minute.
+
+**Before**, the dev deployment's `pg_stat_statements` since 2026-10-19, read 2026-12-06. The scan walked every `explore.event` id in pages of 100. The catalogue had 9,460 events; 726 of them were local events of local communities, the only ones that can contribute.
+
+| Statement | Calls | Buffers/call | Mean | Rows/call |
+| --- | ---: | ---: | ---: | ---: |
+| Event page (ids and occurrence counts, which detoast `raw`) | 3,014,362 | 678.2 | 3.62 ms | 98.3 |
+| Occurrence expansion of the page | 2,979,663 | 619.7 | 1.23 ms | 0.0 |
+
+That is about 92 calls a minute each, roughly 120,000 buffers a minute, nearly all of them returning nothing.
+
+**After**, on a local PostgreSQL 17 database at those volumes, with 201,148 receipts retained. Each credit call is measured warm, as the second call in its session:
+
+| Credit call | Buffers |
+| --- | ---: |
+| Idle: nothing due, empty live set (the whole call) | 8 |
+| 15 due: selection, verification, 15 receipts, counters, pending rows deleted | 1,527 (5.1 ms) |
+| A community holding 150,000 distinct live values locked, plus an independent pending event | 136 to 184 |
+
+- **Before that last change,** the held community cost 152,911 buffers, because the live page scanned for lockable rows.
+- **Batches** of 100 credits over 150,000 distinct live values took 37–41 ms each.
+- **The drain** classifies a 1.2M-date series in windows under the 2 s statement timeout.
+- **To measure on the dev deployment after the deploy:** the drain and credit statements by queryid, the journal's length, and a pass's time.
+
 ## Marketplace account inventory by wallet
 
 A request names up to 50 wallets and one or both networks. Inventory includes former transfer holders and recipients of v1 Issues and NAME registrations through each network's published block. The unfiltered inventory also enumerates accounts with no economic totals.
