@@ -1134,6 +1134,9 @@ async fn a_queue_keeps_what_arrives_up_to_its_limit_and_releases_it_together_in_
         client.send(&[index]).await.unwrap();
     }
     assert_eq!(receive(&client, QUIET).await, None);
+    // Read before the release, which starts each packet's delay: read after it, a pause
+    // between the two would shorten the delay measured.
+    let started = std::time::Instant::now();
     link.set(
         Direction::Uplink,
         Fault::Link {
@@ -1142,7 +1145,6 @@ async fn a_queue_keeps_what_arrives_up_to_its_limit_and_releases_it_together_in_
             loss: 0.0,
         },
     );
-    let started = std::time::Instant::now();
     let mut arrivals = Vec::new();
     for expected in 10..13u8 {
         let echo = receive(&client, SOON)
