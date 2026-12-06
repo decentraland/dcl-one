@@ -98,6 +98,10 @@ pub struct BakeTarget {
     pub staging_dir: PathBuf,
     /// `IMPOSTERS_DIR`: every harvested zip is published here too.
     pub published: Option<PublishedStore>,
+    /// With `published`, the one realm directory whose zips also land in
+    /// the realm-free store (the upstream's realm); `None` lands none there.
+    /// Ignored without `published`: every zip lands, as before.
+    pub store_realm: Option<String>,
 }
 
 impl BakeTarget {
@@ -109,6 +113,7 @@ impl BakeTarget {
             staging_dir: store.tmp_dir(),
             store,
             published: None,
+            store_realm: None,
         }
     }
 
@@ -130,8 +135,39 @@ impl BakeTarget {
     }
 }
 
-/// Removes staging directories a bake left more than a day ago (the store's
-/// `tmp/` sweep covers the legacy layout).
+/// The lock file a bake holds in its staging directory from creation
+/// through harvest.
+const STAGING_OWNER: &str = ".owner";
+
+/// A bake's hold on its staging directory: an exclusive lock on
+/// [`STAGING_OWNER`], held by the process until dropped (or the process
+/// dies), however long the bake pauses or its harvest takes.
+pub(crate) struct StagingLock(
+    #[expect(dead_code, reason = "held only to keep the lock until dropped")] std::fs::File,
+);
+
+impl StagingLock {
+    /// Takes the lock of `staging`, creating its lock file; `Ok(None)` when
+    /// a live holder has it.
+    pub(crate) fn try_take(staging: &Path) -> std::io::Result<Option<Self>> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(staging.join(STAGING_OWNER))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+        Ok(Some(Self(file)))
+    }
+}
+
+/// Removes staging directories a bake left more than a day ago whose
+/// holder is gone: a directory whose [`StagingLock`] a live process holds
+/// is kept, however old (the store's `tmp/` sweep covers the legacy
+/// layout).
 fn sweep_abandoned_staging(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -142,8 +178,19 @@ fn sweep_abandoned_staging(dir: &Path) {
             .metadata()
             .and_then(|md| md.modified())
             .is_ok_and(|m| m < cutoff);
-        if old && entry.file_name().to_string_lossy().starts_with("bake-") {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !old || !entry.file_name().to_string_lossy().starts_with("bake-") {
+            continue;
+        }
+        match StagingLock::try_take(&entry.path()) {
+            Ok(Some(_held)) => {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+            Ok(None) => {
+                tracing::info!(dir = %entry.path().display(), "old bake staging still held, kept");
+            }
+            Err(e) => {
+                tracing::warn!(dir = %entry.path().display(), error = %e, "bake staging lock unreadable, kept");
+            }
         }
     }
 }
@@ -551,6 +598,11 @@ pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> R
     tokio::fs::create_dir_all(&staging)
         .await
         .with_context(|| format!("creating {}", staging.display()))?;
+    // Held until this function returns: through the bake, the harvest and
+    // the removal of the directory, so no sweep takes it meanwhile.
+    let _owner = StagingLock::try_take(&staging)
+        .with_context(|| format!("locking {}", staging.display()))?
+        .with_context(|| format!("{} is held by another bake", staging.display()))?;
 
     let mut argv: Vec<String> = cfg.wrapper.split_whitespace().map(String::from).collect();
     argv.push(cfg.bin.clone());
@@ -669,17 +721,24 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                     tracing::warn!(file = %name, error = %e, "harvest zip failed verification");
                     continue;
                 }
+                let mut harvested = false;
                 if let (Some(published), Some(dir)) = (&target.published, &realm_dir) {
-                    published.publish(&key.published_rel(dir), &bytes)?;
+                    super::publish_verified(published, &key.published_rel(dir), &bytes)?;
+                    harvested = true;
                 }
-                let Some(landed) = store.path(&key.rel()) else {
-                    continue;
-                };
-                if let Some(parent) = landed.parent() {
-                    std::fs::create_dir_all(parent)?;
+                // The realm-free store takes every zip without publications,
+                // and only the store realm's with them. The verified bytes
+                // are written through the store, never renamed from staging,
+                // which may lie on another filesystem.
+                let lands = target.published.is_none()
+                    || (realm_dir.is_some() && realm_dir == target.store_realm);
+                if lands {
+                    store.land_blocking(&key.rel(), &bytes)?;
+                    harvested = true;
                 }
-                std::fs::rename(entry.path(), &landed)?;
-                count += 1;
+                if harvested {
+                    count += 1;
+                }
             }
         }
     }
@@ -833,6 +892,65 @@ mod tests {
         assert!(store.store_dir().join("0").join("2,4.888.zip").exists());
         assert!(store.store_dir().join("0").join("3,5.999.zip").exists());
         assert_eq!(staging_entries(&store), 0);
+    }
+
+    /// The harvest writes verified bytes through the store instead of
+    /// renaming staging files, so a staging directory on another
+    /// filesystem than the store (`IMPOSTER_BAKES_DIR` on local scratch)
+    /// cannot fail it with a cross-device rename.
+    #[test]
+    fn harvest_lands_through_the_store_never_by_renaming_staging() {
+        let dir = tempdir("bake-harvest-copy");
+        let store = store(&dir);
+        let staging = dir.0.join("scratch/staging/bake-x");
+        let level = staging.join("imposters/realms/enc/0");
+        std::fs::create_dir_all(&level).unwrap();
+        let bytes = zips::test_zip_bytes(2, 4, 888);
+        std::fs::write(level.join("2,4.888.zip"), &bytes).unwrap();
+        let target = BakeTarget::new(store.clone(), Some(dir.0.join("scratch")), None);
+        assert_eq!(harvest(&target, &staging, 0).unwrap(), 1);
+        assert_eq!(
+            std::fs::read(store.store_dir().join("0/2,4.888.zip")).unwrap(),
+            bytes
+        );
+        assert!(
+            level.join("2,4.888.zip").exists(),
+            "the staging file is copied, not renamed across directories"
+        );
+        assert_eq!(staging_entries(&store), 0);
+    }
+
+    fn age(path: &Path, by: Duration) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(SystemTime::now() - by))
+            .unwrap();
+    }
+
+    /// A bake paused for longer than the sweep's age keeps its staging: the
+    /// sweep at a restart skips a directory whose lock a live holder has,
+    /// and removes it once the holder is gone.
+    #[test]
+    fn the_startup_sweep_spares_staging_a_live_bake_holds() {
+        let dir = tempdir("bake-sweep-lock");
+        let store = store(&dir);
+        let workspace = dir.0.join("scratch");
+        let held = workspace.join("staging/bake-held");
+        let abandoned = workspace.join("staging/bake-abandoned");
+        std::fs::create_dir_all(&held).unwrap();
+        std::fs::create_dir_all(&abandoned).unwrap();
+        let lock = StagingLock::try_take(&held).unwrap().unwrap();
+        assert!(StagingLock::try_take(&held).unwrap().is_none());
+        for path in [&held, &abandoned] {
+            age(path, Duration::from_secs(2 * 86_400));
+        }
+        BakeTarget::new(store.clone(), Some(workspace.clone()), None);
+        assert!(held.exists(), "a held staging directory is never swept");
+        assert!(!abandoned.exists());
+        drop(lock);
+        age(&held, Duration::from_secs(2 * 86_400));
+        BakeTarget::new(store, Some(workspace), None);
+        assert!(!held.exists());
     }
 
     #[cfg(unix)]

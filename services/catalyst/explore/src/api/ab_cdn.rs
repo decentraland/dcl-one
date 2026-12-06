@@ -9,23 +9,31 @@
 //! upstream CDN keeps the `assets/` segment (probed 2026-09-25: the boot
 //! corpus' `v49/assets/{cid}_{hash}_mac` answers 200 there and `v49/{cid}_
 //! {hash}_mac` 404), so the request path is the upstream path and the cache
-//! key, no rewrite. Every object is content-addressed by its
-//! name, so a fetched body is kept immutable under
-//! [`crate::filecache`] (its own directory beside the ONE blob
-//! store: the key is upstream's path, not a hash of the bytes) and served
-//! with a year-long immutable cache policy; an upstream 404 is remembered
-//! for a minute; an upstream failure answers 502 without caching.
+//! key, no rewrite. A fetched body is kept under [`crate::filecache`] (its
+//! own directory beside the ONE blob store: the key is upstream's path, not
+//! a hash of the bytes); an upstream 404 is remembered for a minute; an
+//! upstream failure answers 502 without caching.
+//!
+//! Responses carry the producer's headers (abgen `lambda/README.md` at
+//! `2ffe9780367b`, `space::object_headers`): bundles and other versioned
+//! objects are content-addressed and `public, max-age=31536000, immutable`;
+//! manifests (`manifest/…`) are rewritten in place by every reconversion
+//! (a failure tombstone, a forced rebuild) and answer `application/json`
+//! with `private, max-age=0, no-cache`.
 //!
 //! With `ASSET_BUNDLES_DIR` set, the node also keeps durable publications
 //! there under the same producer keys ([`crate::publication`]), shared by
-//! every replica and never evicted: a request is answered from them first,
-//! then from the cache, then upstream. A fetched bundle is published as it
-//! lands; a successful manifest only once every file it lists is published
-//! under its version lane (`<version>/<entityId>/<file>` or
-//! `<version>/assets/<file>`), and a failure manifest or one in another
-//! shape is served without being published. An existing publication is
-//! kept: replacing or retiring one is its publisher's explicit act. Objects
-//! the cache held before the setting are served from it, not copied.
+//! every replica and never evicted. A bundle is published immutably as it
+//! lands and answered from the publications first. A manifest is mutable:
+//! every request asks the upstream first and, only when the upstream has
+//! none or cannot answer, falls back to the published one. A fetched
+//! manifest that reports explicit success (`exitCode` 0, or 12 when some
+//! assets failed and the bundles stand; a missing code is no success) has
+//! its listed files fetched and published under its version lane
+//! (`<version>/assets/<file>`, else `<version>/<entityId>/<file>`), then
+//! replaces the published manifest, so a replica with the upstream disabled
+//! serves both. A failure or malformed manifest is served, never published.
+//! Objects the cache held before the setting are served from it, not copied.
 //!
 //! The rest of the old bundle, the abgen registry write side, JIT
 //! conversion, LOD manifest building and its denylist/queues admin, is a
@@ -46,7 +54,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::Shared;
 use crate::filecache::{FileCache, Served, Source, Supply, valid_rel};
-use crate::publication::{PublishedStore, nested};
+use crate::publication::{Conflict, PublishedStore, overlapping};
 
 pub const DEFAULT_UPSTREAM: &str = "https://ab-cdn.decentraland.org";
 pub const DEFAULT_CACHE_DIR: &str = "/var/lib/catalyst/ab-cdn";
@@ -78,6 +86,11 @@ impl std::fmt::Display for UpstreamBusy {
 impl std::error::Error for UpstreamBusy {}
 pub const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(600);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+/// The producer's policy for the in-place rewritten `manifest/…` objects.
+const MANIFEST_CACHE_CONTROL: &str = "private, max-age=0, no-cache";
+/// The producer's exit codes of a manifest whose bundles stand: a clean
+/// conversion and one where some assets failed.
+const SUCCESS_EXIT_CODES: [i64; 2] = [0, 12];
 
 pub struct Cache {
     pub store: Arc<FileCache>,
@@ -85,13 +98,16 @@ pub struct Cache {
     pub published: Option<PublishedStore>,
     supply: Supply<String>,
     upstream_reads: tokio::sync::Semaphore,
+    /// Manifests whose dependency completion runs in the background, each
+    /// with the newest fetched body waiting for the run in flight to end.
+    refreshing: Arc<parking_lot::Mutex<std::collections::HashMap<String, Option<bytes::Bytes>>>>,
 }
 
 impl Cache {
     pub fn new(dir: PathBuf, max_bytes: u64, published: Option<PathBuf>) -> anyhow::Result<Self> {
         if let Some(root) = &published {
             anyhow::ensure!(
-                !nested(root, &dir) && !nested(&dir, root),
+                !overlapping(root, &dir),
                 "ASSET_BUNDLES_DIR ({}) and AB_CDN_CACHE_DIR ({}) must not contain each other: \
                  the cache's eviction must never reach a publication",
                 root.display(),
@@ -115,6 +131,7 @@ impl Cache {
         Ok(Self {
             supply: Supply::new(store.clone(), MEM_CACHE_BYTES),
             upstream_reads: tokio::sync::Semaphore::new(UPSTREAM_IN_FLIGHT),
+            refreshing: Default::default(),
             published,
             store,
         })
@@ -133,77 +150,159 @@ impl Cache {
         if let Some(bytes) = published.read(key).await {
             return Ok(Served::Hit(bytes.into(), Source::Published));
         }
-        if key.starts_with("manifest/") {
-            // Outside the memory cache: until its files are published, every
-            // miss asks upstream again and checks them anew.
-            if let hit @ Served::Hit(..) = self.supply.get_stored(key).await {
-                return Ok(hit);
-            }
-            return match fetch().await? {
-                Some(bytes) => {
-                    let bytes = bytes::Bytes::from(bytes);
-                    publish_fetched(published, key, bytes.clone()).await?;
-                    Ok(Served::Hit(bytes, Source::Upstream))
-                }
-                None => Ok(Served::Miss),
-            };
-        }
         self.supply
             .get_into(
                 &key_owned,
                 key,
                 fetch,
                 |_| Ok(()),
-                |bytes| async move { publish_fetched(published, key, bytes).await },
+                |bytes| async move { publish_bundle(published, key, bytes).await },
             )
             .await
     }
+
+    /// A manifest (see the module docs): the upstream first; its fallback
+    /// is the published manifest, then what the cache held before
+    /// publications were on. `fetch` reads any key upstream; a successful
+    /// manifest's completion runs on with it in the background.
+    async fn serve_manifest<F, Fut>(&self, key: &str, fetch: F) -> anyhow::Result<Served>
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<Option<Vec<u8>>>> + Send,
+    {
+        let Some(published) = &self.published else {
+            return self
+                .supply
+                .get(&key.to_string(), key, || fetch(key.to_string()), |_| Ok(()))
+                .await;
+        };
+        let failure = match fetch(key.to_string()).await {
+            Ok(Some(bytes)) => {
+                if manifest_success(key, &bytes).is_ok() {
+                    self.spawn_refresh(
+                        published.clone(),
+                        key,
+                        bytes::Bytes::from(bytes.clone()),
+                        fetch,
+                    );
+                }
+                return Ok(Served::Hit(bytes.into(), Source::Upstream));
+            }
+            Ok(None) => None,
+            Err(e) => Some(e),
+        };
+        let check_key = key.to_string();
+        let verified = published
+            .read_verified(key, move |b| {
+                manifest_success(&check_key, b)
+                    .map(|_| ())
+                    .map_err(|reason| anyhow::anyhow!(reason))
+            })
+            .await;
+        if let Some(bytes) = verified {
+            return Ok(Served::Hit(bytes.into(), Source::Published));
+        }
+        if let hit @ Served::Hit(..) = self.supply.get_stored(key).await {
+            return Ok(hit);
+        }
+        match failure {
+            Some(e) => Err(e),
+            None => Ok(Served::Miss),
+        }
+    }
+
+    /// Runs [`refresh_manifest`] for `key` unless one already runs.
+    fn spawn_refresh<F, Fut>(
+        &self,
+        published: PublishedStore,
+        key: &str,
+        bytes: bytes::Bytes,
+        fetch: F,
+    ) where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<Option<Vec<u8>>>> + Send,
+    {
+        {
+            let mut refreshing = self.refreshing.lock();
+            if let Some(waiting) = refreshing.get_mut(key) {
+                // The run in flight takes the newest body when it ends.
+                *waiting = Some(bytes);
+                return;
+            }
+            refreshing.insert(key.to_string(), None);
+        }
+        let refreshing = self.refreshing.clone();
+        let key = key.to_string();
+        tokio::spawn(async move {
+            let mut bytes = bytes;
+            loop {
+                match refresh_manifest(&published, &key, &bytes, &fetch).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(reason)) => {
+                        tracing::debug!(key, reason, "manifest served, not published")
+                    }
+                    Err(e) => {
+                        tracing::warn!(key, error = %format!("{e:#}"), "manifest completion failed")
+                    }
+                }
+                let mut runs = refreshing.lock();
+                match runs.get_mut(&key).and_then(Option::take) {
+                    Some(newer) => bytes = newer,
+                    None => {
+                        runs.remove(&key);
+                        break;
+                    }
+                }
+            }
+        });
+    }
 }
 
-/// Publishes a fetched object under its key: a bundle at once, a manifest
-/// only when [`manifest_complete`]. A manifest left unpublished is served
-/// and kept nowhere, so the next request asks again.
-async fn publish_fetched(
+/// Publishes a fetched bundle immutably. A different body already
+/// published under its name is kept and reported: content-addressed names
+/// never change bytes, so it is a producer or storage fault, not a refresh.
+async fn publish_bundle(
     published: &PublishedStore,
     key: &str,
     bytes: bytes::Bytes,
 ) -> anyhow::Result<()> {
-    if key.starts_with("manifest/") {
-        let check = published.clone();
-        let (k, b) = (key.to_string(), bytes.clone());
-        let complete = tokio::task::spawn_blocking(move || manifest_complete(&check, &k, &b))
-            .await
-            .context("manifest check task")?;
-        if let Err(reason) = complete {
-            tracing::debug!(key, reason, "manifest served, not published");
-            return Ok(());
+    match published.publish_async(key, bytes).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.is::<Conflict>() => {
+            tracing::error!(key, error = %format!("{e:#}"), "asset bundle conflicts with its publication");
+            Ok(())
         }
+        Err(e) => Err(e),
     }
-    published.publish_async(key, bytes).await?;
-    Ok(())
 }
 
-/// Whether the manifest at `key` (`manifest/<entityId>_<platform>.json`)
-/// is a successful one whose every listed file is already published under
-/// its version lane; the reason when not.
-pub fn manifest_complete(
-    published: &PublishedStore,
-    key: &str,
-    bytes: &[u8],
-) -> Result<(), &'static str> {
+/// What a successful manifest names.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ManifestFiles {
+    pub entity: String,
+    pub version: String,
+    pub files: Vec<String>,
+}
+
+/// The manifest at `key` (`manifest/<entityId>_<platform>.json`) when it
+/// reports explicit success (an `exitCode` in [`SUCCESS_EXIT_CODES`]) and
+/// names a version lane and a non-empty list of plain file names; the
+/// reason when not.
+pub fn manifest_success(key: &str, bytes: &[u8]) -> Result<ManifestFiles, &'static str> {
     let entity = key
         .strip_prefix("manifest/")
         .and_then(|name| name.strip_suffix(".json"))
         .and_then(|stem| stem.rsplit_once('_'))
         .map(|(entity, _platform)| entity)
-        .filter(|entity| !entity.is_empty() && !entity.contains('/'))
+        .filter(|entity| !entity.is_empty() && !entity.contains('/') && !entity.starts_with('.'))
         .ok_or("not a manifest key")?;
     let json: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| "manifest is not JSON")?;
-    if json
+    let code = json
         .get("exitCode")
-        .is_some_and(|code| code.as_i64() != Some(0))
-    {
+        .and_then(|code| code.as_i64())
+        .ok_or("no exit code")?;
+    if !SUCCESS_EXIT_CODES.contains(&code) {
         return Err("a failure manifest");
     }
     let version = json
@@ -218,23 +317,67 @@ pub fn manifest_complete(
         .get("files")
         .and_then(|f| f.as_array())
         .filter(|f| !f.is_empty())
-        .ok_or("no file list")?;
-    for file in files {
-        let file = file
-            .as_str()
-            .filter(|f| !f.contains('/'))
-            .ok_or("a listed file is no plain name")?;
-        let present = [
-            format!("{version}/{entity}/{file}"),
-            format!("{version}/assets/{file}"),
-        ]
+        .ok_or("no file list")?
         .iter()
-        .any(|rel| published.contains(rel));
-        if !present {
-            return Err("a listed file is not published yet");
+        .map(|file| {
+            file.as_str()
+                .filter(|f| !f.is_empty() && !f.contains(['/', '\\']) && !f.starts_with('.'))
+                .map(String::from)
+                .ok_or("a listed file is no plain name")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ManifestFiles {
+        entity: entity.to_string(),
+        version: version.to_string(),
+        files,
+    })
+}
+
+/// Completes a fetched manifest: every listed file not yet published is
+/// fetched (its lane's `assets/` key, else the entity's) and published,
+/// then the manifest replaces the published one. `Ok(Err(reason))` when
+/// the manifest is no success or a file cannot be had, and nothing is
+/// replaced.
+pub async fn refresh_manifest<F, Fut>(
+    published: &PublishedStore,
+    key: &str,
+    bytes: &[u8],
+    fetch: F,
+) -> anyhow::Result<Result<(), &'static str>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Option<Vec<u8>>>>,
+{
+    let manifest = match manifest_success(key, bytes) {
+        Ok(manifest) => manifest,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    for file in &manifest.files {
+        let candidates = [
+            format!("{}/assets/{file}", manifest.version),
+            format!("{}/{}/{file}", manifest.version, manifest.entity),
+        ];
+        if candidates.iter().any(|rel| published.contains(rel)) {
+            continue;
+        }
+        let mut found = false;
+        for rel in &candidates {
+            if let Some(body) = fetch(rel.clone()).await? {
+                publish_bundle(published, rel, body.into()).await?;
+                found = published.contains(rel);
+                break;
+            }
+        }
+        if !found {
+            return Ok(Err("a listed file is not available"));
         }
     }
-    Ok(())
+    if published.read(key).await.as_deref() != Some(bytes) {
+        published
+            .replace_async(key, bytes::Bytes::copy_from_slice(bytes))
+            .await?;
+    }
+    Ok(Ok(()))
 }
 
 pub fn routes() -> Router<Shared> {
@@ -295,6 +438,15 @@ fn content_type_for(key: &str) -> &'static str {
     }
 }
 
+/// The producer's cache policy of a key (see the module docs).
+fn cache_control_for(key: &str) -> &'static str {
+    if key.starts_with("manifest/") {
+        MANIFEST_CACHE_CONTROL
+    } else {
+        IMMUTABLE
+    }
+}
+
 async fn fetch_upstream(state: &Shared, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
     // No upstream CDN: what this node and abgen hold is all there is.
     if state.settings.sources.ab_cdn.is_empty() {
@@ -340,10 +492,23 @@ async fn object(State(state): State<Shared>, Path(path): Path<String>) -> Respon
         )
             .into_response();
     }
-    let served = state
-        .ab_cdn
-        .serve(&key, || fetch_upstream(&state, &key))
-        .await;
+    let manifest = key.starts_with("manifest/");
+    let served = if manifest {
+        let st = state.clone();
+        state
+            .ab_cdn
+            .serve_manifest(&key, move |k| {
+                let st = st.clone();
+                async move { fetch_upstream(&st, &k).await }
+            })
+            .await
+    } else {
+        state
+            .ab_cdn
+            .serve(&key, || fetch_upstream(&state, &key))
+            .await
+    };
+    let cache_control = cache_control_for(&key);
     match served {
         Ok(Served::Hit(bytes, source)) => {
             let mut resp = (
@@ -352,7 +517,10 @@ async fn object(State(state): State<Shared>, Path(path): Path<String>) -> Respon
                         header::CONTENT_TYPE,
                         HeaderValue::from_static(content_type_for(&key)),
                     ),
-                    (header::CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE)),
+                    (
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static(cache_control),
+                    ),
                 ],
                 bytes,
             )
@@ -453,13 +621,6 @@ mod tests {
         assert_eq!(resp.headers()[header::RETRY_AFTER], "5");
     }
 
-    fn upstream(
-        body: &[u8],
-    ) -> impl FnOnce() -> std::future::Ready<anyhow::Result<Option<Vec<u8>>>> {
-        let body = body.to_vec();
-        move || std::future::ready(Ok(Some(body)))
-    }
-
     fn no_upstream() -> std::future::Ready<anyhow::Result<Option<Vec<u8>>>> {
         std::future::ready(Ok(None))
     }
@@ -471,53 +632,81 @@ mod tests {
         }
     }
 
-    /// A bundle and its manifest published on pod A are served on pod B, a
-    /// replacement with its own empty cache and no upstream, after both
-    /// caches evict everything; the manifest was published only once the
-    /// files it lists were.
-    #[tokio::test]
-    async fn publications_survive_replacement_and_eviction_without_an_upstream() {
-        let dir = crate::filecache::tests::tempdir("ab-cdn-publications");
+    type Origin = Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+    /// An upstream CDN serving `origin`'s keys, a miss for the rest.
+    fn origin_fetch(
+        origin: &Origin,
+    ) -> impl Fn(String) -> std::future::Ready<anyhow::Result<Option<Vec<u8>>>> + Send + Sync + 'static
+    {
+        let origin = origin.clone();
+        move |key| std::future::ready(Ok(origin.lock().get(&key).cloned()))
+    }
+
+    fn disabled_origin(_key: String) -> std::future::Ready<anyhow::Result<Option<Vec<u8>>>> {
+        std::future::ready(Err(anyhow::anyhow!("upstream disabled")))
+    }
+
+    fn manifest_json(files: &[&str], exit_code: Option<i64>) -> Vec<u8> {
+        let mut json = serde_json::json!({
+            "version": "v49",
+            "files": files,
+            "date": "2026-12-01T00:00:00Z"
+        });
+        if let Some(code) = exit_code {
+            json["exitCode"] = code.into();
+        }
+        serde_json::to_vec(&json).unwrap()
+    }
+
+    async fn wait_published(published: &PublishedStore, key: &str, body: &[u8]) {
+        for _ in 0..500 {
+            if published.read(key).await.as_deref() == Some(body) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{key} never published with the expected body");
+    }
+
+    fn shared_dir(dir: &crate::filecache::tests::TempDir) -> PathBuf {
         let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        shared
+    }
+
+    /// Pod A fetches only a manifest: its files are fetched and published
+    /// first, then the manifest. Pod B, a replacement with an empty cache
+    /// and the upstream disabled, serves the manifest and every bundle from
+    /// the publications after both caches evict everything.
+    #[tokio::test]
+    async fn a_manifest_completes_its_files_and_survives_an_origin_disabled_replacement() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-publications");
+        let shared = shared_dir(&dir);
         let manifest = "manifest/bafkentity_mac.json";
         let scene_bundle = "v49/assets/bafkscene_mac";
         let entity_bundle = "v49/bafkentity/bafkwear_mac";
-        let manifest_body = serde_json::to_vec(&serde_json::json!({
-            "version": "v49",
-            "files": ["bafkscene_mac", "bafkwear_mac"],
-            "exitCode": 0,
-            "date": "2026-12-01T00:00:00Z"
-        }))
-        .unwrap();
+        let manifest_body = manifest_json(&["bafkscene_mac", "bafkwear_mac"], Some(0));
+        let origin: Origin = Default::default();
+        origin.lock().extend([
+            (manifest.to_string(), manifest_body.clone()),
+            (scene_bundle.to_string(), b"scene".to_vec()),
+            (entity_bundle.to_string(), b"wear".to_vec()),
+        ]);
 
         let pod_a = Cache::new(dir.0.join("a"), 0, Some(shared.clone())).unwrap();
         let published = pod_a.published.clone().unwrap();
         let (body, source) = bytes_of(
             pod_a
-                .serve(manifest, upstream(&manifest_body))
+                .serve_manifest(manifest, origin_fetch(&origin))
                 .await
                 .unwrap(),
         );
         assert_eq!((body, source), (manifest_body.clone(), Source::Upstream));
-        assert!(
-            !published.contains(manifest),
-            "its files are not published yet"
-        );
-        for (key, body) in [(scene_bundle, &b"scene"[..]), (entity_bundle, b"wear")] {
-            let (got, source) = bytes_of(pod_a.serve(key, upstream(body)).await.unwrap());
-            assert_eq!((got.as_slice(), source), (body, Source::Upstream));
-            assert!(published.contains(key));
-        }
-        bytes_of(
-            pod_a
-                .serve(manifest, upstream(&manifest_body))
-                .await
-                .unwrap(),
-        );
-        assert!(published.contains(manifest), "published once its files are");
+        wait_published(&published, manifest, &manifest_body).await;
+        assert!(published.contains(scene_bundle));
+        assert!(published.contains(entity_bundle));
 
-        // The local cache keeps a zero budget; an eviction pass of entries
-        // past the protection age empties it and leaves the publications.
         for (path, _, _) in pod_a.store.scan() {
             touch_old(&path);
         }
@@ -526,16 +715,18 @@ mod tests {
         drop(pod_a);
 
         let pod_b = Cache::new(dir.0.join("b"), 0, Some(shared)).unwrap();
-        for (key, body) in [
-            (manifest, manifest_body.as_slice()),
-            (scene_bundle, b"scene"),
-            (entity_bundle, b"wear"),
-        ] {
+        let (got, source) = bytes_of(
+            pod_b
+                .serve_manifest(manifest, disabled_origin)
+                .await
+                .unwrap(),
+        );
+        assert_eq!((got, source), (manifest_body, Source::Published));
+        for (key, body) in [(scene_bundle, &b"scene"[..]), (entity_bundle, b"wear")] {
             let failing = || std::future::ready(Err(anyhow::anyhow!("upstream disabled")));
             let (got, source) = bytes_of(pod_b.serve(key, failing).await.unwrap());
             assert_eq!((got.as_slice(), source), (body, Source::Published), "{key}");
         }
-        pod_b.store.evict_pass().unwrap();
         assert!(matches!(
             pod_b
                 .serve("v49/assets/never_mac", no_upstream)
@@ -543,6 +734,92 @@ mod tests {
                 .unwrap(),
             Served::Miss
         ));
+    }
+
+    /// A published manifest is no frozen answer: the upstream's newer
+    /// successful manifest replaces it once its files are published, a
+    /// failure tombstone or a manifest without an exit code is served but
+    /// never published, and one whose file cannot be had replaces nothing.
+    #[tokio::test]
+    async fn a_published_manifest_is_refreshed_only_by_a_verified_successor() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-refresh");
+        let shared = shared_dir(&dir);
+        let cache = Cache::new(dir.0.join("a"), 0, Some(shared)).unwrap();
+        let published = cache.published.clone().unwrap();
+        let key = "manifest/bafkentity_windows.json";
+        let origin: Origin = Default::default();
+        let first = manifest_json(&["a_windows"], Some(0));
+        origin.lock().extend([
+            (key.to_string(), first.clone()),
+            ("v49/assets/a_windows".to_string(), b"a".to_vec()),
+        ]);
+        cache
+            .serve_manifest(key, origin_fetch(&origin))
+            .await
+            .unwrap();
+        wait_published(&published, key, &first).await;
+
+        let second = manifest_json(&["a_windows", "b_windows"], Some(12));
+        origin.lock().extend([
+            (key.to_string(), second.clone()),
+            ("v49/bafkentity/b_windows".to_string(), b"b".to_vec()),
+        ]);
+        let (got, _) = bytes_of(
+            cache
+                .serve_manifest(key, origin_fetch(&origin))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(got, second);
+        wait_published(&published, key, &second).await;
+        assert!(published.contains("v49/bafkentity/b_windows"));
+
+        for (downgrade, reason) in [
+            (manifest_json(&["a_windows"], Some(5)), "a failure manifest"),
+            (manifest_json(&["a_windows"], None), "no exit code"),
+        ] {
+            origin.lock().insert(key.to_string(), downgrade.clone());
+            let (got, source) = bytes_of(
+                cache
+                    .serve_manifest(key, origin_fetch(&origin))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!((got, source), (downgrade.clone(), Source::Upstream));
+            assert_eq!(
+                refresh_manifest(&published, key, &downgrade, origin_fetch(&origin))
+                    .await
+                    .unwrap(),
+                Err(reason)
+            );
+            assert_eq!(published.read(key).await.unwrap(), second);
+        }
+
+        let missing_file = manifest_json(&["a_windows", "gone_windows"], Some(0));
+        assert_eq!(
+            refresh_manifest(&published, key, &missing_file, origin_fetch(&origin))
+                .await
+                .unwrap(),
+            Err("a listed file is not available")
+        );
+        assert_eq!(published.read(key).await.unwrap(), second);
+
+        // The upstream disabled: the published successor answers.
+        let (got, source) = bytes_of(cache.serve_manifest(key, disabled_origin).await.unwrap());
+        assert_eq!((got, source), (second, Source::Published));
+    }
+
+    /// A published manifest that no longer verifies is set aside, never served.
+    #[tokio::test]
+    async fn a_corrupt_published_manifest_is_never_served() {
+        let dir = crate::filecache::tests::tempdir("ab-cdn-corrupt");
+        let shared = shared_dir(&dir);
+        let cache = Cache::new(dir.0.join("a"), 0, Some(shared)).unwrap();
+        let published = cache.published.clone().unwrap();
+        let key = "manifest/bafkentity_mac.json";
+        published.replace(key, b"{truncated").unwrap();
+        assert!(cache.serve_manifest(key, disabled_origin).await.is_err());
+        assert!(!published.contains(key));
     }
 
     fn touch_old(path: &std::path::Path) {
@@ -553,37 +830,80 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_is_complete_only_when_successful_and_every_file_is_published() {
-        let dir = crate::filecache::tests::tempdir("ab-cdn-manifest");
-        let published = PublishedStore::open(dir.0.join("shared")).unwrap();
+    fn only_an_explicitly_successful_manifest_counts() {
         let key = "manifest/bafkentity_windows.json";
-        let ok = br#"{"version":"v49","files":["a_windows","b_windows"],"exitCode":0}"#;
-        assert!(manifest_complete(&published, key, ok).is_err());
-        published.publish("v49/assets/a_windows", b"a").unwrap();
-        assert!(manifest_complete(&published, key, ok).is_err());
-        published.publish("v49/bafkentity/b_windows", b"b").unwrap();
-        assert_eq!(manifest_complete(&published, key, ok), Ok(()));
+        assert_eq!(
+            manifest_success(
+                key,
+                br#"{"version":"v49","files":["a_windows"],"exitCode":12}"#
+            ),
+            Ok(ManifestFiles {
+                entity: "bafkentity".into(),
+                version: "v49".into(),
+                files: vec!["a_windows".into()],
+            })
+        );
         for bad in [
             &br#"{"version":"v49","files":["a_windows"],"exitCode":1}"#[..],
-            br#"{"files":["a_windows"]}"#,
-            br#"{"version":"49","files":["a_windows"]}"#,
-            br#"{"version":"v49","files":[]}"#,
-            br#"{"version":"v49","files":["../a_windows"]}"#,
-            br#"{"version":"v49","files":{"bafk":["bevy/t2/x"]}}"#,
+            br#"{"version":"v49","files":["a_windows"],"exitCode":5}"#,
+            br#"{"version":"v49","files":["a_windows"]}"#,
+            br#"{"version":"v49","files":["a_windows"],"exitCode":"0"}"#,
+            br#"{"files":["a_windows"],"exitCode":0}"#,
+            br#"{"version":"49","files":["a_windows"],"exitCode":0}"#,
+            br#"{"version":"v49","files":[],"exitCode":0}"#,
+            br#"{"version":"v49","files":["../a_windows"],"exitCode":0}"#,
+            br#"{"version":"v49","files":[".hidden"],"exitCode":0}"#,
+            br#"{"version":"v49","files":{"bafk":["bevy/t2/x"]},"exitCode":0}"#,
             b"not json",
         ] {
             assert!(
-                manifest_complete(&published, key, bad).is_err(),
+                manifest_success(key, bad).is_err(),
                 "{}",
                 String::from_utf8_lossy(bad)
             );
         }
-        assert!(manifest_complete(&published, "v49/assets/a_windows", ok).is_err());
+        let ok = br#"{"version":"v49","files":["a_windows"],"exitCode":0}"#;
+        assert!(manifest_success("v49/assets/a_windows", ok).is_err());
+    }
+
+    #[test]
+    fn manifests_revalidate_and_bundles_are_immutable() {
+        assert_eq!(
+            cache_control_for("manifest/bafk_mac.json"),
+            "private, max-age=0, no-cache"
+        );
+        for key in [
+            "v49/assets/bafk_mac",
+            "v49/bafk/scene.json",
+            "LOD/0/bafk_0_mac",
+        ] {
+            assert_eq!(
+                cache_control_for(key),
+                "public, max-age=31536000, immutable"
+            );
+        }
     }
 
     #[test]
     fn a_publication_directory_inside_the_cache_is_refused() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-nested");
+        std::fs::create_dir_all(dir.0.join("cache/store/pub")).unwrap();
+        std::fs::create_dir_all(dir.0.join("pub")).unwrap();
+        std::fs::create_dir_all(dir.0.join("elsewhere")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.0.join("cache/store"), dir.0.join("alias")).unwrap();
+            assert!(Cache::new(dir.0.join("cache"), 0, Some(dir.0.join("alias/pub"))).is_err());
+        }
+        assert!(
+            Cache::new(
+                dir.0.join("cache"),
+                0,
+                Some(dir.0.join("elsewhere/../cache/store/pub"))
+            )
+            .is_err()
+        );
+        assert!(Cache::new(dir.0.join("cache"), 0, Some(dir.0.join("missing"))).is_err());
         assert!(Cache::new(dir.0.join("cache"), 0, Some(dir.0.join("cache/store/pub"))).is_err());
         assert!(Cache::new(dir.0.join("pub/cache"), 0, Some(dir.0.join("pub"))).is_err());
         assert!(Cache::new(dir.0.join("cache"), 0, Some(PathBuf::from("relative"))).is_err());

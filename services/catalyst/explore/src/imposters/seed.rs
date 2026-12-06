@@ -230,6 +230,7 @@ mod tests {
         let dir = tempdir("imposters-seed-published");
         let corpus = dir.0.join("corpus");
         write_triple(&corpus.join("0"), 0, 100, 3504527830);
+        std::fs::create_dir_all(dir.0.join("pub")).unwrap();
         let published = PublishedStore::open(dir.0.join("pub")).unwrap();
         for ambiguous in ["", "..", ".x"] {
             assert!(seed_published(&published, ambiguous, &corpus).is_err());

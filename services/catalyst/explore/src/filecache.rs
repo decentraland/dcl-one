@@ -249,6 +249,38 @@ impl FileCache {
         Ok(())
     }
 
+    /// [`Self::land`] for blocking callers (a bake harvest): the bytes are
+    /// written to the store's own `tmp/`, so the final rename never crosses
+    /// a filesystem whatever the source of the bytes. The caller runs an
+    /// eviction pass when it is done.
+    pub fn land_blocking(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        use std::io::Write as _;
+        let target = self
+            .path(rel)
+            .with_context(|| format!("invalid cache key {rel:?}"))?;
+        let tmp = self.tmp_dir().join(uuid::Uuid::new_v4().to_string());
+        let written = (|| -> Result<()> {
+            let mut f = std::fs::File::create(&tmp)
+                .with_context(|| format!("creating {}", tmp.display()))?;
+            f.write_all(bytes)
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            f.sync_all()
+                .with_context(|| format!("syncing {}", tmp.display()))?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            std::fs::rename(&tmp, &target).with_context(|| format!("landing {}", target.display()))
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
+        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        self.entries.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub fn spawn_evict_if_over_budget(self: &Arc<Self>) {
         if self.bytes.load(Ordering::Relaxed) <= self.max_bytes {
             return;

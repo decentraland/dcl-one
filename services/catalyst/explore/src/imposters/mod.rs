@@ -30,11 +30,18 @@
 //! local store ([`crate::publication`],
 //! `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`), shared by every
 //! replica and never evicted: a request is answered first from the archive
-//! of its own realm (no other realm's archive stands in for it), then as
-//! above. A tile read from the upstream is published under the upstream's
-//! realm key, a baked one under the realm directory the renderer wrote,
-//! and a seed only under a realm its operator names. `IMPOSTER_BAKES_DIR`
-//! moves the bake queue and staging out of the store root ([`bake`]).
+//! of its own realm (no other realm's archive stands in for it), verified
+//! against its key on every read (a corrupt one is set aside, never served).
+//! The local store, the memory cache and the upstream are keyed without a
+//! realm, so with publications on they answer only requests of the
+//! upstream's configured realm (none without an upstream), and bakes land
+//! in the local store only for that realm; every other realm is answered
+//! from its publications alone and is baked only when it is the realm the
+//! renderer loads. A tile read from the upstream is published under the
+//! upstream's realm key, a baked one under the realm directory the renderer
+//! wrote, and a seed only under a realm its operator names. Without
+//! `IMPOSTERS_DIR` all of this is as before. `IMPOSTER_BAKES_DIR` moves the
+//! bake queue and staging out of the store root ([`bake`]).
 //!
 //! The bake queue sits under the store root and one leased process bakes
 //! it: with a root local to each process, the lease holder bakes its own
@@ -66,7 +73,7 @@ use serde_json::json;
 
 use crate::filecache::{FileCache, Served, Source, Supply};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::publication::{PublishedStore, nested};
+use crate::publication::{Conflict, PublishedStore, overlapping};
 use key::{ImposterKey, parse_spec_request, parse_zip_request};
 
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
@@ -175,13 +182,13 @@ impl Settings {
         }
         if let Some(published) = &raw.publication_dir {
             anyhow::ensure!(
-                !nested(published, &store_root) && !nested(&store_root, published),
+                !overlapping(published, &store_root),
                 "IMPOSTERS_DIR and BVIMPOSTERS_STORE_ROOT must not contain each other: \
                  the store's eviction must never reach a publication"
             );
             if let Some(bakes) = &raw.bake_dir {
                 anyhow::ensure!(
-                    !nested(bakes, published) && !nested(published, bakes),
+                    !overlapping(bakes, published),
                     "IMPOSTER_BAKES_DIR must lie outside IMPOSTERS_DIR: bake work stays local"
                 );
             }
@@ -250,6 +257,9 @@ pub struct State {
     pub supply: Supply<ImposterKey>,
     /// `IMPOSTERS_DIR`: the realm-specific durable publications.
     pub published: Option<PublishedStore>,
+    /// With publications on, the one realm directory the realm-free store,
+    /// memory cache and upstream answer for: the upstream's realm.
+    store_realm: Option<String>,
     /// The bake failure quarantine (`<store root>/quarantine.json`).
     pub quarantine: Arc<quarantine::Quarantine>,
     pub bake: Option<Arc<bake::BakeQueue>>,
@@ -302,18 +312,24 @@ impl State {
             settings.bake_max_failures,
             settings.bake_quarantine_secs,
         ));
+        let store_realm = published
+            .as_ref()
+            .and(settings.upstream.as_ref())
+            .and_then(|up| key::realm_dir_of(&up.realm));
         let bake = settings.bake.clone().map(|cfg| {
             tracing::info!(bin = %cfg.bin, server = %cfg.server, queue_depth = cfg.queue_depth, "imposter bake-on-miss enabled");
-            let target = bake::BakeTarget::new(
+            let mut target = bake::BakeTarget::new(
                 store.clone(),
                 settings.bake_dir.clone(),
                 published.clone(),
             );
+            target.store_realm = store_realm.clone();
             bake::BakeQueue::new(cfg, target, quarantine.clone())
         });
         Ok(Arc::new(Self {
             supply: Supply::new(store.clone(), settings.mem_cache_bytes),
             published,
+            store_realm,
             settings,
             store,
             quarantine,
@@ -321,6 +337,30 @@ impl State {
             http,
             upstream_slots: tokio::sync::Semaphore::new(UPSTREAM_CONCURRENCY),
         }))
+    }
+
+    /// Whether the realm-free store, memory cache and upstream may answer a
+    /// request of the encoded `realm`: always without publications (the
+    /// legacy behaviour), else only for the upstream's own realm.
+    fn realm_free_serves(&self, realm: &str) -> bool {
+        self.published.is_none()
+            || self
+                .store_realm
+                .as_deref()
+                .is_some_and(|own| key::realm_dir_of_encoded(realm).as_deref() == Some(own))
+    }
+
+    /// Queues a bake of a tile missed in the encoded `realm`. With
+    /// publications on, only a miss of the realm the renderer loads queues
+    /// one: a bake of another realm would never answer it.
+    fn maybe_enqueue_bake_for(&self, realm: &str, tile: key::TileKey) {
+        if self.published.is_some()
+            && let Some(bake) = &self.settings.bake
+            && key::realm_dir_of_encoded(realm) != key::realm_dir_of(&bake.server)
+        {
+            return;
+        }
+        self.maybe_enqueue_bake(tile);
     }
 
     fn maybe_enqueue_bake(&self, tile: key::TileKey) {
@@ -443,14 +483,37 @@ async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Opti
     Ok(Some(body))
 }
 
-/// The archive published for the request's own realm, if any.
+/// The archive published for the request's own realm, if any, verified
+/// against its key (a corrupt one is set aside and reported absent).
 async fn read_published(state: &State, realm: &str, key: &ImposterKey) -> Option<Bytes> {
     let published = state.published.as_ref()?;
     let dir = key::realm_dir_of_encoded(realm)?;
+    let check = *key;
     published
-        .read(&key.published_rel(&dir))
+        .read_verified(&key.published_rel(&dir), move |bytes| {
+            zips::verify_zip(bytes, &check)?;
+            zips::extract_spec(bytes, &check)?.context("no spec member")?;
+            Ok(())
+        })
         .await
         .map(Bytes::from)
+}
+
+/// Publishes verified bytes; a different archive already published under
+/// the key is kept and reported, never overwritten.
+pub(crate) fn publish_verified(
+    published: &PublishedStore,
+    rel: &str,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
+    match published.publish(rel, bytes) {
+        Ok(_) => Ok(()),
+        Err(e) if e.is::<Conflict>() => {
+            tracing::error!(key = rel, error = %format!("{e:#}"), "imposter archive conflicts with its publication");
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Lands an upstream zip in the local store and, with publications on,
@@ -460,9 +523,10 @@ async fn land_upstream(state: &State, key: &ImposterKey, bytes: Bytes) -> anyhow
     if let (Some(published), Some(up)) = (&state.published, &state.settings.upstream)
         && let Some(dir) = key::realm_dir_of(&up.realm)
     {
-        published
-            .publish_async(&key.published_rel(&dir), bytes)
-            .await?;
+        let (published, rel) = (published.clone(), key.published_rel(&dir));
+        tokio::task::spawn_blocking(move || publish_verified(&published, &rel, &bytes))
+            .await
+            .context("publication task")??;
     }
     Ok(())
 }
@@ -484,6 +548,10 @@ pub async fn imposter(
     if let Some(bytes) = read_published(&state, &realm, &key).await {
         return zip_response(bytes, key.crc, Source::Published);
     }
+    if !state.realm_free_serves(&realm) {
+        state.maybe_enqueue_bake_for(&realm, key.tile);
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let served = if state.settings.upstream.is_some() && key::within_bake_bounds(&key.tile) {
         state
             .supply
@@ -504,12 +572,12 @@ pub async fn imposter(
     match served {
         Ok(Served::Hit(bytes, source)) => zip_response(bytes, key.crc, source),
         Ok(Served::Miss) => {
-            state.maybe_enqueue_bake(key.tile);
+            state.maybe_enqueue_bake_for(&realm, key.tile);
             StatusCode::NOT_FOUND.into_response()
         }
         Err(err) => {
             tracing::warn!(error = %format!("{err:#}"), key = %key.rel(), "imposter upstream failed");
-            state.maybe_enqueue_bake(key.tile);
+            state.maybe_enqueue_bake_for(&realm, key.tile);
             (StatusCode::BAD_GATEWAY, "imposter upstream failed").into_response()
         }
     }
@@ -521,7 +589,8 @@ async fn spec(state: &Shared, realm: &str, level: &str, file: &str) -> Response 
     };
     let zip = match read_published(state, realm, &key).await {
         Some(zip) => Some(zip),
-        None => state.supply.get_local(&key, &key.rel()).await,
+        None if state.realm_free_serves(realm) => state.supply.get_local(&key, &key.rel()).await,
+        None => None,
     };
     let Some(zip) = zip else {
         return StatusCode::NOT_FOUND.into_response();
@@ -1092,6 +1161,7 @@ mod tests {
     async fn realm_archives_survive_replacement_and_eviction_without_aliasing() {
         let dir = tempdir("imp-publications");
         let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
         let realm_a = "https://realm-a.example.test/main";
         let realm_b = "https://realm-b.example.test";
         let enc_a = key::realm_dir_of(realm_a).unwrap();
@@ -1161,6 +1231,168 @@ mod tests {
             status,
             StatusCode::NOT_FOUND,
             "no other realm's archive stands in"
+        );
+    }
+
+    fn test_bake(server: &str) -> bake::BakeConfig {
+        bake::BakeConfig {
+            wrapper: String::new(),
+            bin: "impost".to_string(),
+            server: server.to_string(),
+            content_server: String::new(),
+            sdk6_adaption_layer: String::new(),
+            timeout: Duration::from_secs(30),
+            queue_depth: 8,
+            poll: bake::POLL,
+        }
+    }
+
+    /// Realm A's bytes sit in every realm-free place: the local store (as a
+    /// bake, a seed or an upstream read lands them) and the memory cache.
+    /// Realm B, with the same coordinates and crc but no archive of its own,
+    /// gets a 404 for the zip and the spec and queues no bake of realm A's
+    /// renderer; realm A, the upstream's realm, is still served; and
+    /// without publications every realm is served as before.
+    #[tokio::test]
+    async fn a_realm_without_its_archive_never_gets_another_realms_bytes() {
+        let dir = tempdir("imp-realm-isolation");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let realm_a = "https://realm-a.example.test/main";
+        let realm_b = "https://realm-b.example.test";
+        let enc_a = key::realm_dir_of(realm_a).unwrap();
+        let enc_b = key::realm_dir_of(realm_b).unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let zip = "2,4.777.zip".to_string();
+        let spec = "2,4.777-spec.json".to_string();
+
+        let mut settings = Settings::for_tests(dir.0.join("a"));
+        settings.publication_dir = Some(shared.clone());
+        settings.bake_dir = Some(dir.0.join("bakes"));
+        settings.upstream = Some(Upstream {
+            // Never reached: realm A is answered from the store, realm B
+            // never asks.
+            base: "http://127.0.0.1:9".to_string(),
+            realm: realm_a.to_string(),
+        });
+        settings.bake = Some(test_bake(realm_a));
+        let pod = State::new(settings, crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        pod.store
+            .land(&key.rel(), &realm_zip(2, 4, 777, 1))
+            .await
+            .unwrap();
+
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, &enc_a, 0, zip.clone()).await).await;
+        assert_eq!((status, source.as_deref()), (StatusCode::OK, Some("store")));
+        assert_eq!(body, realm_zip(2, 4, 777, 1));
+        // Realm A's bytes are now in the memory cache too.
+        for file in [zip.clone(), spec.clone()] {
+            let (status, _, _) = body_of(get_in_realm(&pod, &enc_b, 0, file.clone()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{file}");
+        }
+        let (queued, _) = pod.bake.as_ref().unwrap().snapshot();
+        assert!(
+            queued.is_empty(),
+            "realm B queues no bake of realm A: {queued:?}"
+        );
+
+        // A miss of the renderer's own realm still queues its bake.
+        let missing = ImposterKey::new(0, 3, 5, 9).unwrap();
+        let (status, _, _) = body_of(get_in_realm(&pod, &enc_a, 0, missing.zip_name()).await).await;
+        assert_ne!(status, StatusCode::OK);
+        let (queued, _) = pod.bake.as_ref().unwrap().snapshot();
+        assert_eq!(queued, vec![missing.tile]);
+
+        // A bake staging both realms lands only realm A in the store and
+        // publishes each under its own realm.
+        let staging = dir.0.join("bakes/staging/bake-fixture");
+        for (enc, fill) in [(&enc_a, 3u8), (&enc_b, 4u8)] {
+            let level = staging.join("imposters/realms").join(enc).join("0");
+            std::fs::create_dir_all(&level).unwrap();
+            std::fs::write(level.join(missing.zip_name()), realm_zip(3, 5, 9, fill)).unwrap();
+        }
+        let mut target = bake::BakeTarget::new(
+            pod.store.clone(),
+            Some(dir.0.join("bakes")),
+            pod.published.clone(),
+        );
+        target.store_realm = Some(enc_a.clone());
+        assert_eq!(bake::harvest(&target, &staging, 0).unwrap(), 2);
+        let stored = std::fs::read(pod.store.path(&missing.rel()).unwrap()).unwrap();
+        assert_eq!(stored, realm_zip(3, 5, 9, 3));
+        let published = pod.published.clone().unwrap();
+        published.retire(&missing.published_rel(&enc_b)).unwrap();
+        let (status, _, _) = body_of(get_in_realm(&pod, &enc_b, 0, missing.zip_name()).await).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "a retired realm B archive is not refilled from realm A"
+        );
+
+        // Publications on without an upstream: the realm-free store answers
+        // nobody.
+        let mut settings = Settings::for_tests(dir.0.join("a"));
+        settings.publication_dir = Some(shared.clone());
+        let no_upstream = State::new(settings, crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        for enc in [&enc_a, &enc_b] {
+            let (status, _, _) =
+                body_of(get_in_realm(&no_upstream, enc, 0, zip.clone()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{enc}");
+        }
+
+        // Legacy: no publications, every realm reads the realm-free store.
+        let legacy = State::new(
+            Settings::for_tests(dir.0.join("a")),
+            crate::http::Outbound::for_tests(),
+        )
+        .await
+        .unwrap();
+        for enc in [&enc_a, &enc_b] {
+            let (status, _, body) = body_of(get_in_realm(&legacy, enc, 0, zip.clone()).await).await;
+            assert_eq!(
+                (status, body),
+                (StatusCode::OK, realm_zip(2, 4, 777, 1)),
+                "{enc}"
+            );
+        }
+    }
+
+    /// A published archive that no longer matches its key, or lost its
+    /// spec, is set aside and answered as absent, never served, and a
+    /// verified publication repairs it.
+    #[tokio::test]
+    async fn a_corrupt_published_archive_is_never_served() {
+        let dir = tempdir("imp-corrupt");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut settings = Settings::for_tests(dir.0.join("a"));
+        settings.publication_dir = Some(shared);
+        let pod = State::new(settings, crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        let published = pod.published.clone().unwrap();
+        let enc = key::realm_dir_of("https://realm-a.example.test").unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let rel = key.published_rel(&enc);
+        let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
+        for corrupt in [b"truncated".to_vec(), realm_zip(2, 4, 778, 1), no_spec] {
+            published.publish(&rel, &corrupt).unwrap();
+            for file in [key.zip_name(), "2,4.777-spec.json".to_string()] {
+                let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, file).await).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+            }
+            assert!(!published.contains(&rel));
+        }
+        published.publish(&rel, &realm_zip(2, 4, 777, 1)).unwrap();
+        let (status, source, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+        assert_eq!(
+            (status, source.as_deref()),
+            (StatusCode::OK, Some("published"))
         );
     }
 

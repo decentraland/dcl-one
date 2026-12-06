@@ -192,10 +192,13 @@ pub struct ExploreConfig {
     pub ab_cdn_cache_max_bytes: u64,
 
     /// The durable asset-bundle publications (`<producer-key>`: bundles and
-    /// their manifests) every replica shares; absolute, apart from
-    /// `AB_CDN_CACHE_DIR`. Unset, fetched objects stay in the evicting cache
-    /// alone. Set, a fetched bundle is published here and kept until
-    /// retired explicitly; a manifest only once the files it lists are.
+    /// their manifests) every replica shares; an existing absolute
+    /// directory the node never creates, apart from `AB_CDN_CACHE_DIR` even
+    /// through links. Unset, fetched objects stay in the evicting cache
+    /// alone. Set, a fetched bundle is published here immutably and kept
+    /// until retired explicitly; a successful manifest has the files it
+    /// lists fetched and published, then replaces the published manifest
+    /// (the upstream's newer manifest is always asked first).
     #[arg(long, env = "ASSET_BUNDLES_DIR", value_parser = absolute_dir)]
     pub asset_bundles_dir: Option<PathBuf>,
 
@@ -328,11 +331,13 @@ pub struct ImpostersConfig {
     pub bvimposters_mem_cache_bytes: u64,
 
     /// The durable completed imposter archives every replica shares
-    /// (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`); absolute, apart
-    /// from `BVIMPOSTERS_STORE_ROOT`. Unset, tiles stay in the evicting,
-    /// realm-independent store alone. Set, a request is served from its own
-    /// realm's archive first, and bakes and upstream reads publish here
-    /// under the realm that produced them.
+    /// (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`); an existing
+    /// absolute directory the node never creates, apart from
+    /// `BVIMPOSTERS_STORE_ROOT` even through links. Unset, tiles stay in the
+    /// evicting, realm-independent store alone. Set, a request is served
+    /// from its own realm's verified archive, and the realm-independent
+    /// store and upstream answer only the upstream's realm; bakes and
+    /// upstream reads publish here under the realm that produced them.
     #[arg(long, env = "IMPOSTERS_DIR", value_parser = absolute_dir)]
     pub imposters_dir: Option<PathBuf>,
 
