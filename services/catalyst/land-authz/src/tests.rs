@@ -1151,12 +1151,34 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
         (tokens, accounts, estates)
     };
     let after_incremental = snapshot(db.pool.clone()).await;
-    sqlx::query(
-        "TRUNCATE land_authz.token_right, land_authz.account_right, land_authz.estate_land",
+    // Online, the folded rights cannot be truncated: a reader's older
+    // snapshot would lose them under a published cursor.
+    let refused = sqlx::query("TRUNCATE land_authz.token_right")
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("offline reset"), "{refused}");
+    let published: (i64, Option<i64>) =
+        sqlx::query_as("SELECT rewrites, folded_block FROM land_authz.index_cursor")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    // Offline, the reset unpublishes the cursor and raises its rewrites; the
+    // rebuild fold restores the same rights.
+    sqlx::raw_sql(
+        "BEGIN; SET LOCAL land_authz.offline_reset = on; \
+         TRUNCATE land_authz.token_right, land_authz.account_right, land_authz.estate_land; COMMIT;",
     )
     .execute(&db.pool)
     .await
     .unwrap();
+    let reset: (i64, Option<i64>) =
+        sqlx::query_as("SELECT rewrites, folded_block FROM land_authz.index_cursor")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(reset.0 > published.0, "a reset raises rewrites");
+    assert_eq!(reset.1, None, "a reset unpublishes the cursor");
     fold(&db.pool, &settings, None).await.unwrap();
     assert_eq!(snapshot(db.pool.clone()).await, after_incremental);
     db.drop().await;

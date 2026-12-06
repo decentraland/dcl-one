@@ -19572,6 +19572,9 @@ CREATE INDEX land_listing_removed_generation_idx ON shop.land_listing_removed (g
 -- `shop.land_listing_generation`, so it never goes back); `base_generation`:
 -- the publication that created this state row. A consumer that read at a
 -- generation below `base_generation` reads the whole set again.
+-- `refreshed_at`: the last pass of the refresh of this `version`, idle or
+-- not. While it is within 10 minutes, an older version's refresh stands
+-- down and leaves the journal and this row to it.
 CREATE TABLE shop.land_listing_state (
     network text PRIMARY KEY,
     version integer NOT NULL,
@@ -19582,6 +19585,7 @@ CREATE TABLE shop.land_listing_state (
     land_stamp bigint NOT NULL,
     cutoff timestamp(3) without time zone NOT NULL,
     built_at timestamp without time zone NOT NULL,
+    refreshed_at timestamp without time zone NOT NULL,
     generation bigint NOT NULL,
     base_generation bigint NOT NULL,
     CONSTRAINT land_listing_state_network_known CHECK (network = 'ethereum')

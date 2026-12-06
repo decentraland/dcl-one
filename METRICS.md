@@ -463,7 +463,7 @@ The direct rewrite computes each listed token's sort keys once, then counts and 
 - LAND authorization events in 43 blocks;
 - no cancellations and no LAND legacy order events.
 
-That is on the order of 130 refreshes a week. It is an estimate: asset edits, verdict retries and takeovers aren't counted. A refresh that changes no offer writes only the state row; one that does rewrites only the offers that changed, at a new generation.
+That is on the order of 130 refreshes a week. It is an estimate: asset edits, verdict retries and takeovers aren't counted. The refresh job runs every second; a pass with nothing owed reads the journal and the state, and records itself on the state row. A refresh that changes no offer writes only the state row; one that does rewrites only the offers that changed, at a new generation.
 
 ## Factory list hint revalidation
 

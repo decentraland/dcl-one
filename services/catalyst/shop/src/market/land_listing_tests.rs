@@ -320,19 +320,8 @@ impl Fixture {
                     .filter(|r| !r["contract_address"].is_null())
                     .count();
             }
-            let f = on_sale(&f);
             let mut tx = self.snapshot().await;
-            let (sql, args) = build_land_listing_prices(&f, LAND_MAINNET, at, since);
-            let got = prices(&mut tx, &sql, args).await;
-            let mut b = Builder::new();
-            let ctes = build_candidates(&mut b, &f, sources_for(&f), Some(LAND_MAINNET), at, since);
-            let mut wheres = Vec::new();
-            push_filters(&mut b, &f, &mut wheres);
-            b.push(&format!(
-                "{ctes} SELECT c.order_price::text AS price FROM listed c WHERE {}",
-                wheres.join(" AND ")
-            ));
-            let want = prices(&mut tx, &b.sql, b.args).await;
+            let (got, want) = histograms(&mut tx, &f, at, since).await;
             assert_eq!(got, want, "{label}: {shape:?} prices");
         }
         rows
@@ -419,6 +408,29 @@ async fn json_rows(
     rows.iter()
         .map(|r| serde_json::from_str(r).unwrap())
         .collect()
+}
+
+/// The stored offers' price histogram for the on-sale shape `f` at `at`,
+/// and today's, both on `conn`'s snapshot.
+async fn histograms(
+    conn: &mut PgConnection,
+    f: &NftFilters,
+    at: i64,
+    since: Option<NaiveDateTime>,
+) -> (Vec<Option<String>>, Vec<Option<String>>) {
+    let f = on_sale(f);
+    let (sql, args) = build_land_listing_prices(&f, LAND_MAINNET, at, since);
+    let got = prices(conn, &sql, args).await;
+    let mut b = Builder::new();
+    let ctes = build_candidates(&mut b, &f, sources_for(&f), Some(LAND_MAINNET), at, since);
+    let mut wheres = Vec::new();
+    push_filters(&mut b, &f, &mut wheres);
+    b.push(&format!(
+        "{ctes} SELECT c.order_price::text AS price FROM listed c WHERE {}",
+        wheres.join(" AND ")
+    ));
+    let want = prices(conn, &b.sql, b.args).await;
+    (got, want)
 }
 
 async fn prices(
@@ -1059,6 +1071,260 @@ async fn a_second_refresh_waits_for_the_held_one() {
     assert_eq!(generations.state.0, second);
     assert_eq!(fx.gate().await, None);
     fx.compare("after both refreshes").await;
+    fx.drop().await;
+}
+
+/// The folded LAND rights reset only offline. An online TRUNCATE is refused,
+/// with a reader's snapshot already open, and that reader still reads the
+/// offers' prices as today's SQL does. An offline reset unpublishes the LAND
+/// cursor: the gate reads live and the refresh clears the offers until the
+/// fold has rebuilt the rights and published them, after which the offers
+/// match again. Once for a parcel's order (the rights), once for an estate
+/// whose only member the reset drops (the memberships).
+#[tokio::test]
+async fn a_land_rights_reset_is_offline_and_rebuilds_the_offers() {
+    let Some(fx) = Fixture::new("landlistingrightsreset", 6).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    // Parcel 3 and estate 1 (whose only member is parcel 2), both A's.
+    fx.order(LAND, 3, A, 130, 5, day).await;
+    fx.order(ESTATE, 1, A, 900, 6, day).await;
+    fx.settle().await;
+    let built = fx.offers().await;
+    assert_eq!(built.len(), 2, "{built:?}");
+    let f = parse_filters(&pairs(SHAPES[0])).unwrap();
+
+    let mut reader = fx.snapshot().await;
+    sqlx::query("SELECT 1").execute(&mut *reader).await.unwrap();
+    for table in ["land_authz.token_right", "land_authz.estate_land"] {
+        let refused = sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {table}")))
+            .execute(&fx.pool)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("offline reset"), "{refused}");
+    }
+    assert_eq!(
+        land_listing::gate(&mut reader, LAND_MAINNET, land_listing_clock(fx.now))
+            .await
+            .unwrap(),
+        None
+    );
+    let (got, want) = histograms(&mut reader, &f, fx.now, None).await;
+    assert_eq!(got, want, "the open reader");
+    assert_eq!(got.len(), 2);
+    reader.rollback().await.unwrap();
+
+    for (table, label) in [
+        ("land_authz.token_right", "rights rebuilt"),
+        ("land_authz.estate_land", "memberships rebuilt"),
+    ] {
+        fx.sql(&format!(
+            "BEGIN; SET LOCAL land_authz.offline_reset = on; TRUNCATE {table}; COMMIT;"
+        ))
+        .await;
+        assert_eq!(
+            fx.gate().await.as_deref(),
+            Some("land_cursor"),
+            "{table}: the reset unpublished the cursor"
+        );
+        assert_eq!(fx.refresh().await, Refreshed::Cleared);
+        assert!(fx.offers().await.is_empty());
+        assert_eq!(fx.gate().await.as_deref(), Some("state"));
+        // The fold from the unpublished cursor rebuilds every right.
+        fx.fold_and_publish().await;
+        assert_eq!(
+            fx.refresh().await,
+            Refreshed::Built {
+                reason: "state",
+                offers: 2
+            }
+        );
+        assert_eq!(fx.offers().await, built, "{table}");
+        fx.compare(label).await;
+    }
+    fx.drop().await;
+}
+
+/// A refresh of a superseded version stands down under its lock. While a
+/// newer legs version drained within `NEWER_STALE_AFTER`, or a newer LAND
+/// version's refresh ran within it, the refresh rolls back what it
+/// consumed: the successor's journal entry and its state stay. An idle pass
+/// records itself, and a successor quiet past the bound is taken over.
+#[tokio::test]
+async fn a_superseded_refresh_stands_down() {
+    let Some(fx) = Fixture::new("landlistingsuperseded", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.settle().await;
+    // An idle pass records itself on this version's state.
+    fx.sql("UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - interval '1 hour'")
+        .await;
+    assert_eq!(fx.refresh().await, Refreshed::Idle);
+    let quiet: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM timezone('UTC', clock_timestamp()) - refreshed_at)::float8          FROM shop.land_listing_state",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert!(quiet < 60.0, "the idle pass recorded itself: {quiet} s ago");
+    let built = fx.generations().await;
+    let owed = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.land_listing_dirty")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap()
+    };
+    let version = || async {
+        sqlx::query_scalar::<_, i32>("SELECT version FROM shop.land_listing_state")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap()
+    };
+
+    // A newer worker took the legs over after this worker's drain, and
+    // copied its rebuild into the journal.
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version = {} WHERE network = 'ethereum'; \
+         INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')",
+        trade_listing::PREDICATE_VERSION + 1
+    ))
+    .await;
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown);
+    assert_eq!(owed().await, 1, "the successor's rebuild stays");
+    assert_eq!(fx.generations().await, built);
+
+    // A newer LAND version refreshed recently, on this version's legs.
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version = {} WHERE network = 'ethereum'; \
+         UPDATE shop.land_listing_state SET version = {}",
+        trade_listing::PREDICATE_VERSION,
+        land_listing::VERSION + 1
+    ))
+    .await;
+    assert_eq!(fx.refresh().await, Refreshed::StoodDown);
+    assert_eq!(owed().await, 1);
+    assert_eq!(
+        version().await,
+        land_listing::VERSION + 1,
+        "its state stays"
+    );
+
+    // Quiet past the bound: taken over.
+    fx.sql(
+        "UPDATE shop.land_listing_state SET refreshed_at = refreshed_at - interval '11 minutes'",
+    )
+    .await;
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "state",
+            ..
+        }
+    ));
+    assert_eq!(owed().await, 0);
+    assert_eq!(version().await, land_listing::VERSION);
+    assert_eq!(fx.gate().await, None);
+    fx.compare("taken over").await;
+
+    // A newer legs version quiet past the bound does not hold it either.
+    fx.sql(&format!(
+        "UPDATE shop.trade_listing_state SET predicate_version = {}, \
+             drained_at = drained_at - interval '11 minutes' WHERE network = 'ethereum'; \
+         INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')",
+        trade_listing::PREDICATE_VERSION + 1
+    ))
+    .await;
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "journal",
+            ..
+        }
+    ));
+    assert_eq!(owed().await, 0);
+    fx.drop().await;
+}
+
+/// The legs drain never waits on the LAND refresh: while a refresh is held
+/// after staging, with its lock, a drain pass consumes both networks'
+/// entries without a lock wait, and copies Ethereum's into the offers'
+/// journal, which the next refresh consumes.
+#[tokio::test]
+async fn a_held_refresh_does_not_hold_the_legs_drain() {
+    let Some(fx) = Fixture::new("landlistingapart", 6).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.settle().await;
+    fx.sql("INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild')")
+        .await;
+    let staged = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let cutoff = clock(fx.now - 10 * MINUTE);
+    let mut held = tokio::spawn({
+        let (pool, staged, resume) = (fx.pool.clone(), staged.clone(), resume.clone());
+        async move {
+            land_listing::refresh_at(&pool, cutoff, AfterStaging::Wait { staged, resume })
+                .await
+                .unwrap()
+        }
+    });
+    tokio::select! {
+        () = staged.notified() => {}
+        ended = &mut held => panic!("the held refresh ended before staging: {:?}", ended.err()),
+    }
+    // Both networks owe: a new Ethereum listing, and a Polygon rebuild.
+    fx.trade(3, A, LAND, "3", &[300], 1_000, day, -day).await;
+    fx.sql("INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('matic', 'rebuild')")
+        .await;
+    let drain = tokio::spawn({
+        let pool = fx.pool.clone();
+        async move { trade_listing::drain_all(&pool).await }
+    });
+    while !drain.is_finished() {
+        let waits: Vec<String> = sqlx::query_scalar(
+            "SELECT wait_event FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_all(&fx.pool)
+        .await
+        .unwrap();
+        assert!(waits.is_empty(), "the drain waited on {waits:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    drain.await.unwrap().unwrap();
+    let owed: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM shop.trade_listing_dirty WHERE network = 'ethereum'), \
+                (SELECT count(*) FROM shop.trade_listing_dirty WHERE network = 'matic'), \
+                (SELECT count(*) FROM shop.land_listing_dirty WHERE kind = 'trade')",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!((owed.0, owed.1), (0, 0), "both networks drained");
+    assert!(owed.2 > 0, "the Ethereum drain copied its trades");
+    assert!(!held.is_finished(), "the refresh is still held");
+    resume.notify_one();
+    assert!(matches!(held.await.unwrap(), Refreshed::Built { .. }));
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "journal",
+            ..
+        }
+    ));
+    let t = uuid_text_of(&fx.pool, 3).await;
+    assert!(
+        fx.offers()
+            .await
+            .iter()
+            .any(|o| o.2.as_deref() == Some(t.as_str()))
+    );
+    fx.compare("after the drain and both refreshes").await;
     fx.drop().await;
 }
 

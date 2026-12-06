@@ -49,7 +49,9 @@ const REBUILD_AT_MOST_EVERY: Duration = Duration::from_secs(300);
 
 /// How long a newer predicate version's drain may go without a pass before
 /// an older one takes the network over (a rollback past a version bump).
-const NEWER_STALE_AFTER: Duration = Duration::from_secs(600);
+/// The LAND offers' refresh stands down on the same terms
+/// (`land_listing::refresh_at`).
+pub(super) const NEWER_STALE_AFTER: Duration = Duration::from_secs(600);
 
 /// The columns the drain writes, in [`super::catalog::listing_legs_select_sql`]'s order.
 const LEG_COLUMNS: &str = "trade_id, sent_asset_id, received_asset_id, network, network_key, chain_id, type, \
@@ -582,14 +584,6 @@ async fn drain_due(pool: &PgPool, backoff: &mut Backoff) -> Pass {
         if let Ok(depth) = owed_depth(pool, net).await {
             #[allow(clippy::cast_precision_loss, reason = "a bounded count")]
             OWED_ENTRIES.handle([network]).set(depth as f64);
-        }
-        if net == ChainNet::Ethereum && !backoff.waiting(network, std::time::Instant::now()) {
-            // The LAND on-sale offers, after the drain that copies into their
-            // journal. A failure leaves the journal for the next pass, and
-            // readers read live meanwhile; the drain is not held back.
-            if let Err(e) = super::land_listing::refresh(pool).await {
-                tracing::warn!(error = %format!("{e:#}"), "land listing: the refresh failed");
-            }
         }
     }
     pass

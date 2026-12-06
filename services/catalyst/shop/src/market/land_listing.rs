@@ -13,6 +13,8 @@
 //!   order and cancellation writes (`shop.land_listing_dirty`); the
 //!   listing-legs drain copies every identity it consumes into the same
 //!   journal, unfiltered, in its own transaction (`trade_listing::drain`).
+//!   The refresh is its own fleet-wide job ([`spawn`]), so the legs drain of
+//!   either network never waits on it.
 //!   Whether an entry changes the offers is decided only where the offers
 //!   cannot change under the decision: by the refresh, which holds its lock
 //!   from consuming the journal to publishing, and by each reader on its own
@@ -184,9 +186,16 @@ const READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
 
 const REFRESHES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
     "catalyst_shop_land_listing_refreshes_total",
-    "Committed refreshes of the LAND on-sale offers, by reason.",
+    "Refreshes of the LAND on-sale offers that built (by reason), cleared or stood down.",
     Some(dcl_metrics::Unit::Count),
     &["reason"],
+);
+
+const REFRESH_FAILURES: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_land_listing_refresh_failures_total",
+    "Refresh passes of the LAND on-sale offers that failed and rolled back.",
+    Some(dcl_metrics::Unit::Count),
+    &[],
 );
 
 const COPIED: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
@@ -198,8 +207,12 @@ const COPIED: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
 
 /// The offers' metric families, declared in the index process's registry
 /// (the refresh) and the server's (the reads).
-pub const FAMILIES: &[dcl_metrics::Descriptor] =
-    &[READS.descriptor, REFRESHES.descriptor, COPIED.descriptor];
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
+    READS.descriptor,
+    REFRESHES.descriptor,
+    REFRESH_FAILURES.descriptor,
+    COPIED.descriptor,
+];
 
 /// `None` when a read on `conn`'s snapshot at `now` may serve the offers of
 /// `land`'s registries; otherwise the gate clause that sends it live
@@ -385,6 +398,9 @@ pub enum Refreshed {
     /// No published LAND cursor of these registries: offers and state
     /// removed, so readers read live.
     Cleared,
+    /// A newer version's worker owns the offers: nothing consumed or
+    /// written.
+    StoodDown,
 }
 
 /// Refreshes the offers ([`refresh_at`]) with the cutoff
@@ -395,6 +411,43 @@ pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
         .unwrap_or_default()
         .naive_utc();
     refresh_at(pool, cutoff, AfterStaging::Publish).await
+}
+
+/// How often the refresh job runs: as often as the legs drain whose copies
+/// it consumes. A pass with nothing owed reads a few rows and records itself.
+const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The first wait after a failed refresh pass (the job runner doubles it
+/// while passes keep failing). Readers read live meanwhile; the legs drain
+/// keeps its own cadence.
+const REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Spawns the refresh as the fleet-wide job `land-listing-refresh`, every
+/// [`REFRESH_EVERY`], apart from the legs drain (`trade_listing::spawn`): a
+/// held refresh lock or a slow staging delays only the offers. The drain's
+/// copy stays in its own transaction, so nothing it consumed is lost while
+/// the refresh waits.
+pub fn spawn(jobs: &crate::jobs::Jobs, pool: PgPool) -> tokio_util::sync::CancellationToken {
+    jobs.spawn_periodic_leased(
+        "land-listing-refresh",
+        crate::jobs::PeriodicCfg::every(REFRESH_EVERY).with_error_backoff(REFRESH_BACKOFF),
+        move |_| {
+            let pool = pool.clone();
+            async move { refresh_pass(&pool).await }
+        },
+    )
+}
+
+/// One pass of the job: [`refresh`], its failure counted and returned, so
+/// the job runner reports it and waits its backoff.
+async fn refresh_pass(pool: &PgPool) -> anyhow::Result<()> {
+    match refresh(pool).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            REFRESH_FAILURES.handle([]).increment(1);
+            Err(e.context("land listing: the refresh failed"))
+        }
+    }
 }
 
 /// What a refresh does between staging and publishing.
@@ -461,6 +514,28 @@ pub(crate) async fn refresh_at(
     )
     .fetch_one(&mut *tx)
     .await?;
+    // Under the lock, after consuming: a newer version's worker owns the
+    // offers while its legs drain or its refresh ran within
+    // [`trade_listing::NEWER_STALE_AFTER`]. Rolling back leaves what this pass
+    // consumed, and the state that worker wrote, to it. Checked after the
+    // DELETE, so a takeover whose entries it took is visible here.
+    let superseded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.trade_listing_state WHERE network = 'ethereum' \
+                        AND predicate_version > $1 \
+                        AND drained_at > timezone('UTC', clock_timestamp()) - make_interval(secs => $3)) \
+             OR EXISTS (SELECT 1 FROM shop.land_listing_state WHERE network = 'ethereum' AND version > $2 \
+                        AND refreshed_at > timezone('UTC', clock_timestamp()) - make_interval(secs => $3))",
+    )
+    .bind(super::trade_listing::PREDICATE_VERSION)
+    .bind(VERSION)
+    .bind(super::trade_listing::NEWER_STALE_AFTER.as_secs_f64())
+    .fetch_one(&mut *tx)
+    .await?;
+    if superseded {
+        tx.rollback().await?;
+        REFRESHES.handle(["stood_down"]).increment(1);
+        return Ok(Refreshed::StoodDown);
+    }
     let whole: bool = batch.try_get("whole")?;
     let trades: Vec<Uuid> = batch.try_get("trades")?;
     let assets: Vec<Uuid> = batch.try_get("assets")?;
@@ -526,6 +601,14 @@ pub(crate) async fn refresh_at(
     } else if stamp.1.is_some_and(|s| newest > s) && cursor.1.is_some_and(|f| newest <= f) {
         "land"
     } else {
+        // Nothing owed: this version's state stays, and records the pass.
+        sqlx::query(
+            "UPDATE shop.land_listing_state SET refreshed_at = timezone('UTC', clock_timestamp()) \
+             WHERE network = 'ethereum' AND version = $1",
+        )
+        .bind(VERSION)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         return Ok(Refreshed::Idle);
     };
@@ -609,13 +692,15 @@ pub(crate) async fn refresh_at(
     .await?;
     sqlx::query(
         "INSERT INTO shop.land_listing_state (network, version, land_registry, estate_registry, served_chain_id, \
-                                              land_rewrites, land_stamp, cutoff, built_at, generation, base_generation) \
-         SELECT 'ethereum', $1, $2, $3, $4, m_land_rewrites, m_land_stamp, $5, timezone('UTC', clock_timestamp()), $6, $6 \
+                                              land_rewrites, land_stamp, cutoff, built_at, refreshed_at, \
+                                              generation, base_generation) \
+         SELECT 'ethereum', $1, $2, $3, $4, m_land_rewrites, m_land_stamp, $5, \
+                timezone('UTC', clock_timestamp()), timezone('UTC', clock_timestamp()), $6, $6 \
          FROM land_listing_next LIMIT 1 \
          ON CONFLICT (network) DO UPDATE SET version = EXCLUDED.version, land_registry = EXCLUDED.land_registry, \
              estate_registry = EXCLUDED.estate_registry, served_chain_id = EXCLUDED.served_chain_id, \
              land_rewrites = EXCLUDED.land_rewrites, land_stamp = EXCLUDED.land_stamp, cutoff = EXCLUDED.cutoff, \
-             built_at = EXCLUDED.built_at, generation = EXCLUDED.generation",
+             built_at = EXCLUDED.built_at, refreshed_at = EXCLUDED.refreshed_at, generation = EXCLUDED.generation",
     )
     .bind(VERSION)
     .bind(land.land_registry)
