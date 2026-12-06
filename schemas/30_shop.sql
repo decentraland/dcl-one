@@ -18863,6 +18863,9 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
+-- Each factory proof first looks for a finalized hint still awaiting verification.
+CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
+    WHERE finalized AND NOT verified;
 
 -- What a collection's initialize set without an event (name, symbol,
 -- creator, approval, editability), read once by the collections index's
