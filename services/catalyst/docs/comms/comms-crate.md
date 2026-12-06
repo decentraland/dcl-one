@@ -812,10 +812,11 @@ with two replicas and the right to create pods in the scenes namespace only.
   for Genesis City, or `*`), empty by default, so nothing is hosted until realms are listed. `*`
   hosts every realm and is for development only while scenes on one node share a kernel; a
   realm dropped from the allow-list or added to the deny list has its pods stopped on the next
-  pass. `MULTIPLAYER_MAX_SCENE_PARCELS` mirrors `PULSE_SCENE_LISTENER_MAX_PARCELS` (default 4096);
-  Pulse charges 4 of it for the realm, so the largest hosted scene is that value minus 4, 4092
-  parcels by default. A scene with a parcel off Pulse's map (x −152 to 165, y −152 to 160) or a
-  grant over 1536 bytes is not hosted either.
+  pass. `MULTIPLAYER_MAX_SCENE_PARCELS` is the largest scene hosted, in parcels (default 4096).
+  Pulse bounds a pod's listener by its grant, not by `PULSE_SCENE_LISTENER_MAX_PARCELS`, so the
+  two are set independently; a pod's parcels annotation lists every parcel, under Kubernetes'
+  256 KiB cap on a pod's annotations. A scene with a parcel off Pulse's map (x −152 to 165,
+  y −152 to 160) or a grant over 1536 bytes is not hosted either.
 - It serves only the credentials endpoint, `/metrics` and `/health/*`: the legacy `/debug/*`
   routes are not carried over, and local preview is not hosted. `/health/ready` fails once no
   pass has completed for 3 reconcile intervals plus 5 minutes. It refuses to start when it cannot
@@ -905,7 +906,7 @@ legacy TypeScript service is not deployed.
   (3). `AUTHORITATIVE_SERVER_ADDRESS` both signs grants and listens as the shared scene host. An
   engine started with `--require-pulse-grant` opens its listener only with a grant from
   `add-scene`. Verify this requirement through the private acceptance review.
-- For an authenticated authoritative host or a trusted source IP, Pulse waives the parcel budget on handshakes and updates with an encoded area of interest up to 4096 bytes. Additional listener wallets use the configured parcel budget.
+- For an authenticated authoritative host, a granted listener or a trusted source IP, Pulse waives the parcel budget on handshakes and updates with an encoded area of interest up to 4096 bytes. A granted listener is bounded by its grant instead: an announcement whose rectangles cover more granted parcels than the grant names, counted per rectangle, is refused with 19. Additional listener wallets use the configured parcel budget.
 
 The current socket host independently rechecks bounded batches of local
 connections even when its optional scene-maintenance sweep is disabled. It reads
