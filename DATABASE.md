@@ -4753,7 +4753,8 @@ out. Every 64 nonces the same statement deletes the
 wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
 count read just before it. A definite not-sent answer (an error before the
 send, a lock session that ended, a node refusal answered as not sent) writes
-nothing. `rebroadcast` writes nothing. Both statements run on the lock's
+nothing. `rebroadcast` allocates no nonce; it writes only while a recorded
+transaction waits behind a free nonce (below). Both statements run on the lock's
 transaction, so they commit when the lock is released, and a session that ends
 early loses them with it. The send, the write and the commit run in a task of
 their own, and that task logs the outcome, so a dropped caller cannot roll
@@ -4764,8 +4765,19 @@ by sending a transaction at it. See the
 [stored nonce ADR](docs/adr/2026-12-02-relayer-stored-nonce.md).
 
 The re-send of a recorded transaction (`rebroadcast`) takes the same lock
-around its send. Under the lock it does not send the recorded bytes when the
-`pending` count has passed their nonce and the node does not know them.
+around its send. Under the lock it sends the recorded bytes only when the
+`pending` count equals their nonce. At any other count it sends nothing: when
+the node finds the recorded transaction it answers that it is known, and
+otherwise it answers a retryable timeout, since past the count a transaction
+holds the nonce and below it a lower nonce is free, so the count cannot show
+whether another transaction holds the recorded nonce. While it waits below the
+count, one statement on the lock's transaction sets `sent_at` of the
+`shop.relayer_sent_nonces` row at the recorded nonce to the clock, only when
+that row still holds the recorded hash and the wallet's `max_pending` is still
+below the nonce. A gap fill then passes over that nonce while the transaction
+is retried. Once any process has read the count at that nonce (or a fill
+brought `max_pending` there), a lagging backend's waits no longer restart it,
+and the nonce can be filled after the window.
 
 Workload: one lock transaction per relayed, signed or re-sent transaction, with
 one primary-key read-and-update of `shop.relayer_nonces` and one statement
@@ -10767,7 +10779,7 @@ The LAND page's default reads have no order status and no owner. Ranking every o
 
 The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
 
-**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+**The shapes ranked**, each "all" status, newest first or by name, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
 
 | Shape | Rows |
 | --- | --- |
@@ -10776,6 +10788,16 @@ The first transfer's block then orders as its time, and a block's tokens order b
 | `category=estate` | owned estates with members |
 
 **The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Name order.** The same default sections and publication gate serve `sortBy=name`.
+`land_authz.token_name_rank` joins two independently written facts by registry and numeric token ID.
+The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
+
+Each registry seeks its eligible keys in name order, NULLs last. All LAND merges the parcel and nonempty-estate windows, with registry address and numeric token ID breaking ties. The reader applies the offset once and fetches details for the winning keys. Metadata names can exceed the B-tree key-size limit. The regular indexes accept up to 2,000 bytes. Longer names have a separate ordered index per eligible section, on an ordinal the metadata writer keeps for every oversize name of a registry, including names waiting for a right. Ordinals start 2^32 apart and equal names share one. The writer places a new or changed oversize name by binary search over its registry's ordinals: at most 63 index probes, each comparing the original names in the database collation. It then takes an equal name's ordinal, or one between the neighbours. When no integer is left in a gap, the registry's ordinals are respaced in their current order without comparing names. A statement that writes more than 256 oversize names in a registry, and more than a quarter of the registry's, ranks that registry by name once instead. A rank row whose name changes loses its ordinal in the same row trigger. Each statement then places every key it wrote whose oversize name has no ordinal, a key moved onto an equal name included, so an upsert's INSERT and UPDATE batches each place names only against ordinals that still follow their names. Writers placing oversized names also update the marker row, so a repeatable-read writer whose snapshot misses a newer writer's placement fails with a serialization error and retries on a fresh snapshot. Removing or shortening a name leaves the other ordinals in place. The read takes at most one window from each index and compares the original names when merging them.
+
+**Writer cost.** The rank maintenance is per changed row: an upsert of the token's rank row, and a delete when the row no longer carries a right or a name. A transfer between owners changes no eligibility and returns early. An oversize name adds its placement. Neither the rights fold nor the metadata fold holds the advisory lock across network calls: each takes it at its first source statement and releases it at commit. The figures are in `METRICS.md` ("LAND sorted by name"). Returned member coordinates scale with the number of parcels in the selected estates.
+
+The schema object pass installs the source triggers and seeds the new table from both sources in a READ COMMITTED transaction, even if the session default is REPEATABLE READ. The seed then sees writers that committed while trigger installation waited for them. Source writes wait while it installs and seeds the rank. It requires no numbered migration.
 
 **Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
 
