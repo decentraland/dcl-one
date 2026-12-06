@@ -72,7 +72,7 @@ use scene_material::{
 use super::{
     animation::{Clips, PlaysOnce},
     lights::LightEntity,
-    mesh_collider::{MeshCollider, MeshColliderShape, MeshShape, SingleColliderCopy},
+    mesh_collider::{ColliderShapes, MeshCollider, MeshColliderShape, MeshShape},
     transform_and_parent::TransformHelperPub,
     AddCrdtInterfaceExt, ComponentTracker,
 };
@@ -1050,7 +1050,7 @@ pub(crate) struct NodeProcessing<'w, 's> {
     shared_meshes: ResMut<'w, SharedMeshes>,
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
-    collider_shapes: ResMut<'w, SingleColliderCopy>,
+    collider_shapes: ResMut<'w, ColliderShapes>,
 }
 
 /// The model a node belongs to.
@@ -1393,7 +1393,7 @@ impl NodeProcessing<'_, '_> {
                 .then(|| collider_shapes.unscaled_shape(h_mesh.id(), meshes))
                 .flatten();
             if shape.is_none() && (makes_collider || makes_trigger) {
-                warn!("mesh for colliders is gone from the assets; its colliders are dropped");
+                warn!("mesh for colliders is gone or has no main-world data; its colliders are dropped");
             }
             if let (true, Some(shape)) = (makes_collider, &shape) {
                 let collider_bits = collider_bits

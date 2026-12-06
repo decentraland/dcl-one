@@ -280,12 +280,6 @@ Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
 | `SINGLE_THREADED` | The single-threaded executor for the main schedules and the ones Bevy runs inside them (state transitions, the fixed timestep, transform propagation): Bevy's multi-threaded one runs them | `--server-mode` and `--orchestrated` |
 | `SCENE_HOST_ALLOCATOR` | The arena limit and the periodic trim of the JS sidecar's native memory ([runtime settings](platforms.md#runtime-settings)) | `--orchestrated` |
 
-More switches of the same kind are about memory, not scheduling:
-
-- `SHARE_SCALED_COLLIDERS`: without a renderer, a scene's glTF colliders of one mesh at one
-  scale share one rescaled collision shape. Off, each collider scales its own copy, as the
-  clients do.
-
 ## Content request scheduling
 
 Each network attempt enters the IPFS priority gate with its current readers.
