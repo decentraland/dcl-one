@@ -524,6 +524,26 @@ From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1
 
 The page's plan reads no `shop.land_proximity` cell. In the staging statement, each subplan that reads an estate's cells runs once for the estate, however many offers it has.
 
+### Bid fold idle pass (2026-12-06)
+
+The sales index's bid fold (`sales_index::FOLD_BIDS_SQL`), on every pass of both networks. Replays on the dev database are read-only SELECTs of the statement at the live parameters, with every queue empty and the fold mark at the nft cursor. They run without parallel workers, as the fold does: it writes, so PostgreSQL never plans it in parallel.
+
+**Before.** By pg_stat_statements, 622.8 to 629.6 buffers per pass, about 3.9 passes a minute. Replay:
+
+| Plan | Ethereum | Polygon |
+| --- | ---: | ---: |
+| custom | 1,212 buffers, 7.0 ms (1,189 in one bitmap scan of `sale_event_bidder_idx` on the network, 43,789 entries) | 18 |
+| generic | 1,206 buffers, 4.9 ms (the same scan) | 3,747 buffers, 1,310 ms (111,799 entries) |
+
+**After: each touched key's creation by one probe.** Replay of the new statement:
+
+| Plan | Ethereum | Polygon |
+| --- | ---: | ---: |
+| custom | 15 buffers, 0.7 ms | 16 to 22, 0.5 ms |
+| generic | 15, 0.4 ms | 16, 0.4 ms |
+
+`an_idle_bid_fold_reads_a_bounded_number_of_buffers` (3,000 bids folded once) reads 14 buffers on an idle pass under the custom plan. Under the custom plan, a generic one, and the custom plan without nested loops, an idle pass reads no creation and a pass that touches five keys probes each key once. A read-only comparison of the old and new `created` over every bid key gave identical multisets (Ethereum 24,875 keys, Polygon 66,445). A full fold reads 2.3 to 3.3 times the buffers in no more time (Ethereum 366 ms against 396, Polygon 1,407 ms against 1,817).
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero

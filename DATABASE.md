@@ -6691,6 +6691,16 @@ then on only these. That first fold reads what an earlier binary's fold read
 on every pass, once: a change written before the triggers existed is not
 left behind.
 
+Each touched key's latest `bid_created` is one backward probe of
+`sale_event_bidder_idx` (`LATERAL … LIMIT 1`), as each bid's latest event
+is. As a join of the touched keys with the network's creations, an idle pass
+read every `bid_created` entry of the network: on the dev database, 1,189 of
+1,212 buffers on Ethereum, and as a generic plan 3,747 buffers and 1.3 s on
+Polygon. Per key, an idle pass reads only its other arms (15 to 22 buffers
+under either plan), and a pass's cost follows the keys it touches. A full
+fold reads 2.3 to 3.3 times the buffers of the join, in no more time (on the
+dev database, Ethereum 366 ms against 396, Polygon 1,407 ms against 1,817).
+
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is
 the cursor itself, so a reorg seen before the second advance rewinds to the
