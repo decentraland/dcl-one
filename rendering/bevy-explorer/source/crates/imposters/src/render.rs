@@ -983,46 +983,7 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
         }
 
         if self.plugin.download {
-            // count current downloads
-            let active = loading_mips
-                .values()
-                .filter(|v| matches!(v, ImposterSpecLoadState::Remote(_)))
-                .count();
-            let mut free = MAX_ASSET_DOWNLOADS - active;
-
-            // take all pending remotes, gather and sort those with positive benefit
-            let (pending, mut loading): (HashMap<_, _>, HashMap<_, _>) = loading_mips
-                .drain()
-                .partition(|kv| matches!(kv.1, ImposterSpecLoadState::PendingRemote(_)));
-            *loading_mips = std::mem::take(&mut loading);
-            let mut pending_remotes: Vec<((IVec2, usize, u32), f32)> = pending
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    let ImposterSpecLoadState::PendingRemote(benefit) = v else {
-                        panic!()
-                    };
-                    (benefit > 0.0).then_some((k, benefit))
-                })
-                .collect();
-
-            pending_remotes.sort_by_key(|(_, b)| -FloatOrd(*b));
-
-            // start new remote fetches
-            let mut active_regions: Vec<(IVec2, IVec2)> = Vec::default();
-            for ((parcel, level, crc), _benefit) in pending_remotes.into_iter() {
-                if free == 0 {
-                    break;
-                }
-
-                let parcel_upper = parcel + (1 << level);
-                if active_regions.iter().any(|(prev, prev_upper)| {
-                    (parcel.cmpge(*prev).all() && parcel_upper.cmple(*prev_upper).all())
-                        || (prev.cmpge(parcel).all() && prev_upper.cmple(parcel_upper).all())
-                }) {
-                    debug!("skipping {parcel}, {level} due to existing");
-                    continue;
-                }
-
+            for (parcel, level, crc) in take_pending_remote_mips(loading_mips) {
                 loading_mips.insert(
                     (parcel, level, crc),
                     ImposterSpecLoadState::Remote(ImposterLoadTask::new_mip(
@@ -1034,11 +995,6 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
                         true,
                     )),
                 );
-
-                active_regions.push((parcel, parcel_upper));
-                debug!("took mip {:?}, benefit {}", (parcel, level, crc), _benefit);
-
-                free -= 1;
             }
         } else {
             // quickly fail everything remote
@@ -1053,6 +1009,71 @@ impl<'w, 's> ImposterSpecManager<'w, 's> {
             });
         }
     }
+}
+
+/// A mip of an imposter: its parcel, its level and the crc of its scenes.
+type MipKey = (IVec2, usize, u32);
+
+/// The pending remote mips to start now: the highest-benefit ones that do not overlap, up to the
+/// free download slots. Every `PendingRemote` entry leaves `loading_mips`.
+fn take_pending_remote_mips(
+    loading_mips: &mut HashMap<MipKey, ImposterSpecLoadState>,
+) -> Vec<MipKey> {
+    // count current downloads, up to the limit
+    let mut active = 0;
+    for v in loading_mips.values() {
+        if matches!(v, ImposterSpecLoadState::Remote(_)) {
+            active += 1;
+            if active == MAX_ASSET_DOWNLOADS {
+                break;
+            }
+        }
+    }
+    let mut free = MAX_ASSET_DOWNLOADS - active;
+
+    // take all pending remotes, gather those with positive benefit that can start: with one
+    // free slot that is the best one alone, so that nothing is sorted
+    let mut pending_remotes: Vec<(MipKey, f32)> = Vec::new();
+    loading_mips.retain(|k, v| match v {
+        ImposterSpecLoadState::PendingRemote(benefit) => {
+            if free > 1 && *benefit > 0.0 {
+                pending_remotes.push((*k, *benefit));
+            } else if free == 1 && *benefit > pending_remotes.first().map_or(0.0, |(_, best)| *best)
+            {
+                pending_remotes.clear();
+                pending_remotes.push((*k, *benefit));
+            }
+            false
+        }
+        ImposterSpecLoadState::Local(_) | ImposterSpecLoadState::Remote(_) => true,
+    });
+
+    pending_remotes.sort_unstable_by_key(|(_, b)| -FloatOrd(*b));
+
+    let mut selected = Vec::with_capacity(free.min(pending_remotes.len()));
+    let mut active_regions: Vec<(IVec2, IVec2)> = Vec::default();
+    for ((parcel, level, crc), _benefit) in pending_remotes.into_iter() {
+        if free == 0 {
+            break;
+        }
+
+        let parcel_upper = parcel + (1 << level);
+        if active_regions.iter().any(|(prev, prev_upper)| {
+            (parcel.cmpge(*prev).all() && parcel_upper.cmple(*prev_upper).all())
+                || (prev.cmpge(parcel).all() && prev_upper.cmple(parcel_upper).all())
+        }) {
+            debug!("skipping {parcel}, {level} due to existing");
+            continue;
+        }
+
+        selected.push((parcel, level, crc));
+        active_regions.push((parcel, parcel_upper));
+        debug!("took mip {:?}, benefit {}", (parcel, level, crc), _benefit);
+
+        free -= 1;
+    }
+
+    selected
 }
 
 #[derive(Component)]
@@ -1236,3 +1257,173 @@ fn load_imposters(
             });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::tasks::TaskPool;
+
+    fn dummy_load_task() -> ImposterLoadTask {
+        let pool = IoTaskPool::get_or_init(TaskPool::new);
+        ImposterLoadTask(pool.spawn(std::future::pending()))
+    }
+
+    /// Adds `count` live remote tasks, away from the mips a test adds itself.
+    fn active_remotes(
+        loading_mips: &mut HashMap<MipKey, ImposterSpecLoadState>,
+        count: usize,
+    ) -> Vec<MipKey> {
+        (0..count as i32)
+            .map(|i| {
+                let key = (IVec2::new(i, 1000), 0, 1000 + i as u32);
+                loading_mips.insert(key, ImposterSpecLoadState::Remote(dummy_load_task()));
+                key
+            })
+            .collect()
+    }
+
+    #[test]
+    fn take_pending_remote_mips_removes_pending_when_no_slots_free_and_retains_live_tasks() {
+        let mut loading_mips = HashMap::default();
+        let live_local = (IVec2::new(0, 0), 0, 1);
+        let live_remotes = active_remotes(&mut loading_mips, MAX_ASSET_DOWNLOADS);
+        let pending_high = (IVec2::new(3, 0), 0, 4);
+        let pending_low = (IVec2::new(4, 0), 0, 5);
+
+        loading_mips.insert(live_local, ImposterSpecLoadState::Local(dummy_load_task()));
+        loading_mips.insert(pending_high, ImposterSpecLoadState::PendingRemote(10.0));
+        loading_mips.insert(pending_low, ImposterSpecLoadState::PendingRemote(1.0));
+
+        // Download cap already filled by the active Remote tasks (free == 0).
+        let selected = take_pending_remote_mips(&mut loading_mips);
+        assert!(selected.is_empty());
+
+        // Live Local and Remote tasks remain in-place; all PendingRemote entries were removed.
+        assert!(matches!(
+            loading_mips.get(&live_local),
+            Some(ImposterSpecLoadState::Local(_))
+        ));
+        for live_remote in &live_remotes {
+            assert!(matches!(
+                loading_mips.get(live_remote),
+                Some(ImposterSpecLoadState::Remote(_))
+            ));
+        }
+        assert!(!loading_mips.contains_key(&pending_high));
+        assert!(!loading_mips.contains_key(&pending_low));
+    }
+
+    #[test]
+    fn take_pending_remote_mips_respects_priority_overlap_and_download_cap() {
+        let mut loading_mips = HashMap::default();
+        // All but 2 download slots are taken.
+        let active_remotes = active_remotes(&mut loading_mips, MAX_ASSET_DOWNLOADS - 2);
+        let active_local = (IVec2::new(101, 100), 0, 2);
+
+        // Parent region (0..2, 0..2) has highest benefit; child (0..1, 0..1) overlaps inside it.
+        let parent_mip = (IVec2::new(0, 0), 1, 10);
+        let child_inside_parent = (IVec2::new(0, 0), 0, 11);
+        // Distinct child (4..5, 4..5) has higher benefit than its enclosing parent (4..6, 4..6).
+        let child_first = (IVec2::new(4, 4), 0, 12);
+        let parent_containing_child = (IVec2::new(4, 4), 1, 13);
+        // Non-overlapping extra mip exceeding remaining cap, plus a non-positive benefit mip.
+        let beyond_cap = (IVec2::new(10, 10), 0, 14);
+        let zero_benefit = (IVec2::new(20, 20), 0, 15);
+
+        loading_mips.insert(
+            active_local,
+            ImposterSpecLoadState::Local(dummy_load_task()),
+        );
+        loading_mips.insert(parent_mip, ImposterSpecLoadState::PendingRemote(50.0));
+        loading_mips.insert(
+            child_inside_parent,
+            ImposterSpecLoadState::PendingRemote(40.0),
+        );
+        loading_mips.insert(child_first, ImposterSpecLoadState::PendingRemote(30.0));
+        loading_mips.insert(
+            parent_containing_child,
+            ImposterSpecLoadState::PendingRemote(20.0),
+        );
+        loading_mips.insert(beyond_cap, ImposterSpecLoadState::PendingRemote(10.0));
+        loading_mips.insert(zero_benefit, ImposterSpecLoadState::PendingRemote(0.0));
+
+        let selected = take_pending_remote_mips(&mut loading_mips);
+        assert_eq!(selected, vec![parent_mip, child_first]);
+
+        // Only live Local and Remote tasks remain in loading_mips; all PendingRemote entries drained.
+        assert_eq!(loading_mips.len(), active_remotes.len() + 1);
+        for active_remote in &active_remotes {
+            assert!(matches!(
+                loading_mips.get(active_remote),
+                Some(ImposterSpecLoadState::Remote(_))
+            ));
+        }
+        assert!(matches!(
+            loading_mips.get(&active_local),
+            Some(ImposterSpecLoadState::Local(_))
+        ));
+    }
+
+    #[test]
+    fn take_pending_remote_mips_handles_saturated_cap_nan_and_negative_benefits() {
+        let mut loading_mips = HashMap::default();
+        let active = active_remotes(&mut loading_mips, MAX_ASSET_DOWNLOADS + 1);
+        loading_mips.insert(
+            (IVec2::new(0, 0), 0, 100),
+            ImposterSpecLoadState::PendingRemote(10.0),
+        );
+        loading_mips.insert(
+            (IVec2::new(-10, -10), 0, 9998),
+            ImposterSpecLoadState::PendingRemote(f32::NAN),
+        );
+        loading_mips.insert(
+            (IVec2::new(-20, -20), 0, 9999),
+            ImposterSpecLoadState::PendingRemote(-5.0),
+        );
+
+        // More active tasks than the download cap must saturate to 0 free slots without
+        // underflow and drain all PendingRemote entries while keeping live Remote tasks resident.
+        let selected = take_pending_remote_mips(&mut loading_mips);
+        assert!(selected.is_empty());
+        assert_eq!(loading_mips.len(), active.len());
+
+        // With free slots available, NaN and negative benefits must still be excluded.
+        loading_mips.remove(&active[0]);
+        loading_mips.remove(&active[1]);
+        loading_mips.insert(
+            (IVec2::new(-10, -10), 0, 9998),
+            ImposterSpecLoadState::PendingRemote(f32::NAN),
+        );
+        loading_mips.insert(
+            (IVec2::new(-20, -20), 0, 9999),
+            ImposterSpecLoadState::PendingRemote(-5.0),
+        );
+        let selected = take_pending_remote_mips(&mut loading_mips);
+        assert!(selected.is_empty());
+        assert_eq!(loading_mips.len(), active.len() - 2);
+
+        // Single free slot picks the highest positive benefit without sorting and ignores NaN/<=0.
+        let mut single_slot = HashMap::default();
+        let active_single = active_remotes(&mut single_slot, MAX_ASSET_DOWNLOADS - 1);
+        let winner = (IVec2::new(2, 2), 0, 77);
+        single_slot.insert(
+            (IVec2::new(0, 0), 0, 1),
+            ImposterSpecLoadState::PendingRemote(5.0),
+        );
+        single_slot.insert(winner, ImposterSpecLoadState::PendingRemote(42.0));
+        single_slot.insert(
+            (IVec2::new(4, 4), 0, 2),
+            ImposterSpecLoadState::PendingRemote(f32::NAN),
+        );
+        single_slot.insert(
+            (IVec2::new(6, 6), 0, 3),
+            ImposterSpecLoadState::PendingRemote(-1.0),
+        );
+        assert_eq!(take_pending_remote_mips(&mut single_slot), vec![winner]);
+        assert_eq!(single_slot.len(), active_single.len());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "render_bench.rs"]
+mod bench;
