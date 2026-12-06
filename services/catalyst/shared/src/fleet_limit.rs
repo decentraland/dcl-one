@@ -620,7 +620,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_sweep_deletes_only_full_buckets() {
-        let Some(pool) = pool().await else { return };
+        // The sweep deletes every full bucket in the database, whatever its
+        // scope. On the database the other tests share it could delete a row
+        // another test still reads, such as the one a background refund has
+        // just refilled, so this test runs on a database of its own.
+        let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
+            return;
+        };
         let brief = unhurried("test-sweep", 1, Duration::from_millis(1));
         let long = unhurried("test-sweep", 1, Duration::from_secs(3600));
         let (gone, kept) = (key(), key());
