@@ -28,10 +28,10 @@ const LAND: &str = LAND_MAINNET.land_registry;
 const ESTATE: &str = LAND_MAINNET.estate_registry;
 const MINUTE: i64 = 60_000;
 
-/// The LAND on-sale shapes the offers answer, recently listed: the three
-/// categories, and the LAND page's with `includeSocialEmotes=false`, which
-/// narrows items only.
-const SHAPES: [&[(&str, &str)]; 4] = [
+/// The LAND on-sale shapes the offers answer, recently listed and cheapest:
+/// the three categories in each order, and the LAND page's with
+/// `includeSocialEmotes=false`, which narrows items only.
+const SHAPES: [&[(&str, &str)]; 7] = [
     &[
         ("isOnSale", "true"),
         ("isLand", "true"),
@@ -56,12 +56,30 @@ const SHAPES: [&[(&str, &str)]; 4] = [
         ("sortBy", "recently_listed"),
         ("includeSocialEmotes", "false"),
     ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+        ("sortBy", "cheapest"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("category", "parcel"),
+        ("sortBy", "cheapest"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("category", "estate"),
+        ("minEstateSize", "1"),
+        ("sortBy", "cheapest"),
+    ],
 ];
 
 /// The LAND page's geography filters on its on-sale shapes: road, the
 /// near-plaza range, each bound alone (a missing cell's -1 passes a maximum
-/// of 0, and 0 is a distance), both together, and the parcel and estate tabs.
-const GEO_SHAPES: [&[(&str, &str)]; 9] = [
+/// of 0, and 0 is a distance), both together, the parcel and estate tabs,
+/// and road and the range in cheapest order.
+const GEO_SHAPES: [&[(&str, &str)]; 11] = [
     &[
         ("isOnSale", "true"),
         ("isLand", "true"),
@@ -125,6 +143,21 @@ const GEO_SHAPES: [&[(&str, &str)]; 9] = [
         ("category", "estate"),
         ("minEstateSize", "1"),
         ("sortBy", "recently_listed"),
+        ("minDistanceToPlaza", "1"),
+        ("maxDistanceToPlaza", "10"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+        ("sortBy", "cheapest"),
+        ("adjacentToRoad", "true"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+        ("sortBy", "cheapest"),
         ("minDistanceToPlaza", "1"),
         ("maxDistanceToPlaza", "10"),
     ],
@@ -553,7 +586,17 @@ async fn the_offers_read_like_the_live_read() {
     // legacy order, which takes the order price. Parcel 3: two payment legs,
     // the dearer first. Parcel 5: a listing by someone who does not own it.
     // Parcel 7: effective in a minute. Parcel 9: expires in 30 s. Estate 1
-    // (a member) and estate 2 (empty).
+    // (a member) and estate 2 (holding parcel 12 from here). In cheapest
+    // order: parcels 10 and 12 at 9 (the token decides) under parcel 11 at
+    // 10, which sorts first as text; parcel 5 by its owner at estate 1's 500,
+    // and estate 2 at parcel 1's legacy 111, where the registry decides
+    // against the token order.
+    fx.land_event(&format!(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id) \
+         VALUES ({{block}}, 0, 1600000999, '{ESTATE}', 'add_land', 12, 2)"
+    ))
+    .await;
+    fx.fold_and_publish().await;
     fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
     fx.trade(9, A, LAND, "1", &[150], 100_000, day, -day).await;
     fx.trade(2, B, LAND, "2", &[200], 20_000, day, -day).await;
@@ -562,7 +605,11 @@ async fn the_offers_read_like_the_live_read() {
     fx.trade(7, A, LAND, "7", &[70], 50_000, day, MINUTE).await;
     fx.trade(8, A, LAND, "9", &[90], 60_000, 30_000, -day).await;
     fx.trade(4, A, ESTATE, "1", &[500], 70_000, day, -day).await;
-    fx.trade(6, B, ESTATE, "2", &[600], 80_000, day, -day).await;
+    fx.trade(6, B, ESTATE, "2", &[111], 80_000, day, -day).await;
+    fx.trade(11, B, LAND, "10", &[9], 90_000, day, -day).await;
+    fx.trade(12, B, LAND, "12", &[9], 100_000, day, -day).await;
+    fx.trade(13, A, LAND, "11", &[10], 110_000, day, -day).await;
+    fx.trade(14, A, LAND, "5", &[500], 120_000, day, -day).await;
     fx.order(LAND, 1, A, 111, 5, day).await;
     fx.order(LAND, 4, B, 400, 15, 40_000).await;
     fx.order(LAND, 11, C, 1100, 25, day).await;
@@ -1824,6 +1871,12 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
         );
         pages.push(buffers(&explain(sql, args).await));
     }
+    let cheapest = {
+        let f = parse_filters(&pairs(SHAPES[4])).unwrap();
+        let (sql, args) =
+            build_land_listing_page(&f, LAND_MAINNET, 24, 0, fx.now, None, LastSale::default());
+        buffers(&explain(sql, args).await)
+    };
     let (sql, args) = build_land_listing_prices(&on_sale(&f), LAND_MAINNET, fx.now, None);
     let histogram = buffers(&explain(sql, args).await);
     let mut args = sqlx::postgres::PgArguments::default();
@@ -1943,8 +1996,12 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
     }
     assert_eq!(subplans, 2, "the distance and road subplans");
     eprintln!(
-        "land listing buffers: gate {gate}, page {} (skip 500: {}), histogram {histogram}; live page {live}; refresh staging {staging}",
+        "land listing buffers: gate {gate}, page {} (skip 500: {}), cheapest page {cheapest}, histogram {histogram}; live page {live}; refresh staging {staging}",
         pages[0], pages[1]
+    );
+    assert!(
+        cheapest <= 900,
+        "the cheapest page touches {cheapest} buffers"
     );
     assert!(gate <= 40, "the gate touches {gate} buffers");
     assert!(
@@ -2704,5 +2761,77 @@ async fn the_map_reads_and_marks_by_the_eligible_offers_indexes() {
         assert!(marks.contains(index), "{index}: {marks}");
     }
     drop(tx);
+    fx.drop().await;
+}
+
+/// The stored offers answer the page only in the orders their winners carry;
+/// every other sort reads live.
+#[test]
+fn only_the_listing_orders_read_the_stored_offers() {
+    for (sort, stored) in [
+        (None, false),
+        (Some(NftSortBy::Name), false),
+        (Some(NftSortBy::Newest), false),
+        (Some(NftSortBy::RecentlySold), false),
+        (Some(NftSortBy::RecentlyListed), true),
+        (Some(NftSortBy::CheapestParcel), true),
+    ] {
+        assert_eq!(land_listing_sorts(sort), stored, "{sort:?}");
+    }
+}
+
+/// The route takes the stored offers for recently listed and cheapest only.
+/// With a stored offer removed behind the gate's back, those two pages lose
+/// its token while every other sort still answers the live set.
+#[tokio::test]
+async fn the_route_reads_the_offers_for_their_sorts_only() {
+    let Some(fx) = Fixture::new("landlistingsorts", 6).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 1_000, day, -day).await;
+    fx.trade(3, A, LAND, "3", &[300], 3_000, day, -day).await;
+    fx.settle().await;
+    fx.sql("DELETE FROM shop.land_listing WHERE token_id = 3")
+        .await;
+    assert_eq!(fx.gate().await, None);
+    let state = MarketplaceState::new(
+        fx.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        crate::market::Settings::for_tests(),
+    );
+    for (sort, stored) in [
+        (None, false),
+        (Some("name"), false),
+        (Some("newest"), false),
+        (Some("recently_sold"), false),
+        (Some("recently_listed"), true),
+        (Some("cheapest"), true),
+    ] {
+        let mut q = vec![
+            ("isOnSale", "true"),
+            ("isLand", "true"),
+            ("minEstateSize", "1"),
+        ];
+        q.extend(sort.map(|s| ("sortBy", s)));
+        let f = parse_filters(&pairs(&q)).unwrap();
+        let mut tx = fx.snapshot().await;
+        let (page, _) = list_page_at(
+            &state,
+            &f,
+            24,
+            0,
+            sources_for(&f),
+            &mut tx,
+            chrono::DateTime::from_timestamp_millis(fx.now).unwrap(),
+            LastSale::default(),
+        )
+        .await
+        .unwrap();
+        let mut route: Vec<String> = page.iter().map(|r| r.nft.token_id.clone()).collect();
+        route.sort();
+        let expected: &[&str] = if stored { &["1"] } else { &["1", "3"] };
+        assert_eq!(route, expected, "{sort:?}");
+    }
     fx.drop().await;
 }
