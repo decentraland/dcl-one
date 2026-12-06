@@ -6882,6 +6882,11 @@ which the journal-depth metric below shows. Per network, each on its own:
    entries to trades with the same statement.
 4. Each later statement sees a snapshot no older than the batch's. An entry
    committed after it stays visible for readers and for the next drain.
+   On Ethereum, the same transaction copies what it consumed into the LAND
+   on-sale offers' journal (below, "The LAND on-sale offers"): the trades the
+   batch names and its leg ids, or one `rebuild` for a rebuild of any kind.
+   Predicate version 2 is the first that copies; the offers' readers require
+   it. Their own job refreshes those offers; the drain never waits on it.
 5. A failure rolls the drain back, the consumed entries included. A
    committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
    failed `ANALYZE` is logged and leaves the rebuild counted.
@@ -8878,8 +8883,9 @@ builds it from its own indexes.
     `rewrites` count and the newest folded LAND/Estate rights event and
     estate data document, each a backward scan of its primary key from the
     published block. `land_authz.index_cursor.rewrites` is raised in the
-    statement of a reorg rewind, a replay rewind and the legacy block-time
-    repair (which can run while the index is published); between two
+    statement of a reorg rewind, a replay rewind, the legacy block-time
+    repair (which can run while the index is published) and an offline
+    reset of the folded rights ("LAND rights reset"); between two
     raises both logs only grow past the published block and the rights are
     their fold, so a rewind that refolds to the same positions with other
     facts still moves the marks. An event past the published block leaves these rights marks unchanged.
@@ -10982,6 +10988,93 @@ attempted network's publication check. Both counters use `network` and
 `nfts` or `owners` (`/v1/owners`, which checks the NFT fold alone). Each activity page takes its own book snapshot and counts its checks.
 For the catalog label this also counts a withheld book leg on an
 ordinary page that can still serve item metadata.
+
+### LAND rights reset
+
+A `TRUNCATE` of the folded rights (`land_authz.token_right`, `estate_land`, `account_right`) is not MVCC-safe. A read whose snapshot predates it sees the rights vanish while the cursor still publishes them. The next fold folds only past the cursor, so it never restores them.
+
+- **Online:** refused (`land_authz.refuse_online_truncate`).
+- **Offline:** the reset unpublishes every cursor (`folded_block` NULL) and raises `rewrites`, as a replay does (`land_authz.unpublish_reset_rights`). The next fold rebuilds every right from the log and then publishes. Until then, readers keyed on the cursor read as before: the rank, the map's LAND marks and the Shop's LAND on-sale offers.
+- **A pass caught mid-way publishes nothing.** An index pass reads the cursor's `folded_block` (its fold's lower bound) and `rewrites` in one statement, and its publication requires that same `rewrites` (`indexer::mark_folded_unrewritten`). A pass that folded before a reset, or before a rewind, leaves the cursor as the rewrite left it, and the next pass folds from what it then reads.
+
+The procedure:
+1. Stop the readers and the LAND index writer, including a pass still between its fold and its publication.
+2. In one session, `SET land_authz.offline_reset = on`, then `TRUNCATE` the rights.
+3. Restart the writer.
+4. Reopen reads once the cursor is published again (`folded_block` not NULL).
+
+### The LAND on-sale offers: the LAND page's recently listed reads
+
+The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
+
+**What is stored** (`shop.land_listing`, published with `shop.land_listing_state`):
+- `legacy`: the owner's open `nft_order` of an owned LAND or Estate token, one per token.
+- `v3`: one row per candidate (trade, sent leg, received leg) of an open NFT trade the owner signed. Keyed by both legs' ids, so two payment legs of one trade stay two offers.
+- Each row also holds the token's category, its estate size, the clock inputs (expiry, `effective_since`, `mirrored_from`, `mirrored_at`), the verdict's height (`verdict_block`) and the trade's chain.
+- The state names the decision's version, the LAND registries and served Ethereum chain, the LAND cursor's `rewrites` and published `folded_block` (`land_stamp`), and `cutoff`: offers expired at or before it were left out. `refreshed_at` is the last pass of that version's refresh, idle or not.
+- `generation`, from the sequence `shop.land_listing_generation`, so it never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row. `shop.land_listing_removed` holds each token that lost a row (removed or rewritten) with the latest generation that did. So the rows past L and the removed tokens past L, both indexed, are every token touched since generation L. That's a superset of the tokens whose offers differ: an offer changed and restored before the latest generation is still there. Recomputing each returned token is sound. A consumer that read before `base_generation` reads the whole set.
+
+**The decision.** The open-trade builder in decision mode (`catalog::unified_trades_decision_cte`), always over the listing legs' composition (legs, journaled trades live, stale networks live):
+- expiry at `cutoff`, the refresh's clock less 10 minutes;
+- no `effective_since`, trades floor, LAND fold freshness or trade-events publication: the reader applies them. The listable check runs on a build cursor for the served chain at every height, so every open, settled verdict from a watched venue is kept, with its height;
+- the static clauses, the cancellation, signer = LAND owner and no transfer past the LAND fold, as the live read applies them.
+
+**What owes a refresh** (`shop.land_listing_dirty`):
+- statement triggers on `shop.trade_chain_state` (each Ethereum row's trade, old or new; one `rebuild` past 10,000 rows), `shop.trade_cancellations` (any row: `rebuild`) and `shop.nft_order` (an `order` entry when either side of a row is an Ethereum LAND or Estate order);
+- the listing-legs drain's Ethereum pass, in its own transaction: every trade its batch names and every leg id it consumed, unfiltered, or one `rebuild` whenever it rebuilds the legs;
+- an offline `TRUNCATE` of those three tables (`rebuild`). Online, it is refused (`shop.refuse_online_truncate`).
+
+The LAND inputs (`land_authz.token_right`, `land_authz.estate_land`) owe nothing here. Every change to them moves the LAND cursor, and the gate's LAND clauses read the cursor: a fold publishes a newer event, and a rewind or replay raises `rewrites`. A `TRUNCATE` of the folded rights is an offline reset in `land_authz` (above, "LAND rights reset"), which unpublishes the cursor and raises `rewrites`. The offers then read live and are cleared, until the fold has rebuilt the rights and published them.
+
+Whether an entry changes the offers is decided only by the refresh and by readers, each on its own snapshot. A trade matters when a stored offer came from it or it sells a LAND or Estate token now. A leg matters through the stored offers' leg ids, its current trade or the legs projected earlier. `order` and `rebuild` always matter.
+
+**The refresh** is the fleet-wide leased job `land-listing-refresh`, every second, apart from the legs drain. A held lock or a slow staging delays only the offers, never either network's drain; the drain's copy stays in the drain's transaction. A failed pass rolls back and is counted (`catalyst_shop_land_listing_refresh_failures_total`), and the job waits 10 s, doubling while passes keep failing; readers read live meanwhile. Each pass runs in its own READ COMMITTED transaction, holding `shop.land_listing:ethereum`'s lock from consuming the journal to publishing:
+1. It consumes the journal with one `DELETE … RETURNING`. It then stands down, rolling back, while a newer version owns the offers: either the Ethereum legs are a newer predicate version drained within 10 minutes (the legs drain's own rule), or the state is a newer decision version refreshed within 10 minutes. The successor's entries and state stay as they are. A pass with nothing owed records itself in `refreshed_at`.
+2. It rebuilds when an entry matters, the state is another version's or history's, or a LAND event past `land_stamp` is now published. A LAND event not yet published waits for its publication; readers read live meanwhile.
+3. It stages the candidates and the stamps in one statement (`land_listing_next`: one metadata row even with no candidate), each candidate with the generation of the published row it equals in every column, if any.
+4. It publishes from the staged rows in ordered statements. When every published row equals a candidate and every candidate a row, no row is written and the generation stays. Otherwise it takes a new generation: rows no candidate equals are deleted and their tokens upserted into `shop.land_listing_removed`, then candidates no row equals are inserted. The state takes the generation, `cutoff` and stamps. With no published LAND cursor of these registries, the offers and the state are deleted, and readers read live.
+
+A failure rolls everything back, the consumed entries included.
+
+**When a read takes the offers.** On its own snapshot (the LAND snapshot for `/v1/nfts`, the prices read for `/v1/prices`), after the route's own readiness checks, the first failing clause sends the read live:
+
+| Clause | Holds when |
+| --- | --- |
+| `state` | the state is this version's, for the reader's registries and served chain |
+| `land_cursor` | the LAND cursor's `rewrites` is the build's and its `folded_block` is at or past `land_stamp` |
+| `land_events` | no LAND event lies past `land_stamp` |
+| `trade_events` | the Ethereum trade-event log is caught up on its cursor |
+| `legs_state` | the listing legs are this predicate version's (`trade_listing_state`, version 2) for the served chain |
+| `land_journal` | no visible entry of `land_listing_dirty` matters, at most 256 resolved |
+| `legs_journal` | no visible Ethereum entry of `trade_listing_dirty` matters, at most 256 resolved |
+| `clock` | the request's clock is at or after `cutoff` |
+
+`catalyst_shop_land_listing_reads_total{path}` counts reads by path (`offers`, or the clause). `catalyst_shop_land_listing_refreshes_total{reason}` counts the refreshes that built (by reason), cleared or stood down. `catalyst_shop_land_listing_copied_total{kind}` counts the drain's copies.
+
+**The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts and pages those winners, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. The price histogram reads the winners' prices.
+
+**The shapes**, on sale with no owner or other filter, a minimum estate size of at most one:
+
+| Shape | `/v1/nfts` (`recently_listed`) | `/v1/prices` |
+| --- | --- | --- |
+| `isLand` / `category=land` | page and capped total | prices |
+| `category=parcel` | page and capped total | prices |
+| `category=estate` | page and capped total | prices |
+
+**Measured** on 1,000 offers, 500 by trade and 500 by legacy order (`the_offers_read_a_bounded_number_of_buffers`):
+
+| Read | Buffers |
+| --- | ---: |
+| the gate | 14 (64 right after consuming 1,000 trades' entries, before autovacuum) |
+| the first page of 24 and its total | 403 |
+| a page at 500 | 400 |
+| the price histogram | 64 |
+| today's page on the same fixture | 3,085,978 |
+| the refresh's staging statement (the index job, not a request) | 23,131 |
+
+`the_offers_read_like_the_live_read` compares every shape's page, total and histogram with today's SQL from a fresh build and after a new listing, expiry, an effective time passing, a cancellation, a sold verdict, legacy orders, a removed payment leg, a LAND transfer, an emptied estate, the trades floor and stale cursors, with a rebuild during each stale cursor.
+
+**Migration.** New objects only, in the object pass: the sequence, the four tables, the trigger functions and the triggers. The legs' predicate version moves to 2, so each network's legs rebuild once after deploy. Until the first refresh after deploy, readers read live.
 
 ### Fold-written projections and their publication
 
