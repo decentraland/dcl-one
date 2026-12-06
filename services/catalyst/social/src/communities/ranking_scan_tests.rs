@@ -682,6 +682,57 @@ async fn under_a_held_horizon_a_pass_writes_each_community_once() {
     remove(&pool, other).await;
 }
 
+/// A table lock on the communities (SHARE, as a non-concurrent `CREATE
+/// INDEX` in a migration holds) defers every due key, and the pass still
+/// returns its cursor row: with nothing credited, the counters are not
+/// written, so the pass takes no table lock it would wait for.
+#[tokio::test]
+async fn a_table_lock_on_the_communities_defers_the_pass_without_failing_it() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    let starts = [now - Duration::days(2), now - Duration::days(1)];
+    event(&pool, community, "locked-out", &starts, 1000).await;
+    drained(&pool).await;
+    let mut ddl = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE social.communities IN SHARE MODE")
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
+    let mut scan = EndedScan::default();
+    assert_eq!(
+        credit(&pool, now, &mut scan).await.unwrap(),
+        0,
+        "the pass returns"
+    );
+    assert_eq!(
+        scan.deferred.len(),
+        2,
+        "every due key is deferred: {:?}",
+        scan.deferred
+    );
+    let mut tx = pool.begin().await.unwrap();
+    let outcomes: Vec<String> = sqlx::query_scalar(
+        "SELECT outcome FROM social.ranking_credit($1, 100, '{}', NULL, NULL, 100)",
+    )
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(outcomes, ["deferred", "deferred", "cursor"]);
+    ddl.rollback().await.unwrap();
+    assert_eq!(
+        credit(&pool, now, &mut EndedScan::default()).await.unwrap(),
+        2
+    );
+    assert_eq!(counts(&pool, community).await, (2, 0, 2));
+    remove(&pool, community).await;
+}
+
 /// Stored and live credits share one cap of 100 with a held community; a
 /// live credit removes the pending row of the same key, even behind a
 /// prefix of 400 stale pending rows.

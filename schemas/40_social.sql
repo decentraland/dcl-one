@@ -802,13 +802,17 @@ BEGIN
         inserted := NULL;
     END LOOP;
     -- Increments are non-negative, so clamping the sum equals clamping each.
-    UPDATE social.communities c SET
-        ranking_events_count = LEAST(c.ranking_events_count::bigint + a.credits, 2147483647)::int4,
-        ranking_events_total_attendees = LEAST(c.ranking_events_total_attendees::bigint + a.attendees, 2147483647)::int4
-    FROM (SELECT u.community_id, count(*) AS credits, sum(u.attendees) AS attendees
-          FROM unnest(credited_communities, credited_attendees) u(community_id, attendees)
-          GROUP BY u.community_id) a
-    WHERE c.id = a.community_id;
+    -- Only after a credit: an UPDATE takes the table lock even when it
+    -- matches nothing, and a pass whose keys a table lock deferred returns.
+    IF cardinality(credited_communities) > 0 THEN
+        UPDATE social.communities c SET
+            ranking_events_count = LEAST(c.ranking_events_count::bigint + a.credits, 2147483647)::int4,
+            ranking_events_total_attendees = LEAST(c.ranking_events_total_attendees::bigint + a.attendees, 2147483647)::int4
+        FROM (SELECT u.community_id, count(*) AS credits, sum(u.attendees) AS attendees
+              FROM unnest(credited_communities, credited_attendees) u(community_id, attendees)
+              GROUP BY u.community_id) a
+        WHERE c.id = a.community_id;
+    END IF;
     event_key := last_event; outcome := 'cursor'; value := last_value; RETURN NEXT;
 END $$;
 
