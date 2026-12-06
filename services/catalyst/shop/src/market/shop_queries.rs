@@ -303,6 +303,34 @@ fn coupon_join(now_p: &str) -> String {
     )
 }
 
+/// Which open trades a read of discounted rows alone (`discounted=true`)
+/// takes when it names no contracts.
+#[derive(Clone, Copy)]
+enum CouponScope {
+    /// Those of the live coupons' collections ([`coupon_collections_sql`]).
+    Live,
+    /// Every open trade: the parity oracle's.
+    #[cfg(test)]
+    All,
+}
+
+/// Every collection some coupon live at `now_p` covers, as a `text[]`
+/// expression: each collection [`coupon_join`] can match, and more (the
+/// join also checks the signer, chain, manager, discount and uses). A read
+/// that keeps discounted rows only reads the open trades of these alone.
+///
+/// The trades CTE compares the raw `sent.contract_address`, which keeps its
+/// index, where `coupon_join` compares `lower(mv.contract_address)`. They
+/// agree on every row a branch keeps: the branch joins `shop.items` on that
+/// address, and `items_contract_lowercase` holds it lowercase.
+fn coupon_collections_sql(now_p: &str) -> String {
+    format!(
+        "(SELECT COALESCE(array_agg(DISTINCT x.collection), '{{}}'::text[]) \
+          FROM shop.coupons c CROSS JOIN LATERAL unnest(c.collections) x(collection) \
+          WHERE c.effective_since <= {now_p} AND c.expires_at > {now_p})"
+    )
+}
+
 /// The coupon columns of a branch that can carry one: what the coupon
 /// contract leaves (`price - floor(price * ppm / 1e6)`), the list price as
 /// the compare-at, the units left at the sale price, and the buy-side payload.
@@ -485,9 +513,10 @@ fn outer_page_clauses(
 }
 
 /// The `unified_trades` CTE at the clock's instant, counting mirrored
-/// trades from its floor, over the trades of `contracts` only when given
-/// ([`named_contracts`]). Answers the instant's parameter, which the coupon
-/// window binds too.
+/// trades from its floor, over the trades of `contracts` when given
+/// ([`named_contracts`]), else of the live coupons' collections when
+/// `reads` keeps discounted rows alone ([`CouponScope::Live`]). Answers the
+/// instant's parameter, which the coupon window binds too.
 fn with_trades(
     b: &mut Builder,
     clock: FeedClock,
@@ -495,7 +524,20 @@ fn with_trades(
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
 ) -> String {
-    with_keyed_trades(b, clock, contracts, None, listing_type, reads).0
+    with_scoped_trades(b, clock, contracts, listing_type, reads, CouponScope::Live)
+}
+
+/// [`with_trades`], over the open trades `coupons` names when `reads` keeps
+/// discounted rows alone and names no contracts.
+fn with_scoped_trades(
+    b: &mut Builder,
+    clock: FeedClock,
+    contracts: Option<Vec<String>>,
+    listing_type: Option<ShopListingType>,
+    reads: &UnifiedCatalogFilters,
+    coupons: CouponScope,
+) -> String {
+    with_keyed_trades(b, clock, contracts, None, listing_type, reads, coupons).0
 }
 
 /// [`with_trades`], with its item orders and listing legs restricted to the
@@ -510,10 +552,20 @@ fn with_keyed_trades(
     keys: Option<&[ItemKey]>,
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
+    coupons: CouponScope,
 ) -> (String, Option<BoundItemKeys>) {
     let now_p = b.bind_time(clock.now);
     let since_p = b.bind_opt_time(clock.since);
-    let contracts_p = contracts.map(|c| b.bind_strings(&c));
+    // Every branch of a read of discounted rows alone keeps a trade only
+    // when `coupon_join` finds it a live coupon (`unified_branch_scoped`),
+    // and such a coupon covers the trade's collection.
+    let contracts_p = match (contracts, coupons) {
+        (Some(c), _) => Some(b.bind_strings(&c)),
+        (None, CouponScope::Live) if reads.base.discounted == Some(true) => {
+            Some(coupon_collections_sql(&now_p))
+        }
+        (None, _) => None,
+    };
     let bound = keys.and_then(|keys| BoundItemKeys::bind(b, keys));
     b.push("WITH ");
     b.push(&unified_trades_cte_for_items(
@@ -604,6 +656,20 @@ fn compare_at_credits_expr(alias: &str) -> String {
 }
 
 pub fn build_shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock) -> Builder {
+    shop_listings_sql(f, clock, CouponScope::Live)
+}
+
+/// [`build_shop_listings_sql`] over every open trade: the parity oracle of
+/// its coupon scope.
+#[cfg(test)]
+pub(super) fn build_shop_listings_unscoped_sql(
+    f: &ShopCatalogFilters,
+    clock: FeedClock,
+) -> Builder {
+    shop_listings_sql(f, clock, CouponScope::All)
+}
+
+fn shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock, coupons: CouponScope) -> Builder {
     let mut b = Builder::new();
     let unified = UnifiedCatalogFilters {
         base: f.clone(),
@@ -612,7 +678,14 @@ pub fn build_shop_listings_sql(f: &ShopCatalogFilters, clock: FeedClock) -> Buil
         item_ids: None,
         include_legacy_secondary: false,
     };
-    let now_p = with_trades(&mut b, clock, named_contracts(&unified), None, &unified);
+    let now_p = with_scoped_trades(
+        &mut b,
+        clock,
+        named_contracts(&unified),
+        None,
+        &unified,
+        coupons,
+    );
     let inner = unified_branch(
         &mut b,
         UnifiedSource::Native,
@@ -705,8 +778,35 @@ pub fn build_unified_listings_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
+    unified_listings_sql(f, rate, clock, CouponScope::Live)
+}
+
+/// [`build_unified_listings_sql`] over every open trade: the parity oracle
+/// of its coupon scope.
+#[cfg(test)]
+pub(super) fn build_unified_listings_unscoped_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> Builder {
+    unified_listings_sql(f, rate, clock, CouponScope::All)
+}
+
+fn unified_listings_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+    coupons: CouponScope,
+) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, named_contracts(f), f.base.listing_type, f);
+    let now_p = with_scoped_trades(
+        &mut b,
+        clock,
+        named_contracts(f),
+        f.base.listing_type,
+        f,
+        coupons,
+    );
     let inner = unified_inner(&mut b, f, rate, &now_p, None);
     let (where_clause, order, limit_p, offset_p) = outer_page_clauses(
         &mut b,
@@ -780,8 +880,35 @@ pub fn build_unified_items_sql(
     rate: ManaUsdRate,
     clock: FeedClock,
 ) -> Builder {
+    unified_items_sql(f, rate, clock, CouponScope::Live)
+}
+
+/// [`build_unified_items_sql`] over every open trade: the parity oracle of
+/// its coupon scope.
+#[cfg(test)]
+pub(super) fn build_unified_items_unscoped_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> Builder {
+    unified_items_sql(f, rate, clock, CouponScope::All)
+}
+
+fn unified_items_sql(
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+    coupons: CouponScope,
+) -> Builder {
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, named_contracts(f), f.base.listing_type, f);
+    let now_p = with_scoped_trades(
+        &mut b,
+        clock,
+        named_contracts(f),
+        f.base.listing_type,
+        f,
+        coupons,
+    );
     let core = item_unified_core(&mut b, f, rate, &now_p, None);
     let (where_clause, order, limit_p, offset_p) =
         outer_page_clauses(&mut b, "d", &f.base, vec!["d.usd_wei > 0".to_string()]);
@@ -815,6 +942,7 @@ pub fn build_items_by_keys_sql(
         Some(keys),
         f.base.listing_type,
         f,
+        CouponScope::Live,
     );
     let key_filter = item_keys_predicate(bound.as_ref());
     let core = item_unified_core(&mut b, f, rate, &now_p, Some(&key_filter));
