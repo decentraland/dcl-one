@@ -2256,6 +2256,8 @@ pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
         rental_days,
         ids,
         unclaimed_land,
+        // Narrows items only: the live LAND source's rows carry no outcome
+        // type, so it passes every one ([`land_listing_filters`]).
         include_social_emotes: _,
     } = f;
     let on_sale = *is_on_sale == Some(true)
@@ -2299,6 +2301,17 @@ pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
         (false, Some(NftCategory::Parcel)) => Some(RankedLand::Parcels),
         (false, Some(NftCategory::Estate)) => Some(RankedLand::Estates),
         _ => None,
+    }
+}
+
+/// `f` as the stored offers' reads filter it: without `includeSocialEmotes`.
+/// That filter (`c.emote_outcome_type IS NULL`) narrows items only, and the
+/// live LAND source's rows carry no outcome type, so it passes every LAND
+/// row; the stored offers' rows have no such column to test.
+fn land_listing_filters(f: &NftFilters) -> NftFilters {
+    NftFilters {
+        include_social_emotes: None,
+        ..f.clone()
     }
 }
 
@@ -2348,7 +2361,7 @@ pub(super) fn build_land_listing_page(
 ) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
     let mut wheres = Vec::new();
-    push_filters(&mut b, f, &mut wheres);
+    push_filters(&mut b, &land_listing_filters(f), &mut wheres);
     let now_p = b.bind_time(
         chrono::DateTime::from_timestamp_millis(now_ms)
             .unwrap_or_default()
@@ -2408,7 +2421,7 @@ pub(super) fn build_land_listing_prices(
 ) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
     let mut wheres = Vec::new();
-    push_filters(&mut b, f, &mut wheres);
+    push_filters(&mut b, &land_listing_filters(f), &mut wheres);
     let now_p = b.bind_time(
         chrono::DateTime::from_timestamp_millis(now_ms)
             .unwrap_or_default()
