@@ -971,12 +971,47 @@ fn create_ui_roots(
 /// cursor) into its `UiTextureOutput`.
 fn update_canvas_atlas(
     canvas_roots: Query<(&ComputedNode, &GlobalTransform, &CanvasUiRoot)>,
+    outputs: Query<&mut UiTextureOutput>,
+    atlases: ResMut<SceneCanvasAtlases>,
+    images: ResMut<Assets<Image>>,
+    cameras: Query<(&mut Camera, &mut Projection)>,
+    // absent in headless tests (no render plugin); without a gpu there is nothing to overflow
+    render_device: Option<Res<RenderCapabilities>>,
+) {
+    let max_dim = render_device
+        .map(|d| d.limits().max_texture_dimension_2d)
+        .unwrap_or(u32::MAX);
+    update_canvas_atlas_inner(canvas_roots, outputs, atlases, images, cameras, max_dim);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CanvasAtlasResize {
+    new_size: UVec2,
+    truncated: bool,
+}
+
+fn plan_canvas_atlas_resize(
+    old_size: UVec2,
+    req_size: UVec2,
+    max_size: UVec2,
+) -> Option<CanvasAtlasResize> {
+    let new_size = req_size.min(max_size).max(old_size);
+    if new_size == old_size {
+        return None;
+    }
+    Some(CanvasAtlasResize {
+        new_size,
+        truncated: req_size.cmpgt(max_size).any(),
+    })
+}
+
+fn update_canvas_atlas_inner(
+    canvas_roots: Query<(&ComputedNode, &GlobalTransform, &CanvasUiRoot)>,
     mut outputs: Query<&mut UiTextureOutput>,
     mut atlases: ResMut<SceneCanvasAtlases>,
     mut images: ResMut<Assets<Image>>,
     mut cameras: Query<(&mut Camera, &mut Projection)>,
-    // absent in headless tests (no render plugin); without a gpu there is nothing to overflow
-    render_device: Option<Res<RenderCapabilities>>,
+    max_texture_dimension_2d: u32,
 ) {
     // required atlas extent per scene = max bottom-right corner over its canvas slots
     let mut required: HashMap<Entity, UVec2> = HashMap::new();
@@ -989,9 +1024,7 @@ fn update_canvas_atlas(
     }
 
     // grow atlas images (grow-only; clamp to device max with a warn, as world_ui does)
-    let max_dim = render_device
-        .map(|d| d.limits().max_texture_dimension_2d)
-        .unwrap_or(u32::MAX);
+    let max_size = UVec2::splat(max_texture_dimension_2d);
     for (scene, atlas) in atlases.0.iter_mut() {
         let Some(image) = images.get(atlas.image.id()) else {
             continue;
@@ -1002,28 +1035,26 @@ fn update_canvas_atlas(
             .copied()
             .unwrap_or(UVec2::splat(16))
             .max(UVec2::splat(16));
-        if current.cmplt(req).any() {
-            let max_size = UVec2::splat(max_dim);
-            if req.cmpge(max_size).any() {
+        if let Some(resize) = plan_canvas_atlas_resize(current, req, max_size) {
+            if resize.truncated {
                 warn!(
                     "too many ui canvases, truncating atlas image {} to {}",
                     req, max_size
                 );
             }
-            let new_size = req.min(max_size).max(current);
             images
                 .get_mut(atlas.image.id())
                 .unwrap()
                 .texture_descriptor
                 .size = Extent3d {
-                width: new_size.x,
-                height: new_size.y,
+                width: resize.new_size.x,
+                height: resize.new_size.y,
                 depth_or_array_layers: 1,
             };
             if let Ok((mut camera, mut projection)) = cameras.get_mut(atlas.camera) {
-                world_ui::set_camera_target_size(&mut camera, &mut projection, new_size);
+                world_ui::set_camera_target_size(&mut camera, &mut projection, resize.new_size);
             }
-            atlas.size = new_size;
+            atlas.size = resize.new_size;
         } else {
             atlas.size = current;
         }
@@ -2042,5 +2073,325 @@ mod tests {
             (width - expected).abs() < 0.01,
             "row width {width}, expected {expected}"
         );
+    }
+
+    #[derive(Resource)]
+    struct TestMaxTextureDim(u32);
+
+    fn run_update_canvas_atlas(
+        canvas_roots: Query<(&ComputedNode, &GlobalTransform, &CanvasUiRoot)>,
+        outputs: Query<&mut UiTextureOutput>,
+        atlases: ResMut<SceneCanvasAtlases>,
+        images: ResMut<Assets<Image>>,
+        cameras: Query<(&mut Camera, &mut Projection)>,
+        max_dim: Res<TestMaxTextureDim>,
+    ) {
+        update_canvas_atlas_inner(canvas_roots, outputs, atlases, images, cameras, max_dim.0);
+    }
+
+    struct CanvasAtlasFixture {
+        app: App,
+        scene: Entity,
+        canvas: Entity,
+        camera: Entity,
+        root: Entity,
+        image: Handle<Image>,
+    }
+
+    fn setup_canvas_atlas_app(max_dim: u32) -> CanvasAtlasFixture {
+        use bevy::render::{
+            camera::RenderTarget,
+            render_asset::RenderAssetUsages,
+            render_resource::{TextureDimension, TextureFormat, TextureUsages},
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_resource::<SceneCanvasAtlases>()
+            .insert_resource(TestMaxTextureDim(max_dim))
+            .add_systems(Update, run_update_canvas_atlas);
+
+        let mut image = Image::new_fill(
+            Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0, 0, 0, 0],
+            TextureFormat::Bgra8UnormSrgb,
+            RenderAssetUsages::all(),
+        );
+        image.data = None;
+        image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+        let image_handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+
+        let scene = app.world_mut().spawn_empty().id();
+        let container = app.world_mut().spawn_empty().id();
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera {
+                    target: RenderTarget::Image(image_handle.clone().into()),
+                    ..Default::default()
+                },
+                Projection::Orthographic(OrthographicProjection::default_2d()),
+            ))
+            .id();
+        let canvas = app
+            .world_mut()
+            .spawn(UiTextureOutput {
+                camera,
+                image: image_handle.clone(),
+                uv_offset: Vec2::ZERO,
+                uv_scale: Vec2::ONE,
+                px_offset: Vec2::ZERO,
+                px_size: Vec2::splat(16.0),
+            })
+            .id();
+        let root = app
+            .world_mut()
+            .spawn((
+                CanvasUiRoot { canvas, scene },
+                ComputedNode::default(),
+                GlobalTransform::IDENTITY,
+            ))
+            .id();
+
+        app.world_mut()
+            .resource_mut::<SceneCanvasAtlases>()
+            .0
+            .insert(
+                scene,
+                SceneCanvasAtlas {
+                    camera,
+                    container,
+                    image: image_handle.clone(),
+                    size: UVec2::splat(16),
+                },
+            );
+
+        // Drain initial AssetEvent::Added so tests observe only atlas resize mutations.
+        app.world_mut()
+            .resource_mut::<Events<AssetEvent<Image>>>()
+            .clear();
+
+        CanvasAtlasFixture {
+            app,
+            scene,
+            canvas,
+            camera,
+            root,
+            image: image_handle,
+        }
+    }
+
+    fn set_canvas_root_extent(app: &mut App, root: Entity, width: f32, height: f32) {
+        let node = ComputedNode {
+            size: Vec2::new(width, height),
+            ..Default::default()
+        };
+        app.world_mut().entity_mut(root).insert((
+            node,
+            GlobalTransform::from_translation(Vec3::new(width * 0.5, height * 0.5, 0.0)),
+        ));
+    }
+
+    fn count_canvas_image_modified(app: &mut App, id: AssetId<Image>) -> usize {
+        let events = app.world().resource::<Events<AssetEvent<Image>>>();
+        let mut reader = events.get_cursor();
+        let count = reader
+            .read(events)
+            .filter(|ev| matches!(ev, AssetEvent::Modified { id: ev_id } if *ev_id == id))
+            .count();
+        app.world_mut()
+            .resource_mut::<Events<AssetEvent<Image>>>()
+            .clear();
+        count
+    }
+
+    #[test]
+    fn canvas_atlas_capped_overgrowth_and_other_axis_growth_remain_stable() {
+        let mut fixture = setup_canvas_atlas_app(256);
+
+        // Overgrow X past the 256 cap: clamps once and updates camera/atlas size.
+        set_canvas_root_extent(&mut fixture.app, fixture.root, 512.0, 64.0);
+        fixture.app.update();
+        assert_eq!(
+            count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+            1
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .resource::<Assets<Image>>()
+                .get(&fixture.image)
+                .unwrap()
+                .size(),
+            UVec2::new(256, 64)
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .resource::<SceneCanvasAtlases>()
+                .0
+                .get(&fixture.scene)
+                .unwrap()
+                .size,
+            UVec2::new(256, 64)
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .get::<Camera>(fixture.camera)
+                .unwrap()
+                .computed
+                .target_info
+                .as_ref()
+                .unwrap()
+                .physical_size,
+            UVec2::new(256, 64)
+        );
+
+        // Repeated capped frames must not mutate the image again.
+        for _ in 0..3 {
+            fixture.app.update();
+            assert_eq!(
+                count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+                0
+            );
+        }
+
+        // Further overgrowth on the already-capped X axis does not touch the image.
+        set_canvas_root_extent(&mut fixture.app, fixture.root, 640.0, 64.0);
+        fixture.app.update();
+        assert_eq!(
+            count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+            0
+        );
+
+        // Genuine growth on the uncapped Y axis still resizes once and updates the camera.
+        set_canvas_root_extent(&mut fixture.app, fixture.root, 640.0, 128.0);
+        fixture.app.update();
+        assert_eq!(
+            count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+            1
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .resource::<Assets<Image>>()
+                .get(&fixture.image)
+                .unwrap()
+                .size(),
+            UVec2::new(256, 128)
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .resource::<SceneCanvasAtlases>()
+                .0
+                .get(&fixture.scene)
+                .unwrap()
+                .size,
+            UVec2::new(256, 128)
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .get::<Camera>(fixture.camera)
+                .unwrap()
+                .computed
+                .target_info
+                .as_ref()
+                .unwrap()
+                .physical_size,
+            UVec2::new(256, 128)
+        );
+
+        // Subsequent frames at the same capped extent remain quiet.
+        for _ in 0..2 {
+            fixture.app.update();
+            assert_eq!(
+                count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn canvas_atlas_repeated_exact_cap_frames_do_not_reupload() {
+        let mut fixture = setup_canvas_atlas_app(256);
+
+        set_canvas_root_extent(&mut fixture.app, fixture.root, 256.0, 256.0);
+        fixture.app.update();
+        assert_eq!(
+            count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+            1
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .resource::<SceneCanvasAtlases>()
+                .0
+                .get(&fixture.scene)
+                .unwrap()
+                .size,
+            UVec2::new(256, 256)
+        );
+
+        for _ in 0..3 {
+            set_canvas_root_extent(&mut fixture.app, fixture.root, 256.0, 256.0);
+            fixture.app.update();
+            assert_eq!(
+                count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn canvas_atlas_shrink_keeps_grown_size_and_updates_slot_uvs() {
+        let mut fixture = setup_canvas_atlas_app(256);
+
+        set_canvas_root_extent(&mut fixture.app, fixture.root, 128.0, 96.0);
+        fixture.app.update();
+        assert_eq!(
+            count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+            1
+        );
+
+        set_canvas_root_extent(&mut fixture.app, fixture.root, 64.0, 48.0);
+        fixture.app.update();
+        assert_eq!(
+            count_canvas_image_modified(&mut fixture.app, fixture.image.id()),
+            0
+        );
+        assert_eq!(
+            fixture
+                .app
+                .world()
+                .resource::<SceneCanvasAtlases>()
+                .0
+                .get(&fixture.scene)
+                .unwrap()
+                .size,
+            UVec2::new(128, 96)
+        );
+        let out = fixture
+            .app
+            .world()
+            .get::<UiTextureOutput>(fixture.canvas)
+            .unwrap();
+        assert!((out.uv_scale - Vec2::new(0.5, 0.5)).length() < 1e-5);
+        assert!((out.px_size - Vec2::new(64.0, 48.0)).length() < 1e-4);
     }
 }

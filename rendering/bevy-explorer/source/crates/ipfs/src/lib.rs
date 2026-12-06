@@ -10,6 +10,8 @@ mod failed_remotes;
 use common::sync::MutexExt;
 #[cfg(not(target_arch = "wasm32"))]
 use common::sync::RwLockExt;
+#[cfg(not(target_arch = "wasm32"))]
+use download::BackgroundCacheWriter;
 use download::{InFlightDownloads, RequestMetrics};
 use failed_remotes::{FailedRemotes, Repeat};
 mod priority_gate;
@@ -1178,6 +1180,8 @@ pub struct IpfsIo {
     default_io: Box<dyn ErasedAssetReader>,
     default_fs_path: Option<PathBuf>,
     next_cache_part: AtomicU64,
+    #[cfg(not(target_arch = "wasm32"))]
+    cache_writer: BackgroundCacheWriter,
     realm_config_receiver: tokio::sync::watch::Receiver<Option<RealmConfig>>,
     realm_config_sender: tokio::sync::watch::Sender<Option<RealmConfig>>,
     pub context: AsyncRwLock<IpfsContext>,
@@ -1221,6 +1225,8 @@ impl IpfsIo {
             default_io,
             default_fs_path,
             next_cache_part: AtomicU64::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            cache_writer: BackgroundCacheWriter::default(),
             realm_config_receiver: receiver,
             realm_config_sender: sender,
             context: AsyncRwLock::new(IpfsContext {
@@ -1267,6 +1273,9 @@ impl IpfsIo {
     }
 
     pub fn trim_cache(&self, max_size: u64) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _trim_guard = self.cache_writer.close_for_trim();
+
         let Some(cache_path) = self.cache_path() else {
             return;
         };
@@ -1275,9 +1284,19 @@ impl IpfsIo {
             return;
         };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let active_part_tag = format!(".part-{}-", std::process::id());
         let mut files = folder
             .filter_map(|f| {
                 let Ok(f) = f else { return None };
+
+                #[cfg(not(target_arch = "wasm32"))]
+                if f.file_name()
+                    .to_str()
+                    .is_some_and(|name| name.contains(&active_part_tag))
+                {
+                    return None;
+                }
 
                 let Ok(metadata) = f.metadata() else {
                     return None;
@@ -1594,8 +1613,12 @@ impl IpfsIo {
         }
     }
 
-    /// True if bytes for `hash` are already in the on-disk content cache.
+    /// True if bytes for `hash` are already in the on-disk content cache or queued to publish.
     pub fn is_cached(&self, hash: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.cache_writer.has_pending(hash) {
+            return true;
+        }
         self.cache_path()
             .and_then(|p| p.join_relative(hash))
             .map(|p| p.exists())
@@ -1608,6 +1631,10 @@ impl IpfsIo {
 
     /// The cached bytes under `key` on native. Web reads go through `web_cache`.
     async fn read_disk_cache(&self, key: &CacheKey) -> Result<Option<Vec<u8>>, std::io::Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(bytes) = self.cache_writer.pending_bytes(key.name()) {
+            return Ok(Some(bytes.as_ref().to_vec()));
+        }
         let Some(cached) = self
             .cache_path()
             .and_then(|root| root.join_relative(key.name()))
@@ -1626,15 +1653,22 @@ impl IpfsIo {
     /// goes through `web_cache`.
     #[cfg(not(target_arch = "wasm32"))]
     async fn forget_disk_cache(&self, key: &CacheKey) -> Result<bool, std::io::Error> {
+        let handle = self.cache_writer.begin_forget(key.name());
+        let commit = handle.lock_commit_owned().await;
+        let had_pending = self.cache_writer.invalidate_for_forget(key.name());
         let Some(cached) = self
             .cache_path()
             .and_then(|root| root.join_relative(key.name()))
         else {
-            return Ok(false);
+            return Ok(had_pending);
         };
-        match async_fs::remove_file(&cached).await {
+        match self
+            .cache_writer
+            .remove_cached_file(handle, commit, cached)
+            .await
+        {
             Ok(()) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(had_pending),
             Err(error) => Err(error),
         }
     }
