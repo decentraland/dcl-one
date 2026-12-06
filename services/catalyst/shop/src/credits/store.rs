@@ -1,5 +1,5 @@
-//! The credits component: the ONE pool, the active-packs memo and the
-//! fulfilment kick, plus the enrolment/progress reads over `credits.wallets`
+//! The credits component: the ONE pool and the active-packs memo, plus the
+//! enrolment/progress reads over `credits.wallets`
 //! (the old `user_program` + `user_credits` pair, one row now) and the ONE
 //! audit writer every operator mutation of this module records through
 //! (`ops.admin_audit`, domain `credits`).
@@ -10,7 +10,6 @@ use std::time::Duration;
 use serde_json::Value as JsonValue;
 use sqlx::Row;
 use sqlx::postgres::PgPool;
-use tokio::sync::Notify;
 
 use super::errors::ApiError;
 use super::packs::PackRow;
@@ -30,7 +29,6 @@ pub struct Credits {
     pub(crate) packs: Arc<TtlMap<(), Vec<PackRow>>>,
     pub(crate) packs_reload: Arc<tokio::sync::Mutex<()>>,
     pub(crate) packs_revision: Arc<std::sync::atomic::AtomicI64>,
-    pub(crate) kick: Arc<Notify>,
     /// The chain of a configured CreditUsed index (`usage.rs`): the expiry
     /// sweep then waits for the index to read past a pledge's expiry.
     pub(crate) usage_chain: Option<i64>,
@@ -83,7 +81,6 @@ impl Credits {
             packs: Arc::new(TtlMap::new(PACKS_CACHE_TTL)),
             packs_reload: Arc::default(),
             packs_revision: Arc::new(std::sync::atomic::AtomicI64::new(-1)),
-            kick: Arc::new(Notify::new()),
             usage_chain: None,
             shop_base_url: crate::subscriptions::DEFAULT_SHOP_BASE_URL.into(),
             notifications_cdn_url: crate::shared::notifications::DEFAULT_CDN_URL.into(),
@@ -116,11 +113,6 @@ impl Credits {
     pub fn with_usage_index(mut self, chain_id: i64) -> Self {
         self.usage_chain = Some(chain_id);
         self
-    }
-
-    /// Wake the fulfilment worker ahead of its next tick.
-    pub(crate) fn kick_fulfillment(&self) {
-        self.kick.notify_one();
     }
 
     /// The audit row of an operator or system mutation, in the caller's

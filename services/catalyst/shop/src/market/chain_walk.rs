@@ -998,7 +998,9 @@ pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Re
 /// Sets `folded_block` to the block a completed fold covered, only on the
 /// row still at that block, with its whole history walked and not in
 /// quarantine; and, in the same transaction, writes what `ix` derives from
-/// the published fold ([`ChainIndex::publish`]).
+/// the published fold ([`ChainIndex::publish`]). When `ix` says the fold may
+/// not be published yet, the transaction is rolled back and the standing
+/// publication stays: false, as for a row that moved.
 pub async fn mark_folded(
     pool: &PgPool,
     ix: &dyn ChainIndex,
@@ -1017,10 +1019,21 @@ pub async fn mark_folded(
     .execute(&mut *tx)
     .await?;
     let published = updated.rows_affected() == 1;
-    if published {
-        ix.publish(&mut tx, block)
+    if published
+        && let Some(why) = ix
+            .publish(&mut tx, block)
             .await
-            .context("publishing what the fold derived")?;
+            .context("publishing what the fold derived")?
+    {
+        tx.rollback().await?;
+        tracing::warn!(
+            indexer = ix.indexer(),
+            network = ix.net().db_name(),
+            block,
+            why,
+            "marketplace index: the fold is not published yet; the standing publication stays"
+        );
+        return Ok(false);
     }
     owner.check(&mut tx).await?;
     tx.commit().await?;
@@ -1442,10 +1455,17 @@ pub trait ChainIndex: Send + Sync {
     /// own rows, inside the transaction that publishes it ([`mark_folded`]),
     /// so a reader's snapshot sees the publication and that state together,
     /// never one without the other. Runs only when the fold is published.
-    /// Every index but the collections index (its catalogue projection)
-    /// derives nothing here.
-    async fn publish(&self, _conn: &mut PgConnection, _upto: i64) -> anyhow::Result<()> {
-        Ok(())
+    /// `Some(why)` says the fold may not be published yet: the transaction is
+    /// rolled back, so the standing publication and what it derived stay as
+    /// they are (nothing is withdrawn), and a later pass publishes. Every
+    /// index but the collections index (its catalogue projection) derives
+    /// nothing here.
+    async fn publish(
+        &self,
+        _conn: &mut PgConnection,
+        _upto: i64,
+    ) -> anyhow::Result<Option<String>> {
+        Ok(None)
     }
     /// Work walked before the main range under the same budget (the nft
     /// backfill lane), read from the pass's source: what it charged the
@@ -2631,7 +2651,9 @@ pub struct Close {
 
 /// The close of a pass that reached its target at `out.indexed_to`: the fold
 /// of what was touched since `fold_since`, its record, a fresh read of the
-/// heads, and the publish (or its withdrawal) against them.
+/// heads, and the publish (or its withdrawal) against them. A publish the
+/// index holds back ([`ChainIndex::publish`]) withdraws nothing: the standing
+/// publication serves until a later pass publishes.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,

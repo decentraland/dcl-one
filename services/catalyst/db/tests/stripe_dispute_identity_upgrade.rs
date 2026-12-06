@@ -63,7 +63,7 @@ impl OwnedDatabase {
     }
 }
 
-const STEP: &str = "0119_stripe_dispute_identity";
+const STEP: &str = "0120_stripe_dispute_identity";
 
 #[tokio::test]
 async fn pending_dispute_identity_upgrade_preserves_unknown_reversals() {

@@ -198,8 +198,8 @@ a read. The `catalyst-jobs` crate is its only writer.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
   projections, and `social.pulse_authority_generation` that of Pulse. Four
   chain index writes check neither, because a superseded process would write
-  the same thing: the collections gate's creation reads
-  (`shop.collection_seed`, fixed by the walked block's hash and written only
+  the same thing: the collections creation reads, the gate's and a
+  projecting pass's (`shop.collection_seed`, fixed by the walked block's hash and written only
   while the walk's owner generation and epoch are the ones read with it, a
   proven row never replaced); the retirement of a completed Ethereum bid
   refold checkpoint; the Amoy seed of `shop.sale_venue` (constants, existing
@@ -4403,8 +4403,8 @@ operator must hear about (`shop/src/credits/alerts.rs`), one row per
   - `unpaid_consumption`, keyed by `chain:block:log`: a used credit its wallet
     cannot cover, written in its own statement once the debit rolled back,
     so the fold's retries add nothing;
-- **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the fulfilment
-  tick and `expire_stale_authorizations` run):
+- **the expiry sweep** (`alerts::expiry_ctes`, the CTEs both the
+  `credits-fulfillment-maintenance` tick and `expire_stale_authorizations` run):
   - `submitted_unconsumed`, keyed by salt: a pledge it expires that has a
     `submitted_tx_hash` and no `credits.usages` row (`usages_salt_idx`), unless
     another pledge of the same wallet with that hash was consumed. Only with
@@ -4608,7 +4608,7 @@ webhook; their size follows reversed purchases and dispute identities, rather
 than all webhook deliveries. Snapshots cascade with their purchase; pending
 reversals and won facts are retained because a settlement may arrive later.
 The bootstrap creates the snapshot and win tables; step
-`0119_stripe_dispute_identity` adds nullable identity to existing pending
+`0120_stripe_dispute_identity` adds nullable identity to existing pending
 reversals without changing their refund amounts or dispute state.
 
 ## Shop broadcast control and pack admission
@@ -4616,7 +4616,7 @@ reversals without changing their refund amounts or dispute state.
 The operator's broadcast admission control is one `shop.relayer_control` row,
 keyed by the checked `singleton = true` primary key. `enabled`,
 `signer_preference` (`auto`, `oz`, `direct`) and `revision` are read together
-by the relayer, broker, escrow and NAME paths on every replica.
+by the relayer and NAME custody paths on every replica.
 `shop::credits::settlement::Revoker` uses its own signer independently of this
 control. Reads occur at new broadcast authorization and operator status
 requests; edits are low-rate operator actions. The expected relation size is
@@ -4647,8 +4647,8 @@ The successful read admits an operation; an off switch does not retract
 already-authorized external calls or chain transactions. The meta-transaction
 handler captures its provider once after quota reservation and uses that
 choice for dispatch. A refused control read releases the reservation and
-answers `not_sent`. Broker, escrow and NAME routes check enabled and retain
-their required direct signer. A local meta-transaction provider requires RPC
+answers `not_sent`. NAME custody routes check enabled and retain their
+required direct signer. A local meta-transaction provider requires RPC
 signature verification regardless of the current control value.
 
 `credits.packs` remains the authority for pack admission. Each new Checkout
@@ -4731,39 +4731,10 @@ the sweep, and is listed in the wallet's purchases, as any authorization.
 Step `0099_credits_publication_fee_line` widens the two `CHECK`s of an applied
 database; it changes no row.
 
-## Credits checkout and broker claim edges
-
-A credits checkout line buys through the shop broker under the claim key
-`checkout:{checkout_id}:{outbox_id}` in `shop.broker_purchases`. Two SQL edges
-cross the areas. The broker claim (`shop/src/checkout/claims.rs`,
-`claim_broker_purchase`) reads `credits.checkouts` by the id in such a key,
-`FOR SHARE`, and neither inserts nor re-arms the claim while that checkout is
-`reversing`, `reversed` or `failed`; `checkout_frozen` reads the same predicate
-to answer a refused request. Credits writes `shop.broker_purchases` through
-`claims::fence_unrecorded`, called by compensation (`credits/fulfillment.rs`)
-and, in its closing transaction, by the manual refund
-(`credits/checkout.rs`): it marks the frozen checkout's unconfirmed lines'
-`pending` write-ahead claims with no `tx_hash` as `error`.
-
-Invariants: once a checkout is frozen, no line of it gains a recorded buy. The
-freeze is a row update of the checkout, which conflicts with the claim's
-`FOR SHARE` read: a claim that commits first is fenced, one that waits reads
-the frozen status and is refused, and the claimant's record (fenced on
-`pending` and its claim time) matches no fenced row. The fence covers only
-claims with no transaction recorded: a buy already recorded (`sent`, `bought`,
-`forwarding`) still settles and may deliver. Compensation holds such a line
-out of its refund; the manual refund pays the amount the operator gives. The
-manual refund locks the wallet, then the checkout (`FOR UPDATE`, refusing
-unless it is still `fulfilling` or `fulfilled`, so it never refunds a checkout
-compensation is reversing), then the claims; a transaction that locks a
-checkout and a claim takes the checkout first, so the edges add no lock
-cycle. Changing the
-key format, the frozen statuses or either statement updates this section.
-
 ## Relayer nonce lock
 
-Every Shop direct signer (`shop/src/evm/signer.rs`: the relay and broker signer,
-the NAMEs signer and the credits revoker) allocates a nonce under
+Every Shop direct signer (`shop/src/evm/signer.rs`: the relay signer, the
+NAMEs signer and the credits revoker) allocates a nonce under
 `pg_advisory_xact_lock(hashtextextended('relayer-nonce:<chain id>:<lowercase
 address>', 0))`. The lock is held in a transaction of its own, on one connection
 of the shared pool, from the `pending` nonce read through signing, the caller's
@@ -4900,6 +4871,30 @@ SELECT indisvalid, pg_get_indexdef(indexrelid)
 FROM pg_index
 WHERE indexrelid = to_regclass('shop.nft_event_receipt_to_idx');
 ```
+
+## Catalogue items requested by ID
+
+An ID batch on `/v3/catalog/items` looks up each distinct contract address and
+numeric item ID on the networks admitted by the catalogue read. The page uses
+the requested filters and sort, with network as the last tie-breaker. Search
+reads the collection name before pagination. Sale and price filters and price
+sorts consult the best eligible primary offer before selecting the page.
+Payments on one trade that tie on converted price use received asset type,
+raw amount and beneficiary in ascending order, with null beneficiaries last.
+The page retains an offer used in filtering or sorting. A batch ordered and
+filtered solely on items reads offers only for its selected page.
+
+The offer lookup starts at `trade_assets_item_contract_item_idx`, which indexes
+the parent contract address and canonical unsigned item ID and includes the
+asset ID. The number of leg candidates depends on the historical records for
+that exact key, including expired and received legs. The live listing checks
+still decide which of those offers the item
+can serve. The insert trigger copies the contract from the parent asset, and
+a composite foreign key follows contract changes and parent deletion. Step
+`0119_shop_trade_item_contract` fills existing item legs from their parents in
+the schema migration transaction. The listing journal compares the item ID of
+each asset in the old and new detail rows. The contract-only backfill preserves
+pending journal work and leaves current projections available to readers.
 
 ## Shop open-trades reads that name a contract
 
@@ -5696,7 +5691,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_creatorship_position_id
 
 ### Online index builds for forwarding retention and credit reversals
 
-Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large credits checkout table, also prebuild the reversal index used by fulfillment.
+Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large `credits.checkouts` table, also prebuild its reversal index: no statement reads it, but the schema keeps it with the table until a release drops both.
 
 ```sql
 CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
@@ -6564,6 +6559,51 @@ bids") reads a pending row too: it sets aside the stored seller of a bid
 the next fold will infer again and reads it from the rewound log, as that
 fold will.
 
+A bid with no seller is revisited only when its answer can change, not on
+every pass. The seller lookup reads the nft walk's last block, the token's
+transfers before the bid, and whether the contract is still owed a backfill.
+So a fold touches the seller-less bids in three cases:
+- **The walk passed the bid since the last fold.** These are bids created
+  past `shop.bid_fold_mark` (the walk's block the previous fold read, written
+  by the fold's own statement) and at or below the walk. They are read
+  through `nft_bid_seller_unknown_created_idx`. A rewind of the nft walk,
+  by any binary, lowers the mark to the block it rewound to, and the walk
+  leaving service (diverged, quarantined, or bound to another chain, when
+  every fold reads its block as -1) lowers it to -1. Each counts itself (a
+  trigger on `shop.chain_cursor`). So the bids past it are revisited as the
+  walk passes them again, or once it is back, whichever binary's fold ran
+  meanwhile. A fold raises the mark only when no such change came after its
+  snapshot.
+- **A transfer was written below the walk or the mark.** A statement trigger
+  on `shop.nft_event` queues the token in `shop.bid_seller_queue` for each
+  transfer inserted at or below the higher of that network's nft cursor and
+  the mark: a backfill, a sales history repair, a window read after a
+  publication, or the walk again over blocks a rewind took back while the
+  mark stayed (an earlier binary's fold read the rewind). The forward walk
+  writes its window before it advances the cursor, so a row past both queues
+  nothing, and a bid it precedes was created past the mark.
+- **The contract stopped being owed a backfill.** Its backfill completed, or
+  a rewind deleted its row. Statement triggers on `shop.nft_contract` queue it
+  in `shop.bid_seller_recheck_contract`.
+
+The open bids an acceptance drops are read from the acceptances past the
+fold's cursor, and from `shop.bid_acceptance_queue`: a statement trigger on
+`shop.sale_event` queues every acceptance written at or below the sales
+walk's last block (a sales history repair). A full fold reads every
+acceptance, so a database folded before that rule converges at its next
+rebuild.
+
+Triggers fill the three queues whichever binary writes, appending one row per
+writing statement, never merging into a row already queued. The fold deletes
+the rows of its network that its statement's snapshot sees, so a writer still
+in flight keeps its own row, with the change it reports, for the next fold. A
+database that gains the mark revisits every seller-less bid at or below the
+walk, and every open bid with a later acceptance, on its first fold (the
+mark's `folded` is false until a fold of this schema commits it), and from
+then on only these. That first fold reads what an earlier binary's fold read
+on every pass, once: a change written before the triggers existed is not
+left behind.
+
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is
 the cursor itself, so a reorg seen before the second advance rewinds to the
@@ -6726,6 +6766,42 @@ digest when the signature recovers the signer over it. Otherwise it rebuilds
 the digest from the row on the same condition. A trade that gains a digest
 is refolded (`folded_block = -1`). A trade that cannot get one is marked
 `digest_failed_at`.
+
+The verdict fold touches:
+- the trades with no folded verdict;
+- the trades a traded or cancelled signature past the cursor names, by hash
+  or digest;
+- every trade of a signer or contract whose signature index moved past the
+  cursor;
+- on a rebuild, every trade of the network.
+
+The trades with no folded verdict are read from two places, not found by
+testing every trade:
+- **`shop.trade_fold_queue`.** It holds one row per trade inserted since
+  the fold last ran on its network, keyed by the trade's network in lower
+  case. A statement trigger on `shop.trades` fills it for every writer.
+  Another queues a trade again under its new network when an update
+  changes it, moving its row. The fold deletes its network's rows on its
+  statement's snapshot and folds the trades among them that still have no
+  folded verdict. A trade on no walked network stays queued.
+- **`trade_chain_state_unfolded_idx`.** It indexes the verdicts at
+  `folded_block = -1`: a new digest, or a rewind. The fold takes those whose
+  trade is on its network, by the trade's network as the full scan read it,
+  not by the network stored on the verdict.
+
+A rebuild deletes the network's verdicts and refolds every trade, so it
+needs neither. The signature arm looks up each event's trade by its unique
+`hashed_signature`. A join let the planner hash every trade whenever it
+expected many events past the cursor.
+
+When the object pass creates the queue on an upgraded database, it queues
+every trade with no verdict row. It runs after the triggers, whose lock on
+`shop.trades` holds back concurrent writes until the migration commits. The
+migration sets READ COMMITTED before its first statement, whatever the
+database's default, so the seed's own snapshot sees every trade committed
+while the lock was awaited. A fold from an earlier binary leaves the queue in
+place. The next fold drops those rows without refolding the trades it already
+folded.
 
 Invariants:
 
@@ -7021,6 +7097,15 @@ filter takes in vain, and the address read at the finalized block is added
 beside it. Once every list is final up to the finalized block, a refresh
 costs the four `collectionsSize()` reads.
 
+Before ranking the factory's `ProxyCreated` logs, revalidation checks for
+an eligible finalized, unverified hint on the full-history cursor's network.
+A legacy hint lacks a read hash or height. A recorded hint has a hash and
+its read height must be at or below the cursor. The guard and the update
+use the same eligibility predicate and statement snapshot. The partial
+`collection_hint_pending_idx` on `(network, read_block)` covers both
+lookups. The missing-objects step of `catalyst schema migrate` installs
+this index on existing databases and preserves their hints.
+
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,
 and the provisional ones get what is left. While those final indexes are
@@ -7046,9 +7131,17 @@ hint is only a filter: a collection exists for the index once its
 chain 137.
 
 **Creation state.** `initialize` sets a collection's name, symbol, creator,
-approval and editability without an event. The gate reads them once per
-walked collection into `shop.collection_seed`:
-- only collections whose `ProxyCreated` the walk has walked, oldest first;
+approval and editability without an event. They are read once per walked
+collection into `shop.collection_seed`, by the pass that walks it, before it
+publishes, and by the gate before each attempt:
+- only collections whose `ProxyCreated` the walk has walked, oldest first.
+  The gate takes every one without a proven read. A projecting pass takes
+  only those walked past the standing publication (every one when there is
+  none), over a range of the events' primary key, so its cost follows the
+  blocks walked since that publication, not the number of collections ever
+  walked (METRICS.md, "Collections creation read before the publication").
+  The range's own predicate names no `kind`, so no partial index fits it,
+  and every plan takes the primary key, the generic one included;
 - at most 500 collections per attempt, ten JSON-RPC batches of 100 calls
   for each 200 collections;
 - at the walk's own cursor block, named by the hash the walk stored for it
@@ -7061,7 +7154,9 @@ So a read is of the walked branch whatever any header says, and it is
 written proven (`verified`). A rewind below it deletes it in the cursor's
 own transaction. An endpoint that no longer holds that block canonical, or
 does not serve its state, refuses the read; a read that fails is logged and
-does not stop the walk, and the collection waits for a later attempt.
+does not stop the walk, and the collection waits for a later attempt. A
+pass's own read waits 10 seconds at most (`CREATION_READ_TIMEOUT`); when it
+fails or times out, the pass does not publish (see Projection).
 
 Whatever folds the log takes a value from the last walked event that sets
 it. It takes a creation read only when it is verified, no event sets the
@@ -7419,16 +7514,36 @@ correctly indexed view of the same Polygon deployment.
   refresh, so its commit waits for none.
 
   The Builder's queue reads per-collection readiness, not these counts.
-- **Workload.** Two statements read the candidates' whole history:
-  `rowless_candidates` (the owed rows) and `repair_counts` (the counts). Both
-  run the shared candidates rule: every pre-start `set_approved` event, and a
-  window over every `add_item` and `rescue_item` event, by item.
-  - **Where they run.** `rowless_candidates` runs once per gate attempt that
-    has work; the negatives check reuses its rows. `repair_counts` runs in
-    the status summary's job, every thirty seconds (cut at ten), and once at
-    startup on an owner without a subgraph. It runs on a
-    `/v1/indexes` read only on a node with no summary yet (shared for thirty
-    seconds, cut at two).
+- **Repair reads.** The status job publishes the unsettled candidate positions
+  for its chain's rescue-start block into `shop.curation_repair_debt`. Each
+  position carries its collection and reason (rowless, unresolved or unchecked).
+  Counts filter these positions by the caller's height. Repair pages fetch the
+  original event fields for the oldest rowless positions up to their limit.
+  - **Writes and rewinds.** Event and receipt statement triggers mark the
+    affected Polygon collections in `shop.curation_repair_dirty` or the receipt
+    positions in `shop.curation_repair_dirty_receipt` in the same transaction.
+    Readers resolve receipt positions to their current collection in their
+    own snapshot. Settlement therefore needs only its receipt lock. A change
+    to an earlier add or rescue can change the eligibility
+    of a later rescue. The job replaces the debt of the whole marked collection
+    using the item history in chain order. Each source transaction inserts its
+    own mark per changed key. The publisher consumes the marks visible in its
+    snapshot, and a concurrent writer can commit a mark for the same key
+    throughout publication. Receipt retry bookkeeping leaves the marks alone.
+  - **Coverage.** Each read combines the published positions for clean collections
+    with live replay for marked collections on its snapshot. The first fill, a
+    different rescue-start block, or truncation of either source requires full
+    replay until publication. Truncating a source also truncates the publication
+    marker so older snapshots observe the same visibility for both. Repair
+    reads and status publication take shared relation locks on the sources
+    before opening the marker. Ordinary event and receipt writes can proceed.
+    The schema object pass installs the tables,
+    functions and triggers on existing databases. The first status refresh fills
+    all heights from existing history.
+  - **Callers.** The collections gate reads rowless positions up to finality.
+    The status summary job reads counts every thirty seconds, and a node without
+    that summary can count on a status request. A Polygon owner without a
+    subgraph reads counts at startup.
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago
     (`debt_checked_at`), this one reads nothing else. Otherwise it checks
@@ -7446,9 +7561,9 @@ correctly indexed view of the same Polygon deployment.
     unread or read before it was owed, so a new scan is pinned and the pages
     are read again. Any debt, whatever stored it,
     therefore shows up within a minute. The steady state costs one debt
-    check a minute (100 to 160 ms), a residual of disputes included, apart
+    check a minute, a residual of disputes included, apart
     from the daily re-scan.
-  - **Measured cost.** On mainnet's volume, synthetic (about 3 million
+  - **Full replay cost.** On mainnet's volume, synthetic (about 3 million
     `issue` events, 150,000 other events, 48,000 `add_item`, 17,800
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
     160 ms. They read about 66,000 rows through
@@ -7458,11 +7573,11 @@ correctly indexed view of the same Polygon deployment.
     through the rule measured the same: the planner already drops the
     columns the counts don't read. So the rule keeps one shape for every
     reader.
-  - **No new index.** A partial index on `(network, contract_address,
+  - **Whole-history index experiment.** A partial index on `(network, contract_address,
     item_id, block_number, log_index) WHERE kind IN ('add_item',
     'rescue_item')` measured no gain: 100 to 110 ms with it, because the
     window's sort dominates.
-  - **Row counts.** The repair's own tables hold at most one row per
+  - **Row counts.** The attestation tables hold at most one row per
     candidate (about 25,000 on mainnet), and the staging at most one per
     curation (about 15,000). They are cleared at each new pin, which writes
     the coverage, one row per candidate, in its own transaction.
@@ -7672,16 +7787,13 @@ walk's owner fences the transaction. Readers see the rows, their
 projection height and the publication together. A walk outside the
 ownership list keeps logging events without projecting them.
 `shop.collection_projection` holds one row per network:
-- `owned_at` is set in the transaction of the first projection, even when
-  Polygon still has unresolved collection creations and commits with
-  `pending > 0`. The mirrors then skip that network and the catalogue
-  gate refuses reads that need it until a publication clears the pending
-  count. The NFT and sales address loads can use a standing projection
-  in the meantime. The projection's address set omits new contracts
-  still waiting for their creation reads. A hand-back clears ownership.
+- `owned_at` is set in the transaction of the first projection. A hand-back
+  clears ownership.
 - `projected_through` is the block the rows stand at.
 - `pending` counts the walked collections without a row at that block,
-  waiting for their creation read. The catalogue is complete only at 0.
+  waiting for their creation read. The catalogue is complete only at 0, and
+  only a projection at 0 is published (below); the rule still refuses any
+  other value.
 - `generation` grows with every projection and hand-back, so two reads under
   the same generation read the same rows.
 
@@ -7716,11 +7828,21 @@ runs is undone by it. An operator's rebuild runs the same rewind from the
 start block, in its own transaction, so it undoes them all and raises the
 epoch too.
 
-A collection waits, with no row and without holding the publication back,
-in either case:
+A collection waits, with no row, in either case:
 - until its creation read exists (a proven one, see Creation state);
 - while that read was taken past the block and no walked event sets the
   value it gives.
+
+While a collection waits, the fold is not published. The projection runs in
+the publishing transaction (`ChainIndex::publish`), and when it counts a
+waiting collection the transaction rolls back. Nothing is withdrawn: the
+standing publication, its rows and `projected_through` stay. Readers keep the
+catalogue as it stood, priced reads within its 30-minute window. The walk goes
+on, and the next pass that has the read publishes. On a first projection the
+mirrors keep the network until then. The NFT and sales address loads read the
+standing projection meanwhile, which does not hold the new contract yet. The
+pass that walks a creation takes its read before it publishes (see Creation
+state), so the collection is normally published by that same pass.
 
 The fold from the creation reads the collection's events other than mints
 through the partial index on them, a few hundred thousand rows. Mints come
@@ -8038,6 +8160,19 @@ alone would not move when a newer network's pass does), and each owned
 network's publication and projection generation. The creator directory is a
 display aggregate that keeps its stated staleness (15 minutes, kept up to an hour), so it is filed
 under which source serves each network: an ownership change files it anew.
+
+The top-creators rail enriches up to 60 ranked addresses. With no usable
+directory it seeks active profile pointers, approved items through
+`items_creator_lower_idx`, and the profile NAME through `nft_ens_label_idx`.
+A full-directory refresh can run alongside this seek. Waiting for the node's
+single profile reader, catalogue admission, profile SQL and transaction
+cleanup share a 500 ms budget. Callers waiting for the same page can use it
+as soon as it is ready. A node keeps successful raw rows for two seconds
+across up to 64 source-and-page keys and checks the denylist for each response.
+A stalled database exchange discards its connection and allows an immediate
+retry. For a 30-address page with 28 profiles, the owner-driven query used
+65,285 shared buffers in 2,753 ms. The label seek with the approval check
+used 875 buffers in 115 ms on first measurement and 848 in 6.8 ms on repeat.
 
 The NFT and Polygon sales walks take their collection addresses from the
 chain-bound rows in `shop.collections`. On a network the index owns, the
@@ -8720,16 +8855,53 @@ builds it from its own indexes.
     readiness; the Ethereum nft cursor's `reorg_rewinds` and `rebuilds`
     (`shop.chain_cursor`, raised in the transaction of a rewind, of the
     rebuild that clears the projection and of the estate repair's refold);
-    the two registries' live orders at that clock (expiry compared in
-    seconds rounded half up, as the build compares it) and their newest order
-    event; their names' count and newest document; and the SHA-256 of the
-    open MANA trades and of the open rental listings exactly as the build
-    reads them at the clock. The trade digest uses the published open
-    verdicts and the signer's published LAND/Estate ownership. It drops
-    trades with same-token transfers past that publication.
-    The counts and digests are taken at the clock, so an expiry moves them
-    too. Digesting every order and name instead would cost about 170 ms a
-    read on the synthetic database below.
+    the second at which the build next drops one of the two registries'
+    live orders (expiry compared in seconds rounded half up, as the build
+    compares it); the newest order write and the newest name document, each
+    one maximum over both registries; and the SHA-256 of the open MANA trades and of the open rental
+    listings exactly as the build reads them at the clock. The trade digest
+    uses the published open verdicts and the signer's published LAND/Estate
+    ownership. It drops trades with same-token transfers past that
+    publication. Orders and names leave, or take an older position, only in
+    a rewind, the rebuild's clear or the estate repair's refold, each of
+    which raises a counter above in its transaction; otherwise the fold
+    stamps every row it writes with a newer event, so the newest positions
+    stand for the rows. One maximum over both registries is enough, as a
+    write to either is newer than every row of both. One edge remains: the
+    walk records a fold's block (`chain_walk::record_fold`) in a transaction
+    after the fold's own, so after a crash between the two the next pass
+    folds those blocks again, and an estate repair reopened meanwhile can
+    make that refold write an Estate name at an older position, with no
+    counter raised. The repair's end replaces the Estate names and raises
+    `rebuilds` in one transaction, so the next pass whose snapshot sees that
+    commit reads Shop's orders and names whole; until then the map can keep
+    the earlier name. After the commit the served grid follows as for any
+    change: the next poll runs that pass, and its revision is stored no
+    sooner than the publication floor (1 minute, below) allows. The next expiry and the digests are taken at the
+    clock, so an expiry moves them too. The expiry is one seek per registry
+    of `nft_order_open_idx` (`expires_at >= now_s * 1000 + 500` is the
+    build's rounded rule), and each position the greater of one backward
+    seek per registry of `shop.nft_order_position_idx` (Ethereum orders by contract and
+    position, partial on `network = 'ethereum'`) and
+    `shop.land_data_position_idx` (names by registry and position): a few
+    pages each (about 20 buffers for the three), where the counts and
+    sorts they replace read 2,232 buffers a poll on the dev deployment
+    (14,190 orders, 12,467 names; `METRICS.md`). The two indexes hold one
+    entry per Ethereum order and per name (about 3 MiB and 1 MiB at those
+    volumes), written by the nft fold with the row. They index
+    `updated_block` and `updated_log`, which a fold write changes whenever
+    it applies a newer event, so such an update of either table is no longer
+    a HOT update: `shop.land_data` had only its primary key, and on
+    `shop.nft_order` PostgreSQL checks a partial index's columns on every
+    row, Polygon included (an order update that kept `status`, `expires_at`
+    and `seller` could be HOT before). A replay that writes the same
+    position can still be HOT when its page has room. A non-HOT update
+    writes a new heap tuple and an entry in each index of its table whose
+    predicate the row meets (a Polygon order gets none in the Ethereum-only
+    index). On the dev deployment's statistics on 2026-12-05, the two tables
+    had taken 551 and 13 updates (0 and 6 of them HOT) against 352,551 and
+    14,912 inserts, which write their indexes anyway. Digesting every order and name instead would cost about
+    170 ms a read on the synthetic database below.
   - With nothing moving and every source ready, the job records the
     revision the last pass left current checked again: an `UPDATE` of
     `explore_api.map_grid.checked_at` guarded on that revision's stamp and
@@ -8767,19 +8939,62 @@ builds it from its own indexes.
   index cursors and Shop's rows are therefore one state of the database: a
   rewind committed during the build, a withdrawn publication or deleted
   rows, is invisible to it, and the next pass sees it whole.
-- **LAND reads** (`explore/src/api/map/build.rs`): every LAND `token_right`
-  row with coordinates, its `estate_land` row and the `authz_event` row its
-  `(updated_block, updated_log)` names, by primary key, for the time of its
-  last rights event. Every Estate `token_right` row that holds LAND, with
-  the same event join and the name of its latest `estate_data_event` at or
-  before the snapshot cursor's `folded_block` (`estate_data_event_estate_idx`,
-  one probe per estate), the bound the marks read it with: a document the
-  walk committed past the fold shows once it is folded.
-- **Shop reads** (`shop/src/market/land_map.rs`): the Ethereum
+- **Whole and continued reads:** a process's first pass reads every input
+  below. Each pass then keeps what it read in memory (`PassInputs`), with
+  what it covers: the land-authz network, registries, `rewrites` and
+  published block, and Shop's generation (the nft cursor's `reorg_rewinds`
+  and `rebuilds`, and the newest order and name positions). The next pass
+  reads only what changed since, applies it, and composes the whole grid
+  from the result in memory, so the rules stay one function (`compose`).
+  The held inputs belong to the process, not to the lease: a process that
+  loses the job and takes it back continues from its own, and a process
+  with none (a new one, or one that never ran the job) reads everything.
+  Other registries read both sides whole. Otherwise each side checks its
+  own generation: a moved land-authz `rewrites` or an older published
+  block reads the LAND rows and estates whole, a moved nft cursor counter
+  reads the orders and names whole, and the other side still continues.
+  Nothing is stored for this. The held rows are about
+  92,600 LAND, 3,200 estates and 26,700 orders and names in memory, copied
+  once per pass while it applies the changes.
+- **LAND reads** (`explore/src/api/map/build.rs`): whole, every LAND
+  `token_right` row with coordinates, its `estate_land` row and the
+  `authz_event` row its `(updated_block, updated_log)` names, by primary
+  key, for the time of its last rights event. Every Estate `token_right` row
+  that holds LAND, with the same event join and the name of its latest
+  `estate_data_event` at or before the snapshot cursor's `folded_block`
+  (`estate_data_event_estate_idx`, one probe per estate), the bound the
+  marks read it with: a document the walk committed past the fold shows
+  once it is folded. Continued (`read_land_since`): the `authz_event` rows
+  past the held published block, with no upper bound, as the fold applies
+  every event past the published block before it publishes
+  (`authz_event_pkey` range), and the `estate_data_event` rows in (held,
+  published] (primary-key range). The LAND tokens those rights and
+  memberships name, and the estates they name or the touched LAND held
+  before, are read again by primary key with the same joins; the rest
+  stand. On the dev deployment on 2026-12-05, the whole read took 375,937
+  buffers for the LAND rows (2.5 s) and 21,833 for the estates. The
+  continued one took 3 buffers for an empty range, 9 for a day's 15
+  events, 6 for the documents, and about 12 per LAND and 11 per estate it
+  reads again.
+- **Shop reads** (`shop/src/market/land_map.rs`): whole, the Ethereum
   `shop.nft_order` rows of the LAND and Estate registries, whatever their
-  status (primary-key range). The `shop.land_data` rows of both registries,
-  with the `shop.nft_event` row their `(updated_block, updated_log)` names,
-  by primary key. The open `public_nft_order` trades that sell a token of
+  status (primary-key range), and the `shop.land_data` rows of both
+  registries, with the `shop.nft_event` row their `(updated_block,
+  updated_log)` names, by primary key. Continued (`land_market_since`),
+  while the nft cursor's counters are the held ones: the orders and names
+  written past the held positions, one range per registry of
+  `nft_order_position_idx` and `land_data_position_idx`, each the token's
+  current row, written over the held one. Each range is closed at the
+  newest block read in the same snapshot, which selects no fewer rows but
+  lets the planner estimate it: `updated_block`'s statistics cover every
+  network, and Polygon's block numbers run higher than Ethereum's, so an
+  open range past an Ethereum block looks like most of `shop.nft_order`
+  and the planner filters every order of the registries by primary key
+  instead. The newest positions themselves
+  are one backward seek per registry of the same indexes. A row changes
+  only with a newer position or a raised counter, as the marks above rely
+  on (with their one edge, an estate repair's refold after a crash), and an order's expiry is the build's to apply, so no order is read
+  for the clock alone. The trades and rentals are read whole every pass. The open `public_nft_order` trades that sell a token of
   either registry (`catalog::unified_trades_cte_of` scoped to the two
   contracts, `idx_trade_assets_sent_contract`), priced in MANA: received
   as an ERC-20 (asset type 1) whose token is the chain's MANA
@@ -8896,7 +9111,25 @@ builds it from its own indexes.
   the binary and the posture checks read neither. A node without the
   land-authz index, the nft index (`MARKETPLACE_NFT_INDEX_ENABLED`, mainnet
   only) or a trades source never builds a grid, and its map routes answer
-  the envelope.
+  the envelope. The two position indexes need no step: the migrate object
+  pass builds them with a plain `CREATE INDEX`, which holds nft fold writes
+  to `shop.nft_order` and `shop.land_data` until the migration commits.
+  On a live database, build
+  them first, outside a transaction:
+
+  ```sql
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS nft_order_position_idx
+    ON shop.nft_order (contract_address, updated_block, updated_log)
+    WHERE network = 'ethereum';
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS land_data_position_idx
+    ON shop.land_data (token_address, updated_block, updated_log);
+  ```
+
+  Then check that `pg_index.indisvalid` is true for each and that
+  `pg_get_indexdef(indexrelid)` matches `schemas/30_shop.sql`; the object
+  pass skips an index that exists by name. Drop an invalid one with
+  `DROP INDEX CONCURRENTLY` and its schema-qualified name, and build it
+  again before migrating.
 
 ## Place curation overlays
 
@@ -9778,20 +10011,18 @@ remain outside exact recovery; pending authority stays retryable where available
 
 ## Shop reconciliation and availability sweeps
 
-The broker purchase, NAME transfer and escrow-action receipt workers read up
-to 100 unsettled rows per chain and pass, the escrow release worker 50 due
-grants, the credit-revocation worker 20 unfinished revocations per chain,
-and the availability watcher 500 distinct pending item keys. A pending
-receipt, malformed grant or unknown mirrored item remains an obligation;
-it must not permanently occupy a bounded query's first page.
+The NAME buy and NAME transfer receipt workers read up to 100 unsettled rows
+per chain and pass, the credit-revocation worker 20 unfinished revocations
+per chain, and the availability watcher 500 distinct pending item keys. A
+pending receipt or unknown mirrored item remains an obligation; it must not
+permanently occupy a bounded query's first page.
 
 `shop.worker_progress` stores each worker's position and a frozen upper key
 for its current sweep, scoped by chain where applicable. The workers use
 indexed bigint ids, credit hashes, or `(contract_address, item_id)` pairs
 without converting indexed columns to another type. Selection and cursor
 advance share a short transaction under the progress row's lock. Chain
-calls, release attempts and item observations run after that transaction
-commits. A crash after selection defers that page until the next sweep;
+calls and item observations run after that transaction commits. A crash after selection defers that page until the next sweep;
 it does not delete work, spend an attempt or mark a receipt successful.
 The item watcher also freezes the largest request identity and excludes
 later request ids even if their item keys sort inside the lexical range.
@@ -9822,61 +10053,47 @@ plans](METRICS.md#credit-revocation-sweep).
 
 ### Broker dead-transaction release
 
-`shop.broker_purchases` records each leg's signed transaction (`signed_tx`
-for the buy, `forward_signed_tx` for the forward) before it is broadcast
-(`shop/src/checkout/broker.rs`). Workload: the dead look and the releases
-below update one row by `idempotency_key`, on a resume or retry of a claim
-whose recorded leg can never mine; they add no index.
+`shop.broker_purchases` records each NAME buy's signed transaction
+(`signed_tx`) before it is broadcast (`shop/src/checkout/broker.rs`). Its
+rows of the retired wearable buys (modes `primary`, `secondary`, `trade`,
+with a forward leg) are no longer read or written. Workload: the dead look
+and the release below update one row by `idempotency_key`, on a resume or
+retry of a claim whose recorded buy can never mine; they add no index.
 
 Invariants:
 
-- `recorded_at` is set from the database clock with each record of a leg
-  (`record_buy`, `record_forward`) and cleared by a dead release. The
-  restore of a released buy that mined after all clears it too: that buy
-  has a receipt and no `signed_tx`, and the dead look reads a `sent` buy
-  only with `signed_tx`.
-- A look that finds the recorded leg can never mine sets `dead_seen_at`
+- `recorded_at` is set from the database clock with each record
+  (`record_buy`) and cleared by a dead release. The restore of a released
+  buy that mined after all clears it too: that buy has a receipt and no
+  `signed_tx`, and the dead look reads a `sent` buy only with `signed_tx`.
+- A look that finds the recorded buy can never mine sets `dead_seen_at`
   once, from the database clock; a look that finds it alive clears it. A
   look at least ten minutes after the first by the same clock confirms it,
   so replica clock skew cannot shorten the gap.
-- A confirmed dead leg is released only if it was recorded
+- A confirmed dead buy is released only if it was recorded
   (`COALESCE(recorded_at, created_at)`) at most seven days earlier: a key
   re-armed long after its first claim still releases its newest
-  transaction. An older one is left for manual reconciliation. A leg
+  transaction. An older one is left for manual reconciliation. A buy
   recorded before `recorded_at` existed falls back to `created_at`, written
   from the claiming replica's clock, so only those rows compare a replica
   time with the database clock; the skew is negligible against seven days.
-- Both releases (the buy back to `error`, the forward back to `bought`) are
-  fenced on the leg's hash and on the dead look still being ten minutes old
-  by the database clock, so a look that found the leg alive in between
-  releases nothing.
+- The release (back to `error`) is fenced on the buy's hash and on the dead
+  look still being ten minutes old by the database clock, so a look that
+  found the buy alive in between releases nothing.
 - The takeover of a `pending` claim with no recorded transaction compares
   `updated_at`, the claimant's own claim time, against the taking-over
   replica's clock; the claimant's record is fenced on that exact value, so
   it stays a replica-clock timestamp.
 
-### Recorded escrow actions and NAME transfers
+### Recorded NAME transfers
 
-`shop.escrow_actions` and `shop.name_transfers` record each transaction
-before it is broadcast (`shop/src/checkout/recorded.rs`), as
-`shop.broker_purchases` does. Workload: one row per escrow reclaim or
-release and per NAME transfer out of custody, written by the admin routes,
-the credits escrow release worker and the admin grant routes; the reconciler
-reads the due `sent` rows (the sweep above, through the existing
-`*_unsettled_idx` partial indexes) and updates them by primary key. Each
-pass of the Polygon signer also reads up to 100 escrow reclaims released as
-dead, through `shop.escrow_actions_dead_reclaim_idx` on `(id) WHERE action =
-'reclaim' AND status IN ('error', 'pending') AND
-cardinality(released_tx_hashes) > 0` (a `pending` one is a re-arm in flight),
-filters them (below) and re-arms the ones it sends again by primary key; an
-admin grant reclaim among them also reads its grant by `escrow_ref`
-(`usage_grants_natural_key`). Expected scale: a handful of rows, since a
-release needs two dead looks ten minutes apart; the index is maintained only
-for rows in that state. An existing database gains the index from the object
-pass and `retry_released_count` from step `0112_shop_escrow_reclaim_retry`
-(a nullable column: no rewrite); the index is built in the migration
-transaction, which blocks writes to `shop.escrow_actions`, a table of one row
-per escrow action, until commit.
+`shop.name_transfers` records each transaction before it is broadcast
+(`shop/src/checkout/recorded.rs`), as `shop.broker_purchases` does.
+Workload: one row per NAME transfer out of custody, written by the admin
+route; the reconciler reads the due `sent` rows (the sweep above, through
+the existing `*_unsettled_idx` partial index) and updates them by primary
+key. `shop.escrow_actions` keeps the rows of the retired escrow reclaims and
+releases; no statement reads or writes it.
 
 Invariants:
 
@@ -9886,8 +10103,6 @@ Invariants:
   caller re-armed since records nothing and sends nothing. A failure before
   the record marks the row `error` under the same fence; after it, the row
   stays `sent`.
-- An action without an idempotency key is inserted `pending` first, so it is
-  recorded before its send too.
 - The reconciler re-sends a `sent` row's `signed_tx` and never signs a new
   transaction for it. A look that finds the transaction can never mine (a
   finalized transaction holds its nonce, and neither its receipt nor the
@@ -9905,203 +10120,48 @@ Invariants:
 - The re-armed claim checks `released_tx_hashes` before signing: a released
   transaction with a successful receipt is recorded again (`sent`) instead
   of sending another.
-- Every claim and keyless insert sets `write_ahead`: its transaction is
-  recorded before it is sent, so a `write_ahead` row still `pending` with no
-  `tx_hash` sent nothing. Each claim and re-arm stamps `updated_at` with the
-  database clock and returns it as the caller's claim time. A claim with the
-  key takes such a row over once its `updated_at` is more than five minutes
-  older than the database clock. Five minutes is the nonce lock's
-  idle-in-transaction bound, which covers one holder's critical section (the
-  signing RPCs and the record); a caller queued behind several slow senders
-  on the in-process send lock, which has no timeout, can wait longer. The
-  same fenced `UPDATE` stamps the new claim time: the earlier caller's
-  record, failure mark and restore then match no row, and of two concurrent
+- Every claim sets `write_ahead`: its transaction is recorded before it is
+  sent, so a `write_ahead` row still `pending` with no `tx_hash` sent
+  nothing. Each claim and re-arm stamps `updated_at` with the database clock
+  and returns it as the caller's claim time. A claim with the key takes
+  such a row over once its `updated_at` is more than five minutes older than
+  the database clock. Five minutes is the nonce lock's idle-in-transaction
+  bound, which covers one holder's critical section (the signing RPCs and
+  the record); a caller queued behind several slow senders on the
+  in-process send lock, which has no timeout, can wait longer. The same
+  fenced `UPDATE` stamps the new claim time: the earlier caller's record,
+  failure mark and restore then match no row, and of two concurrent
   takeovers only one matches. A caller taken over while it waited therefore
   signs, fails its record, broadcasts nothing and answers 409 ("nothing was
   sent by this request"); only the new claimant's transaction goes out, so
   nothing is sent twice. A caller past the grace that nobody took over
   records and sends as usual. Both sides read the database clock, so
-  replicas' clock skew cannot shorten the grace. A row kept from
-  before the column (`write_ahead` false) may have been sent before its
-  record, so its `pending` is never taken over: a request with its key is
-  answered 409 naming manual reconciliation (procedure below).
+  replicas' clock skew cannot shorten the grace. A row kept from before the
+  column (`write_ahead` false) may have been sent before its record, so its
+  `pending` is never taken over: a request with its key is answered 409
+  naming manual reconciliation (procedure below).
 - A prior row (`error`, or a stale `write_ahead` `pending`) is re-armed only
-  by a request naming the same transaction: for a NAME transfer the same
-  `registrar`, `token_id` and `to_address`, for an escrow action the same
-  `action`, `collection`, `token_id`, `buyer` and `escrow_address`. Both
-  ledgers store `token_id` in canonical decimal, so `007` and `7` name the
-  same token. Another request with that key is refused and sends nothing; when only the
-  `escrow_address` differs (the configured escrow changed), the 409 says so.
-- A keyless escrow action can never be claimed again. Each escrow reconcile
-  pass marks `error` up to 100 keyless `write_ahead` rows left `pending`
-  with no `tx_hash` for more than five minutes on the database clock, which
-  also stamped their insert (`updated_at` before `now()` minus 300 s),
-  fenced on those
-  same conditions, through `escrow_actions_keyless_pending_idx` (`id` where
-  `status = 'pending'` and `idempotency_key IS NULL`). That index holds only
-  in-flight keyless rows, so it stays nearly empty and costs one small
-  insert and delete per keyless action. A database error in this sweep is
-  logged and the pass goes on to its receipts.
-- The reconciler sends again an escrow reclaim released as dead
-  (`shop/src/checkout/reconcile.rs`): a row with `action = 'reclaim'`,
-  `status = 'error'` and at least one released hash, idle for the two-minute
-  settle grace, on the signer's chain, that also
-  - holds fewer than three released hashes (`MAX_RELEASED_RECLAIM_TXS`,
-    counted over the row's life: its first send, every retry and every admin
-    re-arm);
-  - is not stopped with as many released hashes as `retry_released_count`.
-    A retry whose gas estimate reverts sets it to the row's released hashes,
-    fenced on the row still being the `error` that retry left, only when the
-    collection's `ownerOf` names an owner other than the escrow (the item
-    left escrow by another path). A paused escrow or a relayer the escrow no
-    longer authorizes reverts every reclaim alike, so while the escrow still
-    owns the item, or `ownerOf` reverts or cannot be read, the revert is
-    logged as an error and the row stays retryable. Any other failure before
-    the record (an RPC or transport error, the nonce lock, fees, a released
-    hash's receipt lookup) also leaves the row retryable after the settle
-    grace. A crash after the failure mark and before the stop costs one more
-    retry. A crash between the re-arm and the record leaves the row
-    `pending` with no `tx_hash`, taken over as below;
-  - was claimed (`created_at`) at most seven days ago by the database clock;
-  - if keyed `admin:reclaim:{escrow_ref}`, has its grant (the newest
-    `shop.usage_grants` row with that `escrow_ref`) `revoked`. The admin
-    reclaim revokes the grant and refunds the line only after its send
-    returns, so a send that timed out after its record leaves the grant
-    `active`; the operator's retry of the admin call sends it and finishes
-    the revoke and refund.
+  by a request naming the same transaction: the same `registrar`,
+  `token_id` and `to_address`. `token_id` is stored in canonical decimal, so
+  `007` and `7` name the same token. Another request with that key is
+  refused and sends nothing.
 
-  A reclaim that failed before its record is `error` with no released hash
-  and is left to its caller. The relayer toggle is read before each re-arm,
-  and nothing is re-armed while broadcasting is paused. Only rows naming
-  `LANDILER_ESCROW_ADDRESS` are selected, so rows naming another escrow never
-  fill the batch; each pass counts them (same index) and logs the count when
-  it changes in this process (the last count is kept in process memory, so
-  each replica and each restart logs it once). A row whose columns do not
-  parse is logged and left alone. A database error is logged and never stops
-  the rest of the pass.
-- The reconciler's re-arm (to `pending` with `write_ahead` set, `updated_at`
-  set to the database clock and returned as the claim time) takes an
-  `error` row, or takes over one of these reclaims left `pending` with
-  `write_ahead` and no `tx_hash` for more than five minutes on the database
-  clock: a re-arm (the reconciler's, the admin reclaim's or a caller's)
-  whose claimant stopped before its record and sent nothing. A keyed reclaim
-  whose caller never retries is taken over only this way; an admin grant
-  reclaim is also taken over by the operator's retry of the admin call, and
-  a keyless one is marked `error` by the keyless sweep and then sent again.
-  The re-arm is fenced on the row still holding no `tx_hash`, the
-  `updated_at` the pass read, and `error` or a `write_ahead` `pending`.
-  Every write to a column the filter reads (a claim or re-arm, a release, a
-  stop after a reverted estimate, a restore) also sets `updated_at` (the
-  grant's `revoked` is final and `created_at` never changes), so the row is
-  still the one the pass admitted. A claim of the key re-arms or takes over
-  under the same kind of fence, so of two passes, or a pass and a claim,
-  exactly one re-arms it and the other changes nothing (a claim answers 409
-  while the row is a fresh `pending`). A claimant taken over while it was
-  still signing fails its record on the new stamp and broadcasts nothing.
-  The new claimant then sends as any re-armed claim does: a released hash
-  that mined after all is recorded again, and nothing new is signed.
-- A keyed escrow action that is `confirmed` replays its `tx_hash` to a
-  request with the same key, as a `sent` one does, so an admin grant
-  reclaim (or release) whose send the reconciler completed still finishes
-  its grant and refund writes. Either replays only to a request naming the
-  same `action`, `collection`, `token_id` (the stored value compared in
-  canonical decimal) and `buyer`; another request with that key gets the
-  same 409 as a refused re-arm. The escrow address is not compared, so a
-  row the operator settled on an old escrow replays to its fixed-key
-  caller.
-- Every reclaim the reconciler stops sending is logged once, as an error,
-  with its reason: one released at the cap, claimed more than seven days
-  ago, or keyed `admin:reclaim:` with its grant not `revoked`, when it is
-  released; one whose retry's estimate reverted with the item out of escrow,
-  when it is stopped; a revert that does not stop the row, at each revert. Rows
-  naming another escrow are counted as above.
-
-Runbook: reclaims left in escrow. List the reclaims released as dead that
-the reconciler has not sent again for more than ten minutes, and those left
-`pending` after a re-arm that nothing has taken over (for instance, one
-kept from before `write_ahead`):
-
-```sql
-SELECT a.id, a.idempotency_key, a.collection, a.token_id, a.status,
-       cardinality(a.released_tx_hashes) AS released, a.retry_released_count,
-       a.created_at, a.updated_at
-FROM shop.escrow_actions a
-WHERE a.action = 'reclaim'
-  AND a.updated_at < timezone('UTC', now()) - interval '10 minutes'
-  AND ((a.status = 'error' AND cardinality(a.released_tx_hashes) > 0)
-       OR (a.status = 'pending' AND a.tx_hash IS NULL))
-ORDER BY a.id;
-```
-
-1. Find out why its transactions never mined or its retry failed (the
-   relayer's nonces, the node's view of the released hashes, whether the
-   escrow still holds the token: `ownerOf` on the collection).
-2. If the escrow still holds the token and the reclaim is still wanted,
-   resume it. A row keyed `admin:reclaim:{escrow_ref}` is resumed by calling
-   the admin grant reclaim (`/admin/grants/{escrow_ref}/reclaim`) for that
-   `escrow_ref` again: it re-arms an `error` row and sends it after checking
-   the released hashes (or replays a `confirmed` one), then revokes the grant
-   and refunds the line, each idempotent under that key. It accepts only an
-   `active` or `revoked` grant. A `pending` row is refused (409) until its
-   claim is taken over. A row with another key is resumed by `POST
-   /v1/escrow/reclaim` with that key and the row's `collection` and
-   `tokenId`; a row without a key, by a new reclaim of the same token.
-3. Otherwise (the token left escrow by another path, or the reclaim is no
-   longer wanted) leave the row as it is: no job reads it again and nothing
-   logs it again, and it stays as the record of what was sent. Settle the
-   grant and the line by hand if the admin reclaim did not.
-
-Operator procedures:
-
-- A `pending` row with `write_ahead` false and no `tx_hash` (list them with
-  `SELECT id, idempotency_key, created_at FROM shop.escrow_actions WHERE
-  status = 'pending' AND NOT write_ahead AND tx_hash IS NULL`, and the same
-  on `shop.name_transfers`) may have sent a transaction that was never
-  recorded. Check the chain before changing it: whether the action took
-  effect (the token's owner on its collection or the NAME registrar: no
-  longer the escrow or the relayer), and the relayer's transactions on that
-  chain after the row's `created_at`, with the relayer's `finalized`
-  transaction count past every nonce it used then, so nothing of it is still
-  pending. If the action took effect, record it:
-  `UPDATE ... SET status = 'confirmed', tx_hash = '<tx_hash>' WHERE id = <id>
-  AND status = 'pending' AND NOT write_ahead AND tx_hash IS NULL`. If it
-  provably did not, release the key to be claimed again:
-  `UPDATE ... SET status = 'error', updated_at = timezone('UTC', now())
-  WHERE id = <id> AND status = 'pending' AND NOT write_ahead AND tx_hash IS
-  NULL`; the next request with the key re-arms it and sends.
-- An escrow row stored with a non-canonical `token_id` (leading zeros, such
-  as `007`, written before claims stored the canonical decimal) is refused
-  as claimed for "another escrow action or item" when its key is retried,
-  since the retry compares `7`. Find them with `SELECT id, idempotency_key,
-  token_id, status FROM shop.escrow_actions WHERE token_id ~ '^0[0-9]'`.
-  For one that is `error` or `pending` with no `tx_hash`, rewrite the value
-  to its canonical form, fenced on the row as read:
-  `UPDATE shop.escrow_actions SET token_id = COALESCE(NULLIF(ltrim(token_id,
-  '0'), ''), '0') WHERE id = <id> AND token_id = '<as read>' AND tx_hash IS
-  NULL`. A `pending` row with
-  `write_ahead` false still follows the procedure above. A settled row needs
-  nothing: a replay of `sent` or `confirmed` compares the stored `token_id`
-  in canonical decimal.
-- After `LANDILER_ESCROW_ADDRESS` changes, a keyed escrow row claimed under
-  the old address is refused for the new one (409 naming both addresses) and
-  sends nothing: the old escrow may still hold the item, and the call would
-  target another contract. Settle the item on the old escrow by hand, then
-  mark that row `confirmed` with its hash. A fixed-key caller (the release
-  worker's `release:grant:{id}`) stays refused until then; only once the
-  item is provably held by the new escrow and the old row is `error` with
-  no `tx_hash` may the operator set its `escrow_address` to the new one, so
-  the key re-arms against it.
-
-Checkout writes `shop.usage_grants` on one more edge. The credits release
-worker (key `release:grant:{id}`) and the admin grant release (key
-`admin:release:{escrow_ref}`) mark a grant `released` once its release is
-sent, fenced on that `shop.escrow_actions` row still being `sent` or
-`confirmed`: a release released as dead between the send and the mark leaves
-the grant `active`. The statement that releases a dead escrow `release` row also sets
-that grant (matched by that key and by its `collection` and `token_id`) from
-`released` back to `active`, so the worker releases the item again under the
-same key. A dead reclaim leaves its grant as it is; the reconciler sends
-the reclaim again (above).
+Operator procedure: a `pending` row with `write_ahead` false and no
+`tx_hash` (list them with `SELECT id, idempotency_key, created_at FROM
+shop.name_transfers WHERE status = 'pending' AND NOT write_ahead AND tx_hash
+IS NULL`) may have sent a transaction that was never recorded. Check the
+chain before changing it: whether the transfer took effect (the token's
+owner on the NAME registrar is no longer the relayer), and the relayer's
+transactions on that chain after the row's `created_at`, with the relayer's
+`finalized` transaction count past every nonce it used then, so nothing of
+it is still pending. If the transfer took effect, record it:
+`UPDATE shop.name_transfers SET status = 'confirmed', tx_hash = '<tx_hash>'
+WHERE id = <id> AND status = 'pending' AND NOT write_ahead AND tx_hash IS
+NULL`. If it provably did not, release the key to be claimed again:
+`UPDATE shop.name_transfers SET status = 'error', updated_at =
+timezone('UTC', now()) WHERE id = <id> AND status = 'pending' AND NOT
+write_ahead AND tx_hash IS NULL`; the next request with the key re-arms it
+and sends.
 
 The object pass creates the index in the migration transaction, which blocks
 writes to `credits.revocations` until commit. On a busy database it can be
@@ -10167,9 +10227,7 @@ Invariants:
 The writes are single-row primary-key updates on the rows the page read; the
 three nullable columns add no index and no rewrite.
 
-Escrow reconciliation applies its missing-grant `NOT EXISTS` predicate
-before `LIMIT 500`. Any grant with that reference satisfies the check. Catalogue
-and rental pages count their filtered set independently of page offset in
+Catalogue and rental pages count their filtered set independently of page offset in
 the same SQL statement. The count remains present even
 when the page is empty. Both sides therefore use one snapshot and one
 filter definition. Production query latencies and cardinalities for these
@@ -10186,8 +10244,9 @@ profiles and the Registry's profile batches (`/lambdas/profiles`, `POST
 `/v1/users/{a}/wearables` and `/emotes`, outfits, the `/v1/orders` owner
 guard, the wearable and emote pages of `/v1/nfts` and, where the node walks
 the NFT index, `/v1/owners`. Content deployment
-validation does not read it: it checks ownership by RPC at the entity's block
-and `shop.usage_grants`.
+validation does not read it: it checks ownership by RPC at the entity's block.
+No ownership reader reads `shop.usage_grants`, which keeps the rows of the
+retired escrow leases.
 
 Readiness, read on the cursor (`shop.chain_cursor`, `indexer = 'nft'`) in the
 same `REPEATABLE READ, READ ONLY` transaction as the rows, so a rewind that

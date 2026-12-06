@@ -128,6 +128,8 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0116_rate_limit_buckets_unlogged",
             "0117_land_authz_token_rank",
             "0118_builder_terms_forward_claim",
+            "0119_shop_trade_item_contract",
+            "0120_stripe_dispute_identity",
         ])
         .collect()
 }
