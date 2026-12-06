@@ -11508,13 +11508,13 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     )
     .await;
     // The latest rent for B preceded the new arrival, even with a rent
-    // earlier in the same block. A later log reestablishes custody.
+    // earlier in the same block. The arrival log itself qualifies.
     run(rent(land, 2, 36, 0, WALLET_B, false)).await;
     let url_b = format!("/v1/nfts?owner={WALLET_B}&category=parcel");
     let (code, result) = get(app.clone(), &url_b).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 0);
-    run(rent(land, 2, 36, 2, WALLET_B, false)).await;
+    run(rent(land, 2, 36, 1, WALLET_B, false)).await;
     let (code, result) = get(app.clone(), &url_b).await;
     assert_eq!(code, StatusCode::OK, "{result}");
     assert_eq!(result["total"], 1);
@@ -11523,6 +11523,18 @@ async fn owner_pages_include_only_current_unclaimed_land_before_pagination() {
     assert_eq!(status, StatusCode::OK, "{reattributed}");
     assert_eq!(reattributed["total"], 1);
     assert_eq!(reattributed["data"][0]["nft"]["owner"], VENUE);
+    assert_eq!(reattributed["data"][0]["order"]["id"], "venue-order");
+    // Rewinding the rental fold hides the qualifying rent. Once the fold
+    // returns to the arrival height, the venue order belongs on B's page again.
+    run("UPDATE shop.chain_cursor SET folded_block=35 WHERE indexer='rentals'".into()).await;
+    let (status, rewound_rental) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{rewound_rental}");
+    assert_eq!(rewound_rental["source"], "rentals-index");
+    run("UPDATE shop.chain_cursor SET folded_block=36 WHERE indexer='rentals'".into()).await;
+    let (status, restored) = get(app.clone(), &account_b).await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(restored, reattributed);
+    run("UPDATE shop.chain_cursor SET folded_block=40 WHERE indexer='rentals'".into()).await;
     run(format!("INSERT INTO shop.rental_event(network,rentals_address,kind,contract_address,token_id,block_number,log_index,block_time,tx_hash)
         VALUES ('ethereum','{VENUE}','claimed','{estate}',3,38,1,380,'0x04')")).await;
     let (code, result) = get(app.clone(), &format!("{owner_url}&category=estate")).await;
