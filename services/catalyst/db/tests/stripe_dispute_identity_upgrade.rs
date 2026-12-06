@@ -107,6 +107,18 @@ async fn pending_dispute_identity_upgrade_preserves_unknown_reversals() {
             .unwrap()
             .is_empty()
     );
+    for step in ["0119_shop_trade_item_contract", STEP] {
+        let recorded: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM meta.schema_steps WHERE step = $1")
+                .bind(step)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            recorded, 1,
+            "the existing main step and the identity step each remain recorded once"
+        );
+    }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.payment_reversals")
         .fetch_one(pool)
         .await
