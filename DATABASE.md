@@ -8273,10 +8273,21 @@ a creation is skipped without a scan.
 A claim never waits. It takes the row with `FOR NO KEY UPDATE NOWAIT`, so a
 writer that does not already hold it fails at once with lock_not_available
 (55P03). The message says the fence is held by another writer.
-`chain_walk::admission_fence_held` recognises it, and the chain index
-supervisor, the sales accounting job and the mirror log it at info and run the
-pass again at their next interval, without counting a failure. Each claim also
-bumps the row's generation. A waiting claim would close cycles with
+The error also names the fence's table. `chain_walk::admission_fence_held`
+recognises it by code, table and message, and these log it at info and try
+again at their next interval, without counting a failure:
+- the chain index supervisor, for a pass alone or a shared walk's member;
+- the sales pass's spare-budget Issue repair, which still counts its requests
+  and keeps the estate repair's reserved budget;
+- the sales accounting job;
+- the mirror.
+
+Each claim also bumps the row's generation. A backfill claim further requires
+the networks' rows of `shop.sale_backfill_state` in the writer's snapshot
+(`shop.claim_sale_backfill_state`). The watch fence existed before this
+state, so a REPEATABLE READ snapshot taken before the state was seeded would
+otherwise maintain the change set without the seeded rows. Such a writer
+fails with a serialization failure instead, and retries in a new snapshot. A waiting claim would close cycles with
 lock orders already in the tree:
 - the sale pass locks the collections, nft, sales and trade_events cursors;
 - the nft and sales walks lock their cursor first;
@@ -8294,13 +8305,37 @@ or `shop.collection_event` is truncated online. TRUNCATE is not MVCC-safe: a
 snapshot taken before it sees the source empty while the kept state is still
 the old one. A BEFORE TRUNCATE trigger on each refuses it, so delete the rows
 instead. A truncation during drained maintenance needs these triggers
-disabled and the state rebuilt afterwards:
+disabled, then the state rebuilt in one transaction with the writers still
+stopped. The transaction keeps the fence rows:
 
 ```sql
+BEGIN;
+-- Rebuilds the sales admission state from its sources, keeping the fences.
 DELETE FROM shop.sale_backfill_state;
 DELETE FROM shop.sale_backfill_change;
 DELETE FROM shop.store_sale_issue_owed;
--- then the seed statements that follow the triggers in schemas/30_shop.sql
+INSERT INTO shop.store_sale_issue_fence (network) VALUES ('matic') ON CONFLICT (network) DO NOTHING;
+INSERT INTO shop.sale_backfill_state (network, late_collections)
+SELECT n, (SELECT count(*) FROM shop.nft_contract k WHERE k.network = n AND k.backfill_from_block IS NOT NULL)
+FROM unnest(ARRAY['ethereum', 'matic']) AS n;
+INSERT INTO shop.sale_backfill_change (network, contract_address)
+SELECT coalesce(k.network, s.network), coalesce(k.contract_address, s.contract_address)
+FROM (SELECT network, contract_address, backfill_from_block FROM shop.nft_contract WHERE backfill_from_block IS NOT NULL) k
+FULL JOIN shop.sale_covered_collection s ON s.network = k.network AND s.contract_address = k.contract_address
+WHERE k.backfill_from_block IS DISTINCT FROM s.backfill_from_block;
+INSERT INTO shop.store_sale_issue_owed (contract_address, first_block)
+SELECT a.addr, f.first_block
+FROM (SELECT DISTINCT contract_address AS addr FROM shop.store_sale_line
+      WHERE issue_log IS NULL AND NOT issue_checked) a
+CROSS JOIN LATERAL (
+    SELECT min(l.block_number) AS first_block FROM shop.store_sale_line l
+    WHERE l.contract_address = a.addr AND l.issue_log IS NULL AND NOT l.issue_checked
+      AND (EXISTS (SELECT FROM shop.collections c WHERE c.network = 'matic' AND c.chain_id = 137
+                   AND c.contract_address = l.contract_address AND c.created_at <= l.block_time)
+           OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
+                      AND e.contract_address = l.contract_address AND e.block_number <= l.block_number))) f
+WHERE f.first_block IS NOT NULL;
+COMMIT;
 ```
 
 The schema object pass creates the tables, the indexes, the functions and
@@ -8616,6 +8651,16 @@ transactions have ended.
    ```
 
    The ownership guard makes a retry safe after the mirror recovers.
+
+   Deleting a Polygon catalogue row claims the sales admission's store fence
+   without waiting (see "Sales admission state"). If a writer still running
+   holds it, the transaction fails with lock_not_available (55P03), or with a
+   serialization failure (40001). Run it again from `BEGIN`, a few times, a
+   second or so apart. Before restarting the writers, check that the
+   ownership is cleared:
+   `SELECT owned_at IS NULL FROM shop.collection_projection WHERE network = 'matic'`.
+   The `hand_back` helper (`collections_projection::hand_back`) does the same,
+   with five retries.
 
 3. Restart the writers with the updated settings. The mirror's first
    complete collections pass admits the NFT and sales address loads again.

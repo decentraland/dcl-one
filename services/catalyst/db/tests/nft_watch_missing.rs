@@ -493,6 +493,7 @@ async fn without_the_objects(pool: &PgPool) {
          DROP FUNCTION shop.keep_sale_backfill_contracts(); \
          DROP FUNCTION shop.keep_sale_backfill_covered(); \
          DROP FUNCTION shop.refresh_sale_backfill_change(text[], text[]); \
+         DROP FUNCTION shop.claim_sale_backfill_state(text[]); \
          DROP FUNCTION shop.claim_nft_watch_fence(text[]); \
          DROP INDEX shop.nft_contract_backfill_owed_idx; \
          DROP TABLE shop.sale_backfill_state; \

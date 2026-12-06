@@ -427,6 +427,7 @@ async fn without_the_objects(pool: &PgPool) {
          DROP FUNCTION shop.keep_sale_backfill_contracts(); \
          DROP FUNCTION shop.keep_sale_backfill_covered(); \
          DROP FUNCTION shop.refresh_sale_backfill_change(text[], text[]); \
+         DROP FUNCTION shop.claim_sale_backfill_state(text[]); \
          DROP FUNCTION shop.claim_nft_watch_fence(text[]); \
          DROP FUNCTION shop.refuse_sale_admission_truncate(); \
          DROP FUNCTION shop.keep_store_sale_issue_owed_lines(); \
@@ -635,4 +636,108 @@ async fn run_in(c: &mut sqlx::PgConnection, sql: &str) {
         .execute(c)
         .await
         .unwrap();
+}
+
+/// A REPEATABLE READ writer whose snapshot predates the objects sees #3618's
+/// fence (it existed before) but not the state the object pass seeded. Its
+/// claim fails as a serialization failure instead of maintaining the change
+/// set without the seeded rows: a covered height brought equal to the
+/// current one, a change of zero count; and an unchecked line, whose fence
+/// row its snapshot cannot see at all. The retries, in new snapshots, leave
+/// the state its definition.
+#[tokio::test]
+async fn a_writer_older_than_the_state_retries_into_it() {
+    let line = unchecked(2, 30);
+    for write in [
+        "UPDATE shop.sale_covered_collection SET backfill_from_block = 5",
+        line.as_str(),
+    ] {
+        let Some(db) = OwnedDatabase::new().await else {
+            return;
+        };
+        let pool = &db.pool;
+        without_the_objects(pool).await;
+        // A completed backfill at 5, covered at 7: one change, seeded.
+        run(
+            pool,
+            "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block, backfilled_to_block) \
+             VALUES ('matic', '0x0000000000000000000000000000000000000001', 100, 5, 99)",
+        )
+        .await;
+        run(pool, &[covered("matic", 1, 7), creation(2, 10)].join("; ")).await;
+        let writer = at(&db, "repeatable read").await;
+        let mut old = writer.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM shop.chain_cursor LIMIT 1")
+            .execute(&mut *old)
+            .await
+            .unwrap();
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let seeded = exact_on(pool, "seeded").await;
+        assert_eq!(seeded.1, format!("[[\"matic\", \"{}\"]]", address(1)));
+        let err = sqlx::raw_sql(sqlx::AssertSqlSafe(write.to_string()))
+            .execute(&mut *old)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&err).as_deref(), Some("40001"), "{write}: {err}");
+        drop(old);
+        let mut retry = writer.begin().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(write.to_string()))
+            .execute(&mut *retry)
+            .await
+            .unwrap();
+        retry.commit().await.unwrap();
+        let after = exact_on(pool, &format!("{write}: retried")).await;
+        if write.starts_with("UPDATE") {
+            assert_eq!(after.1, "[]", "the covered height equals the current one");
+        } else {
+            assert_eq!(after.2, format!("[[\"{}\", 30]]", address(2)));
+        }
+        writer.close().await;
+        db.close().await;
+    }
+}
+
+/// The reseed DATABASE.md gives for a drained-maintenance truncation, run as
+/// written over a state that no longer matches its sources (the fence row
+/// kept): the state is its definition again.
+#[tokio::test]
+async fn the_documented_reseed_rebuilds_the_state() {
+    let Some(db) = OwnedDatabase::new().await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    run(pool, &unchecked(2, 15)).await;
+    let before = exact_on(pool, "seeded").await;
+    run(
+        pool,
+        "ALTER TABLE shop.store_sale_line DISABLE TRIGGER USER; \
+         ALTER TABLE shop.sale_covered_collection DISABLE TRIGGER USER; \
+         DELETE FROM shop.store_sale_line WHERE block_number = 15; \
+         DELETE FROM shop.sale_covered_collection; \
+         ALTER TABLE shop.store_sale_line ENABLE TRIGGER USER; \
+         ALTER TABLE shop.sale_covered_collection ENABLE TRIGGER USER",
+    )
+    .await;
+    let docs = include_str!(concat!(env!("DCL_ONE_ROOT"), "/DATABASE.md"));
+    let marker = "-- Rebuilds the sales admission state from its sources, keeping the fences.";
+    let at = docs.find(marker).expect("DATABASE.md gives the reseed");
+    let from = docs[..at].rfind("BEGIN;").unwrap();
+    let to = at + docs[at..].find("COMMIT;").unwrap() + "COMMIT;".len();
+    run(pool, &docs[from..to]).await;
+    let after = exact_on(pool, "reseeded").await;
+    assert_ne!(
+        after, before,
+        "the sources changed under the disabled triggers"
+    );
+    assert_eq!(after.1, format!("[[\"matic\", \"{}\"]]", address(1)));
+    assert_eq!(after.2, format!("[[\"{}\", 20]]", address(2)));
+    let fences: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.store_sale_issue_fence")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(fences, 1);
+    db.close().await;
 }

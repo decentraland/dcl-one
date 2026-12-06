@@ -18126,7 +18126,7 @@ BEGIN
             PERFORM 1 FROM shop.nft_watch_fence WHERE network = net FOR NO KEY UPDATE NOWAIT;
         EXCEPTION WHEN lock_not_available THEN
             RAISE EXCEPTION 'the sales admission fence of % is held by another writer; the pass is retried', net
-                USING ERRCODE = 'lock_not_available';
+                USING ERRCODE = 'lock_not_available', SCHEMA = 'shop', TABLE = 'nft_watch_fence';
         END;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'the nft watch fence of % is not in this snapshot', net
@@ -18136,6 +18136,23 @@ BEGIN
         -- this commit fail when it next takes or claims the row.
         UPDATE shop.nft_watch_fence SET generation = generation + 1 WHERE network = net;
     END LOOP;
+END;
+$$;
+
+-- `shop.claim_nft_watch_fence`, and the networks' rows of
+-- `shop.sale_backfill_state` in the writer's snapshot: the fence predates
+-- this state, so a REPEATABLE READ snapshot taken before the state was
+-- seeded sees the fence but not the state, and would maintain the change
+-- set without the seeded rows. It fails as a serialization failure instead.
+CREATE FUNCTION shop.claim_sale_backfill_state(networks text[]) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.claim_nft_watch_fence(networks);
+    IF (SELECT count(*) FROM shop.sale_backfill_state WHERE network = ANY(networks))
+       < (SELECT count(DISTINCT n) FROM unnest(networks) AS n) THEN
+        RAISE EXCEPTION 'the sales backfill state is not in this snapshot'
+            USING ERRCODE = 'serialization_failure';
+    END IF;
 END;
 $$;
 
@@ -18186,7 +18203,7 @@ BEGIN
     IF nets IS NULL THEN
         RETURN NULL;
     END IF;
-    PERFORM shop.claim_nft_watch_fence(nets);
+    PERFORM shop.claim_sale_backfill_state(nets);
     SELECT count(*) INTO expected FROM (
         SELECT n FROM unnest(nets, froms, signs) AS u(n, f, s) WHERE f IS NOT NULL GROUP BY n HAVING sum(s) <> 0) d;
     UPDATE shop.sale_backfill_state b SET late_collections = b.late_collections + d.delta
@@ -18224,7 +18241,7 @@ BEGIN
     IF nets IS NULL THEN
         RETURN NULL;
     END IF;
-    PERFORM shop.claim_nft_watch_fence(nets);
+    PERFORM shop.claim_sale_backfill_state(nets);
     PERFORM shop.refresh_sale_backfill_change(nets, addrs);
     RETURN NULL;
 END;
@@ -19049,7 +19066,7 @@ BEGIN
         PERFORM 1 FROM shop.store_sale_issue_fence WHERE network = 'matic' FOR NO KEY UPDATE NOWAIT;
     EXCEPTION WHEN lock_not_available THEN
         RAISE EXCEPTION 'the sales admission fence of matic store lines is held by another writer; the pass is retried'
-            USING ERRCODE = 'lock_not_available';
+            USING ERRCODE = 'lock_not_available', SCHEMA = 'shop', TABLE = 'store_sale_issue_fence';
     END;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'the store sale issue fence is not in this snapshot'

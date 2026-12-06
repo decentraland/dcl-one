@@ -3216,3 +3216,80 @@ async fn an_issue_repair_retries_past_a_held_store_fence() {
     );
     db.drop().await;
 }
+
+/// A sales pass spends its spare budget on the Issue repair. When the
+/// repair's window meets a held store-sale Issue fence, the pass still
+/// closes: the repair's requests count, no repair failure is counted, and
+/// the pending block stays. The next pass repairs from that block.
+#[test]
+fn a_pass_repairing_issues_meets_a_held_store_fence_without_a_failure() {
+    use crate::market::sale_history;
+    let registry = dcl_metrics::Registry::new(&[sale_history::FAMILIES]).unwrap();
+    let recorder = registry
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let counted = || {
+        handle.render().lines().any(|l| {
+            l.starts_with("catalyst_index_sales_repair_failures_total{") && !l.ends_with(" 0")
+        })
+    };
+    dcl_metrics::with_local_recorder(&recorder, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let Some(db) = ScratchDb::create().await else {
+                    return;
+                };
+                let s = sales_index::POLYGON.start_block();
+                let b = s + 10_020;
+                seed_collection(&db.pool, "matic", CARL, s, "factory-collection", "Factory collection").await;
+                let tip = b + 15;
+                let hash = format!("0x{:064x}", 319);
+                let mut issue = sales_index::tests::issue_log(CARL, ALICE, v2_token(4, 1), 4, sales_index::STORE_MATIC, b, 0);
+                issue.transaction_hash = Some(hash.clone());
+                let bought = sales_index::tests::bought_log(&[(CARL, 4, 25, ALICE)], &hash, b, 1);
+                let orphan = sales_index::tests::bought_log(&[(CARL, 5, 17, BOB)], &hash, b, 5);
+                let chain = FakeChain::new(tip + 64, vec![issue, bought, orphan], 100_000, 100);
+                chain.strip_timestamps.store(true, Ordering::SeqCst);
+                let url = serve(chain.clone()).await;
+                let mut settings = index_settings(100, 100_000);
+                settings.sales_enabled = true;
+                let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+                sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,folded_block,folded_at,full_history)
+                    VALUES ('sales','matic',137,$1,$2,$3,$2,timezone('UTC',now()),true)")
+                    .bind(s as i64).bind(tip as i64).bind(chain.hash_of(tip)).execute(&db.pool).await.unwrap();
+                let lines = || async {
+                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.store_sale_line")
+                        .fetch_one(&db.pool)
+                        .await
+                        .unwrap()
+                };
+                let mut held = db.pool.begin().await.unwrap();
+                sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+                let out = try_pass(&st, &url, &POLYGON_SALES).await.unwrap();
+                assert!(out.requests > 0, "{out:?}");
+                assert_eq!(lines().await, 0, "the repair's window rolled back");
+                let pending = sale_history::pending(&db.pool, &sales_index::POLYGON).await.unwrap();
+                assert!(pending.is_some_and(|p| p <= b as i64), "{pending:?}");
+                assert!(!counted(), "no repair failure counted");
+                held.commit().await.unwrap();
+                for _ in 0..4 {
+                    if sale_history::pending(&db.pool, &sales_index::POLYGON).await.unwrap().is_none() {
+                        break;
+                    }
+                    try_pass(&st, &url, &POLYGON_SALES).await.unwrap();
+                }
+                assert_eq!(sale_history::pending(&db.pool, &sales_index::POLYGON).await.unwrap(), None);
+                assert_eq!(lines().await, 2, "the next passes repair both lines");
+                assert!(!counted());
+                db.drop().await;
+            });
+    });
+}

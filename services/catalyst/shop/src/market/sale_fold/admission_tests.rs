@@ -575,5 +575,15 @@ async fn a_held_admission_fence_is_recognised() {
     assert!(!super::super::chain_walk::admission_fence_held(
         &anyhow::Error::new(other)
     ));
+    // The same words and code, without the fence's table, are not the fence.
+    let words = sqlx::raw_sql(
+        "DO $$ BEGIN RAISE EXCEPTION 'a row is held by another writer' USING ERRCODE = 'lock_not_available'; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert!(!super::super::chain_walk::admission_fence_held(
+        &anyhow::Error::new(words)
+    ));
     holder.commit().await.unwrap();
 }
