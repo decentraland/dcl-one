@@ -839,12 +839,27 @@
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "an_uncommitted_receipt_defers_its_key_until_it_resolves",
-          "scope": "Actual PostgreSQL: each credit inserts its producer receipt in one savepoint, and the pass changes each credited community's counters once in the same transaction; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
+          "scope": "Actual PostgreSQL: each credit inserts its producer receipt in one savepoint, and the pass changes each credited community's counters once in the same transaction; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "a_long_series_drains_in_windows_and_is_credited_to_its_end",
-          "scope": "The leased collector drains the journal within a three-second pass budget and credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
+          "scope": "The collector credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "a_slow_head_is_shrunk_across_passes_and_the_journal_moves_on",
+          "scope": "Actual PostgreSQL, scan_ended with the three-second pass budget and a 600 ms statement timeout: a journal head slower than the timeout is shrunk across passes (the drain's chunk persists between passes) and goes to the tail with half its window, and the entry behind it is drained from the second pass on. Production timings remain unverified."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "a_failed_pass_credits_nothing_and_the_next_credits_once",
+          "scope": "Actual PostgreSQL: a credit pass that fails (its statement timeout) commits no receipt and no counter; the next pass credits the occurrence once, and a third credits nothing."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "a_failing_drain_still_lets_the_pass_credit",
+          "scope": "Actual PostgreSQL: a journal entry the drain fails on every pass holds the journal but not the credit; the pass credits what is due and then returns the drain's error."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
@@ -1699,12 +1714,27 @@
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "an_uncommitted_receipt_defers_its_key_until_it_resolves",
-          "scope": "Actual PostgreSQL: each credit inserts its producer receipt in one savepoint, and the pass changes each credited community's counters once in the same transaction; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit; a failed pass retains durable deduplication."
+          "scope": "Actual PostgreSQL: each credit inserts its producer receipt in one savepoint, and the pass changes each credited community's counters once in the same transaction; another writer's uncommitted receipt defers that key while the rest is credited, and its commit or rollback resolves it without a double credit."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
           "test": "a_long_series_drains_in_windows_and_is_credited_to_its_end",
-          "scope": "The leased collector drains the journal within a three-second pass budget and credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
+          "scope": "The collector credits at most 100 occurrences a pass; a 5,000-date series drains in windows under forced head shrinks and is credited to its end, each occurrence once. Production freshness remains unverified."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "a_slow_head_is_shrunk_across_passes_and_the_journal_moves_on",
+          "scope": "Actual PostgreSQL, scan_ended with the three-second pass budget and a 600 ms statement timeout: a journal head slower than the timeout is shrunk across passes (the drain's chunk persists between passes) and goes to the tail with half its window, and the entry behind it is drained from the second pass on. Production timings remain unverified."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "a_failed_pass_credits_nothing_and_the_next_credits_once",
+          "scope": "Actual PostgreSQL: a credit pass that fails (its statement timeout) commits no receipt and no counter; the next pass credits the occurrence once, and a third credits nothing."
+        },
+        {
+          "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",
+          "test": "a_failing_drain_still_lets_the_pass_credit",
+          "scope": "Actual PostgreSQL: a journal entry the drain fails on every pass holds the journal but not the credit; the pass credits what is due and then returns the drain's error."
         },
         {
           "path": "services/catalyst/social/src/communities/ranking_scan_tests.rs",

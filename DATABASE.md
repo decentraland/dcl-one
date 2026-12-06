@@ -3291,9 +3291,15 @@ lock, under pinned `DateStyle` and `TimeZone`:
   `social.community_ranking_due` (keyed by community and occurrence, read by end
   time), clock-relative dates (`now`, `today`, `tomorrow`, `yesterday`) into
   `social.community_ranking_live`, one row per distinct value. An event's dates are
-  read in windows of ordinals that detoast `raw` once; a window that does not fit
-  the 2 s statement timeout halves, and the journal's head goes to its tail with
-  half its window, so one long series never holds the rest.
+  read in windows of ordinals that detoast `raw` once. A drain transaction takes up
+  to 200 journal entries; a 2 s statement timeout halves that number, which the job
+  keeps from pass to pass (each commit doubles it back), and a single entry that
+  still times out goes to the journal's tail with half its window (a community entry
+  becomes its events' entries), so one slow head never holds the rest. The drain's
+  3 s budget is checked between transactions, never by abandoning one midway, so no
+  orphaned statement keeps the advisory lock. A window 0 drops the event's queued
+  continuations of an earlier chain. A drain error is reported after the pass's
+  credit, which runs anyway.
 - The credit takes at most 100 occurrences a pass: up to 400 due pending rows, then
   one page of at most 100 live keys after the pass's cursor, read by key before any
   lock. Each candidate's community is locked with `SKIP LOCKED`, and each is
@@ -3323,9 +3329,11 @@ External decoded events preserve the upstream consumer's repeated increments,
 including its finally-acknowledge behavior on handler failure. The receipt relation
 does not turn that transport into an exactly-once consumer.
 
-Community deletion probes `community_voice_notifications.community_id` and
-`community_ranking_events.community_id` through their cascading foreign keys.
-Both have a leading community-id index. The raw notification key and the ranking
+Community deletion probes `community_voice_notifications.community_id`,
+`community_ranking_events.community_id`, `community_ranking_due.community_id` and
+`community_ranking_live.community_id` through their cascading foreign keys. Each
+has a leading community-id index, so a deleted community's pending and live rows
+go with it and never hold a slot of the credit's page. The raw notification key and the ranking
 receipt's `(kind,event_key,community_id)` key serve different access patterns.
 Synthetic warm measurements and insertion costs are recorded in `METRICS.md`;
 they are not production capacity measurements.

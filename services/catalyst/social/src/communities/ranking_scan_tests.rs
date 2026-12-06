@@ -67,7 +67,8 @@ async fn drained(pool: &PgPool) {
     assert!(
         drain(
             pool,
-            tokio::time::Instant::now() + std::time::Duration::from_secs(120)
+            tokio::time::Instant::now() + std::time::Duration::from_secs(120),
+            &mut 0
         )
         .await
         .unwrap(),
@@ -209,6 +210,12 @@ async fn the_pending_set_follows_every_writer_schedule() {
         pending_and_expansion(&pool, "reapproved").await.0[0]
             .ends_with(&(start + Duration::seconds(5)).to_string())
     );
+    // A date appended to the series.
+    sqlx::query("UPDATE explore.event SET raw=jsonb_set(raw,'{recurrent_dates}',(raw->'recurrent_dates') || to_jsonb($1::text)) WHERE id='reapproved'")
+        .bind((start + Duration::hours(6)).and_utc().to_rfc3339())
+        .execute(&pool).await.unwrap();
+    assert_pending_matches(&pool, "reapproved", "a date appended").await;
+    assert_eq!(pending_and_expansion(&pool, "reapproved").await.0.len(), 2);
     // A writer in other date settings: the key is the job's.
     let mut styled = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL DateStyle='SQL, DMY'")
@@ -730,6 +737,241 @@ async fn a_table_lock_on_the_communities_defers_the_pass_without_failing_it() {
         2
     );
     assert_eq!(counts(&pool, community).await, (2, 0, 2));
+    remove(&pool, community).await;
+}
+
+/// The journal's entries, `(event, from, max)`, in order.
+async fn journal(pool: &PgPool) -> Vec<(Option<String>, i32, i32)> {
+    sqlx::query_as("SELECT event_id, from_ordinal, max_ordinals FROM social.community_ranking_dirty ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// A head entry slower than the statement timeout stops nothing: passes of
+/// the real budget keep halving the drain's chunk down to one entry, the head
+/// goes to the tail with half its window, and the entry behind it is drained.
+/// The statement timeout here is 600 ms, so a pass's 3 s budget has room for
+/// five halvings, short of the seven from 200 to one: a chunk restarted on
+/// every pass never got there.
+#[tokio::test]
+async fn a_slow_head_is_shrunk_across_passes_and_the_journal_moves_on() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    event_raw(
+        &pool,
+        community,
+        "wide",
+        json!({"start_at": "yesterday"}),
+        1000,
+    )
+    .await;
+    sqlx::query("UPDATE explore.event SET raw=jsonb_build_object('recurrent_dates',(SELECT jsonb_agg(to_char($1::timestamp + n * interval '1 second','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') ORDER BY n) FROM generate_series(1,200000) n)) WHERE id='wide'")
+        .bind(now - Duration::days(29))
+        .execute(&pool).await.unwrap();
+    event(&pool, community, "behind", &[now - Duration::days(1)], 1000).await;
+    // The head: 199,999 dates in one window; behind it, an ordinary event.
+    sqlx::raw_sql(
+        "DELETE FROM social.community_ranking_dirty; \
+         INSERT INTO social.community_ranking_dirty (event_id, from_ordinal, max_ordinals) VALUES ('wide', 1, 200000); \
+         INSERT INTO social.community_ranking_dirty (event_id) VALUES ('behind')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut scan = EndedScan::default();
+    let passes = ENDED_STATEMENT_TIMEOUT
+        .scope("600ms", async {
+            for pass in 1..=8 {
+                scan_ended(&pool, now, &mut scan).await.unwrap();
+                // Drained: pending, or already credited by the same pass.
+                let behind = pending_and_expansion(&pool, "behind").await.0.len()
+                    + receipts(&pool, "behind:%").await.len();
+                if behind == 1 {
+                    return Some(pass);
+                }
+            }
+            None
+        })
+        .await;
+    // Pass 1 cannot reach one entry (five halvings at most), so the head took
+    // longer than the timeout and the shrink path drained what was behind it.
+    assert!(
+        passes.is_some_and(|pass| pass >= 2),
+        "the entry behind the slow head is drained from the second pass on: {passes:?} {:?}",
+        journal(&pool).await
+    );
+    let wide: Vec<i32> = journal(&pool)
+        .await
+        .into_iter()
+        .filter(|(e, _, _)| e.as_deref() == Some("wide"))
+        .map(|(_, _, max)| max)
+        .collect();
+    assert!(
+        wide.iter().all(|max| *max <= 100_000),
+        "the slow head went back with half its window: {wide:?}"
+    );
+    remove(&pool, community).await;
+}
+
+/// A pass whose credit fails (here its statement timeout, waiting on a held
+/// drain lock) credits nothing, and the next credits each occurrence once.
+#[tokio::test]
+async fn a_failed_pass_credits_nothing_and_the_next_credits_once() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    event(
+        &pool,
+        community,
+        "retried",
+        &[now - Duration::days(2)],
+        1000,
+    )
+    .await;
+    drained(&pool).await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('social.community_ranking_due', 0))",
+    )
+    .execute(&mut *lock)
+    .await
+    .unwrap();
+    let mut scan = EndedScan::default();
+    let failed = ENDED_STATEMENT_TIMEOUT
+        .scope("200ms", credit(&pool, now, &mut scan))
+        .await
+        .unwrap();
+    assert_eq!(failed, 0);
+    assert!(receipts(&pool, "retried:%").await.is_empty());
+    lock.rollback().await.unwrap();
+    assert_eq!(credit(&pool, now, &mut scan).await.unwrap(), 1);
+    assert_eq!(credit(&pool, now, &mut scan).await.unwrap(), 0);
+    assert_eq!(counts(&pool, community).await, (1, 0, 1));
+    remove(&pool, community).await;
+}
+
+/// A journal entry the drain fails on every pass (an event whose date plus
+/// its duration overflows `timestamp`) holds the journal, never the credit:
+/// the pass credits what is due, then returns the drain's error.
+#[tokio::test]
+async fn a_failing_drain_still_lets_the_pass_credit() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    event(&pool, community, "fine", &[now - Duration::days(2)], 1000).await;
+    drained(&pool).await;
+    event_raw(
+        &pool,
+        community,
+        "overflow",
+        json!({"start_at": "294276-12-31T23:59:59Z"}),
+        1000,
+    )
+    .await;
+    let mut scan = EndedScan::default();
+    let failed = scan_ended(&pool, now, &mut scan).await.unwrap_err();
+    assert!(
+        format!("{failed:#}").contains("still credited 1"),
+        "{failed:#}"
+    );
+    assert_eq!(receipts(&pool, "fine:%").await.len(), 1);
+    sqlx::query("DELETE FROM explore.event WHERE id='overflow'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(scan_ended(&pool, now, &mut scan).await.unwrap(), 0);
+    remove(&pool, community).await;
+}
+
+/// An edit while a long series' continuation is queued starts one chain, not
+/// two: the new window 0 drops the earlier chain's queued continuation.
+#[tokio::test]
+async fn a_window_zero_drops_the_earlier_chains_continuations() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    drained(&pool).await;
+    let starts: Vec<_> = (0..10_000)
+        .map(|k| now - Duration::days(20) + Duration::minutes(k))
+        .collect();
+    event(&pool, community, "chained", &starts, 1000).await;
+    let drain_one = || async {
+        sqlx::query("SELECT social.ranking_drain(1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let continuations = || async {
+        journal(&pool)
+            .await
+            .into_iter()
+            .filter(|(e, from, _)| e.as_deref() == Some("chained") && *from > 0)
+            .count()
+    };
+    drain_one().await;
+    assert_eq!(continuations().await, 1, "window 0 queued its continuation");
+    sqlx::query("UPDATE explore.event SET duration_ms=2000 WHERE id='chained'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drain_one().await;
+    assert_eq!(continuations().await, 1, "the old chain went on");
+    drain_one().await;
+    assert_eq!(
+        continuations().await,
+        1,
+        "the edit's window 0 dropped the old chain's continuation"
+    );
+    assert_pending_matches(&pool, "chained", "one chain to the end").await;
+    remove(&pool, community).await;
+}
+
+/// A deleted community takes its live rows with it, so none holds a slot of
+/// the live page afterwards.
+#[tokio::test]
+async fn a_deleted_community_leaves_no_live_rows() {
+    let _serial = ENDED_SCAN_TESTS.lock().await;
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let now = seconds(Utc::now().naive_utc());
+    let community = community(&pool, now).await;
+    event_raw(
+        &pool,
+        community,
+        "relative",
+        json!({"start_at": "yesterday"}),
+        1000,
+    )
+    .await;
+    drained(&pool).await;
+    let live = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM social.community_ranking_live")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(live().await, 1);
+    sqlx::query("DELETE FROM social.communities WHERE id=$1")
+        .bind(community)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(live().await, 0);
     remove(&pool, community).await;
 }
 

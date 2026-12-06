@@ -296,6 +296,8 @@ CREATE TABLE social.community_ranking_dirty (
     CHECK (num_nonnulls(event_id, community_id) + rebuild::int = 1),
     CHECK (from_ordinal >= 0 AND max_ordinals >= 1)
 );
+-- An event's queued continuations, which its next window 0 drops.
+CREATE INDEX community_ranking_dirty_continuation_idx ON social.community_ranking_dirty (event_id) WHERE from_ordinal > 0;
 
 -- Every occurrence the scan could credit, less the clock, as of the
 -- consumer's last recompute of its event. Written only by the consumer
@@ -327,12 +329,14 @@ CREATE TABLE social.community_ranking_live (
     event_id text NOT NULL,
     value text NOT NULL,
     ordinal integer NOT NULL,
-    community_id uuid NOT NULL,
+    community_id uuid NOT NULL REFERENCES social.communities(id) ON DELETE CASCADE,
     duration_ms bigint NOT NULL,
     event_start_at timestamp without time zone,
     tracking_since timestamp without time zone NOT NULL,
     PRIMARY KEY (event_id, value)
 );
+-- The community deletion's cascade.
+CREATE INDEX community_ranking_live_community_idx ON social.community_ranking_live (community_id);
 
 -- `CASE WHEN pg_input_is_valid(t, 'uuid') THEN t::uuid END`, immutable.
 CREATE FUNCTION social.ranking_community_of(t text) RETURNS uuid LANGUAGE plpgsql IMMUTABLE STRICT AS $$
@@ -586,6 +590,8 @@ BEGIN
     IF from_ordinal = 0 THEN
         DELETE FROM social.community_ranking_due d WHERE d.event_id = ANY(ids);
         DELETE FROM social.community_ranking_live l WHERE l.event_id = ANY(ids);
+        -- an earlier chain's continuations: this one covers their ordinals
+        DELETE FROM social.community_ranking_dirty j WHERE j.event_id = ANY(ids) AND j.from_ordinal > 0;
     END IF;
     INSERT INTO social.community_ranking_due (community_id, event_key, event_id, ends_at, event_start_at, ordinal)
     SELECT * FROM social.ranking_rows(ids, from_ordinal, max_ordinals, false)

@@ -268,8 +268,8 @@ pub(crate) async fn recalculate_ids(
 /// could credit (`social.ranking_drain`), then credits up to
 /// [`CREDITS_PER_PASS`] due occurrences, each verified against the event as
 /// it is now (`social.ranking_credit`). The scan carries what the next pass
-/// resumes from: the live candidates' cursor and the keys another writer's
-/// uncommitted receipt deferred.
+/// resumes from: the live candidates' cursor, the keys another writer's
+/// uncommitted receipt deferred, and the drain's chunk.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EndedScan {
     /// The clock-relative candidates' resume point, `(event, value)`; `None`
@@ -279,6 +279,10 @@ pub struct EndedScan {
     /// from which it is tried again.
     deferred: std::collections::HashMap<String, u64>,
     pass: u64,
+    /// Journal entries per drain transaction (0: [`DRAIN_CHUNK`]), kept
+    /// across passes so a head that times out keeps shrinking pass after
+    /// pass, down to `ranking_shrink_head`.
+    drain_chunk: i32,
 }
 
 /// Credits per pass, as the scan this replaced (and the events producer).
@@ -288,14 +292,20 @@ const LIVE_PAGE: i32 = 100;
 /// A deferred key sits out the next pass; its holder has committed or rolled
 /// back by the one after.
 const DEFER_PASSES: u64 = 2;
-/// Journal entries per drain transaction, halved on a statement timeout.
+/// Journal entries per drain transaction at most: halved on a statement
+/// timeout, doubled back after each drain that commits.
 const DRAIN_CHUNK: i32 = 200;
 /// Each drain and credit transaction's server-side bound.
 const STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout='2s'";
+/// The drain's budget in a pass. Its last transaction may run past it, up to
+/// its statement timeout: none is dropped midway.
+const DRAIN_BUDGET: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
 tokio::task_local! {
-    static DISABLE_ENDED_STATEMENT_TIMEOUT: ();
+    /// A test's statement timeout in place of [`STATEMENT_TIMEOUT`]'s
+    /// (`'0'`: none).
+    static ENDED_STATEMENT_TIMEOUT: &'static str;
 }
 
 /// A cancelled statement (SQLSTATE 57014). The job never cancels its own
@@ -313,44 +323,55 @@ async fn bounded(pool: &PgPool) -> sqlx::Result<sqlx::Transaction<'static, sqlx:
     let mut tx = pool.begin().await?;
     sqlx::query(STATEMENT_TIMEOUT).execute(&mut *tx).await?;
     #[cfg(test)]
-    if DISABLE_ENDED_STATEMENT_TIMEOUT.try_with(|()| ()).is_ok() {
-        sqlx::query("SET LOCAL statement_timeout=0")
-            .execute(&mut *tx)
-            .await?;
+    if let Ok(timeout) = ENDED_STATEMENT_TIMEOUT.try_with(|t| *t) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL statement_timeout='{timeout}'"
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
     Ok(tx)
 }
 
 /// Consumes the journal until it is empty or `deadline` passes, in
-/// transactions of up to [`DRAIN_CHUNK`] entries. A statement timeout halves
-/// the chunk; a single entry that still times out goes back to the journal's
-/// tail with half its window of dates (`social.ranking_shrink_head`), so one
-/// long series never holds the rest. `true`: the journal was emptied.
-async fn drain(pool: &PgPool, deadline: tokio::time::Instant) -> anyhow::Result<bool> {
-    let mut chunk = DRAIN_CHUNK;
+/// transactions of `chunk` entries. A statement timeout halves `chunk`, which
+/// the caller keeps across passes; a single entry that still times out goes
+/// back to the journal's tail with half its window of dates
+/// (`social.ranking_shrink_head`), so one long series never holds the rest.
+/// Each commit doubles `chunk` back, up to [`DRAIN_CHUNK`]. The deadline is
+/// checked between transactions only: a transaction dropped midway would
+/// keep running on the server, holding the lock the credit waits for.
+/// `true`: the journal was emptied.
+async fn drain(
+    pool: &PgPool,
+    deadline: tokio::time::Instant,
+    chunk: &mut i32,
+) -> anyhow::Result<bool> {
+    if *chunk < 1 {
+        *chunk = DRAIN_CHUNK;
+    }
     loop {
         let attempt = async {
             let mut tx = bounded(pool).await?;
             let consumed: i32 = sqlx::query_scalar("SELECT social.ranking_drain($1)")
-                .bind(chunk)
+                .bind(*chunk)
                 .fetch_one(&mut *tx)
                 .await?;
             tx.commit().await?;
             sqlx::Result::Ok(consumed)
         };
-        match tokio::time::timeout_at(deadline, attempt).await {
-            Err(_) => return Ok(false),
-            Ok(Ok(0)) => return Ok(true),
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) if is_statement_timeout(&error) && chunk > 1 => chunk /= 2,
-            Ok(Err(error)) if is_statement_timeout(&error) => {
+        match attempt.await {
+            Ok(0) => return Ok(true),
+            Ok(_) => *chunk = (*chunk * 2).min(DRAIN_CHUNK),
+            Err(error) if is_statement_timeout(&error) && *chunk > 1 => *chunk /= 2,
+            Err(error) if is_statement_timeout(&error) => {
                 let mut tx = bounded(pool).await?;
                 sqlx::query("SELECT social.ranking_shrink_head()")
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
             }
-            Ok(Err(error)) => return Err(error.into()),
+            Err(error) => return Err(error.into()),
         }
         if tokio::time::Instant::now() >= deadline {
             return Ok(false);
@@ -386,7 +407,12 @@ async fn credit(pool: &PgPool, now: NaiveDateTime, cursor: &mut EndedScan) -> an
     };
     let rows = match attempt.await {
         Ok(rows) => rows,
-        Err(error) if is_statement_timeout(&error) => return Ok(0),
+        Err(error) if is_statement_timeout(&error) => {
+            tracing::warn!(
+                "community ranking credit timed out; it credited nothing, and the next pass tries again"
+            );
+            return Ok(0);
+        }
         Err(error) => return Err(error.into()),
     };
     let mut credited = 0;
@@ -405,17 +431,34 @@ async fn credit(pool: &PgPool, now: NaiveDateTime, cursor: &mut EndedScan) -> an
     Ok(credited)
 }
 
-/// One pass: the drain, within a 3 s budget, then one credit. Credits are
-/// verified against the event as it is now, so a pass whose drain ran out of
-/// time credits safely from what it reached; the journal's rest is drained
-/// on the next pass.
+/// One pass: the drain, within [`DRAIN_BUDGET`], then one credit. Credits
+/// are verified against the event as it is now, so a pass whose drain ran out
+/// of time, or failed, credits safely from what it reached; the journal's rest
+/// is drained on the next pass. A drain error is returned after the credit.
 pub async fn scan_ended(
     pool: &PgPool,
     now: NaiveDateTime,
     cursor: &mut EndedScan,
 ) -> anyhow::Result<u64> {
-    drain(pool, tokio::time::Instant::now() + Duration::from_secs(3)).await?;
-    credit(pool, now, cursor).await
+    let drained = drain(
+        pool,
+        tokio::time::Instant::now() + DRAIN_BUDGET,
+        &mut cursor.drain_chunk,
+    )
+    .await;
+    if let Ok(false) = drained {
+        tracing::warn!(
+            chunk = cursor.drain_chunk,
+            "community ranking journal not emptied within the pass; the next pass goes on"
+        );
+    }
+    let credited = credit(pool, now, cursor).await?;
+    match drained {
+        Err(error) => Err(error.context(format!(
+            "community ranking drain failed; the pass still credited {credited}"
+        ))),
+        Ok(_) => Ok(credited),
+    }
 }
 
 pub fn spawn_jobs(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
