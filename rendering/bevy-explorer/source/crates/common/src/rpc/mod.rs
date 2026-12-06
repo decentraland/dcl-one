@@ -517,10 +517,11 @@ pub struct ReadFileResponse {
 }
 
 /// The IPC encoding of a CRDT component payload, for `LWWEntry::data`, `CrdtGOEntry::data` and
-/// any CRDT entry type added beside them: `binary_bytes`, unless `DCL_IPC_BINARY_CRDT=0`. Either
-/// way a receiver reads both encodings, so the two ends need not agree.
+/// any CRDT entry type added beside them: `binary_bytes`, unless `DCL_IPC_BINARY_CRDT=0`. A
+/// msgpack receiver reads both encodings in either mode (rmp-serde hands a sequence visitor the
+/// bytes of a binary value), so the two ends need not agree.
 pub mod crdt_bytes {
-    use serde::{Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     fn binary() -> bool {
         static BINARY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -536,7 +537,11 @@ pub mod crdt_bytes {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        super::binary_bytes::deserialize(deserializer)
+        if binary() {
+            super::binary_bytes::deserialize(deserializer)
+        } else {
+            Vec::deserialize(deserializer)
+        }
     }
 }
 
