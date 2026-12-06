@@ -998,6 +998,18 @@ WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000,
 -- /v1/nfts?owner=, the wallet leg of /v3/catalog/suggested and the
 -- co-ownership scan: WHERE owner = $1.
 CREATE INDEX nft_owner_idx ON shop.nft (owner) WHERE owner IS NOT NULL;
+-- The profile ownership reads (`owned_items::TOKENS_V2_SQL`, index-only on
+-- the four keys; `TOKENS_V1_SQL`, by owner, Ethereum and the collection's
+-- contract): one owner's tokens together, with what their order needs.
+-- Only bounded columns (`wearable_id` is unbounded text, read from the heap).
+-- `transferred_block >= 0` holds for every row (a block number), and only
+-- those two statements state it: no other reader can use the index, so an
+-- owner's inventory and pages keep `nft_owner_idx`'s plans (with it, the
+-- planner probed this index once per catalogue item for a large owner).
+-- Migrate builds it concurrently after its transaction (CONCURRENT_INDEXES in
+-- schema_migrate.rs); a prebuild by hand is optional (DATABASE.md).
+CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
+    INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
 -- The copies of an item: WHERE (network, contract_address, item_id) = ...
 -- (the index-served /v1/nfts over a matched item set, ?itemId=).
 CREATE INDEX nft_item_idx ON shop.nft (network, contract_address, item_id) WHERE item_id IS NOT NULL;
@@ -20156,6 +20168,10 @@ CREATE TABLE shop.land_listing (
     -- holds the same pair.
     distance_to_plaza smallint NOT NULL DEFAULT -1,
     adjacent_to_road boolean NOT NULL DEFAULT false,
+    -- The token's mint time as the live read takes it for `newest`: its first
+    -- `transfer`'s `block_time` in `land_authz.authz_event` (by block and log
+    -- index), 0 without one. Every row of a token holds the same value.
+    minted_at bigint NOT NULL DEFAULT 0,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
