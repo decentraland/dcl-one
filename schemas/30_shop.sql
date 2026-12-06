@@ -17055,15 +17055,15 @@ SELECT t.id, lower(t.network) FROM shop.trades t
 WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id);
 
 -- The trades the digest step owes a look (`trade_events::digest_candidates_sql`),
--- under their network in lower case: each trade inserted, each trade whose
--- network or contract an update changes, and each trade whose verdict is
--- deleted (a rebuild). Statement triggers fill it whichever binary writes,
--- and only the digest step drains it: after its pass, in one statement, it
--- deletes the rows its snapshot shows need no step (a digest or a failure,
--- no V3 contract, another network, no trade). Append-only, one row per
--- change, so a change committed while the step runs keeps its own row. A
--- verdict any fold writes before the step reaches its trade leaves the
--- trade queued.
+-- under a network in lower case: each trade inserted and each trade whose
+-- network or contract an update changes, under its network; each trade whose
+-- verdict is deleted (a rebuild), under both walked networks. Statement
+-- triggers fill it whichever binary writes, and only the digest step drains
+-- it: after its pass, in one statement, it deletes the rows its snapshot
+-- shows need no step (a digest or a failure, no V3 contract, another
+-- network, no trade). Append-only, one row per change, so a change committed
+-- while the step runs keeps its own row. A verdict any fold writes before
+-- the step reaches its trade leaves the trade queued.
 CREATE TABLE shop.trade_digest_queue (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     trade_id uuid NOT NULL,
@@ -17106,16 +17106,20 @@ AFTER UPDATE ON shop.trades
 REFERENCING OLD TABLE AS previous NEW TABLE AS updated
 FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_updated();
 
--- A deleted verdict takes its digest with it: the trade is queued under the
--- network it is on now, which may not be the one the verdict was stored
--- under (a rebuild deletes by that one). A trade deleted with its verdict
--- has no row left to join.
+-- A deleted verdict takes its digest with it: the trade is queued under
+-- both walked networks. Not only the one its verdict was stored under (a
+-- rebuild deletes by that one), nor only the one this statement sees it on:
+-- an update committed while the delete is open can move the trade, and the
+-- other network's drain can consume that move's row while the verdict it
+-- still sees is settled. The drain of the network the trade is not on drops
+-- its row. A trade deleted with its verdict has no row left to join.
 CREATE FUNCTION shop.queue_trade_digest_unfolded() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO shop.trade_digest_queue (trade_id, network)
-    SELECT t.id, lower(t.network)
-    FROM removed r JOIN shop.trades t ON t.id = r.trade_id;
+    SELECT t.id, n.network
+    FROM removed r JOIN shop.trades t ON t.id = r.trade_id
+    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
     RETURN NULL;
 END;
 $$;

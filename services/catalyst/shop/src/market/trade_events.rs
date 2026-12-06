@@ -562,7 +562,8 @@ fn v3_contracts(chain_id: i64) -> Vec<String> {
 /// none read 30k buffers on Polygon):
 /// - `shop.trade_digest_queue`, which triggers fill whichever binary writes:
 ///   a trade inserted, a trade whose network or contract an update changes,
-///   a trade whose verdict is deleted. Only this step drains it
+///   a trade whose verdict is deleted (under both networks: the trade may be
+///   moving while the delete is open). Only this step drains it
 ///   ([`DIGEST_QUEUE_DRAIN_SQL`]), so a trade whose verdict a fold of any
 ///   binary wrote before the step reached it is still named here;
 /// - the failures due again, through `trade_chain_state_digest_failed_idx`.
@@ -3116,6 +3117,124 @@ ON CONFLICT (id) DO UPDATE
         drain(pool, m).await;
         correction.commit().await.unwrap();
         assert_eq!(same("corrected during the drain").await, vec![v9.clone()]);
+        db.drop().await;
+    }
+
+    /// An Ethereum rebuild holds its verdict delete open while an import
+    /// moves the trade to Polygon's V3 contract and commits, and Polygon's
+    /// drain and fold commit while the old verdict, still visible, is settled
+    /// (a digest, or a recent failure). Once the rebuild commits, Polygon's
+    /// step names the trade, as main's scan does, and still does after
+    /// Ethereum's drain.
+    #[tokio::test]
+    async fn a_verdict_deleted_while_its_trade_moves_is_named_where_the_trade_went() {
+        let Some(db) = crate::market::tests::support::OwnDb::create("trade_digest_move").await
+        else {
+            return;
+        };
+        let pool = &db.pool;
+        let (m, e) = (ChainNet::Matic, ChainNet::Ethereum);
+        let v3 = v3_contracts(m.chain_id())[0].clone();
+        for (n, failed) in [(1u32, false), (2, true)] {
+            let x: String = sqlx::query_scalar(
+                "INSERT INTO shop.trades (network, chain_id, signature, hashed_signature, checks, signer, type, \
+                     expires_at, effective_since, contract) \
+                 VALUES ('ethereum', 1, $1, $1, jsonb_build_object('uses', 1), \
+                     '0x00000000000000000000000000000000000000a1', 'public_nft_order', \
+                     timezone('UTC', now()) + interval '1 day', timezone('UTC', now()) - interval '1 day', \
+                     '0x00000000000000000000000000000000000000c1') \
+                 RETURNING id::text",
+            )
+            .bind(format!("0x{n:064x}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            fold_both(pool, e, 0, 10).await;
+            sqlx::query(
+                "UPDATE shop.trade_chain_state SET \
+                     digest = CASE WHEN $2 THEN NULL ELSE '0x' || repeat('d', 64) END, \
+                     digest_failed_at = CASE WHEN $2 THEN timezone('UTC', now()) - interval '1 minute' END \
+                 WHERE trade_id = $1::uuid",
+            )
+            .bind(&x)
+            .bind(failed)
+            .execute(pool)
+            .await
+            .unwrap();
+            drain(pool, e).await;
+            let what = if failed {
+                "a recent failure"
+            } else {
+                "a digest"
+            };
+
+            let mut rebuild = pool.begin().await.unwrap();
+            TradeEventsIndex::mainnet(e)
+                .clear(&mut rebuild, 0)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE shop.trades SET network = 'matic', contract = $2 WHERE id = $1::uuid",
+            )
+            .bind(&x)
+            .bind(&v3)
+            .execute(pool)
+            .await
+            .unwrap();
+            let pass = async {
+                let mut pass = pool.begin().await.unwrap();
+                sqlx::query(DIGEST_QUEUE_DRAIN_SQL)
+                    .bind(m.db_name())
+                    .bind(v3_contracts(m.chain_id()))
+                    .execute(&mut *pass)
+                    .await
+                    .unwrap();
+                sqlx::query(FOLD_SQL)
+                    .bind(m.db_name())
+                    .bind(10_i64)
+                    .bind(11_i64)
+                    .execute(&mut *pass)
+                    .await
+                    .unwrap();
+                pass.commit().await.unwrap();
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), pass)
+                .await
+                .expect("Polygon's pass does not wait on the open rebuild");
+            let main = candidates(pool, m, MAIN_DIGEST_CANDIDATES_SQL).await;
+            assert_eq!(
+                main,
+                Vec::<String>::new(),
+                "{what}: the old verdict is visible"
+            );
+            assert_eq!(candidates(pool, m, &digest_candidates_sql()).await, main);
+            rebuild.commit().await.unwrap();
+
+            for (step, drained) in [
+                ("the rebuild committed", None),
+                ("Ethereum drained", Some(e)),
+            ] {
+                if let Some(net) = drained {
+                    drain(pool, net).await;
+                }
+                let main = candidates(pool, m, MAIN_DIGEST_CANDIDATES_SQL).await;
+                assert_eq!(main, vec![x.clone()], "{what}, {step}: main's scan");
+                assert_eq!(
+                    candidates(pool, m, &digest_candidates_sql()).await,
+                    main,
+                    "{what}, {step}: the queue"
+                );
+            }
+            sqlx::query(
+                "INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block) \
+                 VALUES ($1::uuid, 'matic', '0x' || repeat('e', 64), 'open', -1)",
+            )
+            .bind(&x)
+            .execute(pool)
+            .await
+            .unwrap();
+            drain(pool, m).await;
+        }
         db.drop().await;
     }
 

@@ -6745,9 +6745,12 @@ recorded, not by testing every trade of the network:
   - when it is inserted;
   - when an update changes its network or its contract (an import's
     correction);
-  - when its verdict is deleted (a rebuild). The queue row takes the network
-    the trade is on now, which may not be the one the verdict was stored
-    under.
+  - when its verdict is deleted (a rebuild), under both walked networks:
+    the verdict was stored under one, the delete sees the trade on one, and
+    an update committed while the delete is open can move the trade to the
+    other, whose drain may already have consumed that move's row while the
+    verdict was still visible. The drain of the network the trade is not on
+    drops its row.
 
   Only the digest step drains it. After its pass, in the fold's transaction,
   one statement deletes the network's rows its snapshot shows need no step:
