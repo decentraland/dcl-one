@@ -18971,6 +18971,10 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
+-- Keep the raw-height index available to already-running walks during upgrade.
+CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
+    WHERE finalized AND NOT verified;
+
 CREATE FUNCTION shop.collection_hint_proof_height(read_hash text, read_block bigint)
 RETURNS numeric LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     SELECT COALESCE(CASE WHEN read_hash IS NOT NULL THEN read_block::numeric END, '-Infinity'::numeric)
@@ -18978,9 +18982,11 @@ $$;
 
 -- Legacy hints have no recorded height to wait for. Giving them the lowest
 -- key lets the same bounded range find them even without a full walk.
+-- The proof queries use these IS TRUE / IS FALSE tests verbatim. With the
+-- raw-height index also installed, this keeps their range on proof height.
 CREATE INDEX collection_hint_pending_proof_idx ON shop.collection_hint
     (network, shop.collection_hint_proof_height(read_hash, read_block))
-    WHERE finalized AND NOT verified;
+    WHERE finalized IS TRUE AND verified IS FALSE;
 
 -- What a collection's initialize set without an event (name, symbol,
 -- creator, approval, editability), read once by the collections index's

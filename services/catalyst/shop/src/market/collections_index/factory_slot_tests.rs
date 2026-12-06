@@ -168,3 +168,146 @@ async fn overlapping_factory_writes_number_the_committed_events() {
     writer.await.unwrap();
     assert_slots(&pool).await;
 }
+
+#[tokio::test]
+async fn a_live_rewind_finishes_before_the_factory_slots_are_seeded() {
+    use super::{ChainIndex, CollectionsIndex};
+
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    // Restore the deployed schema and pause the real rewind between its seed
+    // delete and hint update. The pause uses a key unique to this database.
+    sqlx::raw_sql(
+        "DROP FUNCTION shop.refresh_collection_factory_slots() CASCADE;
+         DROP INDEX shop.collection_event_factory_position_idx, shop.collection_hint_pending_proof_idx;
+         DROP FUNCTION shop.collection_hint_proof_height(text, bigint);
+         DROP TABLE shop.collection_factory_slots, shop.collection_factory_revision;
+         CREATE FUNCTION shop.pause_test_rewind() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(84726); RETURN NULL; END $$;
+         CREATE TRIGGER pause_test_rewind AFTER DELETE ON shop.collection_seed FOR EACH STATEMENT
+             EXECUTE FUNCTION shop.pause_test_rewind();
+         INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
+         VALUES ('matic',10,0,1,'proxy_created','factory','kept'),('matic',20,0,1,'proxy_created','factory','removed');
+         INSERT INTO shop.collection_hint(network,factory,idx,address,finalized,verified,read_block)
+         VALUES ('matic','factory',1,'removed',true,true,20)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut pause = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(84726)")
+        .execute(&mut *pause)
+        .await
+        .unwrap();
+    let mut rewind = pool.begin().await.unwrap();
+    let rewind_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *rewind)
+        .await
+        .unwrap();
+    let writer = tokio::spawn(async move {
+        CollectionsIndex::new()
+            .rewind(&mut rewind, 10)
+            .await
+            .unwrap();
+        rewind.commit().await.unwrap();
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !sqlx::query_scalar::<_, bool>("SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))")
+            .bind(rewind_pid)
+            .fetch_one(&mut *pause)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let migrating = pool.clone();
+        let upgrade = tokio::spawn(async move {
+            crate::db::schema_migrate::migrate(
+                &migrating,
+                crate::db::SCHEMA_SQL,
+                crate::db::MIGRATIONS_SQL,
+            )
+            .await
+            .unwrap()
+        });
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE relation='shop.collection_event'::regclass
+                 AND NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(rewind_pid)
+        .fetch_one(&mut *pause)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        pause.commit().await.unwrap();
+        writer.await.unwrap();
+        upgrade.await.unwrap();
+    })
+    .await
+    .expect("the rewind and the factory-slot upgrade both commit");
+    assert_slots(&pool).await;
+    let surviving: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(addresses) FROM shop.collection_factory_slots")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(surviving, ["kept"]);
+    let demoted: bool = sqlx::query_scalar("SELECT NOT finalized AND NOT verified AND read_block IS NULL FROM shop.collection_hint WHERE address='removed'")
+        .fetch_one(&pool).await.unwrap();
+    assert!(demoted);
+    let replay =
+        crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert!(replay.created.is_empty());
+    assert_slots(&pool).await;
+}
+
+#[tokio::test]
+async fn future_only_hints_do_not_scan_the_pending_network() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO shop.chain_cursor(indexer,network,start_block,last_block,full_history)
+         VALUES ('collections','matic',0,10,true);
+         INSERT INTO shop.collection_hint(network,factory,idx,address,finalized,verified,read_block,read_hash)
+         SELECT 'matic','factory',i,'addr-'||i,true,true,20000+i,'stored' FROM generate_series(1,6250) i;
+         ANALYZE shop.collection_hint;
+         UPDATE shop.collection_hint SET verified=false;
+         SET LOCAL plan_cache_mode=force_generic_plan;",
+    ).execute(&mut *tx).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "PREPARE future_proof AS {}",
+        super::DECIDE_FACTORY_HINTS
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let plan: serde_json::Value = sqlx::query_scalar(
+        "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE future_proof('matic', 'collections')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    // An empty proof can filter the cursor. Scanning the competing raw-height
+    // index would discard all 6,250 hints at execution time.
+    let mut nodes = vec![&plan[0]["Plan"]];
+    while let Some(node) = nodes.pop() {
+        if node["Relation Name"] == "collection_hint" {
+            assert_eq!(node["Actual Rows"].as_f64(), Some(0.0), "{node}");
+            assert_eq!(
+                node["Rows Removed by Filter"].as_f64().unwrap_or(0.0),
+                0.0,
+                "{node}"
+            );
+        }
+        if let Some(children) = node["Plans"].as_array() {
+            nodes.extend(children);
+        }
+    }
+}

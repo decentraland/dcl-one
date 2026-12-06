@@ -7079,9 +7079,13 @@ uses the same index to list uncovered heights, fetch the sampled hashes
 and demote the rows whose hashes changed. A matched legacy row
 takes its creation height so a rewind below that block can invalidate it.
 
-Migration 0120 retires the `(network, read_block)` index. The missing-objects
-step builds its replacement while holding a SHARE lock on the hint table
-until commit.
+The missing-objects step of `catalyst schema migrate` installs the slots
+and their triggers on `shop.collection_event` before building the proof-height
+index on `shop.collection_hint`. These operations hold a SHARE ROW EXCLUSIVE
+lock on the event table and a SHARE lock on the hint table through commit.
+The original `(network, read_block)` index remains available to deployed
+walkers while the schema upgrades. A rewind can finish its hint updates
+before the migrator acquires the event lock and seeds the surviving log.
 
 `shop.collection_factory_slots` holds consecutive groups of 32 creations for
 each network and factory, ordered by block and log index. A group stores the

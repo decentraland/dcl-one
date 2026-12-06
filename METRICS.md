@@ -457,21 +457,21 @@ hints agreed in all 15 cases under both generic and custom plans.
 | Work per pass | Released guard, generic | Maintained slots, generic |
 | --- | ---: | ---: |
 | Empty | 8 | 4 |
-| One newly written recorded hint | 168 | 18 |
+| One newly written recorded hint | 168 | 19 |
 | One newly written legacy hint | 164 | 19 |
 | One displaced ordinal | 304 | 17 |
 | Eight newly written recorded hints | 240 | 76 |
 | Eight displaced ordinals | 374 | 61 |
-| 32 scattered pending hints across two factories | 573 | 391 |
+| 32 scattered pending hints across two factories | 572 | 391 |
 | 6,250 hints beyond the full-history cursor | 57,105 | 4 |
 | All 6,250 eligible | 75,595 | 62,597 |
 
 Across two factories, two and eight scattered hints used 32 and 98
 buffers. After a server restart, one newly written match or displacement
 used 18 or 16. When the hint was already pending at restart the first
-update used 27 or 25, exceeding the single-hint budget of 20. Both took
-under 0.4 ms with the OS cache retained. Eight persisted hints used 84 or
-69 against 104. A full backlog took 73–79 ms with the slots and 42–43 ms
+update used 27 or 25, exceeding the single-hint budget of 20. The persisted match took
+1.55 ms and the displacement 0.49 ms with the OS cache retained. Eight persisted hints used 84 or
+69 against 104. A full backlog took 196–226 ms with the slots and 101–124 ms
 with the guard.
 
 With 6,250 pending heights, the RPC fallback read the five heights beyond
@@ -479,9 +479,9 @@ the cursor in 3 buffers, fetched the two sampled hashes in 3 and demoted
 one orphan in 9 under either plan mode. All three predicates use the
 network and proof height as index conditions.
 
-The source triggers made a single append cost 36 buffers (previously 7),
-eight batched appends 108 (previously 56) and one historical insertion
-displacing the tail 108 (previously 7). A batch of 1,000 ordinary events
+The source triggers made a single append cost 39 buffers (previously 7),
+eight batched appends 112 (previously 56) and one historical insertion
+displacing the tail 82 (previously 7). A batch of 1,000 ordinary events
 used 3,045 in both versions.
 
 ## Ethereum collections-v1 first walk

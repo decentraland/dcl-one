@@ -1420,7 +1420,7 @@ WITH walk AS MATERIALIZED (
     SELECT last_block FROM shop.chain_cursor WHERE network=$1 AND indexer=$2 AND full_history LIMIT 1
 ), pending AS MATERIALIZED (
     SELECT h.ctid AS tid, h.factory, h.idx, h.address, h.read_hash, h.read_block
-    FROM shop.collection_hint h WHERE h.network=$1 AND h.finalized AND NOT h.verified
+    FROM shop.collection_hint h WHERE h.network=$1 AND h.finalized IS TRUE AND h.verified IS FALSE
       AND shop.collection_hint_proof_height(h.read_hash, h.read_block)
           <= COALESCE((SELECT last_block::numeric FROM walk), '-Infinity'::numeric)
 ), factories AS (
@@ -1443,7 +1443,7 @@ WITH walk AS MATERIALIZED (
                     THEN created ELSE h.read_block END,
                CASE WHEN created IS NOT NULL THEN h.read_hash END
         FROM (SELECT (p.by_tid->>h.ctid::text)::bigint AS created OFFSET 0) proof
-    ) FROM proofs p WHERE h.network=$1 AND h.finalized AND NOT h.verified
+    ) FROM proofs p WHERE h.network=$1 AND h.finalized IS TRUE AND h.verified IS FALSE
       AND shop.collection_hint_proof_height(h.read_hash, h.read_block)
           <= COALESCE((SELECT last_block::numeric FROM walk), '-Infinity'::numeric)
       AND p.by_tid ? h.ctid::text
@@ -1500,7 +1500,7 @@ pub async fn revalidate_reads(
     // The heights the walk's log does not decide.
     let heights: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT read_block FROM shop.collection_hint \
-         WHERE network = $1 AND finalized AND NOT verified \
+         WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
            AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
          ORDER BY read_block",
     )
@@ -1534,7 +1534,7 @@ pub async fn revalidate_reads(
         let hashes = block_hashes(rpc, &ask).await?;
         let stored: Vec<(i64, String)> = sqlx::query_as(
             "SELECT DISTINCT read_block, read_hash FROM shop.collection_hint \
-             WHERE network = $1 AND finalized AND NOT verified \
+             WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
                AND shop.collection_hint_proof_height(read_hash, read_block) = ANY(($2::bigint[])::numeric[])",
         )
         .bind(net.db_name())
@@ -1570,7 +1570,7 @@ pub async fn revalidate_reads(
     for (block, hash) in &left {
         undone += sqlx::query(
             "UPDATE shop.collection_hint h SET finalized = false, read_block = NULL, read_hash = NULL, verified = false \
-             WHERE h.network = $1 AND h.finalized AND NOT h.verified \
+             WHERE h.network = $1 AND h.finalized IS TRUE AND h.verified IS FALSE \
                AND shop.collection_hint_proof_height(h.read_hash, h.read_block) = $2::bigint::numeric AND h.read_hash = $3",
         )
         .bind(net.db_name())
@@ -4926,8 +4926,6 @@ mod tests {
         };
         sqlx::raw_sql(
             "DROP INDEX shop.collection_hint_pending_proof_idx;
-             CREATE INDEX collection_hint_pending_idx ON shop.collection_hint(network, read_block) WHERE finalized AND NOT verified;
-             DELETE FROM meta.schema_steps WHERE step='0120_collection_hint_proof_index';
              INSERT INTO shop.collection_hint(network, factory, idx, address, finalized, verified)
              VALUES ('matic','f',0,'a',true,false), ('matic','f',1,'b',true,true)",
         )
@@ -4939,6 +4937,11 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
+        let raw_index: i64 =
+            sqlx::query_scalar("SELECT 'shop.collection_hint_pending_idx'::regclass::oid::bigint")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let index = crate::db::schema_migrate::Object::Index(
             "shop.collection_hint_pending_proof_idx".into(),
         );
@@ -4953,13 +4956,14 @@ mod tests {
             assert_eq!(migration.created.contains(&index), should_create);
             let (valid, keys, predicate): (bool, String, String) = sqlx::query_as(
                 "SELECT indisvalid, pg_get_indexdef(indexrelid), pg_get_expr(indpred, indrelid)
-                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_proof_idx'::regclass AND to_regclass('shop.collection_hint_pending_idx') IS NULL",
+                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_proof_idx'::regclass AND 'shop.collection_hint_pending_idx'::regclass::oid::bigint = $1",
             )
+            .bind(raw_index)
             .fetch_one(&pool)
             .await
             .unwrap();
             assert!(valid && keys.contains("collection_hint_proof_height(read_hash, read_block)"));
-            assert_eq!(predicate, "(finalized AND (NOT verified))");
+            assert_eq!(predicate, "((finalized IS TRUE) AND (verified IS FALSE))");
             let after: Vec<Value> = sqlx::query_scalar(read_hints)
                 .fetch_all(&pool)
                 .await
