@@ -26,6 +26,16 @@
 //! imposter as "none yet"). One periodic job sweeps interrupted landings and
 //! evicts down to the byte budget.
 //!
+//! `IMPOSTERS_DIR` adds durable, realm-specific publications beside that
+//! local store ([`crate::publication`],
+//! `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`), shared by every
+//! replica and never evicted: a request is answered first from the archive
+//! of its own realm (no other realm's archive stands in for it), then as
+//! above. A tile read from the upstream is published under the upstream's
+//! realm key, a baked one under the realm directory the renderer wrote,
+//! and a seed only under a realm its operator names. `IMPOSTER_BAKES_DIR`
+//! moves the bake queue and staging out of the store root ([`bake`]).
+//!
 //! The bake queue sits under the store root and one leased process bakes
 //! it: with a root local to each process, the lease holder bakes its own
 //! misses, and a store root shared between processes lets every replica's
@@ -56,6 +66,7 @@ use serde_json::json;
 
 use crate::filecache::{FileCache, Served, Source, Supply};
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::publication::{PublishedStore, nested};
 use key::{ImposterKey, parse_spec_request, parse_zip_request};
 
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
@@ -79,6 +90,10 @@ pub struct RawSettings {
     pub upstream_url: Option<String>,
     /// The realm key the upstream's tiles are stored under; unset, the default.
     pub upstream_realm: Option<String>,
+    /// `IMPOSTERS_DIR`: the durable publications; unset, none.
+    pub publication_dir: Option<PathBuf>,
+    /// `IMPOSTER_BAKES_DIR`: the bake workspace; unset, under the store root.
+    pub bake_dir: Option<PathBuf>,
     pub bake: RawBakeSettings,
 }
 
@@ -114,6 +129,10 @@ pub struct Settings {
     pub mem_cache_bytes: usize,
     /// Read-through for a missed tile; `None` = no upstream.
     pub upstream: Option<Upstream>,
+    /// `IMPOSTERS_DIR`; `None` = the local store alone.
+    pub publication_dir: Option<PathBuf>,
+    /// `IMPOSTER_BAKES_DIR`; `None` = `bake/` and `tmp/` under the store root.
+    pub bake_dir: Option<PathBuf>,
     /// Bake-on-miss; `None` = off.
     pub bake: Option<bake::BakeConfig>,
     pub bake_max_failures: u32,
@@ -146,6 +165,27 @@ impl Settings {
             }
             None => None,
         };
+        for (name, dir) in [
+            ("IMPOSTERS_DIR", &raw.publication_dir),
+            ("IMPOSTER_BAKES_DIR", &raw.bake_dir),
+        ] {
+            if let Some(dir) = dir {
+                anyhow::ensure!(dir.is_absolute(), "{name} must be absolute");
+            }
+        }
+        if let Some(published) = &raw.publication_dir {
+            anyhow::ensure!(
+                !nested(published, &store_root) && !nested(&store_root, published),
+                "IMPOSTERS_DIR and BVIMPOSTERS_STORE_ROOT must not contain each other: \
+                 the store's eviction must never reach a publication"
+            );
+            if let Some(bakes) = &raw.bake_dir {
+                anyhow::ensure!(
+                    !nested(bakes, published) && !nested(published, bakes),
+                    "IMPOSTER_BAKES_DIR must lie outside IMPOSTERS_DIR: bake work stays local"
+                );
+            }
+        }
         let bake = if raw.bake.enabled {
             let server = non_empty(&raw.bake.impost_server)
                 .context("BVIMPOSTERS_IMPOST_SERVER (the realm the renderer loads) is required with BVIMPOSTERS_BAKE_ENABLED")?;
@@ -177,6 +217,8 @@ impl Settings {
                     .unwrap_or(DEFAULT_MEM_CACHE_BYTES),
             ),
             upstream,
+            publication_dir: raw.publication_dir,
+            bake_dir: raw.bake_dir,
             bake,
             bake_max_failures: raw
                 .bake
@@ -193,6 +235,8 @@ impl Settings {
             store_max_bytes: u64::MAX,
             mem_cache_bytes: 64 << 20,
             upstream: None,
+            publication_dir: None,
+            bake_dir: None,
             bake: None,
             bake_max_failures: 3,
             bake_quarantine_secs: 86_400,
@@ -204,6 +248,8 @@ pub struct State {
     pub settings: Settings,
     pub store: Arc<FileCache>,
     pub supply: Supply<ImposterKey>,
+    /// `IMPOSTERS_DIR`: the realm-specific durable publications.
+    pub published: Option<PublishedStore>,
     /// The bake failure quarantine (`<store root>/quarantine.json`).
     pub quarantine: Arc<quarantine::Quarantine>,
     pub bake: Option<Arc<bake::BakeQueue>>,
@@ -242,6 +288,15 @@ impl State {
             upstream_realm = settings.upstream.as_ref().map(|u| u.realm.as_str()),
             "imposter supply"
         );
+        let published = settings
+            .publication_dir
+            .clone()
+            .map(|root| {
+                PublishedStore::open(root.clone()).with_context(|| {
+                    format!("opening the imposter publications at {}", root.display())
+                })
+            })
+            .transpose()?;
         let quarantine = Arc::new(quarantine::Quarantine::load(
             settings.store_root.join("quarantine.json"),
             settings.bake_max_failures,
@@ -249,10 +304,16 @@ impl State {
         ));
         let bake = settings.bake.clone().map(|cfg| {
             tracing::info!(bin = %cfg.bin, server = %cfg.server, queue_depth = cfg.queue_depth, "imposter bake-on-miss enabled");
-            bake::BakeQueue::new(cfg, store.clone(), quarantine.clone())
+            let target = bake::BakeTarget::new(
+                store.clone(),
+                settings.bake_dir.clone(),
+                published.clone(),
+            );
+            bake::BakeQueue::new(cfg, target, quarantine.clone())
         });
         Ok(Arc::new(Self {
             supply: Supply::new(store.clone(), settings.mem_cache_bytes),
+            published,
             settings,
             store,
             quarantine,
@@ -327,6 +388,7 @@ async fn status(AxState(state): AxState<Shared>) -> Response {
         "store_entries": usage.entries,
         "budget_bytes": state.store.max_bytes(),
         "bake_enabled": state.bake.is_some(),
+        "publications": state.published.is_some(),
         "bake_queue": bake_queue.iter().map(key::TileKey::label).collect::<Vec<_>>(),
         "bake_inflight": bake_inflight.map(|tile| tile.label()),
         "quarantine": quarantine,
@@ -381,13 +443,37 @@ async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Opti
     Ok(Some(body))
 }
 
+/// The archive published for the request's own realm, if any.
+async fn read_published(state: &State, realm: &str, key: &ImposterKey) -> Option<Bytes> {
+    let published = state.published.as_ref()?;
+    let dir = key::realm_dir_of_encoded(realm)?;
+    published
+        .read(&key.published_rel(&dir))
+        .await
+        .map(Bytes::from)
+}
+
+/// Lands an upstream zip in the local store and, with publications on,
+/// publishes it under the upstream's own realm key (never the request's).
+async fn land_upstream(state: &State, key: &ImposterKey, bytes: Bytes) -> anyhow::Result<()> {
+    state.store.land(&key.rel(), &bytes).await?;
+    if let (Some(published), Some(up)) = (&state.published, &state.settings.upstream)
+        && let Some(dir) = key::realm_dir_of(&up.realm)
+    {
+        published
+            .publish_async(&key.published_rel(&dir), bytes)
+            .await?;
+    }
+    Ok(())
+}
+
 pub async fn imposter(
     AxState(state): AxState<Shared>,
-    Path((_realm, level, file)): Path<(String, String, String)>,
+    Path((realm, level, file)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
     if file.ends_with("-spec.json") {
-        return spec(&state, &level, &file).await;
+        return spec(&state, &realm, &level, &file).await;
     }
     let Some(key) = parse_zip_request(&level, &file) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -395,14 +481,18 @@ pub async fn imposter(
     if etag_matches(&headers, key.crc) {
         return not_modified(key.crc);
     }
+    if let Some(bytes) = read_published(&state, &realm, &key).await {
+        return zip_response(bytes, key.crc, Source::Published);
+    }
     let served = if state.settings.upstream.is_some() && key::within_bake_bounds(&key.tile) {
         state
             .supply
-            .get(
+            .get_into(
                 &key,
                 &key.rel(),
                 || fetch_upstream(&state, &key),
                 |_| Ok(()),
+                |bytes| land_upstream(&state, &key, bytes),
             )
             .await
     } else {
@@ -425,11 +515,15 @@ pub async fn imposter(
     }
 }
 
-async fn spec(state: &Shared, level: &str, file: &str) -> Response {
+async fn spec(state: &Shared, realm: &str, level: &str, file: &str) -> Response {
     let Some(key) = parse_spec_request(level, file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(zip) = state.supply.get_local(&key, &key.rel()).await else {
+    let zip = match read_published(state, realm, &key).await {
+        Some(zip) => Some(zip),
+        None => state.supply.get_local(&key, &key.rel()).await,
+    };
+    let Some(zip) = zip else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match zips::extract_spec(&zip, &key) {
@@ -489,6 +583,7 @@ fn zip_response(bytes: Bytes, crc: u32, source: Source) -> Response {
     let source_value = match source {
         Source::Store => HeaderValue::from_static("store"),
         Source::Upstream => HeaderValue::from_static("cdn"),
+        Source::Published => HeaderValue::from_static("published"),
     };
     let mut response = (
         [
@@ -952,5 +1047,143 @@ mod tests {
         assert_eq!(bake.server, "http://127.0.0.1:5210");
         assert_eq!(bake.bin, "impost");
         assert_eq!(bake.queue_depth, 1);
+    }
+
+    fn realm_zip(x: i32, y: i32, crc: u32, fill: u8) -> Vec<u8> {
+        let spec = json!({"imposters": {}, "crc": crc});
+        zips::stored_zip_bytes(&[
+            (
+                format!("{x},{y}-spec.json"),
+                serde_json::to_vec(&spec).unwrap(),
+            ),
+            (format!("{x},{y}.boimp"), vec![fill; 64]),
+            (format!("{x},{y}-floor.boimp"), vec![fill; 32]),
+        ])
+        .unwrap()
+    }
+
+    async fn body_of(response: Response) -> (StatusCode, Option<String>, Vec<u8>) {
+        let status = response.status();
+        let source = response
+            .headers()
+            .get("x-bvi-source")
+            .map(|v| v.to_str().unwrap().to_string());
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, source, body)
+    }
+
+    async fn get_in_realm(state: &Shared, realm: &str, level: u8, file: String) -> Response {
+        imposter(
+            AxState(state.clone()),
+            Path((realm.to_string(), level.to_string(), file)),
+            HeaderMap::new(),
+        )
+        .await
+    }
+
+    /// Two realms bake the same tile coordinates on pod A; after its local
+    /// store evicts everything, pod B (a replacement with an empty store,
+    /// no upstream and no baker) serves each realm its own bytes and spec,
+    /// and a third realm none of them.
+    #[tokio::test]
+    async fn realm_archives_survive_replacement_and_eviction_without_aliasing() {
+        let dir = tempdir("imp-publications");
+        let shared = dir.0.join("shared");
+        let realm_a = "https://realm-a.example.test/main";
+        let realm_b = "https://realm-b.example.test";
+        let enc_a = key::realm_dir_of(realm_a).unwrap();
+        let enc_b = key::realm_dir_of(realm_b).unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+
+        let mut settings = Settings::for_tests(dir.0.join("a"));
+        settings.publication_dir = Some(shared.clone());
+        settings.bake_dir = Some(dir.0.join("bakes-a"));
+        let pod_a = State::new(settings, crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        let staging = dir.0.join("bakes-a/staging/bake-fixture");
+        for (enc, fill) in [(&enc_a, 1u8), (&enc_b, 2u8)] {
+            let level = staging.join("imposters/realms").join(enc).join("0");
+            std::fs::create_dir_all(&level).unwrap();
+            std::fs::write(level.join(key.zip_name()), realm_zip(2, 4, 777, fill)).unwrap();
+        }
+        let target = bake::BakeTarget::new(
+            pod_a.store.clone(),
+            Some(dir.0.join("bakes-a")),
+            pod_a.published.clone(),
+        );
+        assert!(bake::harvest(&target, &staging, 0).unwrap() >= 1);
+        assert!(
+            !dir.0.join("a/bake").exists(),
+            "the bake workspace stays out of the store root"
+        );
+        let published = pod_a.published.clone().unwrap();
+        for enc in [&enc_a, &enc_b] {
+            assert!(published.contains(&key.published_rel(enc)));
+        }
+        let landed: Vec<_> = pod_a.store.scan().into_iter().map(|(p, _, _)| p).collect();
+        for path in &landed {
+            let f = std::fs::File::options().write(true).open(path).unwrap();
+            f.set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)),
+            )
+            .unwrap();
+        }
+        // A byte budget of zero evicts every entry past its protection age.
+        FileCache::new(dir.0.join("a"), 0).evict_pass().unwrap();
+        assert_eq!(pod_a.store.usage().entries, 0);
+        drop(pod_a);
+
+        let mut settings = Settings::for_tests(dir.0.join("b"));
+        settings.publication_dir = Some(shared);
+        let pod_b = State::new(settings, crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        for (enc, fill) in [(&enc_a, 1u8), (&enc_b, 2u8)] {
+            let (status, source, body) =
+                body_of(get_in_realm(&pod_b, enc, 0, key.zip_name()).await).await;
+            assert_eq!(status, StatusCode::OK, "{enc}");
+            assert_eq!(source.as_deref(), Some("published"));
+            assert_eq!(body, realm_zip(2, 4, 777, fill));
+            let (status, _, spec) =
+                body_of(get_in_realm(&pod_b, enc, 0, "2,4.777-spec.json".to_string()).await).await;
+            assert_eq!(status, StatusCode::OK);
+            let spec: serde_json::Value = serde_json::from_slice(&spec).unwrap();
+            assert_eq!(spec["crc"], 777);
+        }
+        let other = key::realm_dir_of("https://realm-c.example.test").unwrap();
+        let (status, _, _) = body_of(get_in_realm(&pod_b, &other, 0, key.zip_name()).await).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "no other realm's archive stands in"
+        );
+    }
+
+    #[test]
+    fn publication_directories_stay_apart_from_the_store_and_bakes() {
+        let raw = |publication: &str, bakes: Option<&str>| RawSettings {
+            store_root: Some("/var/lib/catalyst/bvimposters".into()),
+            publication_dir: Some(PathBuf::from(publication)),
+            bake_dir: bakes.map(PathBuf::from),
+            ..RawSettings::default()
+        };
+        assert!(
+            Settings::resolve(raw(
+                "/shared/imposters",
+                Some("/local/scratch/imposter-bakes")
+            ))
+            .is_ok()
+        );
+        assert!(Settings::resolve(raw("/var/lib/catalyst/bvimposters/store/pub", None)).is_err());
+        assert!(Settings::resolve(raw("/var/lib/catalyst", None)).is_err());
+        assert!(
+            Settings::resolve(raw("/shared/imposters", Some("/shared/imposters/bakes"))).is_err()
+        );
+        assert!(Settings::resolve(raw("relative", None)).is_err());
     }
 }

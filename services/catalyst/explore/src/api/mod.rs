@@ -206,6 +206,9 @@ pub struct Settings {
     /// cache of fetched objects (`/var/lib/catalyst/ab-cdn`, 20 GiB).
     pub ab_cdn_cache_dir: std::path::PathBuf,
     pub ab_cdn_cache_max_bytes: u64,
+    /// `ASSET_BUNDLES_DIR`: the durable publications beside the cache;
+    /// `None` keeps fetched objects in the cache alone.
+    pub ab_cdn_publication_dir: Option<std::path::PathBuf>,
     /// `SATELLITE_MIRROR_UPSTREAM_URL`: the directory serving `manifest.json`
     /// and `<cx>/<cy>.png` region renders (unset: no satellite mirror);
     /// `SATELLITE_MIRROR_INTERVAL_SECS`.
@@ -289,6 +292,7 @@ impl Settings {
             ab_cdn_enabled: true,
             ab_cdn_cache_dir: std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir),
             ab_cdn_cache_max_bytes: config.explore.ab_cdn_cache_max_bytes,
+            ab_cdn_publication_dir: config.explore.asset_bundles_dir.clone(),
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -385,6 +389,7 @@ impl Settings {
             ab_cdn_cache_dir: std::env::temp_dir()
                 .join(format!("catalyst-ab-cdn-tests-{}", std::process::id())),
             ab_cdn_cache_max_bytes: u64::MAX,
+            ab_cdn_publication_dir: None,
             satellite_upstream: None,
             satellite_interval: satellite::DEFAULT_INTERVAL,
             satellite_allow_private: false,
@@ -587,6 +592,7 @@ impl State {
         let ab_cdn = ab_cdn::Cache::new(
             settings.ab_cdn_cache_dir.clone(),
             settings.ab_cdn_cache_max_bytes,
+            settings.ab_cdn_publication_dir.clone(),
         )?;
         let onboarding = Arc::new(onboarding::OnboardingState::new(pool.clone()));
         let state = Arc::new(Self {

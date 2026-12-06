@@ -455,6 +455,15 @@ enum BvimpostersCommand {
             default_value = "/var/lib/catalyst/bvimposters"
         )]
         store_root: String,
+        /// Import into the durable publications (`IMPOSTERS_DIR`) instead of
+        /// the store; needs `--realm`.
+        #[arg(long, env = "IMPOSTERS_DIR")]
+        imposters_dir: Option<std::path::PathBuf>,
+        /// The realm the cache was rendered for (such as
+        /// `https://realm-provider.decentraland.org/main`); the cache layout
+        /// names none, so a publication import refuses to guess it.
+        #[arg(long)]
+        realm: Option<String>,
     },
     /// Move every stored zip the list names (`{level}/{x},{y}.{crc}[.zip]`
     /// per line) out of the store; the list defaults to
@@ -1257,9 +1266,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 BvimpostersCommand::Seed {
                     realm_cache_dir,
                     store_root,
+                    imposters_dir,
+                    realm,
                 },
         } => {
             tracing_subscriber::fmt().with_target(false).init();
+            if let Some(imposters_dir) = imposters_dir {
+                let realm = realm
+                    .filter(|r| !r.trim().is_empty())
+                    .context("importing into IMPOSTERS_DIR needs --realm: the cache names none")?;
+                let published = explore::publication::PublishedStore::open(imposters_dir)?;
+                let counts = explore::imposters::seed::seed_published(
+                    &published,
+                    &realm,
+                    Path::new(&realm_cache_dir),
+                )?;
+                println!(
+                    "imported {} skipped {} crc0 {} incomplete {}",
+                    counts.imported, counts.skipped, counts.crc0, counts.incomplete
+                );
+                return Ok(());
+            }
             let store =
                 explore::filecache::FileCache::new(Path::new(&store_root).to_path_buf(), u64::MAX);
             store

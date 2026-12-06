@@ -5,14 +5,21 @@
 //! skipped (nothing baked there), a tile missing a member or with an
 //! unreadable spec is counted incomplete, and a zip already in the store is
 //! left alone.
+//!
+//! [`seed_published`] imports the same cache into the durable publications
+//! (`IMPOSTERS_DIR`) instead, under the realm the operator names: the cache
+//! layout carries no realm, so none is guessed. Each zip passes the check a
+//! fetched or baked one does ([`zips::verify_zip`]) and is published as
+//! they are ([`crate::publication`]).
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use crate::filecache::FileCache;
-use crate::imposters::key::{ImposterKey, MAX_LEVEL};
+use crate::imposters::key::{ImposterKey, MAX_LEVEL, realm_dir_of};
 use crate::imposters::zips;
+use crate::publication::PublishedStore;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SeedCounts {
@@ -23,6 +30,52 @@ pub struct SeedCounts {
 }
 
 pub fn seed_into(store: &FileCache, source: &Path) -> Result<SeedCounts> {
+    seed_with(
+        source,
+        |key| store.path(&key.rel()),
+        |target, bytes| {
+            let tmp = store
+                .tmp_dir()
+                .join(format!("seed-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&tmp, target).with_context(|| format!("landing {}", target.display()))
+        },
+    )
+}
+
+/// Imports `source` into the publications under `realm` (the realm itself,
+/// such as `https://realm-provider.decentraland.org/main`, not its encoding).
+pub fn seed_published(
+    published: &PublishedStore,
+    realm: &str,
+    source: &Path,
+) -> Result<SeedCounts> {
+    let dir = realm_dir_of(realm)
+        .with_context(|| format!("{realm:?} names no realm to publish imposters under"))?;
+    seed_with(
+        source,
+        |key| published.path(&key.published_rel(&dir)),
+        |target, bytes| {
+            let rel = target
+                .strip_prefix(published.root())
+                .ok()
+                .and_then(|rel| rel.to_str())
+                .context("a published path lies under its root")?;
+            published.publish(rel, bytes).map(|_| ())
+        },
+    )
+}
+
+/// Walks `source`; `target` names where a key's zip goes (`None` refuses
+/// the key), and `write` puts a verified zip there.
+fn seed_with(
+    source: &Path,
+    target_of: impl Fn(&ImposterKey) -> Option<std::path::PathBuf>,
+    write: impl Fn(&Path, &[u8]) -> Result<()>,
+) -> Result<SeedCounts> {
     let mut counts = SeedCounts::default();
     for level in 0..=MAX_LEVEL {
         let dir = source.join(level.to_string());
@@ -71,7 +124,7 @@ pub fn seed_into(store: &FileCache, source: &Path) -> Result<SeedCounts> {
                 counts.incomplete += 1;
                 continue;
             }
-            let Some(target) = store.path(&key.rel()) else {
+            let Some(target) = target_of(&key) else {
                 counts.incomplete += 1;
                 continue;
             };
@@ -92,16 +145,12 @@ pub fn seed_into(store: &FileCache, source: &Path) -> Result<SeedCounts> {
                         .with_context(|| format!("reading {}", floor_path.display()))?,
                 ),
             ];
-            let tmp = store
-                .tmp_dir()
-                .join(format!("seed-{}", uuid::Uuid::new_v4()));
-            std::fs::write(&tmp, zips::stored_zip_bytes(&members)?)
-                .with_context(|| format!("writing {}", tmp.display()))?;
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
+            let zip = zips::stored_zip_bytes(&members)?;
+            if zips::verify_zip(&zip, &key).is_err() {
+                counts.incomplete += 1;
+                continue;
             }
-            std::fs::rename(&tmp, &target)
-                .with_context(|| format!("landing {}", target.display()))?;
+            write(&target, &zip)?;
             counts.imported += 1;
         }
     }
@@ -174,5 +223,32 @@ mod tests {
             (again.imported, again.skipped, again.crc0, again.incomplete),
             (0, 2, 1, 1)
         );
+    }
+
+    #[test]
+    fn seeds_publications_only_under_a_named_realm() {
+        let dir = tempdir("imposters-seed-published");
+        let corpus = dir.0.join("corpus");
+        write_triple(&corpus.join("0"), 0, 100, 3504527830);
+        let published = PublishedStore::open(dir.0.join("pub")).unwrap();
+        for ambiguous in ["", "..", ".x"] {
+            assert!(seed_published(&published, ambiguous, &corpus).is_err());
+        }
+        assert!(
+            std::fs::read_dir(published.root())
+                .unwrap()
+                .next()
+                .is_none(),
+            "nothing imported without a realm"
+        );
+        let realm = "https://realm-provider.decentraland.org/main";
+        let counts = seed_published(&published, realm, &corpus).unwrap();
+        assert_eq!((counts.imported, counts.skipped), (1, 0));
+        let key = ImposterKey::new(0, 0, 100, 3504527830).unwrap();
+        let rel = key.published_rel(&realm_dir_of(realm).unwrap());
+        let bytes = std::fs::read(published.path(&rel).unwrap()).unwrap();
+        zips::verify_zip(&bytes, &key).unwrap();
+        let again = seed_published(&published, realm, &corpus).unwrap();
+        assert_eq!((again.imported, again.skipped), (0, 1));
     }
 }

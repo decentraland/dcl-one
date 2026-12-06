@@ -1,5 +1,7 @@
 //! The explore plane's settings: mirrors, the boot surface, imposters and the AB CDN.
 
+use std::path::PathBuf;
+
 use clap::Args;
 
 /// Explore: the places, world-catalogue and events mirrors and the explorer boot surface.
@@ -189,6 +191,14 @@ pub struct ExploreConfig {
     #[arg(long, env = "AB_CDN_CACHE_MAX_BYTES", default_value_t = 21_474_836_480)]
     pub ab_cdn_cache_max_bytes: u64,
 
+    /// The durable asset-bundle publications (`<producer-key>`: bundles and
+    /// their manifests) every replica shares; absolute, apart from
+    /// `AB_CDN_CACHE_DIR`. Unset, fetched objects stay in the evicting cache
+    /// alone. Set, a fetched bundle is published here and kept until
+    /// retired explicitly; a manifest only once the files it lists are.
+    #[arg(long, env = "ASSET_BUNDLES_DIR", value_parser = absolute_dir)]
+    pub asset_bundles_dir: Option<PathBuf>,
+
     /// The explorer mirrors' sources (the mirror posture's: Decentraland's);
     /// an empty one runs no mirror of it.
     #[arg(long, env = "EXPLORER_LISTS_SOURCE_URL", default_value = "")]
@@ -317,6 +327,21 @@ pub struct ImpostersConfig {
     )]
     pub bvimposters_mem_cache_bytes: u64,
 
+    /// The durable completed imposter archives every replica shares
+    /// (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`); absolute, apart
+    /// from `BVIMPOSTERS_STORE_ROOT`. Unset, tiles stay in the evicting,
+    /// realm-independent store alone. Set, a request is served from its own
+    /// realm's archive first, and bakes and upstream reads publish here
+    /// under the realm that produced them.
+    #[arg(long, env = "IMPOSTERS_DIR", value_parser = absolute_dir)]
+    pub imposters_dir: Option<PathBuf>,
+
+    /// The local workspace of imposter bakes (queue markers, locks and the
+    /// renderer's staging) in place of `<BVIMPOSTERS_STORE_ROOT>/bake` and
+    /// `<BVIMPOSTERS_STORE_ROOT>/tmp`; absolute, outside `IMPOSTERS_DIR`.
+    #[arg(long, env = "IMPOSTER_BAKES_DIR", value_parser = absolute_dir)]
+    pub imposter_bakes_dir: Option<PathBuf>,
+
     /// The imposter CDN a missed tile is read through from (verified, then kept
     /// in the store); empty, no upstream. A mirror posture names the community
     /// imposter CDN. Temporary, until this node bakes its own tiles
@@ -413,8 +438,58 @@ pub struct AbCdnConfig {
     pub map_dissolved_estate_image_url: String,
 }
 
+/// A directory override must be absolute: a relative one would follow the
+/// working directory of whichever command opened it.
+fn absolute_dir(value: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!("{value:?} is not an absolute path"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn publication_directories_are_opt_in_and_absolute() {
+        let unset =
+            crate::config::Config::parse_env_for_tests([("DATABASE_URL", "postgres://x/y")])
+                .unwrap();
+        assert_eq!(unset.explore.asset_bundles_dir, None);
+        assert_eq!(unset.imposters.imposters_dir, None);
+        assert_eq!(unset.imposters.imposter_bakes_dir, None);
+        let set = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres://x/y"),
+            ("ASSET_BUNDLES_DIR", "/shared/asset-bundles"),
+            ("IMPOSTERS_DIR", "/shared/imposters"),
+            ("IMPOSTER_BAKES_DIR", "/local/scratch/imposter-bakes"),
+        ])
+        .unwrap();
+        assert_eq!(
+            set.explore.asset_bundles_dir.as_deref(),
+            Some(std::path::Path::new("/shared/asset-bundles"))
+        );
+        assert_eq!(
+            set.imposters.imposters_dir.as_deref(),
+            Some(std::path::Path::new("/shared/imposters"))
+        );
+        assert_eq!(
+            set.imposters.imposter_bakes_dir.as_deref(),
+            Some(std::path::Path::new("/local/scratch/imposter-bakes"))
+        );
+        for name in ["ASSET_BUNDLES_DIR", "IMPOSTERS_DIR", "IMPOSTER_BAKES_DIR"] {
+            assert!(
+                crate::config::Config::parse_env_for_tests([
+                    ("DATABASE_URL", "postgres://x/y"),
+                    (name, "relative/dir"),
+                ])
+                .is_err(),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn upcoming_summary_opt_in_is_independent_of_a_moderation_webhook() {
         let disabled = crate::config::Config::parse_env_for_tests([

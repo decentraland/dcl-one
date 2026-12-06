@@ -297,7 +297,7 @@ impl FileCache {
         usage
     }
 
-    fn scan(&self) -> Vec<(PathBuf, SystemTime, u64)> {
+    pub(crate) fn scan(&self) -> Vec<(PathBuf, SystemTime, u64)> {
         let mut entries = Vec::new();
         let mut stack = vec![(self.store_dir(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
@@ -417,6 +417,8 @@ const MISS_MAX_ENTRIES: usize = 65536;
 pub enum Source {
     Store,
     Upstream,
+    /// A durable publication (`crate::publication`), outside this cache.
+    Published,
 }
 
 pub enum Served {
@@ -515,6 +517,32 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         Fut: Future<Output = Result<Option<Vec<u8>>>>,
         V: FnOnce(&[u8]) -> Result<()>,
     {
+        let store = self.store.clone();
+        let target = rel.to_string();
+        self.get_into(key, rel, fetch, verify, |bytes| async move {
+            store.land(&target, &bytes).await
+        })
+        .await
+    }
+
+    /// [`Self::get`], with a fetched and verified body kept by `land`
+    /// rather than landed in the file alone (a durable publication beside
+    /// it, `crate::publication`).
+    pub async fn get_into<F, Fut, V, L, LFut>(
+        &self,
+        key: &K,
+        rel: &str,
+        fetch: F,
+        verify: V,
+        land: L,
+    ) -> Result<Served>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Option<Vec<u8>>>>,
+        V: FnOnce(&[u8]) -> Result<()>,
+        L: FnOnce(Bytes) -> LFut,
+        LFut: Future<Output = Result<()>>,
+    {
         if let Some(bytes) = self.cached(key, rel) {
             return Ok(Served::Hit(bytes, Source::Store));
         }
@@ -533,7 +561,7 @@ impl<K: Clone + Hash + Eq> Supply<K> {
                     Ok(Some(bytes)) => {
                         verify(&bytes)?;
                         let bytes = Bytes::from(bytes);
-                        self.store.land(rel, &bytes).await?;
+                        land(bytes.clone()).await?;
                         self.remember(key, bytes.clone());
                         Ok(Served::Hit(bytes, Source::Upstream))
                     }

@@ -10,6 +10,14 @@
 //! name must be the spec's) and landed in the store, then the store is
 //! evicted back under its budget.
 //!
+//! With `IMPOSTERS_DIR` set, each verified zip is also published there
+//! under the realm directory the renderer wrote it in
+//! (`realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`, [`crate::publication`]);
+//! a zip under a realm directory that is no valid encoded realm is landed
+//! in the store alone. `IMPOSTER_BAKES_DIR` moves the queue and the staging
+//! directories out of the store root into that local workspace
+//! (`wanted/`, `inflight/`, `staging/`).
+//!
 //! The queue lives under the store root (`BVIMPOSTERS_STORE_ROOT`): a miss
 //! leaves a marker `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of
 //! them, a tile once), and the worker, while its process holds the
@@ -45,9 +53,10 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::filecache::FileCache;
-use crate::imposters::key::{TileKey, parse_zip_request};
+use crate::imposters::key::{TileKey, parse_zip_request, realm_dir_of_encoded};
 use crate::imposters::quarantine::Quarantine;
 use crate::imposters::zips;
+use crate::publication::PublishedStore;
 
 /// How often the baker looks for markers other processes left ([`BakeConfig::poll`]).
 pub const POLL: Duration = Duration::from_secs(5);
@@ -79,10 +88,70 @@ pub struct BakeConfig {
     pub poll: Duration,
 }
 
+/// Where bakes work and where their zips go.
+#[derive(Clone)]
+pub struct BakeTarget {
+    pub store: Arc<FileCache>,
+    /// The queue's `wanted/` and `inflight/` directories.
+    pub queue_dir: PathBuf,
+    /// Each bake's private staging directory goes beneath this.
+    pub staging_dir: PathBuf,
+    /// `IMPOSTERS_DIR`: every harvested zip is published here too.
+    pub published: Option<PublishedStore>,
+}
+
+impl BakeTarget {
+    /// The queue under `<store root>/bake`, staging in the store's `tmp/`,
+    /// the zips into the store alone.
+    pub fn legacy(store: Arc<FileCache>) -> Self {
+        Self {
+            queue_dir: store.root().join("bake"),
+            staging_dir: store.tmp_dir(),
+            store,
+            published: None,
+        }
+    }
+
+    /// `IMPOSTER_BAKES_DIR` (`workspace`) and `IMPOSTERS_DIR` (`published`)
+    /// over the legacy layout.
+    pub fn new(
+        store: Arc<FileCache>,
+        workspace: Option<PathBuf>,
+        published: Option<PublishedStore>,
+    ) -> Self {
+        let mut target = Self::legacy(store);
+        if let Some(workspace) = workspace {
+            target.queue_dir = workspace.clone();
+            target.staging_dir = workspace.join("staging");
+            sweep_abandoned_staging(&target.staging_dir);
+        }
+        target.published = published;
+        target
+    }
+}
+
+/// Removes staging directories a bake left more than a day ago (the store's
+/// `tmp/` sweep covers the legacy layout).
+fn sweep_abandoned_staging(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff = SystemTime::now() - Duration::from_secs(86_400);
+    for entry in rd.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|md| md.modified())
+            .is_ok_and(|m| m < cutoff);
+        if old && entry.file_name().to_string_lossy().starts_with("bake-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub struct BakeQueue {
     cfg: BakeConfig,
     http: reqwest::Client,
-    store: Arc<FileCache>,
+    target: BakeTarget,
     quarantine: Arc<Quarantine>,
     wanted: PathBuf,
     inflight: PathBuf,
@@ -172,9 +241,9 @@ struct Claim {
 }
 
 impl BakeQueue {
-    pub fn new(cfg: BakeConfig, store: Arc<FileCache>, quarantine: Arc<Quarantine>) -> Arc<Self> {
-        let wanted = store.root().join("bake/wanted");
-        let inflight = store.root().join("bake/inflight");
+    pub fn new(cfg: BakeConfig, target: BakeTarget, quarantine: Arc<Quarantine>) -> Arc<Self> {
+        let wanted = target.queue_dir.join("wanted");
+        let inflight = target.queue_dir.join("inflight");
         for dir in [&wanted, &inflight] {
             if let Err(e) = std::fs::create_dir_all(dir) {
                 tracing::warn!(dir = %dir.display(), error = %e, "creating the bake queue");
@@ -183,7 +252,7 @@ impl BakeQueue {
         Arc::new(Self {
             cfg,
             http: realm_client(),
-            store,
+            target,
             quarantine,
             wanted,
             inflight,
@@ -377,7 +446,7 @@ impl BakeQueue {
                 tracing::info!(tile = %tile.label(), %reason, "bake deferred, realm not ready");
             } else {
                 let outcome = tokio::select! {
-                    result = run_bake(&self.cfg, self.store.clone(), tile) => result,
+                    result = run_bake(&self.cfg, &self.target, tile) => result,
                     _ = cancel.cancelled() => {
                         self.requeue(&tile, &wanted, &claim);
                         return;
@@ -475,9 +544,9 @@ fn kill_group(pid: u32) {
     }
 }
 
-pub async fn run_bake(cfg: &BakeConfig, store: Arc<FileCache>, tile: TileKey) -> Result<usize> {
-    let staging = store
-        .tmp_dir()
+pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> Result<usize> {
+    let staging = target
+        .staging_dir
         .join(format!("bake-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&staging)
         .await
@@ -540,9 +609,9 @@ pub async fn run_bake(cfg: &BakeConfig, store: Arc<FileCache>, tile: TileKey) ->
     }
 
     let harvested = {
-        let store = store.clone();
+        let target = target.clone();
         let staging = staging.clone();
-        tokio::task::spawn_blocking(move || harvest(&store, &staging, tile.level))
+        tokio::task::spawn_blocking(move || harvest(&target, &staging, tile.level))
             .await
             .context("harvest task")??
     };
@@ -550,6 +619,7 @@ pub async fn run_bake(cfg: &BakeConfig, store: Arc<FileCache>, tile: TileKey) ->
     if harvested == 0 {
         return Err(anyhow!("bake produced no harvestable zips"));
     }
+    let store = target.store.clone();
     let _ = tokio::task::spawn_blocking(move || store.evict_pass()).await;
     Ok(harvested)
 }
@@ -568,7 +638,8 @@ async fn log_tail(path: &Path) -> String {
     format!("; impost: {}", lines.join(" | "))
 }
 
-fn harvest(store: &FileCache, staging: &Path, max_level: u8) -> Result<usize> {
+pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Result<usize> {
+    let store: &FileCache = &target.store;
     let mut count = 0;
     let realms_root = staging.join("imposters").join("realms");
     let Ok(realms) = std::fs::read_dir(&realms_root) else {
@@ -577,6 +648,10 @@ fn harvest(store: &FileCache, staging: &Path, max_level: u8) -> Result<usize> {
     for realm in realms.flatten() {
         if !realm.path().is_dir() {
             continue;
+        }
+        let realm_dir = realm_dir_of_encoded(&realm.file_name().to_string_lossy());
+        if target.published.is_some() && realm_dir.is_none() {
+            tracing::warn!(realm = %realm.file_name().to_string_lossy(), "bake realm directory is no encoded realm, not published");
         }
         for level in 0..=max_level {
             let Ok(rd) = std::fs::read_dir(realm.path().join(level.to_string())) else {
@@ -594,13 +669,16 @@ fn harvest(store: &FileCache, staging: &Path, max_level: u8) -> Result<usize> {
                     tracing::warn!(file = %name, error = %e, "harvest zip failed verification");
                     continue;
                 }
-                let Some(target) = store.path(&key.rel()) else {
+                if let (Some(published), Some(dir)) = (&target.published, &realm_dir) {
+                    published.publish(&key.published_rel(dir), &bytes)?;
+                }
+                let Some(landed) = store.path(&key.rel()) else {
                     continue;
                 };
-                if let Some(parent) = target.parent() {
+                if let Some(parent) = landed.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::rename(entry.path(), &target)?;
+                std::fs::rename(entry.path(), &landed)?;
                 count += 1;
             }
         }
@@ -747,7 +825,7 @@ mod tests {
         );
         let script = write_script(&dir.0, "fake-impost.sh", &body);
         let tile = TileKey::new(1, 2, 4).unwrap();
-        let harvested = run_bake(&test_cfg(&script), store.clone(), tile)
+        let harvested = run_bake(&test_cfg(&script), &BakeTarget::legacy(store.clone()), tile)
             .await
             .unwrap();
         assert_eq!(harvested, 3);
@@ -765,7 +843,7 @@ mod tests {
         let script = write_script(&dir.0, "fail.sh", "echo no realm >&2; exit 1");
         let err = run_bake(
             &test_cfg(&script),
-            store.clone(),
+            &BakeTarget::legacy(store.clone()),
             TileKey::new(0, 0, 0).unwrap(),
         )
         .await
@@ -780,9 +858,13 @@ mod tests {
         let store = store(&dir);
         let cfg = test_cfg(&dir.0.join("no-such-bin").display().to_string());
         assert!(
-            run_bake(&cfg, store.clone(), TileKey::new(0, 0, 0).unwrap())
-                .await
-                .is_err()
+            run_bake(
+                &cfg,
+                &BakeTarget::legacy(store.clone()),
+                TileKey::new(0, 0, 0).unwrap()
+            )
+            .await
+            .is_err()
         );
         assert_eq!(staging_entries(&store), 0);
     }
@@ -795,9 +877,13 @@ mod tests {
         let script = write_script(&dir.0, "hang.sh", "exec sleep 60");
         let mut cfg = test_cfg(&script);
         cfg.timeout = Duration::from_millis(200);
-        let err = run_bake(&cfg, store.clone(), TileKey::new(0, 0, 0).unwrap())
-            .await
-            .unwrap_err();
+        let err = run_bake(
+            &cfg,
+            &BakeTarget::legacy(store.clone()),
+            TileKey::new(0, 0, 0).unwrap(),
+        )
+        .await
+        .unwrap_err();
         assert!(
             err.to_string().contains("timed out"),
             "expected the timeout error, got: {err:#}"
@@ -814,7 +900,7 @@ mod tests {
         assert!(
             run_bake(
                 &test_cfg(&script),
-                store.clone(),
+                &BakeTarget::legacy(store.clone()),
                 TileKey::new(0, 0, 0).unwrap()
             )
             .await
@@ -828,7 +914,7 @@ mod tests {
         let dir = tempdir("bake-queue");
         let store = store(&dir);
         let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 3, 86400));
-        let queue = BakeQueue::new(test_cfg("/bin/true"), store, quarantine);
+        let queue = BakeQueue::new(test_cfg("/bin/true"), BakeTarget::legacy(store), quarantine);
         let a = TileKey::new(0, 0, 0).unwrap();
         let b = TileKey::new(0, 1, 0).unwrap();
         assert!(queue.enqueue(a));
@@ -846,7 +932,7 @@ mod tests {
         let quarantine = Arc::new(Quarantine::load(dir.0.join("quarantine.json"), 3, 86400));
         let mut cfg = test_cfg("/bin/true");
         cfg.queue_depth = 4;
-        let queue = BakeQueue::new(cfg, store, quarantine);
+        let queue = BakeQueue::new(cfg, BakeTarget::legacy(store), quarantine);
         let baked = TileKey::new(0, 0, 0).unwrap();
         let other = TileKey::new(0, 1, 0).unwrap();
         queue.record_baked(baked);
@@ -860,7 +946,11 @@ mod tests {
             max_failures,
             86400,
         ));
-        let queue = BakeQueue::new(test_cfg("/bin/true"), store(dir), quarantine.clone());
+        let queue = BakeQueue::new(
+            test_cfg("/bin/true"),
+            BakeTarget::legacy(store(dir)),
+            quarantine.clone(),
+        );
         (queue, quarantine)
     }
 
@@ -897,7 +987,7 @@ mod tests {
         assert!(queue.enqueue(wanted_tile));
         let other = BakeQueue::new(
             test_cfg("/bin/true"),
-            queue.store.clone(),
+            queue.target.clone(),
             quarantine.clone(),
         );
         let wanted = queue.wanted.join(marker_name(&wanted_tile));
