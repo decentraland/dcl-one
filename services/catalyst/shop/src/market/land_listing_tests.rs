@@ -898,7 +898,7 @@ async fn a_held_refresh_cannot_hide_a_drained_move() {
         .unwrap();
     let staged = Arc::new(tokio::sync::Notify::new());
     let resume = Arc::new(tokio::sync::Notify::new());
-    let held = tokio::spawn({
+    let mut held = tokio::spawn({
         let (pool, staged, resume) = (fx.pool.clone(), staged.clone(), resume.clone());
         let cutoff = clock(fx.now - 10 * MINUTE);
         async move {
@@ -907,7 +907,11 @@ async fn a_held_refresh_cannot_hide_a_drained_move() {
                 .unwrap()
         }
     });
-    staged.notified().await;
+    // A refresh that ends before staging fails the test instead of hanging it.
+    tokio::select! {
+        () = staged.notified() => {}
+        ended = &mut held => panic!("the held refresh ended before staging: {:?}", ended.err()),
+    }
     // T's final LAND leg moves away; a drain consumes it and copies T.
     fx.sql(&format!(
         "UPDATE shop.trade_assets SET contract_address = '{ELSEWHERE}' WHERE id = md5('s5')::uuid"
