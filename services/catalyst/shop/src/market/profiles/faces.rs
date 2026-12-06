@@ -1,6 +1,8 @@
 //! `POST /v1/profiles/faces` (the marketplace API): a batch of profiles for
 //! callers that show a name and a face, such as creator by-lines, member
-//! lists and Places' creators. It answers as `/lambdas/profiles` does,
+//! lists and Places' creators. It answers as `/lambdas/profiles` does for up
+//! to 50 ids (above 50, it answers in request order, each id once, where
+//! that route answers in entity order and can repeat an address),
 //! lamb2's `[{ timestamp, avatars }]`, from the same entities
 //! ([`active_entities`]: the read-through and the denylist), the same
 //! preparation ([`prepare_profile`]), the same NAME source and the same

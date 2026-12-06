@@ -118,7 +118,11 @@
 //! its checkpoint, then receipt and transaction trie proofs).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// Tokio's clock, the one its timeouts read: the system clock outside tests,
+// so a paused test clock drives every deadline and cap here alike.
+use tokio::time::Instant;
 
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
@@ -376,12 +380,18 @@ impl Db<'_> {
                 .execute(&mut *tx)
                 .await?;
         }
-        bound(&mut tx, self.deadline).await?;
+        bound_by(&mut tx, self.deadline).await?;
         Ok(tx)
     }
 }
 
 pub(super) use crate::shared::postgres::bound_statement as bound;
+
+/// [`bound`] by a deadline on this module's clock. The server's timeouts run
+/// on real time, which Tokio's clock is outside tests.
+async fn bound_by(conn: &mut PgConnection, deadline: Instant) -> sqlx::Result<()> {
+    bound(conn, deadline.into_std()).await
+}
 
 /// Runs the repair for one gate attempt ([`ATTEST_BUDGET`]) on the Polygon
 /// catalogue at or below the finalized block `finalized`. A no-op without a
@@ -1840,7 +1850,7 @@ async fn sent(
 ) -> Vec<Reply> {
     let mut replies = Vec::with_capacity(requests.len());
     for group in requests.chunks(width.max(1)) {
-        replies.extend(curation_envelopes(rpc, group, deadline, cap).await);
+        replies.extend(curation_envelopes(rpc, group, deadline.into_std(), cap).await);
     }
     replies
 }
@@ -2861,7 +2871,7 @@ static STATUS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, StatusSlot>>
 /// is left of the call's time.
 pub async fn status(pool: &PgPool) -> Value {
     let deadline = Instant::now() + STATUS_WITHIN;
-    match tokio::time::timeout_at(deadline.into(), summary(pool, deadline)).await {
+    match tokio::time::timeout_at(deadline, summary(pool, deadline)).await {
         Ok(Ok(Some(status))) => return status,
         Ok(Ok(None)) => {}
         Ok(Err(e)) => {
@@ -2884,7 +2894,7 @@ pub async fn status(pool: &PgPool) -> Value {
         .entry(status_key(&pool.connect_options()))
         .or_default()
         .clone();
-    let Ok(mut last) = tokio::time::timeout_at(deadline.into(), slot.lock()).await else {
+    let Ok(mut last) = tokio::time::timeout_at(deadline, slot.lock()).await else {
         tracing::warn!(
             "collections matic: the curation repair's status read in flight did not answer within {STATUS_WITHIN:?}"
         );
@@ -2935,8 +2945,7 @@ pub(super) async fn read_status(pool: &PgPool) -> Value {
 /// it was read. A count it cannot read (in time) is unknown (null), never 0:
 /// so is every count while the walk has no cursor.
 async fn read_status_or_unknown(pool: &PgPool, deadline: Instant) -> (Value, bool) {
-    let read = match tokio::time::timeout_at(deadline.into(), status_snapshot(pool, deadline)).await
-    {
+    let read = match tokio::time::timeout_at(deadline, status_snapshot(pool, deadline)).await {
         Ok(read) => read,
         Err(_) => Err(anyhow::anyhow!(
             "no answer within the call's {STATUS_WITHIN:?}"
@@ -2990,7 +2999,7 @@ struct Counted {
 }
 
 async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Counted> {
-    bound(&mut *tx, deadline).await?;
+    bound_by(&mut *tx, deadline).await?;
     let through: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT last_block FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
     )
@@ -2999,12 +3008,12 @@ async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Count
     .flatten();
     let counts = match through {
         Some(through) => {
-            bound(&mut *tx, deadline).await?;
+            bound_by(&mut *tx, deadline).await?;
             Some(curations::repair_counts(&mut *tx, ChainNet::Matic.chain_id(), through).await?)
         }
         None => None,
     };
-    bound(&mut *tx, deadline).await?;
+    bound_by(&mut *tx, deadline).await?;
     let (disagreed, deferred): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM shop.curation_disagreement WHERE network = 'matic'), \
                 (SELECT count(*) FROM shop.curation_attestation_retry r WHERE r.network = 'matic' \
@@ -3013,7 +3022,7 @@ async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Count
     )
     .fetch_one(&mut *tx)
     .await?;
-    bound(&mut *tx, deadline).await?;
+    bound_by(&mut *tx, deadline).await?;
     let scan = load_scan(&mut *tx).await?.map(|s| {
         json!({
             "id": s.id, "deployment": s.deployment, "block": s.block_number, "finished": s.finished,
@@ -3021,7 +3030,7 @@ async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Count
         })
     });
     let settlement =
-        super::collections_index::curation_settlement(&mut *tx, Some(deadline)).await?;
+        super::collections_index::curation_settlement(&mut *tx, Some(deadline.into_std())).await?;
     Ok(Counted {
         through,
         counts,
@@ -3106,9 +3115,9 @@ async fn summary(pool: &PgPool, deadline: Instant) -> anyhow::Result<Option<Valu
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    bound(&mut tx, deadline).await?;
+    bound_by(&mut tx, deadline).await?;
     let walk = reads_token(&mut *tx, ChainNet::Matic).await?;
-    bound(&mut tx, deadline).await?;
+    bound_by(&mut tx, deadline).await?;
     let row = sqlx::query(
         "SELECT walk_owner, walk_epoch, \
                 to_char(computed_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS computed_at, \
@@ -3162,7 +3171,7 @@ async fn summary(pool: &PgPool, deadline: Instant) -> anyhow::Result<Option<Valu
 /// rewrote it meanwhile (that refresh stands).
 pub(super) async fn refresh_status(pool: &PgPool) -> anyhow::Result<bool> {
     let deadline = Instant::now() + SUMMARY_WITHIN;
-    tokio::time::timeout_at(deadline.into(), refresh_status_by(pool, deadline))
+    tokio::time::timeout_at(deadline, refresh_status_by(pool, deadline))
         .await
         .unwrap_or_else(|_| {
             Err(anyhow::anyhow!(
@@ -3190,14 +3199,14 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
     sqlx::query("SET LOCAL synchronous_commit = local")
         .execute(&mut *tx)
         .await?;
-    bound(&mut tx, deadline).await?;
+    bound_by(&mut tx, deadline).await?;
     let Some(walk) = reads_token(&mut *tx, ChainNet::Matic).await? else {
         tx.rollback().await?;
         return Ok(false);
     };
     // Recent on this walk only: one counted on another (a rewind, a new
     // owner), which its readers serve as stale, is rewritten at once.
-    bound(&mut tx, deadline).await?;
+    bound_by(&mut tx, deadline).await?;
     let recent: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM shop.curation_status \
                         WHERE network = $1 AND walk_owner = $3 AND walk_epoch = $4 \
@@ -3214,7 +3223,8 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
         return Ok(false);
     }
     if let Err(e) =
-        curations::refresh_repair_debt(&mut tx, ChainNet::Matic.chain_id(), deadline).await
+        curations::refresh_repair_debt(&mut tx, ChainNet::Matic.chain_id(), deadline.into_std())
+            .await
     {
         // A concurrent refresh or source write owns the newer snapshot. Its
         // dirty marks will also be visible to readers before the next refresh.
@@ -3225,7 +3235,7 @@ async fn refresh_status_by(pool: &PgPool, deadline: Instant) -> anyhow::Result<b
         return Err(e.into());
     }
     let counted = count(&mut tx, deadline).await?;
-    bound(&mut tx, deadline).await?;
+    bound_by(&mut tx, deadline).await?;
     let counts = counted.counts;
     let through = counted.through;
     let written = sqlx::query(
@@ -3348,9 +3358,13 @@ mod tests {
         }
         for published in [false, true] {
             if published {
-                curations::refresh_repair_debt(&mut tx, chain, Instant::now() + SUMMARY_WITHIN)
-                    .await
-                    .unwrap();
+                curations::refresh_repair_debt(
+                    &mut tx,
+                    chain,
+                    (Instant::now() + SUMMARY_WITHIN).into_std(),
+                )
+                .await
+                .unwrap();
                 let ready: bool = sqlx::query_scalar(
                     "SELECT EXISTS (
                     SELECT FROM shop.curation_repair_projection WHERE rescue_start = $1)
@@ -3533,9 +3547,13 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        curations::refresh_repair_debt(&mut publisher, 137, Instant::now() + SUMMARY_WITHIN)
-            .await
-            .unwrap();
+        curations::refresh_repair_debt(
+            &mut publisher,
+            137,
+            (Instant::now() + SUMMARY_WITHIN).into_std(),
+        )
+        .await
+        .unwrap();
         // Another touch of the same key commits while the publisher still
         // holds its DELETE locks. Both newer marks survive that publication.
         let mut writer = pool.begin().await.unwrap();
@@ -3602,9 +3620,13 @@ mod tests {
             .await
             .unwrap();
         let mut publisher = old_snapshot(&pool).await;
-        curations::refresh_repair_debt(&mut publisher, 137, Instant::now() + SUMMARY_WITHIN)
-            .await
-            .unwrap();
+        curations::refresh_repair_debt(
+            &mut publisher,
+            137,
+            (Instant::now() + SUMMARY_WITHIN).into_std(),
+        )
+        .await
+        .unwrap();
 
         let mut writer = pool.begin().await.unwrap();
         sqlx::query("SET LOCAL lock_timeout='500ms'")
@@ -3714,9 +3736,13 @@ mod tests {
         let mut publishing = old_snapshot(&pool).await;
         let publisher = pid(&mut publishing).await;
         let published = tokio::spawn(async move {
-            curations::refresh_repair_debt(&mut publishing, 137, Instant::now() + SUMMARY_WITHIN)
-                .await
-                .unwrap();
+            curations::refresh_repair_debt(
+                &mut publishing,
+                137,
+                (Instant::now() + SUMMARY_WITHIN).into_std(),
+            )
+            .await
+            .unwrap();
             publishing.commit().await.unwrap();
         });
         wait_for_blocker(&mut pause, publisher, holder).await;
