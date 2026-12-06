@@ -14,8 +14,6 @@
     let
       systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
-      # pnpm-fleet: nixpkgs' pnpm_12, raised to 12.21.0 (the version the projects pin) while nixpkgs ships an older
-      # one. Below 12.10.0 it is open to CVE-2026-145650. The shells, the Nix builds and the dev service test use it.
       pnpmOverlay = import ./infra/dev/pnpm-overlay.nix;
       rustPackages = system:
         let
