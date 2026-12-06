@@ -480,6 +480,26 @@ async fn concurrent_writers_keep_the_set_exact_at_either_isolation() {
 
 /// The database as before the set: none of its objects.
 async fn without_the_objects(pool: &PgPool) {
+    // The sales admission's backfill objects claim this fence: a database
+    // older than the set has neither.
+    run(
+        pool,
+        "DROP TRIGGER nft_contract_sale_backfill_insert ON shop.nft_contract; \
+         DROP TRIGGER nft_contract_sale_backfill_update ON shop.nft_contract; \
+         DROP TRIGGER nft_contract_sale_backfill_delete ON shop.nft_contract; \
+         DROP TRIGGER sale_covered_collection_insert ON shop.sale_covered_collection; \
+         DROP TRIGGER sale_covered_collection_update ON shop.sale_covered_collection; \
+         DROP TRIGGER sale_covered_collection_delete ON shop.sale_covered_collection; \
+         DROP FUNCTION shop.keep_sale_backfill_contracts(); \
+         DROP FUNCTION shop.keep_sale_backfill_covered(); \
+         DROP FUNCTION shop.refresh_sale_backfill_change(text[], text[]); \
+         DROP FUNCTION shop.claim_sale_backfill_state(text[]); \
+         DROP FUNCTION shop.claim_nft_watch_fence(text[]); \
+         DROP INDEX shop.nft_contract_backfill_owed_idx; \
+         DROP TABLE shop.sale_backfill_state; \
+         DROP TABLE shop.sale_backfill_change",
+    )
+    .await;
     run(
         pool,
         "DROP TRIGGER collections_nft_watch_insert ON shop.collections; \

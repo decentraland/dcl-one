@@ -65,6 +65,30 @@ pub(super) fn locks_cursor_before_projection_write(indexer: &str) -> bool {
     CURSOR_FIRST_INDEXERS.contains(&indexer)
 }
 
+/// Whether `error` is a sales admission fence another writer held. The
+/// triggers that keep the admission's state claim their fence without
+/// waiting (`shop.claim_nft_watch_fence`, `shop.claim_store_sale_issue_fence`)
+/// and fail at once with lock_not_available, naming the fence's table; the
+/// pass runs again at its next interval, an ordinary outcome rather than a
+/// failure. Any other lock_not_available is a failure.
+pub(crate) fn admission_fence_held(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
+            .is_some_and(|d| {
+                d.code() == "55P03"
+                    && d.schema() == Some("shop")
+                    && matches!(
+                        d.table(),
+                        Some("nft_watch_fence" | "store_sale_issue_fence")
+                    )
+                    && d.message().contains("held by another writer")
+            })
+    })
+}
+
 pub use crate::chain_index::catalogue::READY_WINDOW;
 
 /// The two chains the marketplace indexes walk; the `network` column's spelling.
@@ -2610,6 +2634,16 @@ async fn walk(
                     .await;
                 }
                 Err(e) if e.downcast_ref::<Fenced>().is_some() => return Err(e),
+                // A held sales admission fence: the next pass repairs again.
+                // Its requests count and the estate repair keeps its budget,
+                // as after a failure, but no failure is counted.
+                Err(e) if admission_fence_held(&e) => {
+                    if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
+                        out.requests += attempt.requests;
+                    }
+                    tracing::info!(indexer=name, network=net.db_name(), error=%format!("{e:#}"), "sales history repair met a held sales admission fence; the next pass retries");
+                    remaining = reserved;
+                }
                 Err(e) => {
                     if let Some(attempt) = e.downcast_ref::<super::sale_history::RepairAttempt>() {
                         out.requests += attempt.requests;

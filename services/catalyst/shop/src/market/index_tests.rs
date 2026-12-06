@@ -11833,6 +11833,138 @@ mod supervisor {
         together.drop().await;
     }
 
+    /// A shared walk whose sales member writes an unchecked store line while
+    /// another writer holds the store-sale Issue fence: that member ends
+    /// failed with the held fence (its window rolled back, not tainted), the
+    /// NFT member walks, and the sales projection's next pass writes the line.
+    #[tokio::test]
+    async fn a_shared_walk_member_meets_a_held_store_fence_and_walks_next_time() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let s = Deployments::mainnet(ChainNet::Matic).start;
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        seed_collection(
+            &db.pool,
+            "matic",
+            c1,
+            s + 10,
+            "urn:decentraland:matic:collections-v2:0xc1",
+            "Pirates",
+        )
+        .await;
+        let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let settings = index_settings(100, 1_000_000);
+        let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+        let shared: Vec<(Arc<dyn ChainIndex>, Arc<chain_walk::Holdings>)> = vec![
+            (Arc::new(NftIndex::new(ChainNet::Matic)), Arc::default()),
+            (Arc::new(POLYGON_SALES), Arc::default()),
+        ];
+        assert!(
+            publish(&st, &url, &NftIndex::new(ChainNet::Matic))
+                .await
+                .published
+        );
+        assert!(publish(&st, &url, &POLYGON_SALES).await.published);
+        // A store purchase with no Issue in its transaction: an unchecked line.
+        chain
+            .logs
+            .lock()
+            .push(log_json(&sales_index::tests::bought_log(
+                &[(c1, 0, 1_000_000_000_000_000_000, BOB)],
+                &format!("0x{:064x}", (s + 700) * 100),
+                s + 700,
+                2,
+            )));
+        *chain.head.lock() = s + 1_500;
+        let walk = || async {
+            let at = chain_group::Checkpoint::of(
+                &chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            let members = shared
+                .iter()
+                .enumerate()
+                .map(|(slot, (index, holdings))| chain_group::Member {
+                    slot,
+                    index: index.clone(),
+                    holdings: holdings.clone(),
+                    lease: None,
+                    gate: None,
+                })
+                .collect();
+            chain_group::walk_together(
+                &db.pool,
+                &st.http,
+                &url,
+                &settings,
+                members,
+                &at,
+                Duration::from_secs(60),
+                &AtomicUsize::new(0),
+                None,
+                super::test_portal().as_deref(),
+            )
+            .await
+        };
+        let lines = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.store_sale_line")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        let mut held = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let ends = walk().await;
+        let mut failed = 0;
+        for (slot, end) in ends {
+            match end {
+                chain_group::MemberEnd::Failed { error, tainted } => {
+                    assert_eq!(slot, 1, "the sales member: {error:#}");
+                    assert!(!tainted, "{error:#}");
+                    assert!(chain_walk::admission_fence_held(&error), "{error:#}");
+                    failed += 1;
+                }
+                chain_group::MemberEnd::Walked { .. } => assert_eq!(slot, 0),
+                _ => panic!("member {slot} neither walked nor met the fence"),
+            }
+        }
+        assert_eq!(failed, 1);
+        assert_eq!(lines().await, 0, "the failed window rolled back");
+        held.commit().await.unwrap();
+        // Out of step with the NFT walk now, the sales projection walks
+        // alone next: its pass writes the window that failed.
+        let out = try_pass(&st, &url, &POLYGON_SALES).await.unwrap();
+        assert!(out.indexed_to >= (s + 700) as i64, "{out:?}");
+        assert_eq!(lines().await, 1);
+        // The kept issuers are their definition over the written line.
+        let (kept, defined): (String, String) = sqlx::query_as(
+            "SELECT (SELECT coalesce(json_agg(json_build_array(contract_address, first_block) ORDER BY 1), '[]') \
+                     FROM shop.store_sale_issue_owed)::text, \
+                    (SELECT coalesce(json_agg(json_build_array(contract_address, first_block) ORDER BY 1), '[]') FROM ( \
+                         SELECT l.contract_address, min(l.block_number) AS first_block FROM shop.store_sale_line l \
+                         WHERE l.issue_log IS NULL AND NOT l.issue_checked AND (EXISTS (SELECT FROM shop.collections c \
+                             WHERE c.network = 'matic' AND c.chain_id = 137 AND c.contract_address = l.contract_address \
+                               AND c.created_at <= l.block_time) OR EXISTS (SELECT FROM shop.collection_event e \
+                             WHERE e.network = 'matic' AND e.kind = 'proxy_created' \
+                               AND e.contract_address = l.contract_address AND e.block_number <= l.block_number)) \
+                         GROUP BY 1) d)::text",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, defined);
+        db.drop().await;
+    }
+
     /// A shared walk whose read of the checkpoint header answers another
     /// branch's hash and time, while each member's fresh read answers the
     /// stored hash, builds no filter from that time: every member ends that

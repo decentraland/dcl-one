@@ -5305,6 +5305,77 @@ mod tests {
         repeatable.close().await;
     }
 
+    /// A pass whose window writes a factory creation, or whose publication
+    /// writes the catalogue row it projects, while another writer holds the
+    /// store-sale Issue fence (`shop.claim_store_sale_issue_fence`) fails at
+    /// once (lock_not_available) and keeps the standing publication; the next
+    /// pass, from the same block, publishes.
+    #[tokio::test]
+    async fn a_pass_retries_past_a_held_store_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let before = standing(&pool).await;
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let err = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "55P03")),
+            "{err:#}"
+        );
+        let failed = standing(&pool).await;
+        assert_eq!(
+            (failed.0, failed.1, failed.2),
+            (before.0, before.1, before.2),
+            "the standing publication is kept"
+        );
+        assert_eq!(projected_name(&pool, CREATED).await, None);
+        held.commit().await.unwrap();
+        let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let generation: i64 =
+            sqlx::query_scalar("SELECT generation FROM shop.store_sale_issue_fence")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            generation >= 2,
+            "the held claim and the retry's: {generation}"
+        );
+    }
+
     #[tokio::test]
     async fn pending_factory_hint_index_upgrades_without_changing_hints() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
