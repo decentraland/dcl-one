@@ -113,6 +113,19 @@ files older than an hour. A process that keeps a staging file open longer,
 as the sync leader does with a peer snapshot while it reads it, refreshes
 its modified time every ten minutes so the sweep leaves it.
 
+The CID collector walks each registered content or item-files tree in bounded
+chunks and probes that tree's reference catalog by CID. Public content references,
+embedded scene content lists and configured global scene pins keep only content
+copies. Builder's `items.local_content_hash` and `uploaded_contents.hash` keep only
+item-file copies. Identical CIDs in both trees therefore have independent
+lifetimes. Before a scheduled or operator-triggered pass unlinks anything, every
+bound tree must have a declared catalog and every required source column must
+exist; an unknown tree or missing source refuses deletion. Immediate reclaim
+through the storage collector uses the namespace of the handle it receives.
+Existing advisory-lock, age-floor, pending-reference and under-lock recheck rules
+still apply. The leased destination-staging sweep visits both bound CID trees;
+it has no authority over badge art, bundle publications or imposter publications.
+
 New local deployments require an array when `content` is present. Peer replay
 reads an explicit null as an empty list for compatibility with legacy manifests.
 Both paths accept at most 25,000 declarations per entity, counted before hashes
