@@ -15,6 +15,14 @@ async fn connect(pool: &PgPool) -> PgConnection {
         .unwrap()
 }
 
+fn market_state(pool: &PgPool) -> crate::market::MarketplaceState {
+    crate::market::MarketplaceState::new(
+        pool.clone(),
+        crate::http::Outbound::for_tests(),
+        crate::market::Settings::for_tests(),
+    )
+}
+
 /// One Polygon collection with item 0, and its tokens 1..=5 owned by SELLER.
 async fn seed(pool: &PgPool) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -619,5 +627,218 @@ async fn pruning_drops_expired_rows_and_an_older_clock_reads_exact() {
     assert_eq!(rows(pool).await.0.len(), 2);
     drop(conn);
     assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// Nothing is installed by the schema: the index role's job installs, builds
+/// and serves under `ACCOUNT_LISTINGS`, and rebuilds when the built rows'
+/// constants are not this binary's.
+#[tokio::test]
+async fn the_index_job_installs_builds_and_serves_by_its_switch() {
+    let Some(db) = OwnDb::create("account_job").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    let triggers = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_trigger WHERE tgname IN ('account_listing_capture', 'account_listing_online_reset')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(triggers().await, 0);
+    let mut conn = pool.acquire().await.unwrap();
+    ensure(&state, Switch::Off).await.unwrap();
+    assert_eq!(triggers().await, 0);
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("pre_cutover")
+    ));
+
+    ensure(&state, Switch::Serve).await.unwrap();
+    let expected: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.account_listing_installs() WHERE object <> 'nft_contract_refold_owed_idx'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(triggers().await, expected);
+    let Mode::Serving(epoch) = mode(&mut conn, Utc::now()).await.unwrap() else {
+        panic!("not serving after the job");
+    };
+    assert_eq!(rows(pool).await.0.len(), 1);
+    // A second pass changes nothing.
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+
+    ensure(&state, Switch::Build).await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("rollback")
+    ));
+    ensure(&state, Switch::Off).await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("rollback")
+    ));
+
+    // Constants that are not this binary's: the next pass rebuilds and serves.
+    exec(
+        &mut *conn,
+        "UPDATE shop.account_listing_state SET registrar = 'other'",
+    )
+    .await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e > epoch));
+    drop(conn);
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The job serves rows only when the sampled sellers' pages read the same
+/// through both readers: a row that differs keeps the exact reader.
+#[tokio::test]
+async fn a_row_that_differs_from_the_exact_reader_is_not_served() {
+    let Some(db) = OwnDb::create("account_parity").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    ensure(&state, Switch::Build).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("rollback")
+    ));
+    let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM shop.account_listing_state")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(parity(&state, epoch).await.unwrap(), None);
+
+    // The seller's only listed token, lost by the rows: the seller is
+    // picked from the orders and its total differs.
+    exec(
+        pool,
+        "DELETE FROM shop.account_listing_token WHERE token_id = 1",
+    )
+    .await;
+    let difference = parity(&state, epoch).await.unwrap().unwrap();
+    assert!(difference.contains(SELLER), "{difference}");
+    assert!(ensure(&state, Switch::Serve).await.is_err());
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("rollback")
+    ));
+
+    // A rebuild restores the row; the next pass serves it.
+    exec(
+        pool,
+        "UPDATE shop.account_listing_state SET registrar = 'other'",
+    )
+    .await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e > epoch));
+    drop(conn);
+    db.drop().await;
+}
+
+/// An install waits at most its lock timeout for a table's writer and
+/// retries; the build that follows reads what that writer committed.
+#[tokio::test]
+async fn a_writer_in_flight_at_install_is_read_by_the_build() {
+    let Some(db) = OwnDb::create("account_install_busy").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    let mut writer = connect(pool).await;
+    exec(
+        &mut writer,
+        &format!("BEGIN; {}", order(1, SELLER, 4102444800000)),
+    )
+    .await;
+    // nft_order is busy: its trigger waits, the others go in.
+    let (created, missing) = install(pool).await.unwrap();
+    assert!(
+        created > 0 && missing >= 1,
+        "{created} created, {missing} missing"
+    );
+    let build = tokio::spawn({
+        let pool = pool.clone();
+        async move { build(&pool).await }
+    });
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    exec(&mut writer, "COMMIT").await;
+    build.await.unwrap().unwrap();
+    assert_eq!(install(pool).await.unwrap(), (0, 0));
+    assert_eq!(rows(pool).await.0.len(), 1);
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// Pages wait for every writer whose transaction is older than the capture
+/// start: it may have written without capture.
+#[tokio::test]
+async fn build_pages_wait_for_writers_older_than_the_capture_start() {
+    let Some(db) = OwnDb::create("account_settle").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    assert_eq!(install(pool).await.unwrap().1, 0);
+    // A writer with an id, uncaptured (capture is off), still open.
+    let mut writer = connect(pool).await;
+    exec(
+        &mut writer,
+        &format!("BEGIN; {}", order(1, SELLER, 4102444800000)),
+    )
+    .await;
+    let c = constants();
+    let (build_id, epoch): (i64, i64) = sqlx::query_as(
+        "SELECT build_id, epoch FROM shop.account_listing_begin($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(&c.registrar)
+    .bind(&c.land_registry)
+    .bind(&c.estate_registry)
+    .bind(&c.land_backed)
+    .bind(c.eth_chain)
+    .bind(c.matic_chain)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let settled = async || {
+        sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_settled()")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    assert!(!settled().await);
+    let refused = sqlx::query("SELECT shop.account_listing_build_page($1, $2, '', 16)")
+        .bind(build_id)
+        .bind(epoch)
+        .execute(pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.as_database_error().unwrap().code().as_deref(),
+        Some("55000")
+    );
+    exec(&mut writer, "COMMIT").await;
+    // Other sessions on the cluster may hold older transactions for a while.
+    let started = Instant::now();
+    while !settled().await {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "never settled after the writer ended"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     db.drop().await;
 }

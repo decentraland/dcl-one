@@ -35,8 +35,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 -- Build state and the deployment constants the writer reads. Capture is off
--- until the first build starts; starting a build conflicts with every
--- in-flight source writer (account_listing_begin).
+-- until the first build starts (account_listing_begin).
 CREATE TABLE shop.account_listing_state (
     singleton boolean PRIMARY KEY CHECK (singleton),
     capturing boolean NOT NULL DEFAULT false,
@@ -49,6 +48,8 @@ CREATE TABLE shop.account_listing_state (
     -- The served chain of each network.
     eth_chain bigint,
     matic_chain bigint,
+    -- The transaction that turned capture on (account_listing_begin).
+    capture_xid bigint,
     build_id bigint NOT NULL DEFAULT 0,
     epoch bigint NOT NULL DEFAULT 0,
     cursor text,
@@ -209,10 +210,6 @@ CREATE INDEX account_listing_offer_expired ON shop.account_listing_offer (expire
 -- reader off until the pruner recomputes them).
 CREATE TABLE shop.account_listing_missing (item_key text PRIMARY KEY);
 
--- The flagged contracts the reader reads per request: those with a backfill
--- set come from nft_contract_backfill_owed_idx; this one holds the rest.
-CREATE INDEX nft_contract_refold_owed_idx ON shop.nft_contract (network)
-    WHERE refold_owed AND backfill_from_block IS NULL;
 
 -- Whether source writes are captured. A repeatable-read writer whose
 -- snapshot predates the first build start locks the state row, which that
@@ -828,9 +825,6 @@ DECLARE
     trade_ids uuid[];
     touched shop.account_listing_rowkey[] := '{}';
 BEGIN
-    IF NOT EXISTS (SELECT FROM shop.account_listing_installed) THEN
-        RAISE EXCEPTION 'Account listing capture installed after this transaction began; retry' USING ERRCODE = '40001';
-    END IF;
     SELECT * INTO STRICT st FROM shop.account_listing_state WHERE singleton;
     IF NOT st.capturing THEN
         DELETE FROM shop.account_listing_capture WHERE txid = tx;
@@ -965,23 +959,26 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.account_listing
 
 -- ---------------------------------------------------------------- build and pruning
 
--- Start a build: conflicts with every in-flight source writer (NOWAIT lets
--- the operator retry), turns capture on, invalidates any earlier build and
--- returns its (build id, epoch). Rows left from before capture are cleared.
+-- Start a build: turn capture on, invalidate any earlier build and return
+-- its (build id, epoch). Turning capture on records this transaction's id:
+-- a writer that wrote before it, uncaptured, may still be running, and no
+-- build page runs until every such writer has ended
+-- (account_listing_build_page), so the pages read its rows. One that writes
+-- after it captures; at REPEATABLE READ with an older snapshot it fails to
+-- serialize (account_listing_capturing). Rows left from before capture are
+-- cleared.
 CREATE FUNCTION shop.account_listing_begin(p_registrar text, p_land text, p_estate text, p_land_backed text[],
                                            p_eth_chain bigint, p_matic_chain bigint)
 RETURNS TABLE (build_id bigint, epoch bigint) LANGUAGE plpgsql AS $$
 DECLARE
     was_capturing boolean;
 BEGIN
-    LOCK TABLE land_authz.authz_event, land_authz.token_right, shop.collections, shop.items, shop.nft, shop.nft_event,
-        shop.nft_order, shop.trade_assets, shop.trade_assets_erc20, shop.trade_assets_erc721, shop.trade_assets_item,
-        shop.trade_cancellations, shop.trade_chain_state, shop.trade_event, shop.trades IN SHARE MODE NOWAIT;
     SELECT s.capturing INTO STRICT was_capturing FROM shop.account_listing_state s WHERE s.singleton FOR UPDATE;
     IF NOT was_capturing THEN
         DELETE FROM shop.account_listing_offer;
         DELETE FROM shop.account_listing_token;
         DELETE FROM shop.account_listing_missing;
+        UPDATE shop.account_listing_state SET capture_xid = txid_current() WHERE singleton;
     END IF;
     RETURN QUERY
     UPDATE shop.account_listing_state s SET capturing = true, registrar = p_registrar, land_registry = p_land,
@@ -990,6 +987,13 @@ BEGIN
         built = false, cursor = ''
     WHERE s.singleton RETURNING s.build_id, s.epoch;
 END
+$$;
+
+-- Whether every writer that may have written uncaptured has ended: no
+-- transaction with an id at or below the capture start is still running.
+CREATE FUNCTION shop.account_listing_capture_settled() RETURNS boolean LANGUAGE sql VOLATILE AS $$
+    SELECT coalesce(txid_snapshot_xmin(txid_current_snapshot()) > s.capture_xid, false)
+    FROM shop.account_listing_state s WHERE s.singleton
 $$;
 
 -- One build page: up to `p_n` token keys after the cursor, from the open
@@ -1006,6 +1010,9 @@ BEGIN
     WHERE singleton AND build_id = p_build AND epoch = p_epoch AND cursor = p_cursor FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'superseded Account listing build page' USING ERRCODE = '40001';
+    END IF;
+    IF NOT shop.account_listing_capture_settled() THEN
+        RAISE EXCEPTION 'a writer older than the capture start is still running' USING ERRCODE = '55000';
     END IF;
     SELECT array_agg(k ORDER BY k) INTO keys FROM (
         SELECT k FROM (
@@ -1100,41 +1107,81 @@ $$;
 
 -- ---------------------------------------------------------------- triggers
 
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_nft();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft_event
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_nft_event();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft_order
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_order();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trades
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_trade();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_erc721
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_erc20
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_item
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_chain_state
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_chain_state();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_cancellations
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_cancellation();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_event
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_trade_event();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON land_authz.token_right
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_token_right();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON land_authz.authz_event
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_authz_event();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.items
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_item();
-CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.collections
-FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_collection();
 
--- Seeded in the transaction that installs the triggers above: a commit
--- phase whose snapshot predates it fails to serialize.
-CREATE TABLE shop.account_listing_installed (singleton boolean PRIMARY KEY CHECK (singleton));
-INSERT INTO shop.account_listing_installed VALUES (true);
+-- The objects the index role installs on existing tables, one short
+-- transaction each with a lock timeout, never in the schema pass: an
+-- install inside the migrate transaction would queue every writer of each
+-- table until it commits, and could deadlock with a writer of two. They do
+-- nothing until a build turns capture on. The capture trigger of each
+-- source; the TRUNCATE guard of each source and derived relation (online
+-- TRUNCATE would lose an open reader's rows and skip capture); and the
+-- flagged contracts the reader reads per request without a backfill set
+-- (those with one come from nft_contract_backfill_owed_idx).
+CREATE FUNCTION shop.account_listing_installs() RETURNS TABLE (relation text, object text, ddl text)
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT * FROM (VALUES
+    ('shop.nft', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_nft()'),
+    ('shop.nft_event', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft_event FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_nft_event()'),
+    ('shop.nft_order', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.nft_order FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_order()'),
+    ('shop.trades', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trades FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_trade()'),
+    ('shop.trade_assets', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset()'),
+    ('shop.trade_assets_erc721', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_erc721 FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail()'),
+    ('shop.trade_assets_erc20', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_erc20 FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail()'),
+    ('shop.trade_assets_item', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_assets_item FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_asset_detail()'),
+    ('shop.trade_chain_state', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_chain_state FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_chain_state()'),
+    ('shop.trade_cancellations', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_cancellations FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_cancellation()'),
+    ('shop.trade_event', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.trade_event FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_trade_event()'),
+    ('land_authz.token_right', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON land_authz.token_right FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_token_right()'),
+    ('land_authz.authz_event', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON land_authz.authz_event FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_authz_event()'),
+    ('shop.items', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.items FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_item()'),
+    ('shop.collections', 'account_listing_capture', 'CREATE TRIGGER account_listing_capture AFTER INSERT OR UPDATE OR DELETE ON shop.collections FOR EACH ROW EXECUTE FUNCTION shop.account_listing_capture_collection()'),
+    ('shop.nft', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.nft_order', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_order FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.nft_event', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_event FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.nft_contract', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_contract FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.nft_watch_missing', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_watch_missing FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.collections', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collections FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.items', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.items FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.chain_cursor', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.chain_cursor FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trades', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trades FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_assets', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_assets_erc721', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets_erc721 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_assets_erc20', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets_erc20 FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_assets_item', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets_item FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_chain_state', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_chain_state FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_event', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_event FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trade_cancellations', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_cancellations FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.rental_event', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.rental_event FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('land_authz.index_cursor', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.index_cursor FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('land_authz.token_right', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.token_right FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('land_authz.authz_event', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.authz_event FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('land_authz.estate_land', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.estate_land FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.nft_last_sale', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_last_sale FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.land_data', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.land_data FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.sale_publication', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.sale_publication FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.sale_covered_collection', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.sale_covered_collection FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.collection_projection', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collection_projection FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.mirror_state', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.mirror_state FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.projection_write', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.projection_write FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.trades_mirror', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trades_mirror FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.collection_event', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collection_event FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.store_sale_line', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.store_sale_line FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('signatures.rentals', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rentals FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('signatures.rental_listings', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_listings FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('signatures.rental_assets', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_assets FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('signatures.rental_periods', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_periods FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_state', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_state FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_venue', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_venue FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_pruned', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_pruned FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_fence', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_fence FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_capture', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_capture FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_commit_marker', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_commit_marker FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_token', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_token FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_offer', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_offer FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_missing', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_missing FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.nft_contract', 'nft_contract_refold_owed_idx', 'CREATE INDEX IF NOT EXISTS nft_contract_refold_owed_idx ON shop.nft_contract (network) WHERE refold_owed AND backfill_from_block IS NULL')
+    ) i(relation, object, ddl)
+$$;
 
 -- Online TRUNCATE would lose an open reader's rows and skip capture. An
 -- offline reset drains readers and writers, stops capture in its own
@@ -1151,93 +1198,3 @@ BEGIN
 END
 $$;
 
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_order
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_event
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_contract
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_watch_missing
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collections
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.items
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.chain_cursor
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trades
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets_erc721
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets_erc20
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_assets_item
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_chain_state
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_event
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trade_cancellations
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.rental_event
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.index_cursor
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.token_right
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.authz_event
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON land_authz.estate_land
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.nft_last_sale
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.land_data
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.sale_publication
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.sale_covered_collection
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collection_projection
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.mirror_state
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.projection_write
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.trades_mirror
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.collection_event
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.store_sale_line
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rentals
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_listings
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_assets
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON signatures.rental_periods
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_state
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_venue
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_pruned
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_fence
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_capture
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_commit_marker
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_token
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_offer
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_missing
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();
-CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_installed
-FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset();

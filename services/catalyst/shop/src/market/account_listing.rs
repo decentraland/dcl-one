@@ -97,9 +97,25 @@ pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sql
     if !row.get::<bool, _>("built") {
         return Ok(Mode::Exact("pre_cutover"));
     }
+    if !constants_current(&row) {
+        return Ok(Mode::Exact("configuration_cutover"));
+    }
     if !row.get::<bool, _>("serving") {
         return Ok(Mode::Exact("rollback"));
     }
+    // Rows expired by the watermark may be gone: an older page clock reads
+    // the exact page. The detail instant is never older than the page clock.
+    let pruned: Option<NaiveDateTime> = row.get("pruned_before");
+    if pruned.is_some_and(|before| page_clock(instant) < before) {
+        return Ok(Mode::Exact("pruned_clock"));
+    }
+    Ok(Mode::Serving(row.get("epoch")))
+}
+
+/// Whether the state row's constants (from [`mode`]'s query) are this
+/// binary's, and its served chains the mainnet ones (the Account page is
+/// mainnet only).
+fn constants_current(row: &sqlx::postgres::PgRow) -> bool {
     let stored = Constants {
         registrar: row
             .get::<Option<String>, _>("registrar")
@@ -117,20 +133,9 @@ pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sql
         matic_chain: row.get::<Option<i64>, _>("matic_chain").unwrap_or_default(),
         venues: row.get("venues"),
     };
-    // The rows' chains are the mainnet ones (the Account page is mainnet only).
-    if stored != constants()
-        || super::catalog::served_chains()
-            != (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id())
-    {
-        return Ok(Mode::Exact("configuration_cutover"));
-    }
-    // Rows expired by the watermark may be gone: an older page clock reads
-    // the exact page. The detail instant is never older than the page clock.
-    let pruned: Option<NaiveDateTime> = row.get("pruned_before");
-    if pruned.is_some_and(|before| page_clock(instant) < before) {
-        return Ok(Mode::Exact("pruned_clock"));
-    }
-    Ok(Mode::Serving(row.get("epoch")))
+    stored == constants()
+        && super::catalog::served_chains()
+            == (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id())
 }
 
 pub(super) struct Fallback(pub &'static str, pub Instant);
@@ -587,10 +592,97 @@ pub(super) async fn trade_orders(
         .collect())
 }
 
-/// Build the rows from the sources and mark them built. The first build
-/// turns capture on; every build recomputes every key with an open order or
-/// an NFT order's sent leg, page by page under the writers' identities.
-/// Returns the build's epoch.
+/// What the index role does with the rows (`ACCOUNT_LISTINGS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Switch {
+    /// Build nothing new; stop serving from the rows.
+    Off,
+    /// Install and build; keep the exact reader.
+    Build,
+    /// Install, build and serve the Account page from the rows.
+    #[default]
+    Serve,
+}
+
+impl std::str::FromStr for Switch {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "off" => Self::Off,
+            "build" => Self::Build,
+            "serve" => Self::Serve,
+            other => bail!("ACCOUNT_LISTINGS is serve, build or off, not {other:?}"),
+        })
+    }
+}
+
+/// How long one install waits for a table's in-flight writers.
+const INSTALL_LOCK_TIMEOUT: &str = "2s";
+/// Install passes a build makes before it leaves busy tables to the next run.
+const INSTALL_ROUNDS: usize = 30;
+/// How long a build waits for writers older than its capture start.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(600);
+/// How often the index role checks the rows are built and served.
+const BUILD_INTERVAL: Duration = Duration::from_secs(600);
+
+fn sql_code(e: &sqlx::Error) -> Option<String> {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .map(|c| c.into_owned())
+}
+
+/// Install what `shop.account_listing_installs` lists on existing tables
+/// (capture triggers, TRUNCATE guards, the flagged-contracts index), each in
+/// its own transaction that waits at most [`INSTALL_LOCK_TIMEOUT`] for the
+/// table's writers. Returns (created, still missing): a busy table is left
+/// for a later round, and no transaction ever holds two tables.
+pub async fn install(pool: &PgPool) -> Result<(usize, usize)> {
+    let installs: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT relation, object, ddl FROM shop.account_listing_installs()")
+            .fetch_all(pool)
+            .await?;
+    let (mut created, mut missing) = (0, 0);
+    for (relation, object, ddl) in installs {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_catalog.pg_trigger WHERE tgname = $2 AND tgrelid = to_regclass($1))
+                    OR EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                               WHERE n.nspname = 'shop' AND c.relname = $2 AND c.relkind = 'i')",
+        )
+        .bind(&relation)
+        .bind(&object)
+        .fetch_one(pool)
+        .await?;
+        if present {
+            continue;
+        }
+        let mut tx = pool.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL lock_timeout = '{INSTALL_LOCK_TIMEOUT}'"
+        )))
+        .execute(&mut *tx)
+        .await?;
+        match sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *tx)
+            .await
+        {
+            Ok(_) => {
+                tx.commit().await?;
+                created += 1;
+            }
+            // Busy: another round. Created meanwhile by another installer: done.
+            Err(e) if sql_code(&e).as_deref() == Some("55P03") => missing += 1,
+            Err(e) if matches!(sql_code(&e).as_deref(), Some("42710" | "42P07")) => {}
+            Err(e) => return Err(e).with_context(|| format!("installing {object} on {relation}")),
+        }
+    }
+    Ok((created, missing))
+}
+
+/// Build the rows from the sources and mark them built: install, turn
+/// capture on, wait for every writer older than that, then recompute every
+/// key with an open order or an NFT order's sent leg, page by page under the
+/// writers' identities. Returns the build's epoch. Interrupted, the next
+/// build starts over; this one's pages and finalizer are then refused.
 pub async fn build(pool: &PgPool) -> Result<i64> {
     // Detach the lock-owning connection so a cancelled build drops its
     // session lock before another can start.
@@ -601,78 +693,82 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
     .fetch_one(&mut lock)
     .await?;
     ensure!(locked, "another Account listing build is already running");
-    let c = constants();
-    let (build_id, epoch) = {
-        let mut attempt = 0;
-        loop {
-            let mut tx = pool.begin().await?;
-            let started: sqlx::Result<(i64, i64)> = sqlx::query_as(
-                "SELECT build_id, epoch FROM shop.account_listing_begin($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(&c.registrar)
-            .bind(&c.land_registry)
-            .bind(&c.estate_registry)
-            .bind(&c.land_backed)
-            .bind(c.eth_chain)
-            .bind(c.matic_chain)
-            .fetch_one(&mut *tx)
-            .await;
-            match started {
-                Ok(ids) => {
-                    sqlx::query("DELETE FROM shop.account_listing_venue")
-                        .execute(&mut *tx)
-                        .await?;
-                    for venue in &c.venues {
-                        let parts: Vec<&str> = venue.split('|').collect();
-                        sqlx::query(
-                            "INSERT INTO shop.account_listing_venue (network, chain_id, address, requires_digest, bit)
-                             VALUES ($1, $2::bigint, $3, $4::boolean, $5::smallint)",
-                        )
-                        .bind(parts[0])
-                        .bind(parts[1])
-                        .bind(parts[2])
-                        .bind(parts[3])
-                        .bind(parts[4])
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                    tx.commit().await?;
-                    break ids;
-                }
-                // A source writer is in flight: the start takes no wait.
-                Err(e)
-                    if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
-                        && attempt < 60 =>
-                {
-                    attempt += 1;
-                    tx.rollback().await?;
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                Err(e) => return Err(e).context("starting the Account listing build"),
-            }
+    // Capture must not start while a source lacks its trigger.
+    let mut missing = usize::MAX;
+    for round in 0..INSTALL_ROUNDS {
+        missing = install(pool).await?.1;
+        if missing == 0 {
+            break;
         }
-    };
+        if round + 1 < INSTALL_ROUNDS {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    ensure!(
+        missing == 0,
+        "{missing} Account listing installs still wait on busy tables; a later run retries"
+    );
+    let c = constants();
+    let mut tx = pool.begin().await?;
+    let (build_id, epoch): (i64, i64) = sqlx::query_as(
+        "SELECT build_id, epoch FROM shop.account_listing_begin($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(&c.registrar)
+    .bind(&c.land_registry)
+    .bind(&c.estate_registry)
+    .bind(&c.land_backed)
+    .bind(c.eth_chain)
+    .bind(c.matic_chain)
+    .fetch_one(&mut *tx)
+    .await
+    .context("starting the Account listing build")?;
+    sqlx::query("DELETE FROM shop.account_listing_venue")
+        .execute(&mut *tx)
+        .await?;
+    for venue in &c.venues {
+        let parts: Vec<&str> = venue.split('|').collect();
+        sqlx::query(
+            "INSERT INTO shop.account_listing_venue (network, chain_id, address, requires_digest, bit)
+             VALUES ($1, $2::bigint, $3, $4::boolean, $5::smallint)",
+        )
+        .bind(parts[0])
+        .bind(parts[1])
+        .bind(parts[2])
+        .bind(parts[3])
+        .bind(parts[4])
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    // A writer that wrote before capture started, uncaptured, may still be
+    // running: the pages read its rows only once it has ended.
+    let started = Instant::now();
+    while !sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_settled()")
+        .fetch_one(pool)
+        .await?
+    {
+        ensure!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "writers older than the Account listing capture start are still running; a later run retries"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
     let mut cursor = String::new();
     loop {
         let mut tx = pool.begin().await?;
-        let next: sqlx::Result<Option<String>> =
+        let next: Option<String> =
             sqlx::query_scalar("SELECT shop.account_listing_build_page($1, $2, $3, $4)")
                 .bind(build_id)
                 .bind(epoch)
                 .bind(&cursor)
                 .bind(BUILD_PAGE)
                 .fetch_one(&mut *tx)
-                .await;
-        let next = match next {
-            Ok(next) => next,
-            Err(e) => return Err(e).context("an Account listing build page"),
-        };
+                .await
+                .context("an Account listing build page")?;
         // The commit phase recomputes the page's keys.
         match tx.commit().await {
             Ok(()) => {}
-            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("40001") => {
-                continue;
-            }
+            Err(e) if sql_code(&e).as_deref() == Some("40001") => continue,
             Err(e) => return Err(e).context("committing an Account listing build page"),
         }
         match next {
@@ -689,6 +785,247 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
         bail!("the Account listing build {build_id} was superseded");
     }
     Ok(epoch)
+}
+
+/// One pass of the index role's job: under `switch`, install what is
+/// missing, build when nothing is built (or the built rows' constants are
+/// not this binary's, or an install was missing while capturing), and serve
+/// or stop serving. Rows not yet served are served only once [`parity`]
+/// finds no difference; a rebuild stops serving first. Safe to interrupt
+/// anywhere: the next pass starts over.
+pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<()> {
+    let pool = &state.pool;
+    let (capturing, built, serving, current): (bool, bool, bool, bool) = {
+        let mut conn = pool.acquire().await?;
+        let row = sqlx::query(
+            "SELECT capturing, built, serving FROM shop.account_listing_state WHERE singleton",
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        let current = !matches!(
+            mode(&mut conn, Utc::now()).await?,
+            Mode::Exact("configuration_cutover")
+        );
+        (
+            row.get("capturing"),
+            row.get("built"),
+            row.get("serving"),
+            current,
+        )
+    };
+    if switch == Switch::Off {
+        if serving {
+            deactivate(pool).await?;
+        }
+        return Ok(());
+    }
+    let (created, missing) = install(pool).await?;
+    let rebuild = !built || !current || (capturing && created > 0);
+    let epoch = if rebuild {
+        if missing > 0 {
+            bail!(
+                "{missing} Account listing installs still wait on busy tables; a later pass retries"
+            );
+        }
+        // New rows are served only after the check below.
+        if serving {
+            deactivate(pool).await?;
+        }
+        build(pool).await?
+    } else {
+        sqlx::query_scalar("SELECT epoch FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await?
+    };
+    match switch {
+        Switch::Serve => {
+            if (rebuild || !serving)
+                && let Some(difference) = parity(state, epoch).await?
+            {
+                tracing::warn!(epoch, %difference, "the Account listing rows differ from the exact reader; not serving them");
+                bail!(
+                    "the Account listing rows of epoch {epoch} differ from the exact reader: {difference}"
+                );
+            }
+            activate(pool, epoch).await?
+        }
+        Switch::Build | Switch::Off => deactivate(pool).await?,
+    }
+    Ok(())
+}
+
+/// Sellers [`parity`] always reads: the most listed tokens in the rows.
+const PARITY_LARGEST: i64 = 3;
+/// Sellers [`parity`] picks at random from the sources, so a seller the
+/// rows lost entirely can be picked too.
+const PARITY_RANDOM: usize = 6;
+/// The next open legacy order's seller, or v3 NFT order's signer, from a
+/// random address on, wrapping around.
+const PARITY_RANDOM_SQL: [&str; 2] = [
+    "(SELECT lower(seller) FROM shop.nft_order WHERE status = 'open' AND seller >= $1 ORDER BY seller LIMIT 1)
+     UNION ALL (SELECT lower(seller) FROM shop.nft_order WHERE status = 'open' ORDER BY seller LIMIT 1) LIMIT 1",
+    "(SELECT lower(signer) FROM shop.trades WHERE type = 'public_nft_order' AND signer >= $1 ORDER BY signer LIMIT 1)
+     UNION ALL (SELECT lower(signer) FROM shop.trades WHERE type = 'public_nft_order' ORDER BY signer LIMIT 1) LIMIT 1",
+];
+
+/// Compare the Account page of a sample of sellers through both readers
+/// before `epoch` is served: the sellers with the most listed tokens in the
+/// rows and a few picked at random from the open orders. Each seller's first
+/// page, its total and its v3 orders are read by the exact reader and from
+/// the rows on one repeatable-read snapshot, at one instant. Returns the
+/// first difference.
+pub async fn parity(state: &super::MarketplaceState, epoch: i64) -> Result<Option<String>> {
+    let pool = &state.pool;
+    let mut sellers: Vec<String> = sqlx::query_scalar(
+        "SELECT shop.account_listing_address_text(seller) FROM shop.account_listing_token
+         WHERE owner_match GROUP BY seller ORDER BY count(*) DESC, seller LIMIT $1",
+    )
+    .bind(PARITY_LARGEST)
+    .fetch_all(pool)
+    .await?;
+    for i in 0..PARITY_RANDOM {
+        let from: String = sqlx::query_scalar("SELECT '0x' || md5(random()::text)")
+            .fetch_one(pool)
+            .await?;
+        let seller: Option<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(PARITY_RANDOM_SQL[i % 2]))
+                .bind(from)
+                .fetch_optional(pool)
+                .await?;
+        if let Some(seller) = seller.filter(|s| !sellers.contains(s)) {
+            sellers.push(seller);
+        }
+    }
+    for seller in &sellers {
+        if let Some(difference) = seller_parity(state, epoch, seller).await? {
+            return Ok(Some(format!("seller {seller}: {difference}")));
+        }
+    }
+    Ok(None)
+}
+
+/// One seller's first page through both readers, as the route serves it.
+async fn seller_parity(
+    state: &super::MarketplaceState,
+    epoch: i64,
+    seller: &str,
+) -> Result<Option<String>> {
+    let pairs: Vec<(String, String)> = [
+        ("owner", seller),
+        ("isOnSale", "true"),
+        ("first", "24"),
+        ("skip", "0"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let f = super::nfts::parse_filters(&pairs)
+        .map_err(|_| anyhow::anyhow!("the Account page filters do not parse"))?;
+    let sources = super::nft_reads::Sources {
+        collections: true,
+        names: true,
+        land: state.land_network().is_some(),
+    };
+    let now = Utc::now();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let mut pages = Vec::new();
+    for generation in [None, Some(epoch)] {
+        let f = super::nfts::NftFilters {
+            account_generation: generation,
+            ..f.clone()
+        };
+        let (mut page, total) =
+            super::nft_reads::list_page_on(state, &f, 24, 0, sources, &mut tx, now)
+                .await
+                .map_err(|r| anyhow::anyhow!("the Account page read answered {}", r.status()))?;
+        let wanted: Vec<_> = page
+            .iter()
+            .filter(|r| r.order.is_none())
+            .map(|r| {
+                (
+                    r.nft.network.db_name().to_owned(),
+                    r.nft.contract_address.to_ascii_lowercase(),
+                    r.nft.token_id.clone(),
+                    r.nft.owner.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        let mut orders = match generation {
+            Some(_) => {
+                trade_orders(
+                    &mut tx,
+                    now.naive_utc(),
+                    super::trades::mirrored_since(&state.settings, now.naive_utc()),
+                    &wanted,
+                )
+                .await?
+            }
+            None => {
+                super::orders::open_trade_orders_on(state, &mut *tx, &wanted, now.naive_utc())
+                    .await?
+            }
+        };
+        for row in &mut page {
+            if row.order.is_none() {
+                row.order = orders.remove(&(
+                    row.nft.network.db_name().to_owned(),
+                    row.nft.contract_address.to_ascii_lowercase(),
+                    row.nft.token_id.clone(),
+                ));
+                row.nft.active_order_id = row.order.as_ref().map(|o| o.id.clone());
+            }
+        }
+        pages.push((serde_json::to_value(&page)?, total));
+    }
+    tx.rollback().await?;
+    let ((exact, exact_total), (rows, rows_total)) = (&pages[0], &pages[1]);
+    if exact_total != rows_total {
+        return Ok(Some(format!(
+            "the exact total is {exact_total}, the rows' {rows_total}"
+        )));
+    }
+    let (exact, rows) = (
+        exact.as_array().map(Vec::as_slice).unwrap_or_default(),
+        rows.as_array().map(Vec::as_slice).unwrap_or_default(),
+    );
+    if exact.len() != rows.len() {
+        return Ok(Some(format!(
+            "the exact page has {} rows, the rows' {}",
+            exact.len(),
+            rows.len()
+        )));
+    }
+    Ok(exact
+        .iter()
+        .zip(rows)
+        .position(|(a, b)| a != b)
+        .map(|i| format!("the pages differ at row {i}")))
+}
+
+/// The index role's job: [`ensure`] every [`BUILD_INTERVAL`] on a mainnet
+/// catalogue (the Account page reads the rows there only).
+pub(super) fn spawn_build(
+    state: &std::sync::Arc<super::MarketplaceState>,
+    jobs: &crate::jobs::Jobs,
+) {
+    if state.settings.catalogue() != super::nft_index::Catalogue::Mainnet {
+        return;
+    }
+    let switch = state.settings.market.indexes.account_listings;
+    let state = state.clone();
+    jobs.spawn_periodic_leased(
+        "account-listings-build",
+        crate::jobs::PeriodicCfg::every(BUILD_INTERVAL)
+            .with_jitter(Duration::from_secs(60))
+            .with_error_backoff(Duration::from_secs(600)),
+        move |_ctx| {
+            let state = state.clone();
+            async move { ensure(&state, switch).await }
+        },
+    );
 }
 
 /// Serve the built rows of `epoch`.

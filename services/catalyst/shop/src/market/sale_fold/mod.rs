@@ -1174,6 +1174,10 @@ mod undiscovered_tests {
         let Some(db) = OwnDb::create("account_watch_reset").await else {
             return;
         };
+        // The index job installs the TRUNCATE guards before any build.
+        crate::market::account_listing::install(&db.pool)
+            .await
+            .unwrap();
         cursor(&db.pool, "matic", Some(100)).await;
         run(
             &db.pool,

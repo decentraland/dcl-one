@@ -10679,20 +10679,31 @@ transaction:
 
 A cursor move or the passage of time writes no row.
 
-**Operations.**
-- `catalyst shop account-listings-build` turns capture on and recomputes every key with an open order or an NFT order's sent leg, page by page. It prints the build's epoch.
-  - Capture starts with the first build. The build start takes `SHARE NOWAIT` on the sources, and retries while a source writer is in flight.
-  - It records the registrar, the LAND registries, the watched venues and the served chains. The reader serves only while they equal its own.
-- `catalyst shop account-listings-activate --epoch N` serves that build.
-- `catalyst shop account-listings-rollback` returns to the exact reader. Capture continues.
-- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin. A read at a clock older than the watermark uses the exact reader.
+**Operations.** The index role runs it on a mainnet catalogue. Every ten minutes a leased job, under `ACCOUNT_LISTINGS`, does the following:
+1. **Installs** what `shop.account_listing_installs()` lists on the existing tables: the capture triggers, the TRUNCATE guards and the flagged-contracts index.
+   - Each one is its own transaction with a two-second lock timeout, and a busy table waits for a later round.
+   - The schema pass installs none of them, so a migration never queues the writers of a hot table.
+2. **Builds** when nothing is built, when the built rows' constants (registrar, LAND registries, watched venues, served chains) are not the binary's, or when an install was missing while capture was on.
+   - Starting a build turns capture on, then waits until every transaction older than that has ended, before it recomputes every key with an open order or an NFT order's sent leg, page by page.
+   - An interrupted build is started over by the next pass; the old build's pages and finalizer are refused.
+3. **Serves or stops serving**, by the value of `ACCOUNT_LISTINGS`:
+   - `serve` (the default) serves the built rows;
+   - `build` keeps the exact reader;
+   - `off` builds nothing and stops serving.
+
+   A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again.
+
+The operator commands do the same steps by hand, without the comparison: `catalyst shop account-listings-build` (prints the epoch), `account-listings-activate --epoch N` and `account-listings-rollback` (back to the exact reader; capture continues).
+
+**Pruning.**
+- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin.
+- A read at a clock older than the watermark uses the exact reader.
 - Every minute the index role recomputes missing entries that no row references, at READ COMMITTED. While one exists, pages take the wide reader, which applies the set per row.
 - Exact Account reads log their reason and elapsed time.
 
 **Constraints and resets.**
-- **Install.** The schema pass installs the capture and TRUNCATE-guard triggers on about 30 existing source tables in its one transaction. Writers to those tables queue until it commits, and one that touches several of them can deadlock with it. Deploy with the indexer scaled down, or in a quiet window. The triggers capture nothing until the first build.
 - **One commit phase per transaction.** Source writers normally leave constraints deferred, so each transaction runs one commit phase and takes its identities in one global order. A transaction that sets constraints immediate runs a phase per statement, and a later phase would take collection locks after the earlier phase's fence rows. Maintenance that sets constraints immediate must therefore first drain competing writers.
-- Online TRUNCATE of a source or of these tables is refused. For a physical reset:
+- Once the job has installed its guards, online TRUNCATE of a source or of these tables is refused. For a physical reset:
   1. drain readers and writers;
   2. in one transaction, set `capturing`, `built` and `serving` to false;
   3. `SET LOCAL shop.account_listing_offline_reset = on`;

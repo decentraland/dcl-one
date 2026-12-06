@@ -367,6 +367,13 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "CHAIN_LOGS_PORTAL_ASSERT_FULL_HISTORY", default_value_t = false, action = clap::ArgAction::Set)]
     pub chain_logs_portal_assert_full_history: bool,
 
+    /// The Account on-sale rows on a mainnet catalogue: `serve` installs their
+    /// capture, builds them and serves the Account page from them; `build`
+    /// builds them and keeps the exact reader; `off` builds nothing and stops
+    /// serving from them.
+    #[arg(long, env = "ACCOUNT_LISTINGS", default_value = "serve", value_parser = ["serve", "build", "off"])]
+    pub account_listings: String,
+
     /// Between two rebuilds of the co-ownership neighbours (min 600).
     #[arg(
         long,
