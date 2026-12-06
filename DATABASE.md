@@ -8167,6 +8167,61 @@ registered address when the requested window overlaps its recorded backfill.
 Newly discovered contracts enter through the existing backfill lane when
 they predate the live window.
 
+### Collections without an NFT watch
+
+`shop.nft_watch_missing` holds each `shop.collections` row with no
+`shop.nft_contract` row for its network and address, with its `created_at`.
+The sales fold does not publish a network while the set holds one of its
+collections created at or before the NFT cursor's `last_block_time`: the NFT
+walk has not discovered that collection, so sales of its tokens may be
+missing. The fold compares the network's earliest `created_at` in the set,
+the first entry of `nft_watch_missing_created_idx` (network, `created_at`),
+with that time: one probe whatever the set holds, instead of an anti-join
+over every collection.
+
+Statement triggers on both tables keep the set equal to that anti-join at
+every commit, whichever binary writes:
+
+- A collection insert or delete adds or removes its row. An update that
+  changes no network, address or `created_at` returns before taking
+  anything; one that does removes the old keys and adds the new ones that
+  have no watch.
+- A watch insert removes its collections and a watch delete adds them back.
+  An update that moves a watch to another network or address does both, for
+  the old key and the new. Updates of its backfill progress do nothing.
+
+Before it reconciles, each trigger takes the networks its statement touches,
+old and new, in `shop.nft_watch_fence`: `shop.take_nft_watch_fence` updates
+each distinct network's row once, in name order. Two writers on a network
+therefore meet on that row. Under READ COMMITTED the second waits, and its
+next statement sees the first's commit. Under REPEATABLE READ the second
+fails with a serialization failure (40001); the NFT window, the collections
+publication and the mirror page each fail their pass, and the next pass
+redoes the whole transaction. A fence row the writer's snapshot cannot see is
+also a serialization failure, never a skipped update. Every production writer
+of the two tables writes one network per transaction. A transaction that
+writes both networks must take both first, with one `shop.take_nft_watch_fence`
+call over both, so two such writers never wait on each other in opposite
+orders. Readers take nothing: the set and its sources are read in one
+snapshot.
+
+Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
+that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
+the rows instead. Truncating one during drained maintenance needs its triggers
+disabled and the set rebuilt afterwards from the anti-join:
+
+```sql
+DELETE FROM shop.nft_watch_missing;
+INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+SELECT c.network, c.contract_address, c.created_at FROM shop.collections c
+WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                  WHERE k.network = c.network AND k.contract_address = c.contract_address);
+```
+
+The schema object pass creates the tables, the function and the triggers,
+with no migration step. It seeds the fence rows and the set after both
+tables' triggers exist, so a write the seed waited for is already in the set.
+
 ### Mainnet catalogue cutover
 
 The mainnet mirror posture defaults to `matic,ethereum` with the
@@ -11458,3 +11513,15 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Thirty-day Shop creator standings
+
+The Shop home asks for 30 creators across both mainnet networks. Each creator needs five sales in the window and ten approved items across the two catalogues. Revenue counts sales attributable to an item even when that item is unapproved. The approved-item roster counts collections by network and contract.
+
+On an existing stamped database the schema object pass installs four standings tables, their indexes and functions, 20 source triggers on the sale executions, sale assets, items, collections and NFT events, and the contribution trigger. The exact tally serves the rail until the sale and catalogue publishers have both run for each network. The optional build runs in a savepoint. A build error rolls back its derived changes, warns and clears the affected window when the attestation row is available. The source transaction can still commit. Its markers and witnesses reject older attestations on subsequent reads.
+
+The sale fold and collections projection publish their network's contribution in the same transaction as their source marker. Each attests its own height and generation. The network keeps today’s and tomorrow’s UTC windows in `shop.creator_rail_part`. An additive trigger combines their full-width revenue, sales, item and collection counts in `shop.creator_rail_standing`. Its partial index orders eligible creators by displayed revenue and creator ID. Reading 30 winners seeks that index with a limit of 30.
+
+Both writers use the native signal query. It caps each network before discarding sales without an attributable creator. The publisher counts that same materialized input and logs the network, window start and cap when the count reaches 50,000. Tomorrow’s window is a prefix of that same capped sequence. Attribution follows the latest eligible Issue at or before the sale’s position. Each valid u128 price contributes to an exact numeric sum. Only ordering and display clamp the sum to u128. A changed network replaces its contributions and removes withdrawn rows. Sales-only updates can reuse the previous approved roster. An advance over empty blocks can advance the proof without rebuilding either window.
+
+A relevant change to sale executions or assets, catalogue items, collection URNs, or historical Issues changes a transactional witness. The witness table uses at most 128 slots per network. Sales, items, collections and NFT writers use separate slot ranges. Each source statement marks its affected networks in network order, including multi-row updates and network moves. Writers whose backend IDs select the same slot in the same range serialize there. A transaction that modifies several source tables still follows its own statement order. The request first admits the catalogue, trades and both sale publications. On the same snapshot it checks all four markers, the exact UTC start, and the witnesses. Missing or obsolete coverage uses the existing tally. A repair also changes the native 30-day fallback memo key. If the coverage or page query fails, its savepoint rolls back and the request runs the tally on the admitted snapshot without memoizing it. Mirror and subgraph readers keep their existing admission and tally. Profile lookup happens after ranking and the sales freshness deadline is checked before the response.

@@ -16140,6 +16140,174 @@ mod compare_sources_tests {
 }
 
 mod bid_fold_queue;
+
+/// The missing-watch set and the coverage check's two forms, compared.
+async fn watch_parity(pool: &PgPool) -> Vec<(String, String)> {
+    let set: Vec<(String, String)> = sqlx::query_as(
+        "SELECT network, contract_address::text FROM shop.nft_watch_missing ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let live: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.network, c.contract_address::text FROM shop.collections c \
+         WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k \
+                           WHERE k.network = c.network AND k.contract_address = c.contract_address) \
+         ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(set, live, "the missing-watch set is the anti-join");
+    set
+}
+
+/// A session of this database waiting on a lock, within 30 seconds.
+async fn a_lock_wait(pool: &PgPool) {
+    let wait = async {
+        loop {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if n > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+        .await
+        .expect("a writer waits on its lock");
+}
+
+/// Whether `e`'s chain holds a serialization failure.
+fn serialization_failure(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.code())
+            .is_some_and(|code| code == "40001")
+    })
+}
+
+/// An nft walk at REPEATABLE READ whose window writes a watch while another
+/// writer holds Polygon's missing-watch fence fails its pass as a
+/// serialization failure; the next pass, a new transaction, writes the
+/// watch, and the set stays the anti-join throughout.
+#[tokio::test]
+async fn an_nft_window_at_repeatable_read_retries_past_the_watch_fence() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let s = Deployments::mainnet(ChainNet::Matic).start;
+    let (c1, c2, c3) = (
+        "0x00000000000000000000000000000000000000c1",
+        "0x00000000000000000000000000000000000000c2",
+        "0x00000000000000000000000000000000000000c3",
+    );
+    seed_collection(
+        &db.pool,
+        "matic",
+        c1,
+        s + 10,
+        "urn:decentraland:matic:collections-v2:0xc1",
+        "Pirates",
+    )
+    .await;
+    let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+    chain.finalized_lag.store(2, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let settings = index_settings(100, 1_000_000);
+    let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+    assert!(
+        publish(&st, &url, &NftIndex::new(ChainNet::Matic))
+            .await
+            .published
+    );
+    // A collection the walk takes in at its next window.
+    seed_collection(
+        &db.pool,
+        "matic",
+        c2,
+        s + 400,
+        "urn:decentraland:matic:collections-v2:0xc2",
+        "Dances",
+    )
+    .await;
+    *chain.head.lock() = s + 600;
+    assert_eq!(
+        watch_parity(&db.pool).await,
+        vec![("matic".to_string(), c2.to_string())]
+    );
+    // Another writer holds Polygon's fence: a collection inserted, not
+    // committed.
+    let mut held = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, \
+             is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+         VALUES ('matic', $1, 137, 'Held', $2, $2, 'urn:decentraland:matic:collections-v2:0xc3', true, true, false, $3, $3, $3, \
+             timezone('UTC', now()))",
+    )
+    .bind(c3)
+    .bind(CARL)
+    .bind(time_of(s + 450))
+    .execute(&mut *held)
+    .await
+    .unwrap();
+    let repeatable = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(
+            (*db.pool.connect_options())
+                .clone()
+                .options([("default_transaction_isolation", "repeatable read")]),
+        )
+        .await
+        .unwrap();
+    let st_rr = state_over(repeatable.clone(), &url, settings.clone(), false);
+    let walk = tokio::spawn({
+        let (st_rr, url) = (st_rr.clone(), url.clone());
+        async move { try_pass(&st_rr, &url, &NftIndex::new(ChainNet::Matic)).await }
+    });
+    a_lock_wait(&db.pool).await;
+    held.commit().await.unwrap();
+    let err = walk.await.unwrap().unwrap_err();
+    assert!(serialization_failure(&err), "{err:#}");
+    assert_eq!(
+        watch_parity(&db.pool).await.len(),
+        2,
+        "the failed window wrote nothing: c2 and c3 unwatched"
+    );
+    let out = try_pass(&st_rr, &url, &NftIndex::new(ChainNet::Matic))
+        .await
+        .unwrap();
+    assert!(out.indexed_to >= (s + 598) as i64, "{out:?}");
+    let watched: Vec<String> = sqlx::query_scalar(
+        "SELECT contract_address::text FROM shop.nft_contract WHERE network = 'matic' ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(watched, vec![c1, c2, c3]);
+    assert_eq!(
+        watch_parity(&db.pool).await,
+        Vec::<(String, String)>::new(),
+        "the retry, a new transaction, watched c2 and the committed c3"
+    );
+    // c3 predates the walk's position: its backfill comes first, then the
+    // walk publishes.
+    assert!(
+        publish(&st_rr, &url, &NftIndex::new(ChainNet::Matic))
+            .await
+            .published
+    );
+    assert_eq!(watch_parity(&db.pool).await, Vec::<(String, String)>::new());
+    repeatable.close().await;
+    db.drop().await;
+}
+
 mod sale_accounting;
 mod sale_refold;
 
