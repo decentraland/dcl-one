@@ -495,13 +495,13 @@ async fn two_instances_send_every_money_operation_once() {
     // the rows store.
     let shared = shared_nonces(&recorded);
     // Another holder of the relayer key (a stray signer, an instance on an
-    // older build) takes the NAME transfer's nonce, so at least one recorded
-    // send loses its nonce whatever the signer's nonce choice: it must wait
-    // for finality and then be released, never sent beside the outside one.
+    // older build) takes the lowest recorded nonce, the next one the node
+    // would count, so every pass can see it. The recorded send must wait for
+    // finality and then be released, never sent beside the outside one.
     let forced = recorded
         .iter()
-        .find(|one| one.key == "transfer-1")
-        .expect("the NAME transfer is recorded");
+        .min_by_key(|one| one.nonce)
+        .expect("a send is recorded");
 
     // Both instances take every request at once, beside overlapping passes.
     // The first two NAME sends the node takes lose their answers (no relay

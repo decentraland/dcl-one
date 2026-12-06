@@ -266,11 +266,31 @@ impl FakeChain {
             .contains(&hash)
     }
 
-    /// Takes an outside transaction from `from` at `nonce`, as one sent by
-    /// another holder of the same key would be, and returns its hash. It
-    /// mines like any other.
+    /// Takes an outside transaction at `from`'s next pending nonce, as one
+    /// sent by another holder of the same key would be, and returns its hash.
+    /// It mines like any other.
     pub(crate) fn take_outside(&self, from: Address, nonce: u64) -> B256 {
         let mut ledger = self.ledger.lock().unwrap();
+        assert_eq!(
+            nonce,
+            ledger.pending_count(from),
+            "an outside transaction above a gap is queued where no pending count shows it, so no relayer could see it"
+        );
+        Self::insert_outside(&mut ledger, from, nonce)
+    }
+
+    /// Queues an outside transaction above a nonce gap. The node's pending
+    /// count does not show it until every lower nonce is held.
+    fn queue_outside(&self, from: Address, nonce: u64) -> B256 {
+        let mut ledger = self.ledger.lock().unwrap();
+        assert!(
+            nonce > ledger.pending_count(from),
+            "a queued outside transaction must sit above the sender's next pending nonce"
+        );
+        Self::insert_outside(&mut ledger, from, nonce)
+    }
+
+    fn insert_outside(ledger: &mut Ledger, from: Address, nonce: u64) -> B256 {
         assert!(
             !ledger.held.contains_key(&(from, nonce)),
             "nonce {nonce} of {from:#x} is already held"
@@ -668,7 +688,7 @@ mod tests {
         chain.hold_mining(true);
 
         // Nonces 0 and 1 are free, and another holder of the key took 2.
-        let outside = chain.take_outside(relayer, 2);
+        let outside = chain.queue_outside(relayer, 2);
         let (taken_hash, taken_raw) = signed_at(&key, 2, &[2]);
         let waiting = signer.rebroadcast(&taken_hash, &taken_raw).await;
         assert!(
