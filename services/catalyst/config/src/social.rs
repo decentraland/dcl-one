@@ -261,8 +261,10 @@ pub struct SocialConfig {
     #[arg(long, env = "COMMUNITIES_UPSTREAM_URL", default_value = "")]
     pub communities_upstream_url: String,
 
-    /// The base the upstream serves community thumbnails under (the mirror
-    /// posture's).
+    /// Public upstream asset base for imported community thumbnail redirects and mirror probes.
+    /// Use a public URL without credentials, query or fragment, distinct from this node's
+    /// public, content and community CDN origins. Mirroring requires this base.
+    /// With mirroring off, an empty or invalid value disables redirects.
     #[arg(long, env = "COMMUNITIES_MIRROR_THUMBNAIL_URL", default_value = "")]
     pub communities_mirror_thumbnail_url: String,
 
