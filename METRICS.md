@@ -555,6 +555,34 @@ The direct rewrite computes each listed token's sort keys once, then counts and 
 
 That is on the order of 130 refreshes a week. It is an estimate: asset edits, verdict retries and takeovers aren't counted. The refresh job runs every second; a pass with nothing owed reads the journal and the state, and records itself on the state row. A refresh that changes no offer writes only the state row; one that does rewrites only the offers that changed, at a new generation.
 
+### LAND on-sale geography filters (2026-12-06)
+
+The LAND page's on-sale read with its road and near-plaza filters: the same URL plus `adjacentToRoad=true`, or `minDistanceToPlaza=1&maxDistanceToPlaza=10`.
+
+**Before, on the dev database.** The route builder's statements as the dev database runs them (listing legs reads off), with their parameters inlined, run twice in one read-only transaction:
+
+| Statement | Buffers | First run | Repeat |
+| --- | ---: | ---: | ---: |
+| road page and total (24) | 523,755 (17,529 read) | 6.2 s | 1.9 s |
+| near-plaza page and total (20) | 844,880 (3,959 read) | 3.3 s | 1.8 s |
+
+From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1.74 s for near-plaza.
+
+**After: the geography stored with each offer.** Measured by `the_offers_read_a_bounded_number_of_buffers` on 1,003 offers over 1,000 parcels and an estate of 399 parcels:
+
+| Read | Buffers |
+| --- | ---: |
+| road page and total | 191 |
+| road price histogram | 66 |
+| near-plaza page and total | 206 |
+| near-plaza price histogram | 66 |
+| today's road page on the same fixture | 42,199 |
+| today's near-plaza page on the same fixture | 52,349 |
+| the page with no geography filter | 430 |
+| the refresh's staging statement (the index job, not a request) | 30,726 |
+
+The page's plan reads no `shop.land_proximity` cell. In the staging statement, each subplan that reads an estate's cells runs once for the estate, however many offers it has.
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero

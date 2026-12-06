@@ -1069,36 +1069,36 @@ mod tests {
     }
 
     /// Two processes over one database give a signer one forward budget
-    /// between them: the peer limiter stands for the other process's.
+    /// between them. Each stands for a process's limiter, with the route's
+    /// scope and capacity, over an hour's window so that neither refills
+    /// while the test runs, and waits for the store as long as a loaded runner
+    /// needs. Under the production deadline a slow answer leaves a process's
+    /// own budget standing, which the fleet limiter's own tests cover; the
+    /// route's limiter is spent through the route above.
     #[tokio::test]
     async fn two_processes_share_one_forward_budget() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
             eprintln!("SKIP: the shared forward budget needs CATALYST_TEST_DATABASE_URL");
             return;
         };
-        // An hour's window on the peer, so its own bucket never refills here.
-        let peer = FleetLimiter::new(
-            FORWARDS_SCOPE,
-            FORWARDS_PER_MINUTE,
-            std::time::Duration::from_secs(3600),
-        );
+        let process = || {
+            FleetLimiter::new(
+                FORWARDS_SCOPE,
+                FORWARDS_PER_MINUTE,
+                std::time::Duration::from_secs(3600),
+            )
+            .with_store_deadline(std::time::Duration::from_secs(30))
+        };
+        let (here, peer) = (process(), process());
         let signer = format!("0x{}", uuid::Uuid::new_v4().simple());
         let mut admitted = 0;
         for attempt in 0..2 * FORWARDS_PER_MINUTE {
-            let allowed = if attempt % 2 == 0 {
-                SIGNER_LIMITER.allow(&pool, &signer).await
-            } else {
-                peer.allow(&pool, &signer).await
-            };
-            if allowed {
+            let limiter = if attempt % 2 == 0 { &here } else { &peer };
+            if limiter.allow(&pool, &signer).await {
                 admitted += 1;
             }
         }
-        // The route's limiter refills over a minute: allow what returned.
-        assert!(
-            (FORWARDS_PER_MINUTE..=FORWARDS_PER_MINUTE + 2).contains(&admitted),
-            "the budget, not twice it: {admitted}"
-        );
+        assert_eq!(admitted, FORWARDS_PER_MINUTE, "the budget, not twice it");
     }
 
     async fn tip_count(pool: &PgPool) -> i64 {
