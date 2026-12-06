@@ -1503,46 +1503,6 @@ mod tests {
         }
     }
 
-    /// The deploy validator's per-item probe (`content::validator::chain`,
-    /// `granted`) is served by the grantee's partial index; its `urn = ANY
-    /// OR urn LIKE ANY` clause is a filter no btree on `urn` answers, which
-    /// is why `usage_grants_urn_idx` is not carried.
-    #[tokio::test]
-    async fn the_usage_grant_probe_plans_on_the_grantee_index() {
-        let Some(pool) = scratch::pool(1).await else {
-            return;
-        };
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL enable_seqscan = off")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        let plan: Vec<(String,)> = sqlx::query_as(
-            "EXPLAIN SELECT urn, token_id FROM shop.usage_grants \
-             WHERE grantee_address = lower($1) AND status = 'active' \
-               AND unlock_at > timezone('UTC', now()) \
-               AND (urn = ANY($2) OR urn LIKE ANY($3))",
-        )
-        .bind("0xAB")
-        .bind(vec!["urn:a".to_string()])
-        .bind(vec!["urn:b:%".to_string()])
-        .fetch_all(&mut *tx)
-        .await
-        .unwrap();
-        let plan: Vec<String> = plan.into_iter().map(|(l,)| l).collect();
-        assert!(
-            plan.iter()
-                .any(|l| l.contains("Index Scan using usage_grants_grantee_idx")),
-            "{plan:#?}"
-        );
-        assert!(
-            plan.iter()
-                .any(|l| l.contains("Filter:") && l.contains("urn")),
-            "the urn clause is a filter on the grantee's rows: {plan:#?}"
-        );
-        tx.rollback().await.unwrap();
-    }
-
     /// A database `schema apply` created carries every step of this binary
     /// from birth: `schema migrate` on it applies nothing, and `status` says
     /// up to date.

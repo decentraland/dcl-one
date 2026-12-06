@@ -7678,32 +7678,39 @@ async fn the_sales_walk_keeps_store_mints_folds_the_bids_and_checks_the_venues()
         "a seller-less bid on a token the nft walk has no transfer for is not revisited"
     );
     // A database folded before the invalidation rule existed keeps DAVE's
-    // bid open: the next incremental fold revisits it without a cursor reset.
+    // bid open: an incremental fold reads only the acceptances past its
+    // cursor and leaves it, and the next full fold invalidates it.
     sqlx::query("UPDATE shop.nft_bid SET status = 'open' WHERE network = 'matic' AND bid_id = $1")
         .bind(bid_id(0x55))
         .execute(&db.pool)
         .await
         .unwrap();
-    assert_eq!(
-        sales_index::fold(
-            &db.pool,
-            Some(folded),
-            &chain_walk::test_owner(&db.pool, &POLYGON_SALES, &IndexSettings::default()).await
+    let status = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM shop.nft_bid WHERE network = 'matic' AND bid_id = $1",
         )
+        .bind(bid_id(0x55))
+        .fetch_one(&db.pool)
         .await
-        .unwrap(),
-        1
-    );
-    let healed: String = sqlx::query_scalar(
-        "SELECT status FROM shop.nft_bid WHERE network = 'matic' AND bid_id = $1",
-    )
-    .bind(bid_id(0x55))
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+        .unwrap()
+    };
+    let owner = chain_walk::test_owner(&db.pool, &POLYGON_SALES, &IndexSettings::default()).await;
     assert_eq!(
-        healed, "invalidated",
-        "an open bid with a later acceptance is invalidated whatever fold saw the acceptance"
+        sales_index::fold(&db.pool, Some(folded), &owner)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(status().await, "open", "no acceptance past the cursor");
+    assert_eq!(
+        sales_index::fold(&db.pool, None, &owner).await.unwrap(),
+        2,
+        "the full fold rewrites both rows edited by hand above"
+    );
+    assert_eq!(
+        status().await,
+        "invalidated",
+        "a full fold reads every acceptance: an open bid with a later one is invalidated"
     );
     let (expires, created, updated): (i64, i64, i64) = sqlx::query_as(
         "SELECT expires_at, created_block, updated_block FROM shop.nft_bid WHERE network = 'matic' AND bid_id = $1",
@@ -10168,7 +10175,11 @@ mod supervisor {
             }
             self.inner().fold(pool, since, upto, owner).await
         }
-        async fn publish(&self, conn: &mut sqlx::PgConnection, upto: i64) -> anyhow::Result<()> {
+        async fn publish(
+            &self,
+            conn: &mut sqlx::PgConnection,
+            upto: i64,
+        ) -> anyhow::Result<Option<String>> {
             self.inner().publish(conn, upto).await
         }
         async fn published(&self, pool: &PgPool, upto: i64) {
@@ -15977,6 +15988,7 @@ mod compare_sources_tests {
     }
 }
 
+mod bid_fold_queue;
 mod sale_accounting;
 mod sale_refold;
 

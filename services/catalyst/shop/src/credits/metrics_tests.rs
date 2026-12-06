@@ -367,7 +367,7 @@ async fn every_pledge_transition_is_counted() {
         .execute(&pool)
         .await
         .unwrap();
-    state.outbox_worker().run_once().await.unwrap();
+    super::maintenance::run_once(&state.credits).await.unwrap();
     assert_eq!(value(&handle, &pledge("released")), 2.0);
     assert_eq!(value(&handle, &pledge("expired")), 2.0);
     assert_eq!(auth_status(&pool, &ids[3]).await, "expired");
@@ -649,7 +649,7 @@ async fn a_job_clears_its_gauges_when_its_lease_ends() {
         Outbound::for_tests(),
         settings,
         std::sync::Arc::new(super::tests::FakeMarket::default()),
-        std::sync::Arc::new(super::tests::MockBroker::configured()),
+        std::sync::Arc::new(super::tests::MockPayments::default()),
         None,
     ));
     let jobs = crate::jobs::Jobs::new().with_first_pass_now(true);
