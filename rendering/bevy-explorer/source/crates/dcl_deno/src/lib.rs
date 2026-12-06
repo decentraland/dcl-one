@@ -132,6 +132,10 @@ pub const SCENE_HEAP_MB_ENV: &str = "DCL_SCENE_HEAP_MB";
 /// variable is raised to it.
 pub const MIN_SCENE_HEAP_MB: usize = 16;
 
+/// The largest per-scene heap cap, in MiB: the flag refuses more, and a higher value of the
+/// variable is lowered to it.
+pub const MAX_SCENE_HEAP_MB: usize = 4096;
+
 /// The test harness runs each test on its own thread. V8's default platform lets an isolate run
 /// only on the thread that started V8 and on that thread's children, so on a host with memory
 /// protection keys the second test that builds a runtime stops the process. The tests start V8

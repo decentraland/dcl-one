@@ -250,25 +250,29 @@ const SCENE_LIMITS: SceneLimits = SceneLimits {
 };
 
 /// The heap cap in bytes for `setting`, the value of `DCL_SCENE_HEAP_MB` (the headless server's
-/// `--scene-heap-mb`) in MiB: 512 MiB when it is absent or not a number, and never under
-/// [`crate::MIN_SCENE_HEAP_MB`].
-fn scene_heap_bytes(setting: Option<&str>) -> usize {
-    setting
-        .and_then(|mb| mb.trim().parse::<usize>().ok())
-        .map_or(MAX_SCENE_HEAP_BYTES, |mb| {
-            mb.max(crate::MIN_SCENE_HEAP_MB).saturating_mul(1024 * 1024)
-        })
+/// `--scene-heap-mb`) in MiB: 512 MiB when it is absent, and within [`crate::MIN_SCENE_HEAP_MB`]
+/// and [`crate::MAX_SCENE_HEAP_MB`]. An error when it is not a whole number of MiB.
+fn scene_heap_bytes(setting: Option<&str>) -> Result<usize, std::num::ParseIntError> {
+    let Some(setting) = setting else {
+        return Ok(MAX_SCENE_HEAP_BYTES);
+    };
+    let mb = setting.trim().parse::<usize>()?;
+    Ok(mb.clamp(crate::MIN_SCENE_HEAP_MB, crate::MAX_SCENE_HEAP_MB) * 1024 * 1024)
 }
 
 /// Granted on each near-limit trip while the scene is being terminated.
 const HEAP_LIMIT_MARGIN: usize = 128 * 1024 * 1024;
 
+/// The least a scene's heap limit may rise past its cap while the scene is being terminated:
+/// about V8's largest single object (a 1 GiB array backing store).
+const TERMINATION_HEADROOM: usize = 1024 * 1024 * 1024;
+
 /// The heap limit after a near-limit trip at `current`, for a scene capped at `max_heap`: a
-/// margin more, up to a ceiling of the cap plus the larger of the cap and the margin. Under a
-/// small cap a ceiling of twice the cap would leave no room for one allocation of that size,
-/// and V8 aborts the process when an allocation in flight does not fit.
+/// margin more, up to a ceiling of the cap plus the larger of the cap and
+/// [`TERMINATION_HEADROOM`]. V8 stops the process when an allocation in flight does not fit
+/// under the limit, so the ceiling leaves room for any one allocation and the termination runs.
 fn raised_heap_limit(current: usize, max_heap: usize) -> usize {
-    let ceiling = max_heap.saturating_add(max_heap.max(HEAP_LIMIT_MARGIN));
+    let ceiling = max_heap.saturating_add(max_heap.max(TERMINATION_HEADROOM));
     current
         .saturating_add(HEAP_LIMIT_MARGIN)
         .min(ceiling)
@@ -283,7 +287,13 @@ pub fn create_runtime(
 ) -> (JsRuntime, Option<InspectorServer>) {
     let heap_setting = std::env::var(crate::SCENE_HEAP_MB_ENV).ok();
     let limits = SceneLimits {
-        heap: scene_heap_bytes(heap_setting.as_deref()),
+        heap: scene_heap_bytes(heap_setting.as_deref()).unwrap_or_else(|_| {
+            bevy::log::warn!(
+                "{} is not a whole number of MiB: {heap_setting:?}; the cap is 512 MiB",
+                crate::SCENE_HEAP_MB_ENV
+            );
+            MAX_SCENE_HEAP_BYTES
+        }),
         ..SCENE_LIMITS
     };
     create_runtime_with_limits(inspect, super_user, storage_root, kill_flag, limits)
@@ -1557,35 +1567,44 @@ mod tests {
 
     const MIB: usize = 1024 * 1024;
 
-    // the variable takes the floor the flag has, so setting it directly cannot go under it
+    // the variable takes the range the flag has, so setting it directly cannot leave it; a
+    // value that is not a whole number of MiB is an error, which the scene host reports
     #[test]
-    fn the_scene_heap_cap_is_never_under_its_floor() {
+    fn the_scene_heap_cap_stays_within_its_range() {
         use super::{scene_heap_bytes, MAX_SCENE_HEAP_BYTES};
         let floor = crate::MIN_SCENE_HEAP_MB * MIB;
-        assert_eq!(scene_heap_bytes(None), MAX_SCENE_HEAP_BYTES);
-        assert_eq!(scene_heap_bytes(Some("not a number")), MAX_SCENE_HEAP_BYTES);
-        assert_eq!(scene_heap_bytes(Some("64")), 64 * MIB);
-        assert_eq!(scene_heap_bytes(Some("16")), floor);
-        assert_eq!(scene_heap_bytes(Some("1")), floor);
-        assert_eq!(scene_heap_bytes(Some("0")), floor);
-        let huge = usize::MAX.to_string();
-        assert_eq!(scene_heap_bytes(Some(&huge)), usize::MAX);
+        let ceiling = crate::MAX_SCENE_HEAP_MB * MIB;
+        assert_eq!(scene_heap_bytes(None), Ok(MAX_SCENE_HEAP_BYTES));
+        assert_eq!(scene_heap_bytes(Some("64")), Ok(64 * MIB));
+        assert_eq!(scene_heap_bytes(Some("16")), Ok(floor));
+        assert_eq!(scene_heap_bytes(Some("1")), Ok(floor));
+        assert_eq!(scene_heap_bytes(Some("0")), Ok(floor));
+        assert_eq!(scene_heap_bytes(Some("4096")), Ok(ceiling));
+        assert_eq!(scene_heap_bytes(Some(&usize::MAX.to_string())), Ok(ceiling));
+        for bad in ["not a number", "-1", "16.5", ""] {
+            assert!(scene_heap_bytes(Some(bad)).is_err(), "{bad:?}");
+        }
     }
 
-    // a small cap is raised by whole margins, a large one to twice itself, and never lowered
+    // the limit rises by whole margins up to the cap plus the larger of the cap and the
+    // termination headroom, and is never lowered
     #[test]
-    fn the_raised_heap_limit_leaves_a_margin_over_a_small_cap() {
-        use super::{raised_heap_limit, HEAP_LIMIT_MARGIN, MAX_SCENE_HEAP_BYTES};
+    fn the_raised_heap_limit_leaves_room_for_any_one_allocation() {
+        use super::{
+            raised_heap_limit, HEAP_LIMIT_MARGIN, MAX_SCENE_HEAP_BYTES, TERMINATION_HEADROOM,
+        };
         let small = crate::MIN_SCENE_HEAP_MB * MIB;
         assert_eq!(raised_heap_limit(small, small), small + HEAP_LIMIT_MARGIN);
-        assert_eq!(
-            raised_heap_limit(small + HEAP_LIMIT_MARGIN, small),
-            small + HEAP_LIMIT_MARGIN
-        );
+        let small_ceiling = small + TERMINATION_HEADROOM;
+        assert_eq!(raised_heap_limit(small_ceiling - MIB, small), small_ceiling);
+        assert_eq!(raised_heap_limit(small_ceiling, small), small_ceiling);
         let large = MAX_SCENE_HEAP_BYTES;
         assert_eq!(raised_heap_limit(large, large), large + HEAP_LIMIT_MARGIN);
-        assert_eq!(raised_heap_limit(2 * large - MIB, large), 2 * large);
-        assert_eq!(raised_heap_limit(3 * large, large), 3 * large);
+        let large_ceiling = large + TERMINATION_HEADROOM;
+        assert_eq!(raised_heap_limit(large_ceiling - MIB, large), large_ceiling);
+        let largest = crate::MAX_SCENE_HEAP_MB * MIB;
+        assert_eq!(raised_heap_limit(2 * largest, largest), 2 * largest);
+        assert_eq!(raised_heap_limit(3 * largest, largest), 3 * largest);
         assert_eq!(raised_heap_limit(usize::MAX, large), usize::MAX);
     }
 }
