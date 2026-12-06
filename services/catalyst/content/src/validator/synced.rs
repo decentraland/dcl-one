@@ -1005,8 +1005,7 @@ mod tests {
             files: &files,
             auth_chain: &chain,
         };
-        // Neither check reads the database: without the escrow-lease opt-in
-        // the local check reads no lease either.
+        // Neither check reads the database.
         let (storage, tmp) = crate::sync_test_support::temp_storage("malformed-urn").await;
         let sources = Sources::new(
             storage,

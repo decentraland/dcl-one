@@ -617,6 +617,7 @@ DECLARE
     rebuild boolean := false;
     consumed int := 0;
     whole text[] := '{}';
+    restarted text[] := '{}';
     communities uuid[] := '{}';
     ids text[];
 BEGIN
@@ -634,8 +635,16 @@ BEGIN
             communities := communities || entry.community_id;
         ELSIF entry.from_ordinal = 0 AND entry.max_ordinals >= 1000 THEN
             whole := whole || entry.event_id;
+        ELSIF entry.from_ordinal > 0 AND (rebuild OR entry.event_id = ANY(whole || restarted)) THEN
+            -- an earlier chain's continuation, claimed with this batch: a window
+            -- 0 or a rebuild earlier in the batch already restarts the event,
+            -- and window 0's own drop cannot see an entry the batch claimed
+            NULL;
         ELSE
             PERFORM social.ranking_window(ARRAY[entry.event_id], entry.from_ordinal, entry.max_ordinals);
+            IF entry.from_ordinal = 0 THEN
+                restarted := restarted || entry.event_id;
+            END IF;
         END IF;
     END LOOP;
     IF rebuild THEN

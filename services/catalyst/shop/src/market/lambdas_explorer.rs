@@ -305,7 +305,7 @@ async fn fetch_owned_items(
         };
         // The category is the source item's, as lamb2 spreads the fetched
         // element (a v0 emote's entity has none); the entity's when the
-        // subgraph has none (an escrow grant).
+        // subgraph has none.
         let (name, cat) = extract_name_category(entity, category);
         item.name = name;
         if item.category.is_empty() {
