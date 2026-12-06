@@ -10600,44 +10600,65 @@ through a transfer into the venue, the owner page returns the `rentals-index`
 on-chain owner.
 
 On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
-`first=24`, `skip=0`) can use a published Account listing generation.
-Each seller's head records the live count and first 24 tokens for a source,
-readiness variant and shard at an interval boundary. The reader seeks one
-head per admitted partition, caps their summed counts at 100,000, merges
-their first keys, then hydrates the selected tokens. Complete mint-time,
-contract and numeric token ties use ascending numeric chain ID and then the
-source name in C collation. The returned LAND keys carry their original mint time and the maximum
-successful legacy order time. Each estate's size comes from the membership
-rows already read for its response. The legacy order joins the selected row
-on its owner. Separate v3 winner intervals retain the original detail clock when
-the page clock rounds down to milliseconds. The source and latest-sale
-readiness checks still use the request snapshot.
+`first=24`, `skip=0`) reads `shop.account_listing_token` and
+`shop.account_listing_offer` once a build is active.
 
-`catalyst shop account-listings-build` captures source changes and copies a
-stable PostgreSQL snapshot into a hidden generation. Run the command with
-the same trade mirror settings as the readers. The command prints the
-generation ID after the baseline and its rank heads are complete.
-`catalyst shop account-listings-activate --generation ID` takes the writer
-lock, expands the saved source identities against current rows, applies
-their changes and selects the generation in one commit. Old writers using
-ordinary SQL participate through the database triggers. An interrupted
-baseline requires a new build. After publication, changed membership,
-ranks and winning orders commit with the source transaction.
-`catalyst shop account-listings-rollback` restores the exact reader and
-keeps active capture running. Exact Account reads log their reason and
-elapsed time. Cut over after all serving processes can report those reads.
+**The rows.** A token row exists while a seller has an open legacy order or
+a static-live v3 offer leg on a token. It holds:
+- the seller as address bytes, and the token's page kind (collection, LAND or NAME);
+- whether the seller owns the page row;
+- the mint time and the catalogue key;
+- the facts of the v3 backing proof: the transfer blocks of the sent asset's NFT row, or of its LAND right on a LAND or Estate registry;
+- the legacy order's expiry;
+- the latest v3 expiry, exact;
+- upper bounds over the offers' start time, verdict block, excluding-event block, mirror flag and venues.
 
-Source writers normally leave constraints deferred. Maintenance that sets
-constraints immediate must first drain competing writers or lock their
-whole source domain in a fixed order before taking any source row locks.
-The online TRUNCATE guard applies from schema installation, including before
-the first build. For a physical reset or rewrite, drain readers, writers
-and snapshot exporters. In the maintenance transaction retire the current
-generations by clearing the active and building generation pointers, setting
-`serving=false` and incrementing the state version. Use
-`SET LOCAL shop.account_listing_offline_reset = on` for a physical reset.
-Build a fresh generation before reactivating ranked reads.
-Ordinary source resets use MVCC deletes so an open page retains its snapshot.
+An offer row is one received leg of a public NFT order with a numeric token,
+an open uncancelled verdict on a watched venue, its expiry, start time,
+verdict block and newest excluding event. No row holds a clock, a cursor or a
+global flag.
+
+**The reader**, on the request snapshot:
+1. A first statement reads the cursors, the index bumps, the flagged contracts and the catalogue keys the catalogue lacks.
+2. The page statement, with those values bound, walks the seller's owned rows in page order (`minted DESC`, contract, token, chain, kind in C order) and stops at 24.
+   - A second walk stops at 100,001, and the total is capped at 100,000.
+   - The second walk's parallel-safe part is a subquery that a parallel index-only scan can serve. The reader frees the parallel setup and tuple costs for that statement, so a seller whose index range passes `min_parallel_index_scan_size` gets workers.
+3. A row qualifies by its legacy expiry, or by the v3 backing proof and trade clauses. Where the bounds cannot prove a witness, it probes the seller's offers on the token through `account_listing_offer_probe`. That index has packed keys and the expiry in its key, so a probe skips expired offers.
+4. A lessor's LAND held by the rentals venue is one primary-key probe per admitted custody key, merged in page order.
+5. The selected keys hydrate as before. The v3 winner is evaluated at the detail instant and the detail mirror cutoff.
+
+**The writer.** Row triggers on the sources record the keys a transaction
+touched in `shop.account_listing_capture`. A deferred trigger runs once per
+transaction:
+1. It expands the keys into identities in `shop.account_listing_fence`: a collection, a token, a signature.
+2. It takes them in that order. A collection is taken shared by a commit that may write a row of one of its tokens, and exclusively by one that changed its catalogue rows.
+   - Shared holders do not wait on each other.
+   - Collections first pass a transaction advisory lock, whose queue is fair: a waiting exclusive holder is not overtaken.
+3. It recomputes the touched rows from current sources.
+4. Under a shared collection, a commit adds the absent catalogue keys its rows reference to `shop.account_listing_missing`. Under an exclusive one, it recomputes them: exactly at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE an absent key keeps its entry.
+
+A cursor move or the passage of time writes no row.
+
+**Operations.**
+- `catalyst shop account-listings-build` turns capture on and recomputes every key with an open order or an NFT order's sent leg, page by page. It prints the build's epoch.
+  - Capture starts with the first build. The build start takes `SHARE NOWAIT` on the sources, and retries while a source writer is in flight.
+  - It records the registrar, the LAND registries, the watched venues and the served chains. The reader serves only while they equal its own.
+- `catalyst shop account-listings-activate --epoch N` serves that build.
+- `catalyst shop account-listings-rollback` returns to the exact reader. Capture continues.
+- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin. A read at a clock older than the watermark uses the exact reader.
+- Every minute the index role recomputes missing entries that no row references, at READ COMMITTED. While one exists, pages take the wide reader, which applies the set per row.
+- Exact Account reads log their reason and elapsed time.
+
+**Constraints and resets.**
+- Source writers normally leave constraints deferred. Maintenance that sets constraints immediate must first drain competing writers.
+- Online TRUNCATE of a source or of these tables is refused. For a physical reset:
+  1. drain readers and writers;
+  2. in one transaction, set `capturing`, `built` and `serving` to false;
+  3. `SET LOCAL shop.account_listing_offline_reset = on`;
+  4. truncate.
+
+  The next build starts from empty rows.
+- Ordinary source resets use MVCC deletes, so an open page keeps its snapshot.
 
 The `/v1/nfts` page without an owner reads each source's first `first +
 skip` rows under the filters and the sort, then sorts and pages their union,
