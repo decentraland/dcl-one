@@ -13253,19 +13253,44 @@ mod tests {
     }
 
     /// An endpoint that refused an array and answers a plain request in a
-    /// later call (the plain request after the refusal cut by the deadline,
-    /// with 185 ms replies in a 320 ms window) refuses arrays all the same:
-    /// the next group goes plain. An array answered in between, or a plain
-    /// request that fails (the endpoint down, not refusing), clears the
-    /// pending refusal, and a plain answer after it has expired (two seconds
-    /// in tests) promotes nothing. An array that fails (a 502) is no refusal
-    /// at all, whatever plain answers follow.
+    /// later call (the plain request after the refusal cut by the deadline)
+    /// refuses arrays all the same: the next group goes plain. An array
+    /// answered in between, or a plain request that fails (the endpoint down,
+    /// not refusing), clears the pending refusal, and a plain answer after it
+    /// has expired (two seconds in tests) promotes nothing. An array that
+    /// fails (a 502) is no refusal at all, whatever plain answers follow.
+    ///
+    /// Every reply comes at once on a paused clock, which moves only when the
+    /// first call's plain request is held: no runner is slow enough to turn a
+    /// refusal or an answer into a cut. The window is shorter than the cap, so
+    /// the held request is cut by the deadline, as an attempt's last call is.
+    /// The two seconds a refusal stays pending are real time, the one bound a
+    /// runner can still reach; a case's calls come milliseconds apart.
     #[tokio::test]
     async fn a_refused_array_is_remembered_across_attempts() {
-        use std::{
-            sync::atomic::Ordering,
-            time::{Duration, Instant},
-        };
+        use std::sync::atomic::Ordering;
+        use tokio::time::{Duration, Instant};
+        type Watchdog = tokio::task::JoinHandle<Result<(), std::sync::mpsc::RecvTimeoutError>>;
+        /// `call`, moving the clock a tick past `window` whenever the endpoint
+        /// holds a request, so that the call's deadline cuts it. Timers fire on
+        /// whole milliseconds, rounded up: the extra tick reaches the deadline.
+        async fn advanced_past_held<T>(
+            held: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+            watchdog: &mut Watchdog,
+            window: Duration,
+            call: impl std::future::Future<Output = T>,
+        ) -> T {
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    out = &mut call => return out,
+                    Some(()) = held.recv() => {
+                        tokio::time::advance(window + Duration::from_millis(1)).await;
+                    }
+                    _ = &mut *watchdog => panic!("a held request was never cut"),
+                }
+            }
+        }
         let fixture = curation_fixture();
         let requests = [
             (
@@ -13277,7 +13302,17 @@ mod tests {
                 json!(["0x5d402d3", "0x0"]),
             ),
         ];
-        let (cap, window) = (Duration::from_millis(200), Duration::from_millis(320));
+        // The two requests' blocks, 0x5d348b8 and 0x5d402d3.
+        let blocks = [97_732_792, 97_780_435];
+        let (cap, window) = (Duration::from_millis(400), Duration::from_millis(320));
+        let deadline = || (Instant::now() + window).into_std();
+        // A blocking task in flight keeps Tokio from moving the paused clock
+        // while a loopback request does real I/O: only a held request moves it.
+        let (release, guard) = std::sync::mpsc::channel::<()>();
+        let mut watchdog: Watchdog = tokio::task::spawn_blocking(move || {
+            guard.recv_timeout(std::time::Duration::from_secs(60))
+        });
+        tokio::time::pause();
         for case in [
             "refused, then answered plainly",
             "refused, then an array answered",
@@ -13287,29 +13322,41 @@ mod tests {
         ] {
             let (url, chain) =
                 curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let (announce, mut held) = tokio::sync::mpsc::unbounded_channel();
+            *chain.held_stall.lock().unwrap() = Some(announce);
             if case == "an array failed, then answered plainly" {
                 chain.arrays_fail.store(true, Ordering::SeqCst);
             } else {
                 chain.batchless.store(true, Ordering::SeqCst);
             }
-            chain.refusal_delay.store(185, Ordering::SeqCst);
-            chain.delay_ms.store(185, Ordering::SeqCst);
             let http = crate::http::Outbound::for_tests();
             let rpc = Rpc::at(&http, &url);
-            let first = curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            chain.tx_stalled.lock().unwrap().extend(blocks);
+            let first = advanced_past_held(
+                &mut held,
+                &mut watchdog,
+                window,
+                curation_envelopes(&rpc, &requests, deadline(), cap),
+            )
+            .await;
+            chain.tx_stalled.lock().unwrap().clear();
             if case == "an array failed, then answered plainly" {
                 chain.arrays_fail.store(false, Ordering::SeqCst);
             } else {
                 assert!(first.iter().all(|r| matches!(r, Reply::Untried)), "{case}");
             }
             if case == "refused, then answered plainly too late" {
-                tokio::time::sleep(Duration::from_millis(2_100)).await;
+                // A refusal stays pending for that long in real time.
+                tokio::task::spawn_blocking(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(2_100));
+                })
+                .await
+                .unwrap();
                 chain.batchless.store(false, Ordering::SeqCst);
             }
             if case == "refused, then an array answered" {
                 chain.batchless.store(false, Ordering::SeqCst);
-                let answered =
-                    curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+                let answered = curation_envelopes(&rpc, &requests, deadline(), cap).await;
                 assert!(
                     answered.iter().all(|r| matches!(r, Reply::Answer(_))),
                     "{case}"
@@ -13317,17 +13364,15 @@ mod tests {
             }
             if case == "refused, then a plain request failed" {
                 chain.down.store(true, Ordering::SeqCst);
-                let failed =
-                    curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+                let failed = curation_envelopes(&rpc, &requests[..1], deadline(), cap).await;
                 assert!(matches!(failed[0], Reply::Failed), "{case}");
                 chain.down.store(false, Ordering::SeqCst);
                 chain.batchless.store(false, Ordering::SeqCst);
             }
-            let single =
-                curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+            let single = curation_envelopes(&rpc, &requests[..1], deadline(), cap).await;
             assert!(matches!(single[0], Reply::Answer(_)), "{case}");
             let arrays = chain.arrays.load(Ordering::SeqCst);
-            curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            curation_envelopes(&rpc, &requests, deadline(), cap).await;
             let sent = chain.arrays.load(Ordering::SeqCst) - arrays;
             assert_eq!(
                 sent,
@@ -13335,6 +13380,9 @@ mod tests {
                 "{case}"
             );
         }
+        tokio::time::resume();
+        drop(release);
+        watchdog.await.unwrap().unwrap_err();
     }
 
     /// An attempt that finds nothing owed skips the debt check for a minute,
