@@ -1,5 +1,9 @@
 # Database migration from the TypeScript services
 
+For the complete deployment sequence, including schema setup, all source
+dependencies, media, rebuilt data and separate financial handovers, start with
+[Production data import order and coverage](../../docs/data-migration.md).
+
 `migrate.py` copies rows from the Postgres databases of the Decentraland
 TypeScript services into a `catalyst` database. It is one engine driven by one
 manifest per source service under `sources/<name>/`: the engine owns batching,
