@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-11-24
-- Revised: 2026-12-04
+- Revised: 2026-12-06
 
 ## Context
 
@@ -28,8 +28,8 @@ Under `/local`, choose the directory by how long its contents must live.
 
 | Local directory | Placement | Lifetime |
 | --- | --- | --- |
-| `/local/scratch` | Pod-local EBS | Protect work in progress. Reclaim abandoned files after the request or job's recovery window. |
-| `/local/cache` | Same EBS volume and capacity budget as scratch | Create only when a workload needs disposable copies. Each pod may evict completed entries. |
+| `/local/scratch` | Pod-local EBS; image generation uses separate bounded volumes from uploads | Protect work in progress. Reclaim abandoned files after the request or job's recovery window. |
+| `/local/cache` | Upload volume and capacity budget, excluding image-generation work | Create only when a workload needs disposable copies. Each pod may evict completed entries. |
 | `/local/state` | A separate retained volume bound to the logical owner | Survives replacement of its single writer. Pulse mounts its replay journal here and follows its own recovery protocol. |
 
 Name each namespace for its data. The storage crate declares its owner,
@@ -126,8 +126,14 @@ MLS payload with its owner before assigning it to a restricted tree.
   keep the stable URL. The importer uses the same key and replacement rules.
   [Badge writer](../../services/catalyst/social/src/badges/assets.rs)
 - **Local work.** Charge incoming writes to caller limits before reading the
-  body. Bound combined cache, spool and renderer usage on each pod, leaving
-  room for concurrent uploads. Evict completed cache files before refusing new
+  body. Bound cache and spool usage on each pod, leaving room for concurrent
+  uploads. Avatar rendering and imposter baking use separately bounded volumes
+  and child-process write confinement so generation cannot fill the upload
+  volume. Before enabling a generator, verify that its work volume is separate
+  from uploads and that confinement is supported and enforced. Refuse generation
+  when either check fails. This separation is an accepted placement choice;
+  its implementation and deployment validation remain prerequisites for activation.
+  Evict completed cache files before refusing new
   work. Each pod sweeps its recognized abandoned work while protecting active
   owners. Keep imposter bake demand, locks and quarantine under the existing
   process-local ownership policy. A leased collector sweeps destination
