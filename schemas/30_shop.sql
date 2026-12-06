@@ -20156,6 +20156,10 @@ CREATE TABLE shop.land_listing (
     -- holds the same pair.
     distance_to_plaza smallint NOT NULL DEFAULT -1,
     adjacent_to_road boolean NOT NULL DEFAULT false,
+    -- The token's mint time as the live read takes it for `newest`: its first
+    -- `transfer`'s `block_time` in `land_authz.authz_event` (by block and log
+    -- index), 0 without one. Every row of a token holds the same value.
+    minted_at bigint NOT NULL DEFAULT 0,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
