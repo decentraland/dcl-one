@@ -387,7 +387,8 @@ CREATE INDEX account_listing_reference_token ON shop.account_listing_reference(g
 
 CREATE VIEW shop.account_listing_trade_token AS
 SELECT t.id AS trade_id,lower(t.network) AS network,s.contract_address::text AS contract_address,
-       CASE WHEN n.token_id ~ '^(0|[1-9][0-9]{0,77})$' THEN n.token_id::numeric END AS token_id
+       CASE WHEN n.token_id ~ '^(0|[1-9][0-9]{0,77})$' THEN n.token_id::numeric END AS token_id,
+       n.token_id AS token_text,t.hashed_signature,t.signer,t.contract
 FROM shop.trades t JOIN shop.trade_assets s ON s.trade_id=t.id AND s.direction='sent'
 JOIN shop.trade_assets_erc721 n ON n.asset_id=s.id
 WHERE t.type='public_nft_order' AND lower(t.network) IN ('ethereum','matic');
@@ -409,10 +410,13 @@ BEGIN
     WHERE (r.generation,r.network,r.contract_address,r.token_id)=(gen,net,addr,tok);
     INSERT INTO shop.account_listing_reference
     WITH trades AS MATERIALIZED (
-        SELECT t.id,t.hashed_signature,t.signer,t.contract,s.digest
-        FROM shop.account_listing_trade_token k JOIN shop.trades t ON t.id=k.trade_id
-        LEFT JOIN shop.trade_chain_state s ON s.trade_id=t.id AND s.network=net
-        WHERE (k.network,k.contract_address,k.token_id)=(net,addr,tok)
+        SELECT k.trade_id AS id,k.hashed_signature,k.signer,k.contract,s.digest
+        FROM shop.account_listing_trade_token k
+        LEFT JOIN shop.trade_chain_state s ON s.trade_id=k.trade_id AND s.network=net
+        -- Seek the ERC-721 text index. Keep only canonical source IDs and
+        -- normalize the numeric lookup key so that 7.0 also finds 7.
+        WHERE (k.network,k.contract_address,k.token_text)=(net,addr,trim_scale(tok)::text)
+          AND k.token_id IS NOT NULL
     ), refs(kind,dependency) AS (
         SELECT 'trade',to_jsonb(id) FROM trades
         UNION ALL SELECT 'asset',to_jsonb(a.id) FROM trades t JOIN shop.trade_assets a ON a.trade_id=t.id

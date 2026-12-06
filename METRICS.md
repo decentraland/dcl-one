@@ -425,6 +425,13 @@ buffers, including 211 for backfill comparisons. The corresponding fixed
 work is 719 buffers on the large route and 331 on the small route. The
 complete large route exceeds the 500-buffer target.
 
+For one token in a large collection, the writer's trade-reference lookup used
+1,394 shared buffers with the guarded numeric comparison and 29 with an
+equality seek on `trade_assets_erc721_token_idx`. Replaying the final SQL on
+the catalogue fixture used 1,389 and 29 buffers respectively. Both returned
+the same two trades. Across all 139,424 eligible trade legs, the two
+predicates selected identical keys and multiplicities.
+
 In the single-collection synthetic writer test, a competing source transaction
 was already waiting on the publication lock when the measured mutation
 started. Twenty single-token transfers took 89 ms at p95 and 127 ms worst

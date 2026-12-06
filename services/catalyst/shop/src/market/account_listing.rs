@@ -360,6 +360,60 @@ mod tests {
     use crate::market::tests::support::OwnDb;
 
     #[tokio::test]
+    async fn writer_token_references_match_the_guarded_numeric_lookup() {
+        let Some(db) = OwnDb::create("account_token_text").await else {
+            return;
+        };
+        let max_id = "9".repeat(78);
+        let oversized = "9".repeat(79);
+        let tokens = [
+            "0", "00", "7", "007", "+7", "-7", "0x7", "7.0", "7.5", " 7", &max_id, &oversized,
+        ];
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("WITH tokens AS (SELECT unnest($1::text[]) AS token), trades AS (
+              INSERT INTO shop.trades(id,network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since)
+              SELECT md5('trade/'||token)::uuid,'MATIC',137,'sig/'||token,'hash/'||token,'{}','seller',
+                     'public_nft_order','2100-01-01','2000-01-01' FROM tokens RETURNING id
+            ), assets AS (
+              INSERT INTO shop.trade_assets(id,trade_id,direction,asset_type,contract_address,extra)
+              SELECT md5('asset/'||token)::uuid,t.id,'sent',3,'collection','0x' FROM tokens
+              JOIN trades t ON t.id=md5('trade/'||token)::uuid RETURNING id
+            ) INSERT INTO shop.trade_assets_erc721(asset_id,token_id)
+              SELECT a.id,token FROM tokens JOIN assets a ON a.id=md5('asset/'||token)::uuid")
+            .bind(tokens.as_slice()).execute(&mut *tx).await.unwrap();
+        for (lookup, expected) in [
+            ("0", Some("0")),
+            ("7.0", Some("7")),
+            (&max_id, Some(max_id.as_str())),
+            ("-7", None),
+            ("7.5", None),
+            (&oversized, None),
+        ] {
+            let numeric: Vec<String> = sqlx::query_scalar(
+                "SELECT t.signature FROM shop.account_listing_trade_token k JOIN shop.trades t ON t.id=k.trade_id
+                 WHERE (k.network,k.contract_address,k.token_id)=('matic','collection',$1::text::numeric) ORDER BY 1",
+            ).bind(lookup).fetch_all(&mut *tx).await.unwrap();
+            assert_eq!(
+                numeric,
+                expected
+                    .map(|token| format!("sig/{token}"))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                "{lookup}"
+            );
+            sqlx::query("SELECT shop.account_listing_refresh_references(1,'matic','collection',$1::text::numeric)")
+                .bind(lookup).execute(&mut *tx).await.unwrap();
+            let recorded: Vec<String> = sqlx::query_scalar(
+                "SELECT t.signature FROM shop.account_listing_reference r JOIN shop.trades t ON to_jsonb(t.id)=r.dependency
+                 WHERE r.generation=1 AND r.kind='trade' AND r.token_id=$1::text::numeric ORDER BY 1",
+            ).bind(lookup).fetch_all(&mut *tx).await.unwrap();
+            assert_eq!(recorded, numeric, "{lookup}");
+        }
+        tx.rollback().await.unwrap();
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn an_exact_reader_keeps_late_hydration_across_the_first_publication() {
         let Some(db) = OwnDb::create("account_initial_reset").await else {
             return;
