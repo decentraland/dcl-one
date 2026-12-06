@@ -45,9 +45,33 @@ They bind directories and nothing else:
   shared between replicas. A missing directory is created, as
   `STORAGE_ROOT_FOLDER`'s are. Verify the backing mounts before enabling writes.
 - These settings bind content, item files and upload scratch. They do not
-  configure other stores, change collection references or establish recovery
-  guarantees.
+  configure other durable stores or establish recovery guarantees.
 - A gateway serving `/contents` from disk must mount the directory
   `STORAGE_CONTENT_DIR` names. Use `GATEWAY_CONTENT_DIR` on gateway versions
   supporting it; otherwise expose the tree as `<GATEWAY_STORAGE_ROOT>/contents`
   ([gateway settings](../../../infra/gateway/README.md)).
+
+## Collection and file use
+
+Content and Builder item files have separate reference catalogs. A private
+draft keeps its item-file copy; a public reference keeps its content copy.
+Missing catalog columns refuse deletion. The periodic destination-staging
+sweep visits both trees.
+
+Before returning an internal gateway redirect, a content route records a
+database pin that retains the file for at least 60 seconds. Scheduled and
+immediate reference-based deletion honor the pin. If the pin cannot be
+recorded within one second, the route sends the file through its open handle.
+A gateway that first opens the path after the promised window can receive a
+missing-file response. The pin does not promise indefinite reopening.
+
+Run `catalyst schema migrate` before starting the new binary. The additive
+object pass creates `ops.blob_handoff_pins`; no database reset is required.
+Disable destructive collection during the upgrade until every process that
+can delete files honors the new pins. An older process does not read them.
+
+Peer snapshot downloads use `peer-snapshots` below the scratch root through
+parsing and deployment. Their age-based cleanup still needs ownership
+protection against a process paused beyond the stale threshold. Keep that gap
+and the separate scratch-capacity requirement in the mounted-layout rollout
+checks.
