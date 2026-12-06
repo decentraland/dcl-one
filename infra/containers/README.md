@@ -173,7 +173,9 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   above).
 - **Once per process.** Each process applies the whole limit, so the node admits it times
   the process count. Among them: the tip route's loose budgets per client source, content
-  deployments per pointer, Social's sockets per address and subscription rate, the
+  deployments per pointer, Social's sockets per account and subscription rate (the gateway
+  sends one client address to one process for `/social-rpc`, so a client on one address
+  meets one process's limits), the
   builder's request budgets per wallet and per source address, its video uploads and its
   validator calls per address, and the upload totals that protect one process's memory.
 
