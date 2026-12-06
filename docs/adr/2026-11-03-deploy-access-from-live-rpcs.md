@@ -42,9 +42,10 @@ remembers the blocks it read.
   refused. Outside island and journey the defaults satisfy this. The journey posture sets
   `IGNORE_BLOCKCHAIN_ACCESS_CHECKS`, since it reads no chain; an island taking deploys needs it
   too, or loopback https RPCs.
-- Every item a profile or outfits entity wears is checked on chain, for local deploys and for
-  entities from peers alike. No local record counts as ownership: peers that check on chain
-  only would reject an entity valid only through one, and the network would diverge.
+- The chain alone decides ownership of every worn item that lives on chain (base wearables and
+  other off-chain items are not asked), for local deploys and for entities from peers alike. No
+  local record counts as ownership: peers that check on chain only would reject an entity valid
+  only through one, and the network would diverge.
 
 ## Consequences
 
