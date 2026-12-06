@@ -183,6 +183,10 @@ rolled-back changes.
 
 ## Not migrated
 
+The [credits boundaries ADR](../../../../docs/adr/2026-12-05-credits-boundaries-at-cutover.md)
+records which of these are an accepted exclusion, an unsupported integration
+or money that still needs reconciliation.
+
 - MANA-denominated `user_credits` (goal, on_demand, legacy iap) and
   `rollbacked_credits` and `on_demand_credits` metadata for MANA: each
   MANA credit is signed by upstream and spendable on the CreditsManager until

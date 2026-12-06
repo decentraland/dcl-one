@@ -606,10 +606,12 @@ pub fn compose(
 /// The atlas's `applyTrades`: a trade selling an estate prices every tile
 /// of the estate, one selling a LAND outside any estate prices its tile;
 /// the signer must own the token. It replaces a tile's price when the tile
-/// has none or the trade is newer than what priced it (the legacy order's
-/// creation, else the tile's `updatedAt`), drops the order's expiry and
-/// stamps the tile with the trade's creation. Oldest first, so the newest
-/// open trade of a token decides.
+/// has none (or 0) or the trade is newer than what priced it (the legacy
+/// order's creation, else the tile's `updatedAt`), drops the order's expiry
+/// and stamps the tile with the trade's creation. Oldest first, so the
+/// newest open trade of a token decides; at equal creation the smaller id
+/// first, and one trade's received legs from the lowest amount up
+/// ([`wei_order`]), so the tiles depend on the set of rows, not their order.
 fn apply_trades(
     land_registry: &str,
     estate_registry: &str,
@@ -630,7 +632,11 @@ fn apply_trades(
         }
     }
     let mut sorted: Vec<&LandTrade> = trades.iter().collect();
-    sorted.sort_by(|a, b| (a.created_at_ms, a.id.as_str()).cmp(&(b.created_at_ms, b.id.as_str())));
+    sorted.sort_by(|a, b| {
+        (a.created_at_ms, a.id.as_str())
+            .cmp(&(b.created_at_ms, b.id.as_str()))
+            .then_with(|| wei_order(&a.price, &b.price))
+    });
     let mut priced_at: HashMap<String, i64> = HashMap::new();
     for trade in sorted {
         let contract = trade.contract_address.to_ascii_lowercase();
@@ -672,6 +678,12 @@ fn apply_trades(
             }
         }
     }
+}
+
+/// Two wei amounts in canonical decimal (no sign, no leading zeros, as
+/// `numeric::text` writes them) compared as numbers: by length, then digits.
+fn wei_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 /// The grid's JSON body, `{ok, data}` with the tiles in key order, so an
@@ -1212,6 +1224,58 @@ mod tests {
             lone.updated_at, 1_600_000_000_000,
             "stamped with the trade, as the atlas does"
         );
+    }
+
+    /// One trade's two received legs (same id, same creation) price the
+    /// tile alike in either input order: from the lowest amount up, so the
+    /// lowest prices it, unless it rounds to 0 whole MANA, which a later leg
+    /// at the same time replaces (1 wei and 2 MANA price it at 2). Distinct
+    /// trades keep their order: at equal creation the smaller id prices it.
+    #[test]
+    fn one_trades_legs_price_the_tile_alike_in_either_order() {
+        let at = NOW_MS - 1_000;
+        let wei = |id: &str, amount: &str| LandTrade {
+            price: amount.into(),
+            ..trade(id, LAND, "103", "0xaaa", 0, at)
+        };
+        for (legs, want) in [
+            (
+                vec![
+                    trade("t-two", LAND, "103", "0xaaa", 10, at),
+                    trade("t-two", LAND, "103", "0xaaa", 20, at),
+                ],
+                10.0,
+            ),
+            (
+                vec![
+                    wei("t-two", "1"),
+                    trade("t-two", LAND, "103", "0xaaa", 2, at),
+                ],
+                2.0,
+            ),
+            (
+                vec![
+                    trade("t-b", LAND, "103", "0xaaa", 40, at),
+                    trade("t-a", LAND, "103", "0xaaa", 30, at),
+                ],
+                30.0,
+            ),
+        ] {
+            let mut reversed = legs.clone();
+            reversed.reverse();
+            let body = |trades: Vec<LandTrade>| {
+                let market = LandMarketSnapshot {
+                    trades,
+                    ..Default::default()
+                };
+                let tiles = compose(LAND, ESTATE, &land(), &market, NOW_MS);
+                (tiles["10,14"].price, canonical_body(&tiles))
+            };
+            let (price, forward) = body(legs.clone());
+            let (_, backward) = body(reversed);
+            assert_eq!(price, Some(want), "{legs:?}");
+            assert!(forward == backward, "{legs:?}: the same tile either way");
+        }
     }
 
     #[test]
