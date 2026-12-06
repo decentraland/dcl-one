@@ -6544,10 +6544,12 @@ So a fold touches the seller-less bids in three cases:
   past `shop.bid_fold_mark` (the walk's block the previous fold read, written
   by the fold's own statement) and at or below the walk. They are read
   through `nft_bid_seller_unknown_created_idx`. A rewind of the nft walk,
-  by any binary, lowers the mark to the block it rewound to and counts
-  itself (a trigger on `shop.chain_cursor`), so the bids past it are
-  revisited as the walk passes them again, whichever binary's fold read the
-  rewind. A fold raises the mark only when no rewind came after its
+  by any binary, lowers the mark to the block it rewound to, and the walk
+  leaving service (diverged, quarantined, or bound to another chain, when
+  every fold reads its block as -1) lowers it to -1. Each counts itself (a
+  trigger on `shop.chain_cursor`). So the bids past it are revisited as the
+  walk passes them again, or once it is back, whichever binary's fold ran
+  meanwhile. A fold raises the mark only when no such change came after its
   snapshot.
 - **A transfer was written below the walk or the mark.** A statement trigger
   on `shop.nft_event` queues the token in `shop.bid_seller_queue` for each

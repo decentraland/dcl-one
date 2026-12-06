@@ -18025,10 +18025,12 @@ CREATE TABLE shop.bid_seller_recheck (
 -- written by the fold's own statement: the next fold infers the seller of
 -- the bids without one that the walk has passed since (created past this
 -- block, at or below the walk's). A rewind of the nft walk, by any binary,
--- lowers it to the block rewound to and counts itself in `rewinds`
--- (`lower_bid_fold_mark`), so the bids past that block are revisited as the
--- walk passes them again, whichever fold read the rewind; a fold raises it
--- only when no rewind came after its snapshot. `folded` is false until a
+-- lowers it to the block rewound to, and the walk leaving service (diverged,
+-- quarantined, or bound to another chain: a fold then reads its block as -1)
+-- lowers it to -1; each counts itself in `rewinds` (`lower_bid_fold_mark`).
+-- So the bids past that block are revisited as the walk passes them again,
+-- or once it is back, whichever binary's fold ran meanwhile; a fold raises
+-- the mark only when no such change came after its snapshot. `folded` is false until a
 -- fold of this schema committed it: until then the fold revisits every bid
 -- an earlier fold could have left behind (each seller-less bid at or below
 -- the walk, each open bid with a later acceptance), once.
@@ -18044,7 +18046,11 @@ CREATE FUNCTION shop.lower_bid_fold_mark() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO shop.bid_fold_mark (network, nft_indexed, rewinds)
-    VALUES (NEW.network, NEW.last_block, 1)
+    VALUES (NEW.network,
+            CASE WHEN NEW.diverged_at IS NULL AND NEW.quarantined_at IS NULL
+                      AND NEW.chain_id IS NOT DISTINCT FROM OLD.chain_id
+                 THEN NEW.last_block ELSE -1 END,
+            1)
     ON CONFLICT (network) DO UPDATE
     SET nft_indexed = LEAST(shop.bid_fold_mark.nft_indexed, EXCLUDED.nft_indexed),
         rewinds = shop.bid_fold_mark.rewinds + 1;
@@ -18052,9 +18058,12 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER chain_cursor_nft_rewind_bid_fold_mark
-AFTER UPDATE OF last_block ON shop.chain_cursor
-FOR EACH ROW WHEN (NEW.indexer = 'nft' AND NEW.last_block < OLD.last_block)
+CREATE TRIGGER chain_cursor_nft_bid_fold_mark
+AFTER UPDATE OF last_block, diverged_at, quarantined_at, chain_id ON shop.chain_cursor
+FOR EACH ROW WHEN (NEW.indexer = 'nft' AND (NEW.last_block < OLD.last_block
+    OR (NEW.diverged_at IS NOT NULL AND OLD.diverged_at IS NULL)
+    OR (NEW.quarantined_at IS NOT NULL AND OLD.quarantined_at IS NULL)
+    OR NEW.chain_id IS DISTINCT FROM OLD.chain_id))
 EXECUTE FUNCTION shop.lower_bid_fold_mark();
 
 -- The fold's "bids without a seller the walk has passed since the last

@@ -955,3 +955,57 @@ async fn a_rewind_during_a_fold_keeps_the_mark_it_lowered() {
         "the fold read 1500 before the rewind; the mark stays at 300"
     );
 }
+
+/// The nft walk leaving service at an unchanged height (diverged, then
+/// recovered without a rewind) lowers the mark for every fold: a bid an
+/// earlier binary's fold left without a seller while the walk was out is
+/// revisited once the walk is back, as main's scan revisits it. Quarantine
+/// and a change of chain lower it too.
+#[tokio::test]
+async fn the_walk_leaving_service_lowers_the_mark() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    walk_to(pool, "matic", 1_000).await;
+    let owner = chain_walk::test_owner(pool, &POLYGON_SALES, &IndexSettings::default()).await;
+    sales_walk_to(pool, 1_000).await;
+    transfer(pool, "matic", C1, 1, ZERO, ALICE, 900, 0).await;
+    assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 0, "no bid yet");
+    let mark = || async {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT nft_indexed, rewinds FROM shop.bid_fold_mark WHERE network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(mark().await, (1_000, 0));
+    let set = async |sql: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.chain_cursor SET {sql} WHERE indexer = 'nft' AND network = 'matic'"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    set("diverged_at = timezone('UTC', now())").await;
+    assert_eq!(mark().await, (-1, 1), "out of service: the folds read -1");
+    // An earlier binary's fold, while the walk is out: no seller for the
+    // new bid. Then the walk recovers at the same height.
+    created(pool, C1, 1, BOB, 0x01, 985).await;
+    assert_eq!(old_fold(pool, &owner, 950).await, 1);
+    assert_eq!(seller(pool, C1, 1, BOB).await, None);
+    set("diverged_at = NULL").await;
+    assert_eq!(mark().await, (-1, 1), "coming back changes nothing");
+    assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 1);
+    assert_eq!(seller(pool, C1, 1, BOB).await.as_deref(), Some(ALICE));
+    assert_eq!(mark().await, (1_000, 1));
+    // Quarantine and a change of chain lower it as well.
+    set("quarantined_at = timezone('UTC', now()), quarantine_reason = 'test'").await;
+    assert_eq!(mark().await, (-1, 2));
+    set("quarantined_at = NULL, quarantine_reason = NULL").await;
+    assert_eq!(fold_both(pool, &owner, Some(1_000)).await, 0);
+    set("chain_id = 1").await;
+    assert_eq!(mark().await, (-1, 3));
+}
