@@ -14,9 +14,12 @@
     let
       systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
+      # pnpm-fleet: nixpkgs' pnpm_12, raised to 12.21.0 (the version the projects pin) while nixpkgs ships an older
+      # one. Below 12.10.0 it is open to CVE-2026-145650. The shells, the Nix builds and the dev service test use it.
+      pnpmOverlay = import ./infra/dev/pnpm-overlay.nix;
       rustPackages = system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) pnpmOverlay ]; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
         in { inherit pkgs; craneLib = (crane.mkLib pkgs).overrideToolchain rust; };
       # Three chained layers: third-party crates, Bevy and the crates that use it, the Explorer.
@@ -49,14 +52,15 @@
       };
 
       checks.x86_64-linux.dev-service = import ./infra/dev/service-test {
-        pkgs = import nixpkgs { system = "x86_64-linux"; };
+        pkgs = import nixpkgs { system = "x86_64-linux"; overlays = [ pnpmOverlay ]; };
         devShell = self.devShells.x86_64-linux.default;
         inputs = { inherit nixpkgs rust-overlay crane; };
       };
 
       devShells = eachSystem (system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) pnpmOverlay ]; };
+          shellPnpm = pkgs.pnpm-fleet.override { pnpm_12 = pkgs.pnpm_12.override { nodejs-slim = pkgs.nodejs-slim_26; }; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
           dev = pkgs.writeShellScriptBin "foundation-dev" ''
             exec python3 "''${FOUNDATION_DEV_ROOT:?Enter nix develop first}/tooling/dev.py" "$@"
@@ -77,7 +81,7 @@
           };
           default = pkgs.mkShell (environment // {
             packages = with pkgs; [
-              rust nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
+              rust nodejs_26 shellPnpm
               postgresql_18 process-compose watchexec livekit livekit-ingress valkey nats-server python3 bashInteractive
               gitMinimal git-lfs gh ripgrep libarchive pkg-config cmake clang protobuf curl jq ffmpeg-headless dev
             ];
@@ -106,7 +110,7 @@
                 extensions = [ "rust-src" ];
               })
               just wasm-pack wasm-bindgen-cli_0_2_114 binaryen nodejs_26 python3 gitMinimal
-              (pnpm.override { nodejs-slim = nodejs-slim_26; })
+              shellPnpm
               pkg-config cmake clang protobuf
             ] ++ lib.optionals stdenv.hostPlatform.isLinux [ udev ];
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
@@ -122,7 +126,7 @@
           native = import ./infra/packages/bevy-explorer-native.nix { inherit pkgs; };
           explorerHook = builtins.readFile ./infra/dev/explorer-shell-hook.sh;
           explorerTools = with pkgs; native.tools ++ [
-            rust just python3 gitMinimal nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
+            rust just python3 gitMinimal nodejs_26 shellPnpm
           ];
           explorerNode = { PNPM = "pnpm"; pnpm_config_manage_package_manager_versions = "false"; };
           explorer =
