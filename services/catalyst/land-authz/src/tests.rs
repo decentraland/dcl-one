@@ -6596,7 +6596,9 @@ async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_an
     operated.block_time = now - 3600;
     let mut sold = ev(10, 0, KIND_TRANSFER, Some(&token), Some(BOB), None, None);
     sold.block_time = now - 120;
-    insert(pool, &[minted, operated, sold]).await;
+    let mut approved = ev(9, 2, KIND_APPROVAL, Some(&token), None, Some(CARL), None);
+    approved.block_time = now - 3600;
+    insert(pool, &[minted, operated, approved, sold]).await;
     let five = chrono::Duration::minutes(5);
     let mut conn = pool.acquire().await.unwrap();
     assert_eq!(
@@ -6662,11 +6664,54 @@ async fn a_role_given_up_inside_the_lookback_still_holds_and_an_unready_index_an
         Some(false),
         "sold before the lookback"
     );
+    assert_eq!(
+        holds(CARL, chrono::Duration::minutes(1), vec![(3, 4)]).await,
+        Some(false),
+        "the sale before the cutoff cleared the former update operator"
+    );
     assert_eq!(holds(DANA, five, vec![(3, 4)]).await, Some(false));
     assert_eq!(
         holds(DANA, five, vec![(3, 4), (90, 90)]).await,
         None,
         "a parcel the index holds no token for"
+    );
+    let mut estate = ev(8, 0, KIND_TRANSFER, Some("501"), Some(DANA), None, None);
+    estate.token_address = ESTATE.into();
+    estate.block_time = now - 3600;
+    let mut added = estate_ev(8, 1, KIND_ADD_LAND, "501", &token);
+    added.block_time = now - 3600;
+    let mut removed = estate_ev(10, 1, KIND_REMOVE_LAND, "501", &token);
+    removed.block_time = now - 120;
+    insert(pool, &[estate, added, removed]).await;
+    fold_all(pool).await;
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        Some(true),
+        "the estate owner at the historical membership"
+    );
+    assert_eq!(
+        holds(DANA, chrono::Duration::minutes(1), vec![(3, 4)]).await,
+        Some(false),
+        "the parcel already left that estate before this cutoff"
+    );
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - interval '31 seconds'")
+        .execute(pool).await.unwrap();
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        None,
+        "stale financial evidence is unknown"
+    );
+    sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now())")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut pending = ev(11, 0, KIND_APPROVAL, Some(&token), None, Some(DANA), None);
+    pending.block_time = now;
+    insert(pool, &[pending]).await;
+    assert_eq!(
+        holds(DANA, five, vec![(3, 4)]).await,
+        None,
+        "unpublished authorization changes are unknown"
     );
     drop(conn);
     db.drop().await;

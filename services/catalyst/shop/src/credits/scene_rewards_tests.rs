@@ -493,6 +493,13 @@ async fn a_name_pays_once_a_day_and_controllers_and_unknown_evidence_are_not_pai
     assert!(!pay(credits, ask("o3", bob)).await.unwrap().replayed);
 
     let carol = "0x00000000000000000000000000000000000000b3";
+    let many: Vec<String> = (0..=MAX_NAME_CANDIDATES).map(|i| i.to_string()).collect();
+    evidence.hold(carol, &many.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(
+        pay(credits, ask("o4", carol)).await,
+        Err(GrantRefusal::Unavailable),
+        "a bounded incomplete NAME check cannot declare a player ineligible"
+    );
     evidence.hold(carol, &["11"]);
     evidence.roles.lock().unwrap().push(carol.into());
     assert_eq!(

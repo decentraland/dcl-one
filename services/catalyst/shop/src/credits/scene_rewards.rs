@@ -1024,7 +1024,9 @@ async fn unrewarded_name(
     let mut held = evidence.held_names(conn, recipient).await?;
     held.tokens.sort();
     held.tokens.dedup();
-    held.tokens.truncate(MAX_NAME_CANDIDATES);
+    if held.tokens.len() > MAX_NAME_CANDIDATES {
+        return Err(GrantRefusal::Unavailable);
+    }
     if held.tokens.is_empty() {
         return Err(GrantRefusal::RecipientNotEligible);
     }

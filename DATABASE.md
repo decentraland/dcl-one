@@ -11411,10 +11411,15 @@ ops approved for a studio's scene to pay players and every reward paid
   world key and parcel, or `content.active_pointers` and
   `content.deployments` for Genesis City, unless denied), a world's owner and
   deployment or streaming permission holders (two primary-key probes), and
-  the LAND and Estate roles over at most 400 approved parcels, now from
-  `land_authz.token_right` and five minutes earlier from
-  `land_authz.authz_event` by `authz_event_token_idx` and
-  `authz_event_account_idx`. The Shop reads none of those tables itself.
+  the LAND and Estate roles over at most 400 approved parcels, at the
+  current publication and five minutes before the database clock, replayed
+  from `land_authz.authz_event` by `authz_event_token_idx` and
+  `authz_event_account_idx`. A single statement reads both histories and
+  readiness; transfers clear token approvals and update operators. Missing
+  history, unpublished authorization changes or a publication older than
+  30 seconds leave eligibility unknown. The publication follows the index
+  confirmation policy; it does not claim the unconfirmed chain head. The
+  Shop reads none of those tables itself.
 - Invariants: a reward is paid at most once per (program, outcome,
   recipient), enforced by the receipt's primary key; its credit is one
   `credits.ledger` row (unique `ledger_id`) and one `grant` entry of the
