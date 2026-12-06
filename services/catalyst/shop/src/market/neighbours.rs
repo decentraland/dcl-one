@@ -223,7 +223,6 @@ struct TopKHeaps {
     neighbors: Vec<usize>,
     supports: Vec<u32>,
     sizes: Vec<usize>,
-    item_count: usize,
     k: usize,
 }
 
@@ -234,7 +233,6 @@ impl TopKHeaps {
             neighbors: vec![0; item_count * k],
             supports: vec![0; item_count * k],
             sizes: vec![0; item_count],
-            item_count,
             k,
         }
     }
@@ -262,28 +260,25 @@ impl TopKHeaps {
     }
 
     fn drain(self) -> Vec<NeighborRow> {
-        let mut rows: Vec<NeighborRow> = Vec::new();
-        for anchor in 0..self.item_count {
-            let size = self.sizes[anchor];
+        let mut rows = Vec::with_capacity(self.sizes.iter().sum());
+        for (anchor, &size) in self.sizes.iter().enumerate() {
             if size == 0 {
                 continue;
             }
             let base = anchor * self.k;
-            let mut slice: Vec<NeighborRow> = (0..size)
-                .map(|i| NeighborRow {
-                    item: anchor,
-                    neighbor: self.neighbors[base + i],
-                    sim: self.sims[base + i],
-                    support: self.supports[base + i],
-                })
-                .collect();
-            slice.sort_by(|a, b| {
+            let start = rows.len();
+            rows.extend((0..size).map(|i| NeighborRow {
+                item: anchor,
+                neighbor: self.neighbors[base + i],
+                sim: self.sims[base + i],
+                support: self.supports[base + i],
+            }));
+            rows[start..].sort_unstable_by(|a, b| {
                 b.sim
                     .partial_cmp(&a.sim)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.neighbor.cmp(&b.neighbor))
             });
-            rows.extend(slice);
         }
         rows
     }
@@ -610,17 +605,6 @@ async fn rebuild_locked(
         )
     })
     .await?;
-    type Columns = (
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<f32>,
-        Vec<i32>,
-        Vec<i16>,
-    );
     let mut tx = conn.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '900s'")
         .execute(&mut *tx)
@@ -634,38 +618,46 @@ async fn rebuild_locked(
         .await?;
     let mut rank: HashMap<usize, i16> = HashMap::new();
     for chunk in neighbours.chunks(5000) {
-        let mut cols: Columns = Default::default();
+        let mut item_networks = Vec::with_capacity(chunk.len());
+        let mut contracts = Vec::with_capacity(chunk.len());
+        let mut items = Vec::with_capacity(chunk.len());
+        let mut neighbour_networks = Vec::with_capacity(chunk.len());
+        let mut neighbour_contracts = Vec::with_capacity(chunk.len());
+        let mut neighbour_items = Vec::with_capacity(chunk.len());
+        let mut similarities = Vec::with_capacity(chunk.len());
+        let mut supports = Vec::with_capacity(chunk.len());
+        let mut ranks = Vec::with_capacity(chunk.len());
         for row in chunk {
             let r = rank.entry(row.item).or_insert(0);
             *r += 1;
             let (a, b) = (&keys[row.item], &keys[row.neighbor]);
-            cols.0.push(a.0.clone());
-            cols.1.push(a.1.clone());
-            cols.2.push(a.2.clone());
-            cols.3.push(b.0.clone());
-            cols.4.push(b.1.clone());
-            cols.5.push(b.2.clone());
+            item_networks.push(a.0.as_str());
+            contracts.push(a.1.as_str());
+            items.push(a.2.as_str());
+            neighbour_networks.push(b.0.as_str());
+            neighbour_contracts.push(b.1.as_str());
+            neighbour_items.push(b.2.as_str());
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "a similarity in (0, 1], stored as real"
             )]
-            cols.6.push((row.sim.min(1.0)) as f32);
-            cols.7.push(casts::to_i32(row.support)?);
-            cols.8.push(*r);
+            similarities.push((row.sim.min(1.0)) as f32);
+            supports.push(casts::to_i32(row.support)?);
+            ranks.push(*r);
         }
         sqlx::query(
             "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, neighbor_contract_address, neighbor_item_id, sim, support, rank) \
              SELECT a, b, c::numeric, d, e, f::numeric, g, h, i FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::real[], $8::int[], $9::smallint[]) AS u(a, b, c, d, e, f, g, h, i)",
         )
-        .bind(&cols.0[..])
-        .bind(&cols.1[..])
-        .bind(&cols.2[..])
-        .bind(&cols.3[..])
-        .bind(&cols.4[..])
-        .bind(&cols.5[..])
-        .bind(&cols.6[..])
-        .bind(&cols.7[..])
-        .bind(&cols.8[..])
+        .bind(&item_networks[..])
+        .bind(&contracts[..])
+        .bind(&items[..])
+        .bind(&neighbour_networks[..])
+        .bind(&neighbour_contracts[..])
+        .bind(&neighbour_items[..])
+        .bind(&similarities[..])
+        .bind(&supports[..])
+        .bind(&ranks[..])
         .execute(&mut *tx)
         .await?;
     }
@@ -1009,6 +1001,30 @@ mod tests {
             assert_eq!((a.item, a.neighbor), (b.item, b.neighbor));
             assert!((a.sim - b.sim).abs() < 1e-12, "{a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn drain_orders_retained_neighbours_by_anchor_score_and_neighbour_id() {
+        let mut heaps = TopKHeaps::new(6, 3);
+        heaps.offer(4, 2, 0.25, 3);
+        heaps.offer(0, 5, 0.75, 4);
+        heaps.offer(0, 4, 0.25, 3);
+        heaps.offer(0, 3, 0.75, 5);
+        heaps.offer(0, 1, 1.0, 6);
+        let actual: Vec<_> = heaps
+            .drain()
+            .into_iter()
+            .map(|r| (r.item, r.neighbor, r.sim, r.support))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (0, 1, 1.0, 6),
+                (0, 3, 0.75, 5),
+                (0, 5, 0.75, 4),
+                (4, 2, 0.25, 3)
+            ]
+        );
     }
 
     #[test]

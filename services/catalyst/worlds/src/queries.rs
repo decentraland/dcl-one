@@ -260,6 +260,35 @@ pub async fn list_scenes_full(
     Ok((scenes, total))
 }
 
+pub(crate) const INDEX_SCENES_SQL: &str = r#"WITH paged_worlds AS (
+             SELECT DISTINCT ws.world_name
+             FROM worlds.world_scenes ws
+             JOIN worlds.worlds w ON lower(w.name) = lower(ws.world_name)
+             WHERE w.blocked_since IS NULL AND w.name <> ALL($3::text[])
+             ORDER BY ws.world_name
+             LIMIT $1 OFFSET $2
+           )
+           SELECT ws.world_name, ws.entity_id, ws.parcels, ws.deployer, ws.mirror_source,
+                  jsonb_build_object(
+                    'timestamp', e.ts,
+                    'metadata', jsonb_build_object('display', e.md->'display')
+                      || CASE WHEN jsonb_typeof(e.md) = 'object' AND e.md ? 'runtimeVersion'
+                              THEN jsonb_build_object('runtimeVersion', e.md->'runtimeVersion')
+                              ELSE '{}'::jsonb END,
+                    'content', (SELECT jsonb_agg(c) FROM jsonb_array_elements(
+                                  CASE WHEN jsonb_typeof(e.content) = 'array'
+                                       THEN e.content ELSE '[]'::jsonb END) c
+                                WHERE c->>'file' = e.md->'display'->>'navmapThumbnail')
+                  ) AS entity
+           FROM worlds.world_scenes ws
+           JOIN paged_worlds pw ON pw.world_name = ws.world_name
+           -- Detoast the entity once per row (ARRAY[] forces it; OFFSET 0 stops inlining).
+           CROSS JOIN LATERAL (
+             SELECT d.v->'timestamp' AS ts, d.v->'metadata' AS md, d.v->'content' AS content
+             FROM (SELECT (ARRAY[ws.entity])[1] AS v OFFSET 0) d OFFSET 0
+           ) e
+           ORDER BY ws.world_name, ws.created_at DESC"#;
+
 /// The scenes of one page of unblocked worlds (name order), projected to
 /// what the index summary reads: timestamp, display, runtimeVersion (only
 /// when the metadata has the key) and the one content entry the thumbnail
@@ -278,37 +307,12 @@ pub async fn list_index_scenes(
         ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
         END, true)")
         .execute(&mut *tx).await?;
-    let rows = sqlx::query(
-        r#"WITH paged_worlds AS (
-             SELECT DISTINCT ws.world_name
-             FROM worlds.world_scenes ws
-             JOIN worlds.worlds w ON lower(w.name) = lower(ws.world_name)
-             WHERE w.blocked_since IS NULL AND w.name <> ALL($3::text[])
-             ORDER BY ws.world_name
-             LIMIT $1 OFFSET $2
-           )
-           SELECT ws.world_name, ws.entity_id, ws.parcels, ws.deployer, ws.mirror_source,
-                  jsonb_build_object(
-                    'timestamp', ws.entity->'timestamp',
-                    'metadata', jsonb_build_object('display', ws.entity->'metadata'->'display')
-                      || CASE WHEN jsonb_typeof(ws.entity->'metadata') = 'object'
-                                   AND ws.entity->'metadata' ? 'runtimeVersion'
-                              THEN jsonb_build_object('runtimeVersion', ws.entity->'metadata'->'runtimeVersion')
-                              ELSE '{}'::jsonb END,
-                    'content', (SELECT jsonb_agg(c) FROM jsonb_array_elements(
-                                  CASE WHEN jsonb_typeof(ws.entity->'content') = 'array'
-                                       THEN ws.entity->'content' ELSE '[]'::jsonb END) c
-                                WHERE c->>'file' = ws.entity->'metadata'->'display'->>'navmapThumbnail')
-                  ) AS entity
-           FROM worlds.world_scenes ws
-           JOIN paged_worlds pw ON pw.world_name = ws.world_name
-           ORDER BY ws.world_name, ws.created_at DESC"#,
-    )
-    .bind(limit)
-    .bind(offset)
-    .bind(banned)
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = sqlx::query(INDEX_SCENES_SQL)
+        .bind(limit)
+        .bind(offset)
+        .bind(banned)
+        .fetch_all(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(rows
         .iter()
