@@ -16993,6 +16993,11 @@ CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHE
 -- step sets -1 on a new digest, and a rewind on every verdict of the
 -- network; the fold sets the block it folded. Empty between passes.
 CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (trade_id) WHERE folded_block < 0;
+-- The digest step's retries: the verdicts whose digest could not be
+-- established, by their last failure. Only failures: the rows of trades on
+-- the other contracts have no digest either, and never a failure.
+CREATE INDEX trade_chain_state_digest_failed_idx ON shop.trade_chain_state (digest_failed_at)
+    WHERE digest IS NULL AND digest_failed_at IS NOT NULL;
 
 -- The trades inserted since the trade-events fold last ran on their
 -- network: the fold's work for trades with no verdict row, recorded when a
@@ -17054,6 +17059,147 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.requeue_trade_fold();
 INSERT INTO shop.trade_fold_queue (trade_id, network)
 SELECT t.id, lower(t.network) FROM shop.trades t
 WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id);
+
+-- The trades the digest step owes a look (`trade_events::digest_candidates_sql`),
+-- under a network in lower case: each trade inserted and each trade whose
+-- network or contract an update changes, under its network; each trade whose
+-- verdict is deleted (a rebuild), under both walked networks; every trade
+-- when the verdicts are truncated, and the seed again when this table is.
+-- Statement triggers fill it whichever binary writes, and only the digest
+-- step drains it: after its pass, in one statement, it deletes the rows its
+-- snapshot shows need no step (a digest or a failure, no V3 contract,
+-- another network, no trade). Append-only, one row per change, so a change
+-- committed while the step runs keeps its own row. A verdict any fold writes
+-- before the step reaches its trade leaves the trade queued.
+CREATE TABLE shop.trade_digest_queue (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    trade_id uuid NOT NULL,
+    network text NOT NULL
+);
+
+-- The step's read and drain: WHERE network = $1.
+CREATE INDEX trade_digest_queue_network_idx ON shop.trade_digest_queue (network);
+
+CREATE FUNCTION shop.queue_trade_digest_inserted() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT id, lower(network) FROM inserted;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_queue_digest
+AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_inserted();
+
+-- A trade an update moves to another network or contract (an import's
+-- correction) may now be a V3 trade the step has not seen.
+CREATE FUNCTION shop.queue_trade_digest_updated() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT n.id, lower(n.network)
+    FROM updated n JOIN previous o ON o.id = n.id
+    WHERE lower(n.network) IS DISTINCT FROM lower(o.network)
+       OR lower(n.contract) IS DISTINCT FROM lower(o.contract);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_requeue_digest
+AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS previous NEW TABLE AS updated
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_updated();
+
+-- A deleted verdict takes its digest with it: the trade is queued under
+-- both walked networks. Not only the one its verdict was stored under (a
+-- rebuild deletes by that one), nor only the one this statement sees it on:
+-- an update committed while the delete is open can move the trade, and the
+-- other network's drain can consume that move's row while the verdict it
+-- still sees is settled. The drain of the network the trade is not on drops
+-- its row. A trade deleted with its verdict has no row left to join.
+CREATE FUNCTION shop.queue_trade_digest_unfolded() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT t.id, n.network
+    FROM removed r JOIN shop.trades t ON t.id = r.trade_id
+    CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_queue_digest
+AFTER DELETE ON shop.trade_chain_state
+REFERENCING OLD TABLE AS removed
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_unfolded();
+
+-- The two reseeds below read `shop.trades` after their TRUNCATE has waited
+-- for every open writer of the table. Only at READ COMMITTED does that read
+-- see what those writers committed: a snapshot taken before the wait (at
+-- REPEATABLE READ or SERIALIZABLE) would miss a trade whose rows the
+-- TRUNCATE removed. So a reset at another isolation is refused, and rolled
+-- back whole.
+CREATE FUNCTION shop.require_read_committed_reset() RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'a TRUNCATE that reseeds shop.trade_digest_queue runs at READ COMMITTED (this transaction is %): retry it in a fresh READ COMMITTED transaction',
+            current_setting('transaction_isolation');
+    END IF;
+END;
+$$;
+
+-- An offline TRUNCATE of the verdicts (`refuse_online_truncate` refuses it
+-- online) fires no DELETE trigger: every trade is queued again, under the
+-- network it is on. The TRUNCATE holds its exclusive lock until it commits
+-- and every drain reads the verdicts, so no drain runs meanwhile, and a move
+-- committed meanwhile keeps its own row for the network it went to.
+CREATE FUNCTION shop.queue_trade_digest_reset() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.require_read_committed_reset();
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT id, lower(network) FROM shop.trades;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_queue_digest_truncate
+AFTER TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_reset();
+
+-- A TRUNCATE of the queue itself queues again what the object pass seeds:
+-- every trade without a verdict and every verdict with neither a digest nor
+-- a failure.
+CREATE FUNCTION shop.reseed_trade_digest_queue() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.require_read_committed_reset();
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT t.id, lower(t.network) FROM shop.trades t
+    LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
+    WHERE s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_digest_queue_reseed
+AFTER TRUNCATE ON shop.trade_digest_queue
+FOR EACH STATEMENT EXECUTE FUNCTION shop.reseed_trade_digest_queue();
+
+-- An upgraded database queues, once, every trade without a verdict and every
+-- verdict with neither a digest nor a failure (the failures index names the
+-- rest when due): the trades of every contract, which the step's first pass
+-- reads and drains. It runs only when the object pass creates the queue,
+-- after the triggers, whose locks on both tables hold back concurrent
+-- writes until the migration commits.
+INSERT INTO shop.trade_digest_queue (trade_id, network)
+SELECT t.id, lower(t.network) FROM shop.trades t
+LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
+WHERE s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL);
 
 -- The Rentals contract's log on Ethereum (the `rentals` chain index,
 -- src/shop/rentals/index.rs), the
@@ -20003,6 +20149,13 @@ CREATE TABLE shop.land_listing (
     verdict_block bigint,
     generation bigint NOT NULL,
     map_mana boolean,
+    -- The token's geography as the live read takes it from
+    -- `shop.land_proximity`: a parcel's own cell (-1 and false without one);
+    -- an estate's least non-negative distance over its parcels (-1 when none
+    -- has one) and whether any of them touches a road. Every row of a token
+    -- holds the same pair.
+    distance_to_plaza smallint NOT NULL DEFAULT -1,
+    adjacent_to_road boolean NOT NULL DEFAULT false,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
@@ -20200,6 +20353,25 @@ REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECU
 CREATE TRIGGER nft_order_land_listing_offline_truncate BEFORE TRUNCATE ON shop.nft_order
 FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER nft_order_land_listing_truncate AFTER TRUNCATE ON shop.nft_order
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+-- `shop.land_proximity` is static, reseeded only by a rebuild. A write to it
+-- still changes the offers' geography without moving the LAND cursor, so
+-- every statement notes a rebuild in its own transaction, and a TRUNCATE is
+-- an offline reset.
+CREATE FUNCTION shop.note_land_listing_proximity() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER land_proximity_land_listing_write AFTER INSERT OR UPDATE OR DELETE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_proximity();
+CREATE TRIGGER land_proximity_land_listing_offline_truncate BEFORE TRUNCATE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER land_proximity_land_listing_truncate AFTER TRUNCATE ON shop.land_proximity
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
 
 -- Commit-ordered publication marker for this owner's display cache.

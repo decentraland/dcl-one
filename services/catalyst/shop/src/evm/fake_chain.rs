@@ -572,24 +572,53 @@ mod tests {
 
     use super::*;
     use crate::evm::chain::ChainComponent;
+    use crate::evm::errors::ApiError;
     use crate::evm::signer::DirectSigner;
 
     fn signer_over(url: &str) -> DirectSigner {
+        signer_of(url, &PrivateKeySigner::random())
+    }
+
+    fn signer_of(url: &str, key: &PrivateKeySigner) -> DirectSigner {
         let rpc = Arc::new(ChainComponent::new(
             crate::http::Outbound::for_tests(),
             url,
             Duration::from_secs(5),
         ));
-        let key = hex::encode(PrivateKeySigner::random().to_bytes());
         DirectSigner::new(
             rpc,
-            &key,
+            &hex::encode(key.to_bytes()),
             137,
             1_000_000,
             Duration::from_millis(10),
             Duration::from_millis(200),
         )
         .unwrap()
+    }
+
+    /// A legacy transaction of `key` at `nonce` on chain 137, as `0x` hex,
+    /// and its hash.
+    fn signed_at(key: &PrivateKeySigner, nonce: u64, input: &'static [u8]) -> (String, String) {
+        use alloy_consensus::TxLegacy;
+        use alloy_eips::eip2718::Encodable2718;
+        use alloy_primitives::{TxKind, U256};
+        use alloy_signer::SignerSync;
+
+        let tx = TxLegacy {
+            chain_id: Some(137),
+            nonce,
+            gas_price: 1,
+            gas_limit: 21_000,
+            to: TxKind::Call(Address::repeat_byte(0x11)),
+            value: U256::ZERO,
+            input: Bytes::from_static(input),
+        };
+        let signature = key.sign_hash_sync(&tx.signature_hash()).unwrap();
+        let raw = TxEnvelope::from(tx.into_signed(signature)).encoded_2718();
+        (
+            format!("{:#x}", alloy_primitives::keccak256(&raw)),
+            format!("0x{}", hex::encode(raw)),
+        )
     }
 
     /// The check can fail: a `pending` count that lags by one transaction
@@ -620,6 +649,73 @@ mod tests {
             "one transaction per nonce"
         );
         assert_eq!(chain.violations().len(), 1);
+    }
+
+    /// A recorded transaction is not re-sent while a nonce below it is free.
+    /// The node's `pending` count stops at the first free nonce, so it cannot
+    /// show that another holder of the key already sent a transaction at the
+    /// recorded nonce, and re-sending there would put a second transaction at
+    /// it. Once the lower nonces are held, the count shows the holder and the
+    /// recorded bytes still stay out; at a nonce nothing holds, they go out
+    /// as soon as the nonces below it are held.
+    #[tokio::test]
+    async fn a_rebroadcast_waits_while_a_lower_nonce_is_free() {
+        let (chain, url) = FakeChain::new(137).spawn().await;
+        let key = PrivateKeySigner::random();
+        let signer = signer_of(&url, &key);
+        let relayer = key.address();
+        let to = Address::repeat_byte(0x11);
+        chain.hold_mining(true);
+
+        // Nonces 0 and 1 are free, and another holder of the key took 2.
+        let outside = chain.take_outside(relayer, 2);
+        let (taken_hash, taken_raw) = signed_at(&key, 2, &[2]);
+        let waiting = signer.rebroadcast(&taken_hash, &taken_raw).await;
+        assert!(
+            matches!(waiting, Err(ApiError::RelayerTimeout(_))),
+            "{waiting:?}"
+        );
+        assert!(chain.violations().is_empty(), "{:?}", chain.violations());
+
+        // Its own sends take nonces 0 and 1: `pending` passes 2 and shows the
+        // outside transaction there.
+        for data in [[0u8], [1u8]] {
+            signer
+                .send_direct_call(to, Bytes::copy_from_slice(&data))
+                .await
+                .unwrap();
+        }
+        let held = signer.rebroadcast(&taken_hash, &taken_raw).await;
+        assert!(matches!(held, Err(ApiError::RelayerTimeout(_))), "{held:?}");
+        assert_eq!(chain.holder(relayer, 2), Some(outside));
+        assert!(chain.violations().is_empty(), "{:?}", chain.violations());
+
+        // A recorded transaction at 4 waits for 3, which nothing holds yet,
+        // and goes out once a send takes 3.
+        let (free_hash, free_raw) = signed_at(&key, 4, &[4]);
+        let gap = signer.rebroadcast(&free_hash, &free_raw).await;
+        assert!(matches!(gap, Err(ApiError::RelayerTimeout(_))), "{gap:?}");
+        assert_eq!(chain.holder(relayer, 4), None, "nothing sent above the gap");
+        signer
+            .send_direct_call(to, Bytes::from_static(&[3]))
+            .await
+            .unwrap();
+        assert_eq!(
+            signer.rebroadcast(&free_hash, &free_raw).await.unwrap(),
+            crate::evm::signer::Rebroadcast::Sent
+        );
+        assert_eq!(
+            chain.holder(relayer, 4).map(|hash| format!("{hash:#x}")),
+            Some(free_hash)
+        );
+
+        chain.hold_mining(false);
+        assert_eq!(
+            chain.mined().iter().map(|tx| tx.nonce).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4],
+            "one transaction per nonce"
+        );
+        assert!(chain.violations().is_empty(), "{:?}", chain.violations());
     }
 
     /// Held mining puts `pending` ahead of `latest`, and a finality lag puts
