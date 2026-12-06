@@ -62,10 +62,11 @@ it opens the same trees.
    public record also names, such as a poster with the same bytes, stays in
    the content tree.
 
-The blob copy of `tooling/migration` (`blobs … --to <root>`) writes
-below `<root>/contents` and reads no override. Import into that layout, then
-copy and verify its content tree at the configured destination before switching
-the serving node to it.
+The blob copy of `tooling/migration` writes into the directory
+`--content-dir` or `STORAGE_CONTENT_DIR` names, which must already exist, and
+otherwise below `<root>/contents` (`--to <root>` or `STORAGE_ROOT_FOLDER`). It
+reads no item-files or scratch override
+([importer](../../../tooling/migration/README.md)).
 
 ## Operational requirements
 
