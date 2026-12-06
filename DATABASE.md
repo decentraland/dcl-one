@@ -10682,6 +10682,10 @@ Queries, all bounded by one owner, one batch, one item or one v1 collection:
   collection's contract behind an `OFFSET 0` fence, comparing `wearable_id`
   in full on the row. Without the fence the planner read every token of the
   collection by `nft_pkey`, about 6,200 rows per pair on the dev deployment;
+- the NAMEs of owners (`names::OWNED_NAMES_SQL`: the profile batch, the
+  profile faces, outfits and an owner's NAME list): each owner is probed on
+  `nft_owner_items_idx` by owner, Ethereum and the registrar, rather than
+  through all its tokens on `nft_owner_idx`;
 - the orders guard: the shared open-trades query reads ownership by the
   exact contract and token primary key and checks for newer transfers
   with the per-token event index. Readers use the published snapshot on
@@ -10727,7 +10731,8 @@ skewed popularity, 300,000 owners of whom 20 hold about 30,000 tokens each,
   once per catalogue item (1.35 s instead of 89 ms). `nft_owner_items_idx`
   is that index with the profile reads' columns included and the predicate
   `transferred_block >= 0`, true of every row (a block number) and stated
-  only by the two profile statements, so no other reader can plan with it:
+  only by the two profile statements and the NAME read, so no other reader
+  can plan with it:
   the inventory and the owner pages keep `nft_owner_idx`'s plans (measured
   in METRICS.md, "Profile ownership reads");
 - an inventory read: 89 to 99 ms for a 30,000-token owner, 0.2 ms for a
