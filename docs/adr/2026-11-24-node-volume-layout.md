@@ -171,14 +171,20 @@ after the last reference is collected may return 404. For in-flight uploads
 and renders, the sweeper must check ownership or use an enforced maximum
 lifetime shorter than its stale threshold, including processing after receipt.
 
-The storage registry binds the content and item-files CID trees, whose collector
-uses separate reference catalogs. Its periodic staging sweep visits both trees.
-The runtime retains the compatibility directory settings; those settings do not
-verify expected backing-volume identity. The report-evidence declaration is not
-yet a bound CID tree. Bind its authorized readers and writers, conditional
-reference catalog and every collection path together. Complete active-work and
-delayed-open protection before enabling the corresponding cleanup in a mounted
-layout.
+The storage registry binds the content and item-files CID trees and an optional
+report-evidence tree. Their collector uses separate reference catalogs and visits
+each bound tree for staging cleanup. Evidence rows record their tree; only the
+moderator route resolves restricted evidence. The migration command copies and
+verifies legacy attachments before switching their rows, without deleting public
+copies that other records still name. Stop old evidence writers and collectors
+before switching rows, and bind the restricted tree on every replacement.
+
+Upload spools, Builder videos and peer snapshots hold local ownership locks
+through processing and publication. The gateway handoff uses a bounded database
+pin. Destination staging still needs ownership protection through publication;
+heartbeat freshness alone cannot protect a paused writer. Directory settings do
+not verify expected backing-volume identity. Complete destination-staging and
+capacity protection before enabling mounted-layout cleanup.
 [Collector](../../services/catalyst/storage/src/gc.rs) ·
 [Staging sweep](../../services/catalyst/src/serve.rs) ·
 [Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)

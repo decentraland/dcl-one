@@ -1,7 +1,8 @@
 # Blob store directories
 
-The node keeps blobs in two trees and spools uploads in a scratch root.
-`STORAGE_ROOT_FOLDER` places all three by default:
+The node keeps public content and private Builder blobs in separate trees,
+optionally binds restricted report evidence, and spools uploads in a scratch
+root. `STORAGE_ROOT_FOLDER` places the default trees and scratch root:
 
 | Directory | Default | Override |
 | --- | --- | --- |
@@ -42,10 +43,14 @@ it opens the same trees.
 
 ## Moving existing report attachments
 
-1. Bind `STORAGE_REPORT_EVIDENCE_DIR` to the same shared directory on every
+1. Stop old evidence writers and disable destructive collection. Apply the
+   additive schema migration and bind `STORAGE_REPORT_EVIDENCE_DIR` to the same shared directory on every
    `serve` replica and on the maintenance environment. A replica without it
    keeps writing attachments to the content tree, and answers 503 for an
-   attachment another replica stored in the restricted tree.
+   attachment another replica stored in the restricted tree. Do not restart
+   old binaries after rows name the restricted tree. For rollback, keep the
+   upgraded authorized reader until a verified reverse migration is available;
+   switching the directory setting alone does not move rows or bytes back.
 2. Run `catalyst storage migrate-report-evidence` and review its counts; it
    writes nothing without `--apply`. With `--apply` it copies each attachment
    still in the content tree, checks that the copy hashes to the recorded CID,
@@ -81,10 +86,11 @@ They bind directories and nothing else:
 
 ## Collection and file use
 
-Content and Builder item files have separate reference catalogs. A private
-draft keeps its item-file copy; a public reference keeps its content copy.
-Missing catalog columns refuse deletion. The periodic destination-staging
-sweep visits both trees.
+Content, Builder item files and bound report evidence have separate reference
+catalogs. A private draft keeps its item-file copy; a public reference keeps
+its content copy; an evidence row keeps the copy in its recorded tree. Missing
+catalog columns refuse deletion. The periodic destination-staging sweep visits
+every bound CID tree.
 
 Before returning an internal gateway redirect, a content route records a
 database pin that retains the file for at least 60 seconds. Scheduled and
@@ -99,7 +105,8 @@ Disable destructive collection during the upgrade until every process that
 can delete files honors the new pins. An older process does not read them.
 
 Peer snapshot downloads use `peer-snapshots` below the scratch root through
-parsing and deployment. Their age-based cleanup still needs ownership
-protection against a process paused beyond the stale threshold. Keep that gap
-and the separate scratch-capacity requirement in the mounted-layout rollout
-checks.
+parsing and deployment. Their ownership locks, and those of entity uploads,
+Worlds uploads and Builder videos, protect active work even when a process
+pauses beyond the stale threshold. Cleanup preserves unrecognized entries and
+uncertain ownership. Destination-staging ownership and total scratch capacity
+remain requirements for the mounted-layout rollout.
