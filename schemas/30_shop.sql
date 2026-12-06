@@ -19965,7 +19965,10 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 -- the LAND fold's freshness, then takes each token's winner as the live
 -- read does. Published by the refresh, with its state: `generation` is the
 -- publication that wrote the row as it stands (a row the refresh stages
--- unchanged keeps its row and its generation).
+-- unchanged keeps its row and its generation). `map_mana` (v3, version 2):
+-- the explorer map prices the offer, received as an ERC-20 of the served
+-- Ethereum chain's MANA token; part of the row, so a change to it is a new
+-- generation.
 CREATE SEQUENCE shop.land_listing_generation AS bigint;
 CREATE TABLE shop.land_listing (
     kind text NOT NULL,
@@ -19993,6 +19996,7 @@ CREATE TABLE shop.land_listing (
     beneficiary varchar(42),
     verdict_block bigint,
     generation bigint NOT NULL,
+    map_mana boolean,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
@@ -20006,6 +20010,13 @@ CREATE INDEX land_listing_sent_asset ON shop.land_listing (sent_asset_id) WHERE 
 CREATE INDEX land_listing_received_asset ON shop.land_listing (received_asset_id) WHERE kind = 'v3';
 -- A consumer's rows written since the generation it last read.
 CREATE INDEX land_listing_generation_idx ON shop.land_listing (generation);
+-- The explorer map's offers (`land_listing::map_offers_sql`) and the next
+-- transitions its marks seek (`land_listing::map_marks_sql`), one seek each.
+CREATE INDEX land_listing_map_expires_idx ON shop.land_listing (expires_at) WHERE kind = 'v3' AND map_mana;
+CREATE INDEX land_listing_map_effective_idx ON shop.land_listing (effective_since) WHERE kind = 'v3' AND map_mana;
+CREATE INDEX land_listing_map_mirrored_idx ON shop.land_listing (mirrored_at)
+    WHERE kind = 'v3' AND map_mana AND mirrored_from IS NOT NULL;
+CREATE INDEX land_listing_map_verdict_idx ON shop.land_listing (verdict_block) WHERE kind = 'v3' AND map_mana;
 
 -- Each token that lost an offer row (removed or rewritten), with the latest
 -- generation that did. With `shop.land_listing.generation`, every token

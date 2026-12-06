@@ -1834,7 +1834,24 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 
 ### Continued passes
 
-A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 7 for a day back (1 order), 10 for a month (4) and 21 for a year (15), as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
+A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 10 for a month (4) and 21 for a year (15) as custom plans, and 7 for a day back (1 order) as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
+
+### The trades on the LAND offers (2026-12-06)
+
+Before, on the dev deployment (PostgreSQL 18.6, `pg_stat_statements` at 11:40Z, `TRADE_LISTING_LEGS_READS` unset, no trades floor): the poll averaged 74,512 buffers and 195 ms over 6,883 calls, and the pass's live trades read 73,545 buffers and 202 ms over 3. The poll's statement without its trade digest read 32 buffers in 0.36 ms there.
+
+When the LAND offers' gate passes (`land_listing::gate_sql`), the pass reads the served offers the map prices (`map_mana`) and the poll marks them with the generation and four minima (`land_listing::map_marks_sql`). Measured there on 136 v3 offers (227 rows, 10 pages) before `map_mana` and its indexes existed: the gate read 22 buffers, the four minima 38 together (a scan of the table each), and the offers read 559 with a `trade_assets` probe per offer, which `map_mana` replaces. In the same snapshot the live rows and the offers read agreed as multisets in every column: 136 and 136 with no floor, 69 and 69 at a floor at the median mirrored time.
+
+On a PostgreSQL 17.6 copy of the table's DDL, with half as many legacy rows as v3 rows besides, about half the v3 offers unexpired:
+
+| v3 offers, map-priced share | Offers read, no index | Indexed, custom plan (rows) | Indexed, generic plan | Four minima, no index | Indexed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 136, 100% | 7 | 1 (0) | 9 | 28 | 4 |
+| 10,000, 1% | 452 | 51 (50) | 101 | 1,808 | 7 |
+| 100,000, 1% | 4,513 | 501 (500) | 1,001 | 18,052 | 7 |
+| 100,000, 100% | 4,513 | 2,012 (50,000) | 3,534 | 18,052 | 11 |
+
+With the partial indexes the read examines the map-priced offers only (the unexpired ones in a custom plan; those under the published verdict height in a generic one), and the poll's minima stay at a few pages whatever the table holds. So on the offers path the poll is the gate, the 32 other buffers and the minima, and the pass's trades read the gate and about one buffer per map-priced offer. When the gate fails, both read live as before, plus the gate.
 
 ## Polygon curation repair counts and rows
 
