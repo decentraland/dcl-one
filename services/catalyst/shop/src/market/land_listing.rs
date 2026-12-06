@@ -417,9 +417,10 @@ pub async fn refresh(pool: &PgPool) -> anyhow::Result<Refreshed> {
 /// it consumes. A pass with nothing owed reads a few rows and records itself.
 const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The first wait after a failed refresh pass (the job runner doubles it
-/// while passes keep failing). Readers read live meanwhile; the legs drain
-/// keeps its own cadence.
+/// The longest wait between failed refresh passes: the job runner waits
+/// [`REFRESH_EVERY`] after the first failure and doubles it while passes
+/// keep failing, up to this (1, 2, 4, 8, then every 10 s). Readers read live
+/// meanwhile; the legs drain keeps its own cadence.
 const REFRESH_BACKOFF: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Spawns the refresh as the fleet-wide job `land-listing-refresh`, every

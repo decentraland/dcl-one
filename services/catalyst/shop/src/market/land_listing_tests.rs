@@ -27,8 +27,10 @@ const LAND: &str = LAND_MAINNET.land_registry;
 const ESTATE: &str = LAND_MAINNET.estate_registry;
 const MINUTE: i64 = 60_000;
 
-/// The three LAND on-sale shapes the offers answer, recently listed.
-const SHAPES: [&[(&str, &str)]; 3] = [
+/// The LAND on-sale shapes the offers answer, recently listed: the three
+/// categories, and the LAND page's with `includeSocialEmotes=false`, which
+/// narrows items only.
+const SHAPES: [&[(&str, &str)]; 4] = [
     &[
         ("isOnSale", "true"),
         ("isLand", "true"),
@@ -45,6 +47,13 @@ const SHAPES: [&[(&str, &str)]; 3] = [
         ("category", "estate"),
         ("minEstateSize", "1"),
         ("sortBy", "recently_listed"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+        ("sortBy", "recently_listed"),
+        ("includeSocialEmotes", "false"),
     ],
 ];
 

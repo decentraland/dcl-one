@@ -248,10 +248,6 @@ async fn estate_data_rows(pool: &PgPool) -> Vec<(String, Option<String>)> {
     .unwrap()
 }
 
-/// The indexer keeps the Estate registry's version-0 data documents (and
-/// not the LAND registry's, which share the `Update` topic, nor one that
-/// does not parse); a minted estate holding no LAND answers its latest
-/// document's name and description, or empty strings without one.
 /// A rights reset between a pass's fold and its publication is not
 /// published over. The pass read `rewrites` with its fold's lower bound and
 /// the reset raised it, so the publication refuses and the cursor stays
@@ -323,6 +319,10 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     db.drop().await;
 }
 
+/// The indexer keeps the Estate registry's version-0 data documents (and
+/// not the LAND registry's, which share the `Update` topic, nor one that
+/// does not parse); a minted estate holding no LAND answers its latest
+/// document's name and description, or empty strings without one.
 #[tokio::test]
 async fn a_dissolved_estate_answers_its_latest_data_document() {
     let Some(db) = ScratchDb::create().await else {
