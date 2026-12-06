@@ -4120,7 +4120,9 @@ mod tests {
             one.matches("v3_listed AS MATERIALIZED (").count() == 1
                 && one.matches("on_sale AS MATERIALIZED (").count() == 1
                 && one.matches(ON_SALE_JOIN).count() >= 2
-                && one.contains("SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL (")
+                && one.contains(
+                    "SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL ("
+                )
                 && !one.contains(LOOKUP),
             "{one}"
         );
@@ -4639,7 +4641,11 @@ mod tests {
                         .fetch_all(&pool)
                         .await
                         .unwrap();
-                        assert_eq!(priced(&page), priced(&got), "{q:?} first={first} skip={skip}");
+                        assert_eq!(
+                            priced(&page),
+                            priced(&got),
+                            "{q:?} first={first} skip={skip}"
+                        );
                         let (total, args) = build_nfts_total(&f, s, land, now, None);
                         let total: i64 = sqlx::query_scalar_with(sqlx::AssertSqlSafe(total), args)
                             .fetch_one(&pool)
@@ -5427,7 +5433,10 @@ mod tests {
         assert_eq!(route(on_sale, 2, 4).await, (1, 5));
         assert_eq!(route(on_sale, 2, 5).await, (0, 5));
         assert_eq!(route(on_sale, 24, 100).await, (0, 5));
-        let nobody = &[("isOnSale", "true"), ("owner", "0x00000000000000000000000000000000000000bb")];
+        let nobody = &[
+            ("isOnSale", "true"),
+            ("owner", "0x00000000000000000000000000000000000000bb"),
+        ];
         assert_eq!(route(nobody, 24, 0).await, (0, 0));
         // The Account boundary contains one of two same-contract, same-token
         // candidates with identical mint times. Insert Polygon's twin first.
@@ -5923,7 +5932,11 @@ mod tests {
                     LastSale::default(),
                     own_tokens,
                 );
-                assert_eq!(!sql.contains("on_sale AS MATERIALIZED ("), own_tokens, "{sql}");
+                assert_eq!(
+                    !sql.contains("on_sale AS MATERIALIZED ("),
+                    own_tokens,
+                    "{sql}"
+                );
                 let rows = sqlx::query_with(
                     sqlx::AssertSqlSafe(format!(
                         "SELECT p.on_sale_capped_total, p.contract_address, p.token_text, \
@@ -5975,20 +5988,31 @@ mod tests {
             vec![("owner", a), ("isOnSale", "true")],
             vec![("network", "MATIC"), ("isOnSale", "true")],
             vec![("network", "ETHEREUM"), ("owner", a), ("isOnSale", "true")],
-            vec![("network", "MATIC"), ("owner", a), ("isOnSale", "true"), ("category", "ens")],
+            vec![
+                ("network", "MATIC"),
+                ("owner", a),
+                ("isOnSale", "true"),
+                ("category", "ens"),
+            ],
             vec![("network", "MATIC"), ("owner", a), ("sortBy", "cheapest")],
         ] {
             let f = parse_filters(&pairs(&q)).unwrap();
             let mut conn = pool.acquire().await.unwrap();
             assert!(
-                !small_owner_on_sale(&mut conn, &f, sources_for(&f)).await.unwrap(),
+                !small_owner_on_sale(&mut conn, &f, sources_for(&f))
+                    .await
+                    .unwrap(),
                 "{q:?}"
             );
         }
         // The same read with the NAMEs or LAND merged in (an owner's page
         // can merge them) keeps the listed tokens too.
-        let f = parse_filters(&pairs(&[("network", "MATIC"), ("owner", a), ("isOnSale", "true")]))
-            .unwrap();
+        let f = parse_filters(&pairs(&[
+            ("network", "MATIC"),
+            ("owner", a),
+            ("isOnSale", "true"),
+        ]))
+        .unwrap();
         // So does a lessor's page, which also reads tokens held for it.
         let lessor = NftFilters {
             unclaimed_land: vec![format!("{LAND_REGISTRY_MAINNET}-5")],
@@ -6016,7 +6040,11 @@ mod tests {
         }
         for (held, many) in [(LARGE_OWNER_TOKENS, false), (LARGE_OWNER_TOKENS + 1, true)] {
             let mut conn = pool.acquire().await.unwrap();
-            assert_eq!(holds_many(&mut conn, a).await.unwrap(), many, "{held} tokens");
+            assert_eq!(
+                holds_many(&mut conn, a).await.unwrap(),
+                many,
+                "{held} tokens"
+            );
             drop(conn);
             for sort in ["cheapest", "recently_listed", "newest", "name"] {
                 let f = parse_filters(&pairs(&[
@@ -6028,7 +6056,9 @@ mod tests {
                 .unwrap();
                 let mut conn = pool.acquire().await.unwrap();
                 assert_eq!(
-                    small_owner_on_sale(&mut conn, &f, sources_for(&f)).await.unwrap(),
+                    small_owner_on_sale(&mut conn, &f, sources_for(&f))
+                        .await
+                        .unwrap(),
                     !many,
                     "{held} tokens, {sort}"
                 );
@@ -6036,7 +6066,10 @@ mod tests {
                 for (first, skip) in [(24, 0), (2, 3), (5, 6), (24, 100)] {
                     let own: Page = read(f.clone(), first, skip, true).await;
                     let listed: Page = read(f.clone(), first, skip, false).await;
-                    assert_eq!(own, listed, "{held} tokens, {sort} first={first} skip={skip}");
+                    assert_eq!(
+                        own, listed,
+                        "{held} tokens, {sort} first={first} skip={skip}"
+                    );
                     assert_eq!(own.1, 6, "{held} tokens, {sort}");
                 }
                 assert_eq!(route(f.clone()).await, (6, 6), "{held} tokens, {sort}");
@@ -6118,8 +6151,17 @@ mod tests {
         let read = |first: i64, skip: i64| {
             let (state, pool, f) = (&state, pool.clone(), f.clone());
             async move {
-                let (sql, args) =
-                    build_nfts_on_sale(&f, s, None, first, skip, now, None, LastSale::default(), false);
+                let (sql, args) = build_nfts_on_sale(
+                    &f,
+                    s,
+                    None,
+                    first,
+                    skip,
+                    now,
+                    None,
+                    LastSale::default(),
+                    false,
+                );
                 let capped: i64 = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
                     .fetch_all(&pool)
                     .await
@@ -6146,14 +6188,23 @@ mod tests {
                 (capped, separate, page.len(), total)
             }
         };
-        assert_eq!(read(24, 0).await, (MAX_WINDOW + 1, MAX_WINDOW + 1, 24, MAX_WINDOW));
+        assert_eq!(
+            read(24, 0).await,
+            (MAX_WINDOW + 1, MAX_WINDOW + 1, 24, MAX_WINDOW)
+        );
         sqlx::query("DELETE FROM shop.nft_order WHERE order_id = 'o1'")
             .execute(&pool)
             .await
             .unwrap();
         assert_eq!(read(24, 0).await, (MAX_WINDOW, MAX_WINDOW, 24, MAX_WINDOW));
-        assert_eq!(read(24, MAX_WINDOW - 1).await, (MAX_WINDOW, MAX_WINDOW, 1, MAX_WINDOW));
-        assert_eq!(read(24, MAX_WINDOW).await, (MAX_WINDOW, MAX_WINDOW, 0, MAX_WINDOW));
+        assert_eq!(
+            read(24, MAX_WINDOW - 1).await,
+            (MAX_WINDOW, MAX_WINDOW, 1, MAX_WINDOW)
+        );
+        assert_eq!(
+            read(24, MAX_WINDOW).await,
+            (MAX_WINDOW, MAX_WINDOW, 0, MAX_WINDOW)
+        );
         own.drop().await;
     }
 
