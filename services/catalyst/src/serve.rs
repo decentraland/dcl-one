@@ -832,6 +832,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         ),
         polygon_rpc_url: Config::non_empty(&config.economy.rpc_endpoint_polygon),
         max_gas_price_allowed_in_wei: config.economy.max_gas_price_allowed_in_wei,
+        trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
+        rate_limit_max_requests: config.economy.rate_limit_max_requests,
+        rate_limit_window: Duration::from_millis(config.economy.rate_limit_window_ms.get()),
         max_gas_limit: config.economy.max_gas_limit,
         relayer_max_fee_per_gas_wei: config.economy.relayer_max_fee_per_gas_wei,
         trial_mode: config.shop.credits_trial_mode,
@@ -890,7 +893,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .context("economy configuration")?;
     let economy_state = Arc::new(
         shop::evm::State::new(pool.clone(), http_client.clone(), economy_settings)
-            .context("provisioning the economy relayers")?,
+            .context("provisioning the economy relayers")?
+            .with_flags(market.dapps_flags()),
     );
     shop::evm::spawn_jobs(&economy_state, &jobs);
     shop::checkout::spawn_jobs(&economy_state, &jobs);
