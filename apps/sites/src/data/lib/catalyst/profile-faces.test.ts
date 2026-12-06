@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fetchCommunityProfiles, PROFILE_FACES_PATH } from "@web-core/catalyst/memberProfiles";
+import { fetchCommunityProfiles, PROFILE_FACES_PATH, PROFILES_PATH } from "@web-core/catalyst/memberProfiles";
 
 import { fetchPlaceCreators } from "./places/discover";
 import { loadProfiles } from "./places/live-now.server";
@@ -9,7 +9,7 @@ import { fetchMemberProfiles } from "./social/member-profiles";
 
 // The five batch readers of a name and a face read the node's profile faces: `/lambdas/profiles`'
 // answer with every avatar's items left out. Each must show the same thing from either answer, in
-// as many requests as before.
+// as many requests as before, and read `/lambdas/profiles` from a node that serves no faces read.
 
 const BASE = "https://node.example";
 const wallet = (n: number) => `0x${n.toString(16).padStart(40, "0")}`;
@@ -63,6 +63,16 @@ function face(address: string) {
 }
 
 type Request = { path: string; ids: string[] };
+
+/** A node that serves no faces read (404) and answers `/lambdas/profiles`, or one whose faces read fails with `status`. */
+function nodeWithoutFaces(requests: Request[], status = 404) {
+  const full = node(profile, requests);
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(input)).pathname !== PROFILE_FACES_PATH) return full(input, init);
+    requests.push({ path: PROFILE_FACES_PATH, ids: (JSON.parse(String(init?.body)) as { ids: string[] }).ids });
+    return new Response(JSON.stringify({ error: "Not Found" }), { status, headers: { "content-type": "application/json" } });
+  });
+}
 
 /** A node that answers each wallet asked for with `shape`, recording each request. */
 function node(shape: (address: string) => unknown, requests: Request[]) {
@@ -130,6 +140,43 @@ describe("when a batch reader reads the profile faces", () => {
         expect(faceRequests.map((r) => r.path)).toEqual(BATCHES[name].map(() => PROFILE_FACES_PATH));
         expect(faceRequests.map((r) => r.ids.length)).toEqual(BATCHES[name]);
         expect(faceRequests).toEqual(profileRequests);
+      });
+    });
+
+    describe(`and the node serves no faces read to ${name}`, () => {
+      const asked = [...ADDRESSES, CLAIMED];
+      let fromProfiles: unknown;
+      let fallback: unknown;
+      let requests: Request[];
+
+      beforeEach(async () => {
+        vi.stubGlobal("fetch", node(profile, []));
+        fromProfiles = await read(asked);
+        requests = [];
+        vi.stubGlobal("fetch", nodeWithoutFaces(requests));
+        fallback = await read(asked);
+      });
+
+      it("should read the same profiles from /lambdas/profiles", () => {
+        expect(fallback).toEqual(fromProfiles);
+      });
+
+      it("should ask /lambdas/profiles once after each refused batch", () => {
+        expect(requests.map((r) => r.path)).toEqual(BATCHES[name].flatMap(() => [PROFILE_FACES_PATH, PROFILES_PATH]));
+      });
+    });
+
+    describe(`and the faces read fails otherwise for ${name}`, () => {
+      let requests: Request[];
+
+      beforeEach(async () => {
+        requests = [];
+        vi.stubGlobal("fetch", nodeWithoutFaces(requests, 500));
+        await read([CLAIMED]).catch(() => undefined);
+      });
+
+      it("should not read /lambdas/profiles instead", () => {
+        expect(requests.map((r) => r.path)).not.toContain(PROFILES_PATH);
       });
     });
 

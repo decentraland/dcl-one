@@ -10488,7 +10488,9 @@ profiles and the Registry's profile batches (`/lambdas/profiles`, `POST
 `/emotes`, `/lambdas/collections/*-by-owner`), the explorer backpack,
 `/v1/users/{a}/wearables` and `/emotes`, outfits, the `/v1/orders` owner
 guard, the wearable and emote pages of `/v1/nfts` and, where the node walks
-the NFT index, `/v1/owners`. Content deployment
+the NFT index, `/v1/owners`. The profile faces (`/v1/profiles/faces`) read
+it for NAMEs only, with an empty item set, so they need Ethereum's
+publication alone. Content deployment
 validation does not read it: it checks ownership by RPC at the entity's block.
 No ownership reader reads `shop.usage_grants`, which keeps the rows of the
 retired escrow leases.

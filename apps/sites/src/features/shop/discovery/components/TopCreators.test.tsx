@@ -48,4 +48,18 @@ describe("loadTopCreators", () => {
     expect(named[CARRIED]).toBe("Carried");
     expect(named[MISSING]).toBe("Asked");
   });
+
+  // The rail shows only creators with a claimed NAME, so the unread one sits out; the carried one stays.
+  it("keeps the rail when the creators' profiles can't be read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+    const ranked = (id: string, extra: object = {}) => ({ id, sales: 9, totalSales: 9, collections: 1, items: 3, ...extra });
+    setShopClient(
+      catalogClient("ok", {
+        "/v3/catalog/creators": { data: [ranked(CARRIED, { profile: { name: "Carried", face: null, claimed: true } }), ranked(MISSING)] },
+      }),
+    );
+    const creators = await loadTopCreators();
+    const named = Object.fromEntries(creators.map((c) => [c.address.toLowerCase(), c.name]));
+    expect(named).toEqual({ [CARRIED]: "Carried" });
+  });
 });
