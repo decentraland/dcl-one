@@ -158,6 +158,9 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     storage = env.get("GATEWAY_STORAGE_ROOT", "")
     if storage and not re.fullmatch(r"/[a-zA-Z0-9_./-]+", storage):
         raise ValueError("GATEWAY_STORAGE_ROOT must be an absolute path without whitespace")
+    content_dir = env.get("GATEWAY_CONTENT_DIR", "")
+    if content_dir and not re.fullmatch(r"/[a-zA-Z0-9_./-]+", content_dir):
+        raise ValueError("GATEWAY_CONTENT_DIR must be an absolute path without whitespace")
     trusted = networks(env.get("GATEWAY_TRUSTED_PROXY_CIDRS", ""))
     storage_trusted = networks(env.get("GATEWAY_STORAGE_TRUSTED_CIDRS", ""))
     if any(ipaddress.ip_network(proxy).overlaps(ipaddress.ip_network(caller))
@@ -182,6 +185,7 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
         "storage_trusted": storage_trusted,
         "sync_peers": networks(env.get("GATEWAY_TRUSTED_SYNC_PEER_IPS", "")),
         "storage": storage.rstrip("/"),
+        "content_dir": content_dir.rstrip("/") if content_dir else (storage.rstrip("/") + "/contents" if storage else ""),
     }
 
 
@@ -465,7 +469,7 @@ def render(table, cfg, mime):
                           "internal;\n" + proxy("apis$storage_raw_uri", storage_limits))
     locations += location("@storage_too_large", json_error + f"return 413 '{json.dumps(STORAGE_TOO_LARGE, separators=(',', ':'))}';")
     storage = 'return 404;'
-    if cfg["storage"]:
+    if cfg["content_dir"]:
         # A host rewrite also marks a request internal in nginx. Require an
         # upstream response header as well; client headers cannot supply it.
         # nginx keeps the app's Content-Type, Accept-Ranges and Cache-Control on
@@ -473,7 +477,7 @@ def render(table, cfg, mime):
         # the Content-Security-Policy are copied back. The app answers every
         # Range it supports itself; one it does not (multi-range, `bytes=-`)
         # gets the whole file, as upstream.
-        storage = ('internal; alias {tree}; sendfile on; etag off;\n'
+        storage = (f'internal; alias {cfg["content_dir"]}/; sendfile on; etag off;\n'
                    'max_ranges 0;\n'
                    'if ($upstream_http_x_accel_redirect = "") { return 404; }\n'
                    'add_header ETag $upstream_http_etag always;\n'
@@ -482,9 +486,7 @@ def render(table, cfg, mime):
                    'add_header Content-Security-Policy $upstream_http_content_security_policy always;\n'
                    + security_headers)
     locations += location("= /__protected_storage", "return 404;")
-    locations += location("^~ /__protected_storage/", storage.replace("{tree}", cfg["storage"] + "/contents/"))
-    locations += location("= /__protected_blobs_contents", "return 404;")
-    locations += location("^~ /__protected_blobs_contents/", storage.replace("{tree}", cfg["storage"] + "/blobs/contents/"))
+    locations += location("^~ /__protected_storage/", storage)
     locations += location("/", proxy("apis"))
     # $uri is normalized by nginx (percent decoding, dot segments and repeated
     # slashes). Case-insensitive gates also cover React Router's matching rules.

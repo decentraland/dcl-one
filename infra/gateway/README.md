@@ -82,16 +82,16 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_TRUSTED_SYNC_PEER_IPS` | empty | Sync peers exempt from the `read` and `content` request limits; list the API's `TRUSTED_SYNC_PEER_IPS` |
 | `GATEWAY_STORAGE_TRUSTED_CIDRS` | empty | Client networks (such as scene-host egress) with a higher, bounded storage budget |
 | `GATEWAY_RESOLVERS` | resolv.conf | DNS servers |
-| `GATEWAY_STORAGE_ROOT` | empty | Content mount; API sets `STORAGE_X_ACCEL_BASE=/__protected_storage` |
+| `GATEWAY_STORAGE_ROOT` | empty | Legacy root: serves its `contents` child after an API redirect |
+| `GATEWAY_CONTENT_DIR` | `<GATEWAY_STORAGE_ROOT>/contents` when set | Content tree mounted read-only; API sets `STORAGE_X_ACCEL_BASE=/__protected_storage` |
 
-The content mount supports two internal redirect locations:
-`/__protected_storage/<shard>/<cid>` reads `contents/<shard>/<cid>`, and
-`/__protected_blobs_contents/<shard>/<cid>` reads
-`blobs/contents/<shard>/<cid>`. Both require an upstream redirect and retain
-the API's response headers. The API selects the location for the layout it
-opened; the gateway does not probe or fall back between trees. Keep both
-locations while a volume can be rolled back. Neither location exposes
-`item-files` or other private namespaces.
+`GATEWAY_CONTENT_DIR` selects the content tree directly, for example
+`/shared/content`. It takes precedence over `GATEWAY_STORAGE_ROOT`, whose
+existing `<root>/contents` layout remains the default. Mount the content tree
+read-only and keep `STORAGE_X_ACCEL_BASE=/__protected_storage` on the API.
+The application authorizes delivery before redirecting to that internal
+location; the gateway does not probe other trees. Do not mount private item
+files or report evidence beneath the content tree.
 
 - Publish only port 8080; keep APIs and Sites private; terminate TLS before it.
 - Operator paths (`/admin`, `/server`, `/metabase`, telemetry admin, and an `admin` segment directly under an API mount or its `/v1` or `/api`, such as `/rpc/admin` or `/shop-api/v1/admin`, and the worlds `/worlds-content-server/gc` and `/reprocess-ab`) are gated on the normalized path; an allowed network does not authenticate.

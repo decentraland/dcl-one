@@ -14,23 +14,25 @@ SPEC.loader.exec_module(gateway)
 
 
 class ConfigurationTest(unittest.TestCase):
-    def test_both_content_layouts_require_an_upstream_redirect(self):
+    def test_explicit_content_mount_preserves_legacy_default_and_redirect_gate(self):
         table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
-        for root in ("", "/content"):
-            cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_STORAGE_ROOT": root})
-            text = gateway.render(table, cfg, "/mime.types")
-            for prefix, tree in (("/__protected_storage", "contents"),
-                                 ("/__protected_blobs_contents", "blobs/contents")):
-                with self.subTest(root=root, prefix=prefix):
-                    self.assertIn(f"location = {prefix} {{\nreturn 404;", text)
-                    body = text.split(f"location ^~ {prefix}/ {{\n", 1)[1].split("\n}", 1)[0]
-                    if root:
-                        self.assertIn(f"internal; alias {root}/{tree}/;", body)
-                        self.assertIn('if ($upstream_http_x_accel_redirect = "") { return 404; }', body)
-                        self.assertIn("max_ranges 0;", body)
-                        self.assertIn("add_header ETag $upstream_http_etag always;", body)
-                    else:
-                        self.assertEqual(body, "return 404;")
+        for values, expected in (({}, ""),
+                                 ({"GATEWAY_STORAGE_ROOT": "/content"}, "/content/contents"),
+                                 ({"GATEWAY_CONTENT_DIR": "/shared/content"}, "/shared/content"),
+                                 ({"GATEWAY_STORAGE_ROOT": "/legacy", "GATEWAY_CONTENT_DIR": "/shared/content/"},
+                                  "/shared/content")):
+            with self.subTest(values=values):
+                cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", **values})
+                self.assertEqual(cfg["content_dir"], expected)
+                text = gateway.render(table, cfg, "/mime.types")
+                body = text.split("location ^~ /__protected_storage/ {\n", 1)[1].split("\n}", 1)[0]
+                if expected:
+                    self.assertIn(f"internal; alias {expected}/;", body)
+                    self.assertIn('if ($upstream_http_x_accel_redirect = "") { return 404; }', body)
+                    self.assertIn("max_ranges 0;", body)
+                    self.assertIn("add_header ETag $upstream_http_etag always;", body)
+                else:
+                    self.assertEqual(body, "return 404;")
 
     def test_rejects_configuration_injection_before_starting_nginx(self):
         bad = {
@@ -43,6 +45,7 @@ class ConfigurationTest(unittest.TestCase):
             "GATEWAY_TRUSTED_SYNC_PEER_IPS": ["203.0.113.1;", "peer.example", "fe80::1%eth0"],
             "GATEWAY_RESOLVERS": ["127.0.0.1;include", "resolver.example", "fe80::1%eth0"],
             "GATEWAY_STORAGE_ROOT": ["relative", "/data;include", "/data\nroot"],
+            "GATEWAY_CONTENT_DIR": ["relative", "/data;include", "/data\nroot", "/"],
         }
         for key, values in bad.items():
             for value in values:
