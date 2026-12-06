@@ -6750,7 +6750,42 @@ matching published LAND authorization fold.
 
 The digest step selects at most 2,000 V3 trades of the network per
 statement: those without a verdict row, and those whose row has no digest
-and no failure newer than 10 minutes. For each trade it takes the stored
+and no failure newer than 10 minutes. It reads them where they are
+recorded, not by testing every trade of the network:
+- `shop.trade_digest_queue`. Statement triggers queue a trade, under its
+  network in lower case, whichever binary writes:
+  - when it is inserted;
+  - when an update changes its network or its contract (an import's
+    correction);
+  - when its verdict is deleted (a rebuild), under both walked networks:
+    the verdict was stored under one, the delete sees the trade on one, and
+    an update committed while the delete is open can move the trade to the
+    other, whose drain may already have consumed that move's row while the
+    verdict was still visible. The drain of the network the trade is not on
+    drops its row;
+  - when the verdicts are truncated (an offline reset), every trade, under its
+    network: a TRUNCATE fires no DELETE trigger. Its exclusive lock holds the
+    drains back until it commits. A TRUNCATE of the queue itself queues the
+    object pass's seed again. Both resets run at READ COMMITTED, where the
+    reseed's read sees what the writers the TRUNCATE waited for committed;
+    at REPEATABLE READ or SERIALIZABLE the reset is refused and rolled back.
+
+  Only the digest step drains it. After its pass, in the fold's transaction,
+  one statement deletes the network's rows its snapshot shows need no step:
+  a digest or a failure, no V3 contract, another network, no trade. The
+  queue is append-only, one row per change, so a change committed while that
+  statement runs keeps its own row. A verdict any fold writes before the step
+  reaches its trade leaves the trade queued, whichever binary folded it;
+- the failures due again, through `trade_chain_state_digest_failed_idx`
+  (only failed rows: the other contracts' trades have no digest either, and
+  never a failure).
+
+The schema object pass creates the queue and seeds it once, after its
+triggers: every trade without a verdict, and every verdict with neither a
+digest nor a failure. That takes in the trades of every contract, which the
+step's first pass per network reads and drains.
+
+For each trade it takes the stored
 digest when the signature recovers the signer over it. Otherwise it rebuilds
 the digest from the row on the same condition. A trade that gains a digest
 is refolded (`folded_block = -1`). A trade that cannot get one is marked

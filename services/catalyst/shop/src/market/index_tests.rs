@@ -1702,12 +1702,21 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
         );
 
         // A row held without a digest and never marked (as an older binary
-        // left it) is settled on the next fold.
+        // left it), which the object pass queued for the digest step when it
+        // created the queue, is settled on the next fold.
         sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, status = 'open', digest_failed_at = NULL WHERE trade_id = $1::uuid")
             .bind(&kept.0)
             .execute(&db.pool)
             .await
             .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.trade_digest_queue (trade_id, network) VALUES ($1::uuid, $2)",
+        )
+        .bind(&kept.0)
+        .bind(net.db_name())
+        .execute(&db.pool)
+        .await
+        .unwrap();
         trade_events::fold(
             &db.pool,
             net,
@@ -1721,7 +1730,7 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
         assert_eq!(
             chain_state(&db.pool, &kept.0).await,
             (Some(kept.1.clone()), "cancelled".to_string(), false),
-            "{net:?}: an unmarked row without a digest is retried at once"
+            "{net:?}: an unmarked row without a digest is settled"
         );
         db.drop().await;
     }
