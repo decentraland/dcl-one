@@ -68,8 +68,11 @@ accounts with historical EXPIRED rows need a separately reviewed release-proof
 mechanism before migrating; do not delete rows or relabel them to bypass it.
 
 Disputes must have a known closed outcome and all recorded payment facts must
-already be reflected in balances. This guard does not add dispute restoration
-to the node. A subsequent reversal of a closed lost dispute, new refund, or new
+already be reflected in balances. The node restores a won dispute only when its
+own webhook revoked that dispute (`credits.dispute_revocations`); an imported
+order carries no such record, since its disputes are closed and netted into
+`refunded_cents`/`revoked_credits`, so a later won closure for one restores
+nothing. A subsequent reversal of a closed lost dispute, new refund, or new
 dispute still needs a supported payment reconciliation owner after cutover;
 a successful import alone is not approval to retire the upstream payment service.
 
