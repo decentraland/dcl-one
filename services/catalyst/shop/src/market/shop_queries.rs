@@ -495,19 +495,76 @@ fn with_trades(
     listing_type: Option<ShopListingType>,
     reads: &UnifiedCatalogFilters,
 ) -> String {
+    with_keyed_trades(b, clock, contracts, None, listing_type, reads).0
+}
+
+/// [`with_trades`], with its item orders and listing legs restricted to the
+/// canonical keys among `keys` when given (`catalog::ItemKeysSql`). Answers
+/// the instant's parameter and those keys, bound once for the caller's own
+/// key predicates; `None` when no key is canonical, and then the trades keep
+/// the contract scope alone.
+fn with_keyed_trades(
+    b: &mut Builder,
+    clock: FeedClock,
+    contracts: Option<Vec<String>>,
+    keys: Option<&[ItemKey]>,
+    listing_type: Option<ShopListingType>,
+    reads: &UnifiedCatalogFilters,
+) -> (String, Option<BoundItemKeys>) {
     let now_p = b.bind_time(clock.now);
     let since_p = b.bind_opt_time(clock.since);
     let contracts_p = contracts.map(|c| b.bind_strings(&c));
+    let bound = keys.and_then(|keys| BoundItemKeys::bind(b, keys));
     b.push("WITH ");
-    b.push(&unified_trades_cte_for_listing(
+    b.push(&unified_trades_cte_for_items(
         &now_p,
         &since_p,
         contracts_p.as_deref(),
+        bound.as_ref().map(BoundItemKeys::sql),
         listing_type,
         Some(&|kind| trades_read_by(reads, kind)),
     ));
     b.push(" ");
-    now_p
+    (now_p, bound)
+}
+
+/// The canonical keys among an [`ItemKey`] list, bound as three `text[]`s of
+/// one length: networks, contracts and item IDs.
+struct BoundItemKeys {
+    networks: String,
+    contracts: String,
+    items: String,
+}
+
+impl BoundItemKeys {
+    /// `None` when no key is canonical ([`is_canonical_item_id`]): no item
+    /// can match one, so there is nothing to bind.
+    fn bind(b: &mut Builder, keys: &[ItemKey]) -> Option<Self> {
+        let (mut nets, mut contracts, mut items) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, c, i) in keys {
+            if is_canonical_item_id(i) {
+                nets.push(n.clone());
+                contracts.push(c.clone());
+                items.push(i.clone());
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        Some(Self {
+            networks: b.bind_strings(&nets),
+            contracts: b.bind_strings(&contracts),
+            items: b.bind_strings(&items),
+        })
+    }
+
+    fn sql(&self) -> crate::market::catalog::ItemKeysSql<'_> {
+        crate::market::catalog::ItemKeysSql {
+            networks: &self.networks,
+            contracts: &self.contracts,
+            items: &self.items,
+        }
+    }
 }
 
 /// The instant a feed is read at and the trades floor it sets
@@ -680,28 +737,18 @@ fn is_canonical_item_id(s: &str) -> bool {
         && (s == "0" || !s.starts_with('0'))
 }
 
-/// A predicate on `shop.items` (`i`) matching `keys` through its PK
-/// `(network, contract_address, item_id)`, or `FALSE` when none is valid.
-fn item_keys_predicate(b: &mut Builder, keys: &[ItemKey]) -> String {
-    let (mut nets, mut contracts, mut items) = (Vec::new(), Vec::new(), Vec::new());
-    for (n, c, i) in keys {
-        if is_canonical_item_id(i) {
-            nets.push(n.clone());
-            contracts.push(c.clone());
-            items.push(i.clone());
-        }
-    }
-    if items.is_empty() {
+/// A predicate on `shop.items` (`i`) matching the bound `keys` through its
+/// PK `(network, contract_address, item_id)`, or `FALSE` when none is valid.
+fn item_keys_predicate(keys: Option<&BoundItemKeys>) -> String {
+    let Some(keys) = keys else {
         return "FALSE".to_string();
-    }
-    let nets_p = b.bind_strings(&nets);
-    let contracts_p = b.bind_strings(&contracts);
-    let items_p = b.bind_strings(&items);
+    };
     format!(
         "(i.network, i.contract_address, i.item_id) IN (\
          SELECT k.network, k.contract_address, k.item_id::numeric \
-         FROM unnest({nets_p}::text[], {contracts_p}::text[], {items_p}::text[]) \
-         AS k(network, contract_address, item_id))"
+         FROM unnest({}::text[], {}::text[], {}::text[]) \
+         AS k(network, contract_address, item_id))",
+        keys.networks, keys.contracts, keys.items
     )
 }
 
@@ -716,10 +763,9 @@ fn item_unified_core(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     now_p: &str,
-    keys: Option<&[ItemKey]>,
+    key_filter: Option<&str>,
 ) -> String {
-    let key_filter = keys.map(|keys| item_keys_predicate(b, keys));
-    let inner = unified_inner(b, f, rate, now_p, key_filter.as_deref());
+    let inner = unified_inner(b, f, rate, now_p, key_filter);
     format!(
         "SELECT DISTINCT ON (f.network, f.contract_address, f.item_id) f.*, CEIL(f.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits, {compare_at} AS compare_at_credits \
          FROM (SELECT u.*, COUNT(*) OVER (PARTITION BY u.network, u.contract_address, u.item_id) AS listing_count FROM ({inner}) u WHERE u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric) f \
@@ -744,8 +790,16 @@ pub fn build_unified_items_sql(
 }
 
 /// The item core restricted to `keys`, each item on its own network (the
-/// network, contract and item ID of [`ItemKey`]), over the open trades of
-/// the keys' contracts only; order is the caller's.
+/// network, contract and item ID of [`ItemKey`]); order is the caller's.
+///
+/// Each key costs its own rows, not its contract's. The open trades are
+/// those of the request's listing type and of the keys' contracts; their
+/// item orders and listing legs are those of the keys
+/// (`catalog::ItemKeysSql`), and every branch reads `shop.items` by the keys
+/// (`item_keys_predicate`). NFT orders keep the contract scope: a token's
+/// item comes from its ID. No row depends on another item's (the winner and
+/// `listing_count` are per item), so a batch of keys answers each key as a
+/// batch of one would.
 pub fn build_items_by_keys_sql(
     keys: &[ItemKey],
     f: &UnifiedCatalogFilters,
@@ -754,14 +808,47 @@ pub fn build_items_by_keys_sql(
 ) -> Builder {
     let ids: Vec<String> = keys.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
     let mut b = Builder::new();
-    let now_p = with_trades(&mut b, clock, Some(id_contracts(&ids)), None, f);
-    let core = item_unified_core(&mut b, f, rate, &now_p, Some(keys));
+    let (now_p, bound) = with_keyed_trades(
+        &mut b,
+        clock,
+        Some(id_contracts(&ids)),
+        Some(keys),
+        f.base.listing_type,
+        f,
+    );
+    let key_filter = item_keys_predicate(bound.as_ref());
+    let core = item_unified_core(&mut b, f, rate, &now_p, Some(&key_filter));
+    items_by_keys_page(&mut b, keys, &core);
+    b
+}
+
+/// `core`'s rows of `keys`, by the full key: the outer filter that keeps
+/// each item on its own network.
+fn items_by_keys_page(b: &mut Builder, keys: &[ItemKey], core: &str) {
     let keyed: Vec<String> = keys
         .iter()
         .map(|(n, c, i)| format!("{n}:{c}-{i}"))
         .collect();
     let keys_p = b.bind_strings(&keyed);
     b.push(&format!("SELECT d.* FROM ({core}) d WHERE d.usd_wei > 0 AND (lower(d.network) || ':' || d.contract_address || '-' || d.item_id) = ANY({keys_p})"));
+}
+
+/// The contract-scoped lookup by key, the parity oracle of
+/// [`build_items_by_keys_sql`]: every open trade of both kinds of the keys'
+/// contracts, every branch over all of `shop.items`, the keys applied only
+/// in the outer filter.
+#[cfg(test)]
+pub(super) fn build_items_by_keys_contract_scoped_sql(
+    keys: &[ItemKey],
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> Builder {
+    let ids: Vec<String> = keys.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
+    let mut b = Builder::new();
+    let now_p = with_trades(&mut b, clock, Some(id_contracts(&ids)), None, f);
+    let core = item_unified_core(&mut b, f, rate, &now_p, None);
+    items_by_keys_page(&mut b, keys, &core);
     b
 }
 

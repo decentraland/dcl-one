@@ -1967,3 +1967,23 @@ A separate local PostgreSQL 17.6 fixture measured the additional time each sourc
 Bootstrap started with empty standings. A correction changed one sale price or one item approval before publication. Each cold case followed a checkpoint and eviction of the database’s evictable shared buffers with direct data I/O enabled. Warm bootstrap and correction values are medians of three trials. Each remaining cell is one observation. The largest of the 40 intervals was 432.1 ms.
 
 The fixture matched the sampled source cardinalities with 759,476 executions, 732,489 assets, 12,572 items, 6,230 collections and 73,506 entries in the Issue index. The active window had 1,517 Polygon signals from 1,485 executions and two Ethereum signals from 16 candidates. The fixture used synthetic history and Issue records, with the captured creator and price distribution for the direct-ID input. Other NFT events were omitted. The local item primary key was 1.25 MiB versus 15.43 MiB in the sampled deployment. These are isolated writer timings on local storage. Production contention and storage latency can extend the lock interval.
+
+## Trending rail hydration by key (2026-12-06)
+
+`/v3/catalog/trending?first=12&includeSocialEmotes=false&listingType=primary` on the development deployment (PostgreSQL 18.6), read-only. The route hydrates the items its 7-day sales signal names (`build_items_by_keys_sql`), then ranks them.
+
+**Before, from `pg_stat_statements`** (20:11–20:35 UTC, the build with the key predicate in every branch): 9 calls at **21,533 buffers per call** (195 reads), 254 rows and a 204 ms mean. The route hydrated every signalled key, 463 of them.
+
+**After: this build's statement, replayed.**
+- It ran as the deployment reads it: live trades, listing legs off, the route's filters.
+- It ran with the day's signal, in one `REPEATABLE READ` transaction.
+- It was compared with the contract-scoped build on the same snapshot:
+
+| Keys | This build | Contract-scoped build | Rows |
+| --- | ---: | ---: | --- |
+| 48, the one round `first=12` takes | **1,353** (22 reads), 32.7 ms first, 7.7 ms repeat | 20,646 (131 reads), 92.3 ms first, 36.1 ms repeat | 26 = 26, identical |
+| 463, every signalled key | **6,068** (64 reads), 59.0 ms, 22.6 ms | 21,907, 83.6 ms, 80.7 ms | 253 = 253, identical |
+
+- The rounds run on the day's signal and availability: `first=12`, 24 and 50 each take one round, of 48, 96 and 200 keys.
+- The new statement's Query Identifier is -8185572014223130786.
+- Unchanged: the signal's sales read, at 7,185 buffers for 396 rows.
