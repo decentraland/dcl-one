@@ -473,7 +473,7 @@ def render(table, cfg, mime):
         # the Content-Security-Policy are copied back. The app answers every
         # Range it supports itself; one it does not (multi-range, `bytes=-`)
         # gets the whole file, as upstream.
-        storage = (f'internal; alias {cfg["storage"]}/contents/; sendfile on; etag off;\n'
+        storage = ('internal; alias {tree}; sendfile on; etag off;\n'
                    'max_ranges 0;\n'
                    'if ($upstream_http_x_accel_redirect = "") { return 404; }\n'
                    'add_header ETag $upstream_http_etag always;\n'
@@ -482,7 +482,9 @@ def render(table, cfg, mime):
                    'add_header Content-Security-Policy $upstream_http_content_security_policy always;\n'
                    + security_headers)
     locations += location("= /__protected_storage", "return 404;")
-    locations += location("^~ /__protected_storage/", storage)
+    locations += location("^~ /__protected_storage/", storage.replace("{tree}", cfg["storage"] + "/contents/"))
+    locations += location("= /__protected_blobs_contents", "return 404;")
+    locations += location("^~ /__protected_blobs_contents/", storage.replace("{tree}", cfg["storage"] + "/blobs/contents/"))
     locations += location("/", proxy("apis"))
     # $uri is normalized by nginx (percent decoding, dot segments and repeated
     # slashes). Case-insensitive gates also cover React Router's matching rules.

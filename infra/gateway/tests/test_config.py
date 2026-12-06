@@ -14,6 +14,24 @@ SPEC.loader.exec_module(gateway)
 
 
 class ConfigurationTest(unittest.TestCase):
+    def test_both_content_layouts_require_an_upstream_redirect(self):
+        table = {"sites": [], "internal": [], "node": [], "aliases": [], "deploy": []}
+        for root in ("", "/content"):
+            cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_STORAGE_ROOT": root})
+            text = gateway.render(table, cfg, "/mime.types")
+            for prefix, tree in (("/__protected_storage", "contents"),
+                                 ("/__protected_blobs_contents", "blobs/contents")):
+                with self.subTest(root=root, prefix=prefix):
+                    self.assertIn(f"location = {prefix} {{\nreturn 404;", text)
+                    body = text.split(f"location ^~ {prefix}/ {{\n", 1)[1].split("\n}", 1)[0]
+                    if root:
+                        self.assertIn(f"internal; alias {root}/{tree}/;", body)
+                        self.assertIn('if ($upstream_http_x_accel_redirect = "") { return 404; }', body)
+                        self.assertIn("max_ranges 0;", body)
+                        self.assertIn("add_header ETag $upstream_http_etag always;", body)
+                    else:
+                        self.assertEqual(body, "return 404;")
+
     def test_rejects_configuration_injection_before_starting_nginx(self):
         bad = {
             "GATEWAY_DOMAIN": ["example.org;\ninclude /tmp/x", "*.example.org", "https://example.org", "a..b"],
