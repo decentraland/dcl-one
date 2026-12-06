@@ -6466,6 +6466,50 @@ async fn a_bounded_window_start_is_never_published() {
 }
 
 #[tokio::test]
+async fn neighbours_publish_all_ranks_across_insert_batches() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let contract = "0x00000000000000000000000000000000000000c1";
+    for item in 0..101 {
+        seed_item(
+            &db.pool,
+            "matic",
+            contract,
+            item,
+            &format!("urn:test:{item}"),
+            "Hat",
+            "wearable_v2",
+            "hat",
+        )
+        .await;
+    }
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id,
+             minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+         SELECT 'matic', $1, item * 10 + wallet, '0x' || lpad(wallet::text, 40, '0'), item,
+                wallet, 1, 1, 1, 0, 1
+         FROM generate_series(0, 100) item CROSS JOIN generate_series(1, 3) wallet",
+    )
+    .bind(contract)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    super::neighbours::rebuild_from(&db.pool, &["matic".into()], Some(1), None)
+        .await
+        .unwrap();
+    // 101 items with 50 neighbours each span a full insert batch and a partial one.
+    let rank_sets: Vec<Vec<i16>> = sqlx::query_scalar(
+        "SELECT array_agg(rank ORDER BY rank) FROM shop.item_neighbors GROUP BY item_id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rank_sets, vec![(1..=50).collect::<Vec<_>>(); 101]);
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
     let Some(db) = ScratchDb::create().await else {
         return;
@@ -6493,6 +6537,12 @@ async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
         )
         .await;
     }
+    // Item 0 can anchor recommendations, but its lack of approval excludes it as a neighbour.
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved = false WHERE network = 'matic' AND contract_address = $1 AND item_id = 0")
+        .bind(c)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     // Four wallets hold items 0 and 1; two hold 0 and 2.
     let mut rows = Vec::new();
     for w in 0..6u64 {
@@ -6519,6 +6569,12 @@ async fn the_neighbours_build_from_holdings_and_personalise_the_rail() {
         .await
         .unwrap();
     assert_eq!((built.wallets, built.items), (6, 3), "{built:?}");
+    let published: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT item_id::bigint, neighbor_item_id::bigint FROM shop.item_neighbors")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(published, [(0, 1)]);
     let n = super::neighbours::neighbours_of(
         &db.pool,
         &[("matic".into(), c.into(), "0".into())],
@@ -7622,32 +7678,39 @@ async fn the_sales_walk_keeps_store_mints_folds_the_bids_and_checks_the_venues()
         "a seller-less bid on a token the nft walk has no transfer for is not revisited"
     );
     // A database folded before the invalidation rule existed keeps DAVE's
-    // bid open: the next incremental fold revisits it without a cursor reset.
+    // bid open: an incremental fold reads only the acceptances past its
+    // cursor and leaves it, and the next full fold invalidates it.
     sqlx::query("UPDATE shop.nft_bid SET status = 'open' WHERE network = 'matic' AND bid_id = $1")
         .bind(bid_id(0x55))
         .execute(&db.pool)
         .await
         .unwrap();
-    assert_eq!(
-        sales_index::fold(
-            &db.pool,
-            Some(folded),
-            &chain_walk::test_owner(&db.pool, &POLYGON_SALES, &IndexSettings::default()).await
+    let status = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM shop.nft_bid WHERE network = 'matic' AND bid_id = $1",
         )
+        .bind(bid_id(0x55))
+        .fetch_one(&db.pool)
         .await
-        .unwrap(),
-        1
-    );
-    let healed: String = sqlx::query_scalar(
-        "SELECT status FROM shop.nft_bid WHERE network = 'matic' AND bid_id = $1",
-    )
-    .bind(bid_id(0x55))
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+        .unwrap()
+    };
+    let owner = chain_walk::test_owner(&db.pool, &POLYGON_SALES, &IndexSettings::default()).await;
     assert_eq!(
-        healed, "invalidated",
-        "an open bid with a later acceptance is invalidated whatever fold saw the acceptance"
+        sales_index::fold(&db.pool, Some(folded), &owner)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(status().await, "open", "no acceptance past the cursor");
+    assert_eq!(
+        sales_index::fold(&db.pool, None, &owner).await.unwrap(),
+        2,
+        "the full fold rewrites both rows edited by hand above"
+    );
+    assert_eq!(
+        status().await,
+        "invalidated",
+        "a full fold reads every acceptance: an open bid with a later one is invalidated"
     );
     let (expires, created, updated): (i64, i64, i64) = sqlx::query_as(
         "SELECT expires_at, created_block, updated_block FROM shop.nft_bid WHERE network = 'matic' AND bid_id = $1",
@@ -10112,7 +10175,11 @@ mod supervisor {
             }
             self.inner().fold(pool, since, upto, owner).await
         }
-        async fn publish(&self, conn: &mut sqlx::PgConnection, upto: i64) -> anyhow::Result<()> {
+        async fn publish(
+            &self,
+            conn: &mut sqlx::PgConnection,
+            upto: i64,
+        ) -> anyhow::Result<Option<String>> {
             self.inner().publish(conn, upto).await
         }
         async fn published(&self, pool: &PgPool, upto: i64) {
@@ -15921,6 +15988,7 @@ mod compare_sources_tests {
     }
 }
 
+mod bid_fold_queue;
 mod sale_accounting;
 mod sale_refold;
 
