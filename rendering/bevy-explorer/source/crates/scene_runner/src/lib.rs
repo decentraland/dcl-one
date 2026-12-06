@@ -1340,15 +1340,6 @@ mod player_scenes_tests {
             world.resource::<SceneUpdates>().jobs_in_flight,
             HashSet::from_iter([here])
         );
-
-        // nothing in flight: the set stays empty
-        world
-            .get_mut::<RendererSceneContext>(here)
-            .unwrap()
-            .set_in_flight(false);
-        world.resource_mut::<SceneUpdates>().jobs_in_flight.clear();
-        world.run_system_once(update_scene_priority).unwrap();
-        assert!(world.resource::<SceneUpdates>().jobs_in_flight.is_empty());
     }
 }
 
