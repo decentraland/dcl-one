@@ -303,10 +303,19 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
 - [ ] **Shop NAMEs nametag** (`avatarPreview.tsx`, the engine's `SetAvatarShapeNametag` and nametag
       shader): on the Shop's NAMEs pages the Explorer's own nametag stands over the avatar's head
       and what it wears, at the design's size: the typed NAME (claimed, its badge), or the silver
-      "YourName" while nothing is typed; on RESALE NAME the player's own name. Put on a tall hat:
+      "YourName" while nothing is typed; on RESALE NAME the player's own name until a NAME is
+      picked, then the picked NAME (claimed), back to their own once its panel closes or the tab,
+      page or section changes. A picked NAME the registrar wouldn't take as listed (other than 2-15
+      letters or digits, or padded) keeps the player's own name. Put on a tall hat:
       the tag rises over it. Turn the avatar, zoom and resize the window: the tag stays over the
       head, the same size on screen. Leaving NAMEs, or closing the Shop, takes it away. It never
       shows in the world view. Mock has no engine, so there is no tag.
+- [ ] **Shop Lands without the avatar** (`avatarPreview.tsx`, the Shop's `EngineViewport`): with the
+      Marketplace's rollout on and a self-custody wallet, the Shop's Lands page draws no avatar and
+      no cutout in the backdrop, and its LAND grid takes the avatar's column. Going back to Wearables
+      or Emotes brings the avatar back at the catalogue's framing, and to NAMEs at the NAMEs framing,
+      not the Backpack's, also after a round trip through the lobby. Mock has no engine, so there is
+      no avatar either way.
 - [ ] **Full-screen view entrance** (`features/menu/MainMenuShell`): opening Map, Backpack or any other
       menu page from the world darkens the world to black, then reveals the page, in 0.2 s; the
       Backpack's engine-drawn avatar appears only after the black frame. Switching between menu pages
@@ -760,18 +769,31 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
 - **What the read costs the shell:** the lobby reads at every start, so before the Shop's code is loaded the shell
   answers `shop.balance` without it (`apps/bevy-explorer/src/play/shell/shop/balance.ts`: no purchase code, dialog or wallet),
   and nobody and a guest get their answer with nothing loaded at all (`shell/mount.ts`). Once the Shop is loaded it
-  answers, with the same read.
+  answers, with the same read. The Credits counter, the lobby and the Shop header's Credits ask for the Credits alone
+  (`{ mana: false }`), so none of them waits on the chain. The Shop header's MANA is its own read (`{ mana: true }`,
+  no Credits read, so neither waits on nor fails with the other), which loads the Shop's code if it isn't yet; a HUD
+  from before these params asks with none and gets the Polygon MANA only where MANA pays in the Shop
+  (`dapps-shop-mana-in-world`).
+- **The Shop header's MANA** (`ManaPill`, beside the Credits): for a self-custody wallet, whether or not MANA pays in
+  the Shop, read from the chain on Polygon and on Ethereum. One pill at a time: Ethereum MANA, its mark in
+  Decentraland's red, on Names and Lands (what they are priced in); Polygon MANA everywhere else, and on Names and Lands
+  too while no Ethereum figure was read (a read that failed or was late). A balance under a hundredth of a MANA shows no
+  pill. It is read again with the Credits, and after a NAME registered for real (not a rehearsal).
 - **BUY CREDITS** (the Shop panel's button, the lobby's Credits): the host's own dialog where this session can
   buy there (`credits.canBuy`, asked once per account, so the press itself knows), else the credits page of the
   site in a new tab (`useBuyCredits`, `openCreditsPage`). The mock host cannot buy, so `?mock=1` opens the page.
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
-  order. BUY on a pack answers only `ARM_MS` (500 ms) after the packs appear (`design/ArmedButton`). While waiting it
-  links to the payment page; CLOSE takes the panel away and stops nothing.
+  order. Each pack is the design system's credits-card (explorer, md): its Credits, its picture (the catalogue's, else
+  the web Buy Credits page's, the largest pack getting the chest) and its price on the button that buys it; the pack the
+  catalogue recommends carries the featured tag "Recommended". A pack is drawn selected while its button has the
+  keyboard's focus or is pressed. The price's button answers only `ARM_MS` (500 ms) after the packs appear
+  (`design/ArmedButton`). While waiting it links to the payment page; CLOSE takes the panel away and stops nothing.
 - Tests: `library/ui/apps/hud/test/credits.test.tsx`, `creditsTopUpPanel.test.tsx`, `shopPanel.test.tsx`; the `/play`
-  side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts` and
-  `shellMount.test.ts`. Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the
+  side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts`,
+  `shellMount.test.ts`, `shellShopMana.test.ts` (the MANA rules per request) and `inWorldShopBuy.test.tsx` (the header's
+  pills). Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the
   same; the panel is drawn by the `/play` shell, so it has no visual baseline.
 
 ## Map

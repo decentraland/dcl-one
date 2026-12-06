@@ -29,6 +29,8 @@
 mod queries;
 use queries::ReferenceItem;
 pub(crate) use queries::coupon_pairings;
+#[cfg(test)]
+pub(crate) use queries::trades_read_by;
 pub use queries::{
     FeedClock, build_importable_listings_sql, build_items_by_keys_sql, build_legacy_listings_sql,
     build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
@@ -572,7 +574,7 @@ fn top_creators_clamp_days(days: Option<i64>) -> i64 {
     clippy::cast_possible_truncation,
     reason = "clamped days and small constants"
 )]
-fn top_creators_min_sales(days: i64) -> i64 {
+pub(super) fn top_creators_min_sales(days: i64) -> i64 {
     let scaled =
         (days as f64 / TOP_CREATORS_DEFAULT_DAYS as f64) * TOP_CREATORS_MIN_SALES_PER_WINDOW as f64;
     (scaled.round() as i64).max(TOP_CREATORS_MIN_WINDOW_SALES_FLOOR)
@@ -1309,9 +1311,21 @@ pub async fn top_creators(
         CreatorSales::Published(published) => Some(published),
         CreatorSales::Fetched(_) => None,
     };
-    let read = held.as_ref().expect("a request holds its read");
-    let key = top_creators_key(days, from, read, published);
+    let read = held.as_mut().expect("a request holds its read");
+    let mut key = top_creators_key(days, from, read, published);
     let days = top_creators_clamp_days(days);
+    if days == 30
+        && let Some(fallback_key) = key.as_mut()
+    {
+        use super::creator_rail::{self, Lookup};
+        match creator_rail::lookup(&mut read.tx, from, top_creators_clamp_first(first)).await? {
+            Lookup::Page(rows) => return Ok(Some(rows)),
+            // A repair can change attribution without a new sale block. Only
+            // this native 30-day window has a source-witnessed fallback memo.
+            Lookup::Miss(witness) => fallback_key.push_str(&witness),
+            Lookup::Unavailable => key = None,
+        }
+    }
     let ranked = match key {
         Some(key) => {
             let value = memoized_holding(
@@ -1543,7 +1557,14 @@ pub async fn get_unified_catalog(
         Err(r) => return r,
     };
     let sources = read.sources();
-    let result = unified_page(&state, &mut read, &filters, group_by, rate).await;
+    let result = match group_by {
+        UnifiedGroupBy::Item => unified_items(&state, &mut read, &filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
+        UnifiedGroupBy::Listing => unified_listings(&state, &mut read, &filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
+    };
     drop(read);
     let directory = match with_profiles && result.is_ok() {
         true => directory_snapshot(&state, &sources).await,
@@ -1552,51 +1573,6 @@ pub async fn get_unified_catalog(
     match result {
         Ok(body) => with_creator_profiles(&state, body, directory.as_deref()),
         Err(e) => readers::index_api_error(e),
-    }
-}
-
-/// The page [`get_unified_catalog`] reads for `filters` and `group_by`, read outside any request
-/// by [`super::feed_warmer`]: the body before creator profiles. Its page statement runs under
-/// `bound` rather than a request's [`super::nft_reads::READ_STATEMENT_TIMEOUT`], so a cold page
-/// is read in full.
-pub(super) async fn read_feed(
-    state: &MarketplaceState,
-    filters: &UnifiedCatalogFilters,
-    group_by: UnifiedGroupBy,
-    bound: std::time::Duration,
-) -> Result<Value, String> {
-    let rate = mana_usd_rate(state)
-        .await
-        .map_err(|r| format!("the MANA/USD rate answered {}", r.status()))?;
-    let mut read = priced_read(state, None)
-        .await
-        .map_err(|r| format!("the catalogue read answered {}", r.status()))?;
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(format!("{}ms", bound.as_millis()))
-        .execute(&mut *read.tx)
-        .await
-        .map_err(|e| format!("setting the statement bound: {e}"))?;
-    unified_page(state, &mut read, filters, group_by, rate)
-        .await
-        .map_err(|e| format!("{e:?}"))
-}
-
-/// The page of `/v3/catalog/unified` for `filters` and `group_by` on `read`, before creator
-/// profiles: the one statement [`get_unified_catalog`] and [`read_feed`] both read.
-async fn unified_page(
-    state: &MarketplaceState,
-    read: &mut CatalogueRead,
-    filters: &UnifiedCatalogFilters,
-    group_by: UnifiedGroupBy,
-    rate: ManaUsdRate,
-) -> Result<Value, ApiError> {
-    match group_by {
-        UnifiedGroupBy::Item => unified_items(state, read, filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
-        UnifiedGroupBy::Listing => unified_listings(state, read, filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
     }
 }
 
@@ -1997,7 +1973,7 @@ pub async fn get_top_creators(
     // the same one, so a ranking can't cross a UTC midnight.
     let from = super::items::midnight_days_ago(top_creators_clamp_days(days));
     let mut fetched: Option<Vec<SignalSale>> = None;
-    let (ranked, directory, published) = loop {
+    let (mut data, sources, published) = loop {
         let mut read = match priced_preflight(&state, None).await {
             Ok(read) => read,
             Err(r) => return r,
@@ -2010,18 +1986,20 @@ pub async fn get_top_creators(
         } else {
             None
         };
-        let key = top_creators_key(days, from, &read, published.as_ref());
+        // A 30-day answer first checks the database standings and repair witness on this read.
+        let key = top_creators_key(days, from, &read, published.as_ref())
+            .filter(|_| top_creators_clamp_days(days) != 30);
         let (stamp, sources) = (read.stamp(), read.sources());
         if let Some(value) = key.and_then(|key| state.readers.fresh(Ttl::M15, &key)) {
             // A warm ranking answers from this read's copy, so its stamp is
             // this one.
             drop(read);
             stamp.note(&state);
-            break (
-                creators_of(&value).map(|ranked| first_creators(ranked, first)),
-                directory_snapshot(&state, &sources).await,
-                published,
-            );
+            let ranked = match creators_of(&value) {
+                Ok(data) => first_creators(data, first),
+                Err(r) => return r,
+            };
+            break (ranked, sources, published);
         }
         let sales = match (&published, &fetched) {
             (Some(published), _) => CreatorSales::Published(published),
@@ -2051,39 +2029,26 @@ pub async fn get_top_creators(
                 // Released before the directory, which may read the pool.
                 drop(held);
                 stamp.note(&state);
-                break (
-                    Ok(data),
-                    directory_snapshot(&state, &sources).await,
-                    published,
-                );
+                break (data, sources, published);
             }
             Ok(None) => continue,
             Err(r) => return r,
         }
     };
-    // A ranking, memoized or not, answers only while the sales history this
-    // request's snapshot took is still published.
+    let ids: Vec<_> = data.iter().map(|creator| creator.id.clone()).collect();
+    let profiles = super::search::ranked_profiles(&state, &sources, &ids).await;
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
     }
-    match ranked {
-        Ok(mut data) => {
-            let Some(directory) = directory.as_deref() else {
-                return (brief_cache(), Json(TopCreatorsResponseBody { data })).into_response();
-            };
-            let ids = data.iter().map(|c| c.id.clone()).collect();
-            let profiles = creator_profiles(directory, &ids, &state.denylist);
-            for creator in &mut data {
-                creator.profile = profiles.get(&creator.id).cloned();
-            }
-            (
-                profiles_revalidate(),
-                Json(TopCreatorsResponseBody { data }),
-            )
-                .into_response()
+    let cache = if let Some(mut profiles) = profiles {
+        for creator in &mut data {
+            creator.profile = profiles.remove(&creator.id);
         }
-        Err(r) => r,
-    }
+        profiles_revalidate()
+    } else {
+        brief_cache()
+    };
+    (cache, Json(TopCreatorsResponseBody { data })).into_response()
 }
 
 #[cfg(test)]
@@ -2567,6 +2532,11 @@ mod tests {
 
     #[test]
     fn clamps_and_floors_follow_the_old_bounds() {
+        // The native page and creator_rail_page partial index use these floors.
+        assert_eq!(
+            (top_creators_min_sales(30), TOP_CREATORS_MIN_ITEMS),
+            (5, 10)
+        );
         assert_eq!(
             (
                 shop_clamp_first(None),
@@ -2656,18 +2626,28 @@ mod tests {
             "{}",
             legacy.sql
         );
+        // The parts of the open-trade CTE a read of `f` builds.
+        let trades_parts = |f: &UnifiedCatalogFilters| {
+            crate::market::catalog::unified_trades_cte_for_listing(
+                "$1",
+                "$2",
+                None,
+                f.base.listing_type,
+                Some(&|kind| trades_read_by(f, kind)),
+            )
+            .matches("UNION ALL")
+            .count()
+        };
+        let grouped = parse_unified_filters(&pairs(&[("groupBy", "item")]));
         let unified = build_unified_items_sql(
-            &parse_unified_filters(&pairs(&[("groupBy", "item")])),
+            &grouped,
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
         // Two branches of the feed's own, besides the open-trade CTE's parts.
-        let trades_parts = crate::market::catalog::unified_trades_cte("$1", "$2")
-            .matches("UNION ALL")
-            .count();
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2 + trades_parts,
+            2 + trades_parts(&grouped),
             "{}",
             unified.sql
         );
@@ -2680,15 +2660,16 @@ mod tests {
             "{}",
             unified.sql
         );
+        let native_filters = parse_unified_filters(&pairs(&[("source", "native")]));
         let native = build_unified_listings_sql(
-            &parse_unified_filters(&pairs(&[("source", "native")])),
+            &native_filters,
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
         assert!(
             native.sql.matches("UNION ALL").count()
                 == if native.sql.contains("unified_trades AS (") {
-                    trades_parts
+                    trades_parts(&native_filters)
                 } else {
                     0
                 }

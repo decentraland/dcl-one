@@ -88,6 +88,27 @@ use crate::test_db::OwnDatabase;
 const OWNER: &str = "0x00000000000000000000000000000000000000a1";
 const OTHER: &str = "0x00000000000000000000000000000000000000a2";
 const MANAGER: &str = "0x00000000000000000000000000000000000000b1";
+#[tokio::test]
+async fn goal_flags_worker_requires_a_configured_url() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/credits_flags_test")
+        .unwrap();
+    let mut state = fixture_state(pool, false);
+    let jobs = Jobs::new();
+    flags::spawn(&state, &jobs);
+    assert!(jobs.report().is_empty());
+    Arc::get_mut(&mut state).unwrap().goal_flags = flags::Flags::new(
+        flags::Source {
+            url: "http://localhost".into(),
+            ..Default::default()
+        },
+        crate::http::Outbound::for_tests(),
+    );
+    flags::spawn(&state, &jobs);
+    assert_eq!(jobs.report()[0].name, "credits-goal-flags");
+    jobs.shutdown(std::time::Duration::from_secs(2)).await;
+}
+
 fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
     let settings = Settings::parse(RawSettings {
         writes_enabled: true,
@@ -101,7 +122,7 @@ fn fixture_state(pool: sqlx::PgPool, signing: bool) -> SharedState {
         crate::http::Outbound::for_tests(),
         settings,
         Arc::new(crate::credits::tests::FakeMarket::default()),
-        Arc::new(crate::credits::tests::MockBroker::configured()),
+        Arc::new(crate::credits::tests::MockPayments::default()),
         None,
     ));
     state.goal_flags.set_documents(
@@ -432,7 +453,7 @@ fn trial_state(pool: sqlx::PgPool) -> SharedState {
         crate::http::Outbound::for_tests(),
         settings,
         Arc::new(crate::credits::tests::FakeMarket::default()),
-        Arc::new(crate::credits::tests::MockBroker::configured()),
+        Arc::new(crate::credits::tests::MockPayments::default()),
         None,
     ));
     state.goal_flags.set_documents(

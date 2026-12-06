@@ -72,6 +72,7 @@ mod cancelled_trades;
 pub(crate) mod casts;
 pub mod catalog;
 pub mod catalogue;
+mod category_jobs;
 pub mod chain_group;
 pub mod chain_jobs;
 pub mod chain_walk;
@@ -83,6 +84,7 @@ pub mod collections_v1;
 pub mod committee_index;
 pub mod compare_sources;
 pub mod contracts;
+mod creator_rail;
 pub mod curation_attestation;
 pub mod definitions;
 pub mod ethereum_bid_history;
@@ -90,7 +92,6 @@ mod ethereum_bid_refold;
 pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
-pub mod feed_warmer;
 mod historical;
 pub mod items;
 pub mod lambdas_catalog;
@@ -99,6 +100,7 @@ pub mod lambdas_explorer;
 pub mod lambdas_http;
 pub mod lambdas_land;
 pub mod lambdas_metrics;
+pub mod land_listing;
 pub mod land_map;
 pub mod legacy_orders;
 pub mod listings;
@@ -121,7 +123,6 @@ mod rates;
 pub mod readers;
 pub mod rentals;
 pub mod royalty_notices;
-mod category_jobs;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;
@@ -219,8 +220,6 @@ pub struct Upstreams {
     /// `NFT_WORKER_BASE_URL`: the NFT ownership indexer the old lambdas asked
     /// for an owner's third-party holdings; unset, they are read from the chain.
     pub nft_worker_base_url: Option<String>,
-    /// `EXPLORER_ESCROW_GRANTS_ENABLED`: the explorer lists escrow grants.
-    pub explorer_escrow_grants_enabled: bool,
     /// `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`: the wearables catalogue's extended filters.
     pub lambdas_catalog_extensions_enabled: bool,
 }
@@ -246,11 +245,6 @@ pub struct Settings {
     pub third_party_registry_subgraph_url: Option<String>,
     /// `NFT_WORKER_BASE_URL`: the owner's third-party holdings (`third_party`).
     pub nft_worker_base_url: Option<String>,
-    /// `EXPLORER_ESCROW_GRANTS_ENABLED`: the explorer backpack's on-chain
-    /// items include this node's active escrow grants (`shop.usage_grants`);
-    /// off unless the operator opts in, since lamb2 lists chain-owned tokens
-    /// only.
-    pub explorer_escrow_grants: bool,
     /// `LAMBDAS_CATALOG_EXTENSIONS_ENABLED`: `/lambdas/collections/wearables`
     /// takes `collectionType`, `category`, `rarity`, `name`, `orderBy` and
     /// `direction`; off by default, as lamb2 ignores them.
@@ -525,7 +519,6 @@ impl Settings {
             })
             .transpose()?,
             nft_worker_base_url: checked("NFT_WORKER_BASE_URL", &upstreams.nft_worker_base_url)?,
-            explorer_escrow_grants: upstreams.explorer_escrow_grants_enabled,
             lambdas_catalog_extensions: upstreams.lambdas_catalog_extensions_enabled,
             land_image_base_url: config.map_urls().land_image_base,
             trades_sync_upstream_url: checked(
@@ -644,7 +637,6 @@ impl Settings {
             polygon_rpc_url: None,
             third_party_registry_subgraph_url: None,
             nft_worker_base_url: None,
-            explorer_escrow_grants: false,
             lambdas_catalog_extensions: true,
             land_image_base_url: "https://api.decentraland.org".to_string(),
             trades_sync_upstream_url: None,
@@ -1003,7 +995,6 @@ impl MarketplaceState {
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
         catalog::spawn_picks_reload(self, jobs);
-        feed_warmer::spawn(self, jobs);
         features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         crate::coupons::sync::spawn_job(self, jobs);

@@ -256,7 +256,6 @@ impl Node {
         let (storage, tmp) = temp_storage(tag).await;
         let validation = if validated {
             SyncValidation::Content(Arc::new(crate::validator::Sources::new(
-                pool.clone(),
                 storage.clone(),
                 crate::http::Outbound::for_tests(),
                 None,
@@ -1013,7 +1012,6 @@ async fn read_through_is_off_by_default_and_needs_a_source() {
             storage.clone(),
             crate::sync::test_sync_client(reqwest::Client::new()),
             Arc::new(crate::validator::Sources::new(
-                pool.clone(),
                 storage.clone(),
                 crate::http::Outbound::for_tests(),
                 None,

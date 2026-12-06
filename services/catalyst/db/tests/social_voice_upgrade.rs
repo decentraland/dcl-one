@@ -181,6 +181,168 @@ impl Database {
     }
 }
 #[tokio::test]
+async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER trade_item_parent_contract ON shop.trade_assets_item;
+        DROP FUNCTION shop.trade_item_parent_contract();
+        ALTER TABLE shop.trade_assets_item DROP COLUMN contract_address;
+        ALTER TABLE shop.trade_assets DROP CONSTRAINT trade_assets_id_contract_key;
+        DELETE FROM meta.schema_steps WHERE step='0119_shop_trade_item_contract';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    // Before 0119 every item-detail update journals its old and new assets.
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+                INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+            ELSE
+                INSERT INTO shop.trade_listing_dirty (network, kind, asset_id)
+                SELECT n.network, 'asset', w.asset_id
+                FROM (SELECT o.asset_id FROM old_rows o UNION SELECT n.asset_id FROM new_rows n) w
+                CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+            END IF;
+            RETURN NULL;
+        END;
+        $$;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let asset: uuid::Uuid = sqlx::query_scalar("WITH t AS (
+        INSERT INTO shop.trades(network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since)
+        VALUES ('MATIC',137,'signature','hash','{}','seller','public_item_order',now(),now()) RETURNING id),
+        a AS (INSERT INTO shop.trade_assets(trade_id,direction,asset_type,contract_address)
+        SELECT id,'sent',4,'first' FROM t RETURNING id)
+        INSERT INTO shop.trade_assets_item(asset_id,item_id) SELECT id,'7' FROM a RETURNING asset_id")
+        .fetch_one(pool).await.unwrap();
+    let journal = "SELECT id, network, kind FROM shop.trade_listing_dirty ORDER BY id";
+    let before: Vec<(i64, String, String)> = sqlx::query_as(journal).fetch_all(pool).await.unwrap();
+    assert!(!before.is_empty());
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, ["0119_shop_trade_item_contract"]);
+    let after: Vec<(i64, String, String)> = sqlx::query_as(journal).fetch_all(pool).await.unwrap();
+    assert_eq!(after, before);
+    sqlx::query("UPDATE shop.trade_assets_item SET item_id='8' WHERE asset_id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shop.trade_listing_dirty WHERE id>$1 AND kind='asset' AND asset_id=$2",
+        )
+        .bind(before.last().unwrap().0)
+        .bind(asset)
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
+    let key =
+        "SELECT contract_address FROM shop.trade_assets_item WHERE asset_id=$1 AND item_id='8'";
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "first"
+    );
+    sqlx::query("UPDATE shop.trade_assets SET contract_address='second' WHERE id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "second"
+    );
+    sqlx::query("DELETE FROM shop.trade_assets WHERE id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let step = "0118_builder_terms_forward_claim";
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::query("ALTER TABLE builder.terms_acceptances DROP COLUMN forward_claim")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(step)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO builder.terms_acceptances (id, collection_id, signer, event, body, attempts, next_attempt_at)
+         VALUES (gen_random_uuid(), gen_random_uuid(), 'creator', 'publish_collection_tos',
+                 '{\"email\":\"creator@example.org\"}', 5, '2026-12-01 03:04:05')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let before: String =
+        sqlx::query_scalar("SELECT to_jsonb(t)::text FROM builder.terms_acceptances t")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let applied = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(applied.steps, [step]);
+    let replay = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(replay.is_empty());
+    let after: (String, Option<uuid::Uuid>) = sqlx::query_as(
+        "SELECT (to_jsonb(t) - 'forward_claim')::text, forward_claim FROM builder.terms_acceptances t",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(after, (before, None));
+    db.close().await;
+}
+
+#[tokio::test]
 async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
     let Some(db) = Database::with_schema("").await else {
         return;
@@ -447,6 +609,11 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0111_shop_escrow_name_write_ahead",
             "0112_shop_escrow_reclaim_retry",
             "0113_world_admission_redemption",
+            "0115_job_projection_revisions",
+            "0116_rate_limit_buckets_unlogged",
+            "0117_land_authz_token_rank",
+            "0118_builder_terms_forward_claim",
+            "0119_shop_trade_item_contract",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

@@ -108,6 +108,16 @@ CREATE TABLE land_authz.token_right (
     update_operator varchar(42),
     updated_block bigint NOT NULL,
     updated_log integer NOT NULL,
+    -- The token's first Transfer (its mint), by position in the log: the
+    -- LAND "newest" order. A position, not a time: the block-time repair
+    -- rewrites a time after the fold, never a position. Readers still take
+    -- the time from the first Transfer itself, sought by token and position.
+    minted_block bigint,
+    minted_log integer,
+    -- An estate's member count (estate_land), 0 for an estate with none and
+    -- NULL on parcels; recomputed for every estate of the active registry by
+    -- each fold that changes rights or memberships.
+    estate_size integer,
     PRIMARY KEY (token_address, token_id)
 );
 
@@ -118,6 +128,10 @@ CREATE INDEX token_right_update_operator_idx ON land_authz.token_right (update_o
 CREATE INDEX token_right_operator_idx ON land_authz.token_right (operator) WHERE operator IS NOT NULL;
 -- The parcels/estates an address owns (the worlds policy LAND leg).
 CREATE INDEX token_right_owner_idx ON land_authz.token_right (token_address, owner) WHERE owner IS NOT NULL;
+-- A registry's owned tokens newest first (the LAND "all" page's parcel stream),
+-- and its owned estates with members (the estate stream): see token_rank.
+CREATE INDEX token_right_owned_rank_idx ON land_authz.token_right (token_address, minted_block DESC NULLS LAST, token_id) WHERE owner IS NOT NULL;
+CREATE INDEX token_right_estate_rank_idx ON land_authz.token_right (token_address, minted_block DESC NULLS LAST, token_id) WHERE owner IS NOT NULL AND estate_size > 0;
 
 -- Estate membership, derived: the latest AddLand puts a LAND in an estate, a
 -- later RemoveLand deletes the row.
@@ -203,6 +217,32 @@ CREATE TABLE land_authz.index_cursor (
     CONSTRAINT index_cursor_folded_within_indexed CHECK (folded_block IS NULL OR folded_block <= last_block)
 );
 
+-- The rank data the folds keep on token_right (minted_*, estate_size) and its
+-- totals, with the history that produced them: a reader ranks by them only
+-- while the row names its cursor's registries and its `rewrites`, folded
+-- (`ranked_through`) at or past the published `folded_block` with no event
+-- past that block, and otherwise reads as before.
+-- A fold writes the row in its own transaction, never index_cursor, whose
+-- walk, publication and block-time repair do not wait on a fold.
+CREATE TABLE land_authz.token_rank (
+    network text PRIMARY KEY,
+    land_registry varchar(42) NOT NULL,
+    estate_registry varchar(42) NOT NULL,
+    rewrites bigint NOT NULL,
+    ranked_through bigint,
+    owned_parcels bigint NOT NULL,
+    owned_nonempty_estates bigint NOT NULL
+);
+-- An existing installation's rank, from the columns its migration step
+-- backfilled: the cursor's identity and the counts.
+INSERT INTO land_authz.token_rank
+    (network, land_registry, estate_registry, rewrites, ranked_through, owned_parcels, owned_nonempty_estates)
+SELECT c.network, c.land_registry, c.estate_registry, c.rewrites, c.folded_block,
+       (SELECT count(*) FROM land_authz.token_right r WHERE r.token_address = c.land_registry AND r.owner IS NOT NULL),
+       (SELECT count(*) FROM land_authz.token_right r
+         WHERE r.token_address = c.estate_registry AND r.owner IS NOT NULL AND r.estate_size > 0)
+FROM land_authz.index_cursor c;
+
 -- Retain the published header identity while later windows advance the walk.
 CREATE OR REPLACE FUNCTION land_authz.remember_folded_block_hash() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -215,6 +255,50 @@ $$;
 CREATE TRIGGER remember_folded_block_hash
 BEFORE UPDATE OF folded_block ON land_authz.index_cursor
 FOR EACH ROW EXECUTE FUNCTION land_authz.remember_folded_block_hash();
+
+-- A TRUNCATE is not MVCC-safe: a read whose snapshot predates it sees the
+-- folded rights vanish while the cursor still publishes them, and the next
+-- fold folds only past the cursor, so it never restores them. A TRUNCATE of
+-- the folded rights is therefore an offline reset only: refused unless the
+-- session sets `land_authz.offline_reset = on`, with the readers and the
+-- LAND index writer stopped. A permitted reset unpublishes every cursor
+-- (`folded_block` NULL: the next fold rebuilds every right from the log,
+-- then publishes) and raises `rewrites`, as a replay does, so a reader keyed
+-- on the cursor (the rank, the Shop's LAND on-sale offers) reads as before
+-- until the rebuilt rights are published. A pass that folded before the
+-- reset publishes nothing: its publication requires the `rewrites` it read
+-- with its fold's lower bound. Restart the writer, and reopen reads once the
+-- cursor is published again.
+CREATE FUNCTION land_authz.refuse_online_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('land_authz.offline_reset', true) IS DISTINCT FROM 'on' THEN
+        RAISE EXCEPTION 'TRUNCATE of %.% is an offline reset: stop the readers and the LAND index writer and set land_authz.offline_reset = on; then restart the writer and reopen reads once the cursor is published again', TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION land_authz.unpublish_reset_rights() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE land_authz.index_cursor SET folded_block = NULL, rewrites = rewrites + 1;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER token_right_offline_truncate BEFORE TRUNCATE ON land_authz.token_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.refuse_online_truncate();
+CREATE TRIGGER token_right_reset AFTER TRUNCATE ON land_authz.token_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.unpublish_reset_rights();
+CREATE TRIGGER estate_land_offline_truncate BEFORE TRUNCATE ON land_authz.estate_land
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.refuse_online_truncate();
+CREATE TRIGGER estate_land_reset AFTER TRUNCATE ON land_authz.estate_land
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.unpublish_reset_rights();
+CREATE TRIGGER account_right_offline_truncate BEFORE TRUNCATE ON land_authz.account_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.refuse_online_truncate();
+CREATE TRIGGER account_right_reset AFTER TRUNCATE ON land_authz.account_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.unpublish_reset_rights();
 
 -- Bounded scene-footprint probes use token_right_xy_idx and authz_event_ownership_idx.
 -- The source deployment must have passed signed-entity validation (including its

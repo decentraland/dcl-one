@@ -226,6 +226,60 @@ async fn fixture() -> Option<Fixture> {
     fixture_with(PersonalWorldsPolicy::disabled(), None).await
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn access_log_drops_count_rows_by_queue_and_insert_failure() {
+    let Some(f) = fixture().await else { return };
+    let recorder = super::metrics::metrics_builder().unwrap().build_recorder();
+    let scrape = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    super::metrics::register_series();
+
+    let world = format!("access-log-{}.dcl.eth", Uuid::new_v4());
+    f.state.record_access(&world, "visitor", "join", "room");
+    assert_eq!(f.state.flush_access_log().await.unwrap(), 1);
+    assert!(
+        scrape
+            .render()
+            .contains("worlds_access_log_rows_dropped_total{reason=\"insert_error\"} 0")
+    );
+
+    // A constraint failure discards one whole batch during shutdown. The remaining
+    // two queued rows must still persist after admission has been closed.
+    f.state
+        .record_access(&world, "visitor", "invalid_action", "room");
+    for _ in 1..(super::ACCESS_LOG_BATCH + 2) {
+        f.state.record_access(&world, "visitor", "leave", "room");
+    }
+    let jobs = super::Jobs::new();
+    f.state.spawn_access_log(&jobs);
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(10))
+            .await
+            .is_empty()
+    );
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM worlds.world_access_log WHERE world_name=$1")
+            .bind(&world)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 3);
+    f.state.record_access(&world, "visitor", "join", "room");
+    let metrics = scrape.render();
+    assert!(
+        metrics.lines().any(|line| line
+            == format!(
+                "worlds_access_log_rows_dropped_total{{reason=\"insert_error\"}} {}",
+                super::ACCESS_LOG_BATCH
+            )),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("worlds_access_log_rows_dropped_total{reason=\"queue_closed\"} 1"),
+        "{metrics}"
+    );
+}
+
 fn world_name() -> WorldName {
     WorldName::parse(&format!(
         "w{}.dcl.eth",
@@ -4190,19 +4244,30 @@ async fn admin_pages_and_the_index_agree_on_the_scene_count() {
     )
     .await
     .unwrap();
+    let empty_world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ($1)")
+        .bind(empty_world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
     let (page, total) = store::admin_list_worlds_page(&f.pool, 10_000, 0)
         .await
         .unwrap();
     let row = page.iter().find(|w| w.name == world.key()).unwrap();
     assert_eq!(row.scene_count, 1);
+    let empty_row = page.iter().find(|w| w.name == empty_world.key()).unwrap();
+    assert_eq!(empty_row.scene_count, 0);
+    assert!(page.windows(2).all(|pair| pair[0].name < pair[1].name));
     assert_eq!(total, page.len() as i64);
     let (empty, total_past_end) = store::admin_list_worlds_page(&f.pool, 10, 1_000_000)
         .await
         .unwrap();
     assert!(empty.is_empty());
-    // The past-the-end page counts separately, and tests running beside this
-    // one on the shared scratch database only add worlds in between.
+    // Concurrent tests may add worlds between calls.
     assert!(total_past_end >= total, "{total_past_end} < {total}");
+    let (empty, zero_limit_total) = store::admin_list_worlds_page(&f.pool, 0, 0).await.unwrap();
+    assert!(empty.is_empty());
+    assert!(zero_limit_total >= total);
 }
 
 #[tokio::test]

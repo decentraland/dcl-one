@@ -317,6 +317,10 @@ pub fn classify(stmt: &str) -> Option<Step> {
             object: Object::Relation(at(2)?),
             columns: table_columns(stmt),
         }),
+        [a, b, c, ..] if a == "CREATE" && b == "UNLOGGED" && c == "TABLE" => Some(Step::Create {
+            object: Object::Relation(at(3)?),
+            columns: table_columns(stmt),
+        }),
         [a, b, ..] if a == "CREATE" && (b == "SEQUENCE" || b == "VIEW") => {
             create(Object::Relation(at(2)?))
         }
@@ -434,17 +438,36 @@ pub enum StepStatement {
     /// that name is already on the table (a database whose schema.sql
     /// already declared it, recorded or not).
     AddConstraint { table: String, name: String },
+    /// `ALTER TABLE t SET UNLOGGED` on a table of [`DISPOSABLE`]: skipped
+    /// when the table is already unlogged, so it takes no lock there, and
+    /// run under [`UNLOGGED_LOCK_TIMEOUT`] otherwise.
+    SetUnlogged { table: String },
     /// `CREATE FUNCTION s.name_<hash>(...)`: a hash-named function the
     /// step's columns call, skipped when the schema already has it (the
     /// name pins the definition, so it is the same function).
     CreateFunction { schema: String, name: String },
 }
 
+/// The tables a step may make unlogged: their rows may be lost whole with
+/// no effect but the one their owner states. An unlogged table is empty
+/// after a database crash or a failover, so no table of durable rows
+/// belongs here.
+const DISPOSABLE: &[&str] = &["ops.rate_limit_buckets"];
+
+/// How long a `SET UNLOGGED` waits for its table's exclusive lock before the
+/// migration fails and can be run again. Every statement of a running binary
+/// on that table queues behind the waiting step.
+const UNLOGGED_LOCK_TIMEOUT: &str = "5s";
+
 /// The forms a step may take. Additive only: a step adds a column (with `IF
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
 /// a default or a NOT NULL (`IF EXISTS` where the syntax has it), creates a
 /// hash-named function (`name_<12 hex digits>`, skipped when present),
-/// replaces a function body, comments, or backfills with `UPDATE`. Dropping, renaming or
+/// replaces a function body, comments, backfills with `UPDATE`, or makes a
+/// table of [`DISPOSABLE`] unlogged (`SET UNLOGGED`: the rows stay and a
+/// binary still running reads and writes it as before; the table is
+/// rewritten under its exclusive lock, which is held until the migration's
+/// transaction commits, the layout pass included). Dropping, renaming or
 /// retyping a table, column, schema or type, `DELETE`, `TRUNCATE`, `SET NOT
 /// NULL` (fails on rows the step did not backfill) and `DO` blocks are
 /// refused with the reason: those are the explicit data-safe release
@@ -534,6 +557,19 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 },
                 ("RENAME", _) => refuse(
                     "a step never renames: the binary being replaced still runs against the old names",
+                ),
+                ("SET", "UNLOGGED") if k(i + 3).is_empty() => {
+                    let table = table.replace('"', "");
+                    if DISPOSABLE.contains(&table.as_str()) {
+                        Ok(StepStatement::SetUnlogged { table })
+                    } else {
+                        refuse(
+                            "a step makes unlogged only a table of disposable rows listed in DISPOSABLE: an unlogged table is empty after a crash or a failover",
+                        )
+                    }
+                }
+                ("SET", "UNLOGGED") | ("SET", "LOGGED") => refuse(
+                    "a step changes a table's persistence only with SET UNLOGGED alone, on a table of disposable rows",
                 ),
                 _ => refuse("ALTER TABLE form the migration does not know"),
             }
@@ -1107,6 +1143,13 @@ async fn migrate_in_one(
     let linted = lint_steps(&steps)?;
     let plan = plan(sql)?;
     let mut tx = pool.begin().await?;
+    // Each statement takes its own snapshot whatever the database's or the
+    // role's default: a seed that follows a `CREATE TRIGGER` must see every
+    // row committed while the trigger waited for its lock, and REPEATABLE
+    // READ would fix the snapshot at the stamp's read, before that lock.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
     let mut stamp = read_stamp(&mut tx).await?;
     let mut done = Migrated::default();
     if let Some(release) = release
@@ -1195,6 +1238,29 @@ async fn migrate_in_one(
                 )
                 .await?
             {
+                continue;
+            }
+            if let StepStatement::SetUnlogged { table } = kind {
+                let persistence: Option<String> = sqlx::query_scalar(
+                    "SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass($1)",
+                )
+                .bind(table)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if persistence.as_deref() == Some("u") {
+                    continue;
+                }
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "SET LOCAL lock_timeout = '{UNLOGGED_LOCK_TIMEOUT}'"
+                )))
+                .execute(&mut *tx)
+                .await?;
+                sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::raw_sql("SET LOCAL lock_timeout TO DEFAULT")
+                    .execute(&mut *tx)
+                    .await?;
                 continue;
             }
             sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
@@ -1561,6 +1627,35 @@ mod tests {
     }
 
     #[test]
+    fn an_unlogged_table_is_a_relation_with_its_columns() {
+        assert_eq!(
+            classify("CREATE UNLOGGED TABLE a.b (x text NOT NULL, y int, PRIMARY KEY (x))"),
+            Some(Step::Create {
+                object: Object::Relation("a.b".into()),
+                columns: vec!["x".into(), "y".into()],
+            })
+        );
+        let buckets = StepStatement::SetUnlogged {
+            table: "ops.rate_limit_buckets".into(),
+        };
+        for accepted in [
+            "ALTER TABLE IF EXISTS ops.rate_limit_buckets SET UNLOGGED",
+            "alter table only \"ops\".\"rate_limit_buckets\" set unlogged",
+        ] {
+            assert_eq!(classify_step(accepted), Ok(buckets.clone()), "{accepted}");
+        }
+        // Only a listed table of disposable rows, only unlogged, and alone.
+        for refused in [
+            "ALTER TABLE shop.x SET UNLOGGED",
+            "ALTER TABLE ops.rate_limit_buckets SET LOGGED",
+            "ALTER TABLE ops.rate_limit_buckets SET UNLOGGED foo",
+            "ALTER TABLE ops.rate_limit_buckets SET UNLOGGED, DROP COLUMN c",
+        ] {
+            assert!(classify_step(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
     fn a_table_declares_its_columns_not_its_constraints() {
         let cols = table_columns(
             "CREATE TABLE a.t (\n  id integer NOT NULL DEFAULT nextval('a.s'::regclass), -- the id (a, b\n  -- note, with (parens\n  name text CHECK (name <> ''),\n  n numeric(78, 0),\n  CONSTRAINT t_pkey PRIMARY KEY (id),\n  UNIQUE (name)\n)",
@@ -1737,14 +1832,17 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let additions = crate::SCHEMA_SQL
-            .split("-- A sparse removal outbox.")
-            .nth(1)
-            .unwrap()
-            .split("-- ════ schemas/")
-            .next()
+        let schema_statements = statements(crate::SCHEMA_SQL);
+        let first = schema_statements
+            .iter()
+            .position(|sql| sql.starts_with("CREATE TABLE explore.place_removal_pending ("))
             .unwrap();
-        let newer = format!("{older}\n-- A sparse removal outbox.{additions}")
+        let last = schema_statements
+            .iter()
+            .position(|sql| sql.starts_with("CREATE TRIGGER local_world_removal_capture "))
+            .unwrap();
+        let additions = schema_statements[first..=last].join(";\n");
+        let newer = format!("{older}\n{additions};")
             .replace("explore.", &format!("{schema}."))
             .replace("social.", &format!("{schema}."));
         let done = migrate(&pool, &newer, "").await.unwrap();
