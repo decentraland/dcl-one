@@ -6487,7 +6487,12 @@ committed window, one delete of the points past the checkpoint it extends,
 one upsert and one delete below the newest 64; a few hundred rows in all,
 read only once a reorg is seen.
 
-A pass checks the cursor block's hash first. When it differs, or when a
+A pass checks the cursor block's hash first, reading it again when the first
+read answers another hash: one read on another hash may be an endpoint
+answering from another node. A shared walk reads that header once for every
+member and builds their address filters from its time, so a member whose
+fresh read answers the stored hash ends that pass in its opening, and the
+next shared walk reads the header again. When both differ, or when a
 window's predecessor or a lane's bracket stands still on another branch
 than the stored hash, the publication is withdrawn at once, in a fenced
 transaction of its own on that exact checkpoint, and `diverged_at` is set;
@@ -7138,10 +7143,11 @@ publishes, and by the gate before each attempt:
   none), over a range of the events' primary key, so its cost follows the
   blocks walked since that publication, not the number of collections ever
   walked (METRICS.md, "Collections creation read before the publication").
-  The range's own predicate names no `kind`, so no partial index fits it,
-  and every plan takes the primary key, the generic one included;
-- at most 500 collections per attempt, ten JSON-RPC batches of 100 calls
-  for each 200 collections;
+  The range's own predicate names no `kind`, so no partial index fits it;
+  the measured generic and custom plans both take the primary key;
+- at most 500 collections per read, ten JSON-RPC batches of 100 calls for
+  each 200 collections. The gate's read and the pass's each have that
+  limit, so one attempt can read up to 1,000;
 - at the walk's own cursor block, named by the hash the walk stored for it
   (EIP-1898 `{"blockHash", "requireCanonical": true}`), recorded in
   `read_block` and `read_hash`.
@@ -10320,7 +10326,11 @@ commits in between is never half-seen:
   pass afterwards; the pass that finishes the backfill folds and publishes
   again. A fold that owes nothing leaves the marker to the pass, which sets
   it, or clears it when the pass is held short of the head or past the
-  publish lag, in a later statement after it reads the chain head again:
+  publish lag, in a later statement after it reads the chain head again.
+  The safe head it compares with is the higher of that read and the one the
+  pass walked toward: a safe head never goes back, so a lower read is an
+  endpoint answering from a node behind. Every clearing is logged with its
+  reason:
   until then, and until the next pass folds when that read fails, the new
   fold's rows are read under the previous marker and its `folded_at`. They
   are later transfers of the same complete walk. Profiles need complete

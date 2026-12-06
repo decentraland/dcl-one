@@ -543,10 +543,13 @@ relay, one second apart.
 | The same range without the CTE (planner takes `collection_event_replay_idx`) | generic | 1,469 | 10.1 |
 
 The five calls took 419 ms at the median (p95 749 ms, minimum 89 ms,
-maximum 788 ms), all answered. So a pass with no creation adds the bounded
-range alone. A pass that walks one publishes the collection about half a
-second later than its fold would have published, and no read is refused in
-between.
+maximum 788 ms), all answered; the figures time the batch alone, not the
+seed write. So a pass with no creation adds the bounded range alone. A pass
+that walks one publishes the collection about half a second later than its
+fold would have published. In between, priced reads are served the standing
+publication within its 30-minute window, and descriptive reads whatever its
+age. An authorizing read still refuses while catalogue events are walked
+past the publication, as before.
 
 ## Sales coverage of collections without an NFT watch (2026-12-06)
 
