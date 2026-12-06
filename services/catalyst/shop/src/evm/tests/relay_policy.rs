@@ -328,7 +328,7 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     let (chain, raws) = spawn_fake_chain().await;
     let relayer_key = PrivateKeySigner::random();
     let app = |fee_cap| {
-        router(state(
+        let relay_state = state(
             pool.clone(),
             Settings {
                 polygon_rpc_url: Some(chain.clone()),
@@ -339,7 +339,8 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
                 relayer_max_fee_per_gas_wei: fee_cap,
                 ..Settings::for_tests()
             },
-        ))
+        );
+        router(relay_state.clone()).nest("/transactions-api", router(relay_state))
     };
     let store = crate::policy_entry::manager_routes(crate::types::ChainId::POLYGON)
         .unwrap()
@@ -409,6 +410,52 @@ async fn relay_policy_exempts_only_genuine_creator_setup_from_the_gas_ceiling() 
     .await;
     assert_eq!(status, 400, "the allowlist still applies: {body}");
     assert_eq!(raws.lock().unwrap().len(), 1);
+    for path in ["/v1/transactions", "/transactions-api/v1/transactions"] {
+        let revoker = user();
+        let from = format!("{:#x}", revoker.address());
+        let revoke = setMintersCall {
+            _minters: vec![store],
+            _values: vec![false],
+        }
+        .abi_encode();
+        let (status, text) = send(
+            &app,
+            "POST",
+            path,
+            Some(tx_body(
+                &from,
+                COLLECTION,
+                &signed_split_calldata(&revoker, &revoke),
+            )),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "revocation passes congestion on {path}: {text}"
+        );
+        let (status, text) = send(
+            &app,
+            "POST",
+            path,
+            Some(tx_body(
+                &from,
+                COLLECTION,
+                &signed_split_calldata(&revoker, &revoke),
+            )),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status, 429,
+            "revocation still spends wallet quota on {path}: {text}"
+        );
+    }
+    assert_eq!(
+        raws.lock().unwrap().len(),
+        3,
+        "only the grant and two revocations were sent"
+    );
     for user in users {
         cleanup_user(&pool, &user).await;
     }

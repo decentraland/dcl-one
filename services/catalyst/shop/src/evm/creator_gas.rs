@@ -1,7 +1,7 @@
 //! The creator setup calls the relay's network gas-price ceiling does not hold
 //! back: publishing a collection through the chain's CollectionManager with its
 //! CollectionFactoryV3, approving that CollectionManager to spend the creator's
-//! MANA, and making the CollectionStore the only new minter of a collection.
+//! MANA, and granting or revoking the CollectionStore minter permission on a collection.
 //! Each is recognized from the signed inner call alone, decoded strictly; any
 //! other call, or one that does not decode, keeps the ceiling. Nothing else is
 //! relaxed: signature, allowlist, quota, simulation and the direct signer's
@@ -26,7 +26,7 @@ pub(super) enum CreatorSetup {
     CreateCollection,
     /// `MANA.approve` of the CollectionManager.
     ApproveManager,
-    /// `setMinters([CollectionStore], [true])`, on a target that must still
+    /// `setMinters([CollectionStore], [active])`, on a target that must still
     /// be proven a collection ([`CreatorSetup::needs_collection`]).
     StoreMinter,
 }
@@ -64,7 +64,7 @@ pub(super) fn setup_call(chain_id: u64, contract: Address, inner: &[u8]) -> Opti
     }
     if selector == setMintersCall::SELECTOR {
         let call = setMintersCall::abi_decode_validate(inner).ok()?;
-        return (call._minters == [routes.collection_store] && call._values == [true])
+        return (call._minters == [routes.collection_store] && call._values.len() == 1)
             .then_some(CreatorSetup::StoreMinter);
     }
     None
@@ -146,10 +146,14 @@ mod tests {
             setup_call(POLYGON, OTHER, &minters(vec![STORE], vec![true])),
             Some(CreatorSetup::StoreMinter)
         );
+        assert_eq!(
+            setup_call(POLYGON, OTHER, &minters(vec![STORE], vec![false])),
+            Some(CreatorSetup::StoreMinter),
+            "revoking the configured store remains a creator setup call"
+        );
         for (who, values) in [
             (vec![STORE, OTHER], vec![true, true]),
             (vec![OTHER, STORE], vec![true, true]),
-            (vec![STORE], vec![false]),
             (vec![STORE], vec![true, true]),
             (vec![], vec![]),
         ] {
