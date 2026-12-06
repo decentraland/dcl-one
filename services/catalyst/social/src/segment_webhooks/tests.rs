@@ -517,6 +517,126 @@ async fn cluster_reads_walk_the_login_indexes() {
     );
 }
 
+/// The `client_events` rows a plan node and its children read: returned,
+/// times their loops, plus those a filter dropped.
+fn client_event_rows_read(node: &Value) -> f64 {
+    let own = if node["Relation Name"] == "client_events" {
+        let loops = node["Actual Loops"].as_f64().unwrap_or(1.0);
+        (node["Actual Rows"].as_f64().unwrap_or(0.0)
+            + node["Rows Removed by Filter"].as_f64().unwrap_or(0.0)
+            + node["Rows Removed by Index Recheck"]
+                .as_f64()
+                .unwrap_or(0.0))
+            * loops
+    } else {
+        0.0
+    };
+    own + node["Plans"]
+        .as_array()
+        .map_or(0.0, |plans| plans.iter().map(client_event_rows_read).sum())
+}
+
+/// A wallet that logs in thousands of times from one IP or installation
+/// costs one index seek, not a walk of its history: the wallet lookup reads
+/// at most one row a wallet (and one past the last), the fourth distinct
+/// wallet after three heavily repeated ones is still found, and an
+/// identifier with fewer wallets than the limit stops at its last one.
+#[tokio::test]
+async fn cluster_wallet_reads_seek_past_repeated_logins() {
+    use super::clusters::{Kind, wallets};
+    const REPEATS: i32 = 5_000;
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    // Three wallets behind the heavy identifiers, each logging in REPEATS
+    // times, then a fourth that sorts after them with a single login; two
+    // wallets behind the sparse ones, each REPEATS times.
+    sqlx::query(
+        "INSERT INTO social.client_events \
+           (key, source, sub_type, address, anonymous_id, ip, reported_at, received_at) \
+         SELECT 'login-' || w || '-' || n, 'client', \
+                CASE WHEN n % 2 = 0 THEN 'logged-in' ELSE 'logged-in-cached' END, \
+                '0x' || lpad(to_hex(w), 40, '0'), \
+                CASE WHEN w < 10 THEN 'heavy-installation' ELSE 'sparse-installation' END, \
+                CASE WHEN w < 10 THEN '192.0.2.77' ELSE '192.0.2.78' END, \
+                now(), now() \
+         FROM generate_series(1, 12) w, generate_series(1, $1) n \
+         WHERE w IN (1, 2, 3, 11, 12) OR (w = 9 AND n = 1)",
+    )
+    .bind(REPEATS)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("VACUUM ANALYZE social.client_events")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let wallet = |n: u32| format!("0x{n:040x}");
+
+    let cases = [
+        (Kind::Ip, "192.0.2.77", "192.0.2.78"),
+        (
+            Kind::AnonymousId,
+            "heavy-installation",
+            "sparse-installation",
+        ),
+    ];
+    for (kind, heavy, sparse) in cases {
+        assert_eq!(
+            wallets(&pool, kind, heavy, 4).await.unwrap(),
+            vec![wallet(1), wallet(2), wallet(3), wallet(9)],
+            "{kind:?}: the fourth wallet is observed past three repeated ones"
+        );
+        assert_eq!(
+            wallets(&pool, kind, sparse, 51).await.unwrap(),
+            vec![wallet(11), wallet(12)],
+            "{kind:?}"
+        );
+
+        let mut conn = pool.acquire().await.unwrap();
+        for (value, limit, found) in [(heavy, 4_i64, 4.0), (sparse, 51, 2.0)] {
+            let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) {}",
+                kind.wallets_sql()
+            )))
+            .bind(value)
+            .bind(limit)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            let plan = &plan[0]["Plan"];
+            assert!(
+                !plan.to_string().contains("Seq Scan"),
+                "{kind:?} {value}: {plan}"
+            );
+            let read = client_event_rows_read(plan);
+            assert!(
+                read <= found + 1.0,
+                "{kind:?} {value}: read {read} rows for {found} wallets: {plan}"
+            );
+        }
+        // The fixture is heavy: a plain DISTINCT walks every repeated login.
+        let column = if kind == Kind::Ip {
+            "ip"
+        } else {
+            "anonymous_id"
+        };
+        let plan: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT DISTINCT address FROM social.client_events \
+             WHERE {column} = $1 AND {column} IS NOT NULL \
+             AND sub_type IN ('logged-in', 'logged-in-cached') ORDER BY address LIMIT 4"
+        )))
+        .bind(heavy)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(
+            client_event_rows_read(&plan[0]["Plan"]) >= f64::from(3 * REPEATS),
+            "{kind:?}: {plan}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn denied_resolved_identifiers_write_neither_events_nor_progress() {
     let installation = INSTALLATION.to_lowercase();

@@ -857,7 +857,7 @@ pub(super) fn social_states(
             retention: Duration::from_secs(
                 u64::from(config.social.client_events_retention_days.max(1)) * 24 * 3600,
             ),
-            admin_token: non_empty(&config.social.segment_admin_token),
+            admin_token: non_empty(&config.social.catalyrst_segment_admin_token),
             denied_anonymous_ids: config
                 .social
                 .segment_denied_anonymous_ids

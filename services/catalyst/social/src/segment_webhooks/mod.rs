@@ -21,8 +21,9 @@
 //! back to a Bevy installation UUID; web uses `anonymousId`. A denied web
 //! identify returns `validationPassed: 0`, while explorer/checkpoint writes
 //! return 403. Identifiers are case-sensitive and clients can change them.
-//! `GET /admin/clusters` requires `CATALYRST_SEGMENT_ADMIN_TOKEN` and lists
-//! bounded groups from retained login rows; an unset token refuses access.
+//! `GET /admin/clusters` requires `CATALYRST_SEGMENT_ADMIN_TOKEN` (an
+//! operator secret of at least 32 bytes, never argv) and lists bounded,
+//! advisory groups from retained login rows; an unset token refuses access.
 //! See the account-clusters ADR and DATABASE.md for workload and trust rules.
 
 mod checkpoint;

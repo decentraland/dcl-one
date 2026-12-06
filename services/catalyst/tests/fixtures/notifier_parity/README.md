@@ -113,10 +113,25 @@ gap. Every other entry has `source.kind: "source"`.
 
 The notifier's multi-accounting detector (`event-parser.ts:110-179`), its
 anonymous-id denylist (`client-denylister.ts`) and its `/admin/anonids` routes
-are not part of the node and have no fixtures here: the node announces the
-stored events on the `social.client_events` channel and applies the flags
-notified on `credits.wallet_flags`; no event is refused for its anonymous id
-and `/forward-web` answers `validationPassed: 1` for every stored identify.
+have no fixtures here; the node's replacements are checked in
+`social/src/segment_webhooks/tests.rs`:
+
+- the denylist is the operator setting `SEGMENT_DENIED_ANONYMOUS_IDS` (exact,
+  case-sensitive identifiers; no `/admin/anonids` route edits it): a listed
+  resolved identifier is refused before any row or progress write, `/forward`
+  and `/forward-onboarding-checkpoint` with 403 and `/forward-web` with 200
+  `validationPassed: 0`. With the setting empty, as in every entry here,
+  `/forward-web` answers `validationPassed: 1` for every stored identify.
+- the detector is the advisory account clusters: wallets whose verified
+  logins share an IP or installation id are counted and listed by
+  `GET /events-notifier/admin/clusters`, behind the bearer
+  `CATALYRST_SEGMENT_ADMIN_TOKEN` (at least 32 bytes, from the environment or
+  `_FILE`, never argv; unset, every request is refused). A cluster flags no
+  wallet: its identifiers are the client's words. Wallet flags come only from
+  the operator, through `credits.wallet_flags`.
+- `/forward-onboarding-checkpoint` needs the wallet's own fresh signed-fetch
+  request with a signed `bodySha256` of the exact body (the `checkpoint.*`
+  accepted entries above); the Segment HMAC alone never authorizes it.
 
 ## Entry schema
 

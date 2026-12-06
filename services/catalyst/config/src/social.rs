@@ -1018,9 +1018,14 @@ pub struct SocialConfig {
     pub client_events_retention_days: u32,
 
     /// The bearer of `GET /events-notifier/admin/clusters`, the operator's
-    /// account-cluster inspection. Unset, the route refuses every request.
-    #[arg(long, env = "CATALYRST_SEGMENT_ADMIN_TOKEN", hide_env_values = true)]
-    pub segment_admin_token: Option<String>,
+    /// account-cluster inspection: at least 32 bytes (or _FILE), never argv.
+    /// Unset, the route refuses every request.
+    #[arg(
+        long = "segment-admin-token",
+        env = "CATALYRST_SEGMENT_ADMIN_TOKEN",
+        hide_env_values = true
+    )]
+    pub catalyrst_segment_admin_token: Option<String>,
 }
 
 fn parse_segment_denied_ids(raw: &str) -> Result<String, String> {

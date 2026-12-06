@@ -2,8 +2,9 @@
 //! `event-parser.ts:316-330,452-474,496-556`). Only an `identify` of the
 //! configured project is an event (`auth-identify`); with a wallet in
 //! `traits.ethAddress` it is stored and the answer carries
-//! `validationPassed: 1` (the notifier's context validation was the
-//! anonymous-id denylist, not applied here).
+//! `validationPassed: 1`. An identify whose `anonymousId` is listed in
+//! `SEGMENT_DENIED_ANONYMOUS_IDS` (the notifier's anonymous-id denylist, as
+//! an operator setting) is answered `validationPassed: 0` and stores nothing.
 
 use axum::body::Bytes;
 use axum::extract::State;

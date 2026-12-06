@@ -13,7 +13,9 @@
 //! raises a flag through the credits admin (DATABASE.md, "Segment webhook
 //! events workload": no wallet is flagged on `source = 'client'` rows alone).
 //!
-//! Every read is bounded: [`MAX_WALLETS`] wallets an identifier,
+//! Every read is bounded: [`MAX_WALLETS`] wallets an identifier, each
+//! found by one index seek past the last (a wallet's repeated logins from
+//! one identifier cost a single seek, not a walk of its history),
 //! [`MAX_IDENTIFIERS`] identifiers a wallet taken from its newest
 //! [`MAX_LOGINS`] logins, each through a partial index over login rows
 //! (`client_events_login_ip_idx`, `client_events_login_anonymous_idx`,
@@ -56,20 +58,40 @@ impl Kind {
     }
 
     /// The distinct wallets of the login rows naming `$1`, by address, at
-    /// most `$2`: an index-only walk of the kind's partial index.
+    /// most `$2`: a skip scan of the kind's partial index, one seek past the
+    /// previous wallet a step, so a wallet's repeated logins are never read
+    /// twice and the work is at most `$2 + 1` seeks however long the history.
     pub(super) fn wallets_sql(self) -> &'static str {
         match self {
             Self::Ip => {
-                "SELECT DISTINCT address FROM social.client_events \
-                 WHERE ip = $1 AND ip IS NOT NULL \
-                 AND sub_type IN ('logged-in', 'logged-in-cached') \
-                 ORDER BY address LIMIT $2"
+                "WITH RECURSIVE wallets(address) AS ( \
+                   (SELECT address FROM social.client_events \
+                    WHERE ip = $1 AND ip IS NOT NULL \
+                    AND sub_type IN ('logged-in', 'logged-in-cached') \
+                    ORDER BY address LIMIT 1) \
+                   UNION ALL \
+                   SELECT next.address FROM wallets CROSS JOIN LATERAL ( \
+                     SELECT address FROM social.client_events \
+                     WHERE ip = $1 AND ip IS NOT NULL \
+                     AND sub_type IN ('logged-in', 'logged-in-cached') \
+                     AND address > wallets.address \
+                     ORDER BY address LIMIT 1) next) \
+                 SELECT address FROM wallets LIMIT $2"
             }
             Self::AnonymousId => {
-                "SELECT DISTINCT address FROM social.client_events \
-                 WHERE anonymous_id = $1 AND anonymous_id IS NOT NULL \
-                 AND sub_type IN ('logged-in', 'logged-in-cached') \
-                 ORDER BY address LIMIT $2"
+                "WITH RECURSIVE wallets(address) AS ( \
+                   (SELECT address FROM social.client_events \
+                    WHERE anonymous_id = $1 AND anonymous_id IS NOT NULL \
+                    AND sub_type IN ('logged-in', 'logged-in-cached') \
+                    ORDER BY address LIMIT 1) \
+                   UNION ALL \
+                   SELECT next.address FROM wallets CROSS JOIN LATERAL ( \
+                     SELECT address FROM social.client_events \
+                     WHERE anonymous_id = $1 AND anonymous_id IS NOT NULL \
+                     AND sub_type IN ('logged-in', 'logged-in-cached') \
+                     AND address > wallets.address \
+                     ORDER BY address LIMIT 1) next) \
+                 SELECT address FROM wallets LIMIT $2"
             }
         }
     }

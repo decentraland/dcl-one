@@ -250,7 +250,9 @@ fn installation_id(event: &Value, context: &Value) -> Option<String> {
 }
 
 /// `validateExplorerContext` (`event-parser.ts:181-299`) without the
-/// anonymous-id denylist, its clusters read from the stored logins instead
+/// anonymous-id denylist, which `forward` applies first from
+/// `SEGMENT_DENIED_ANONYMOUS_IDS`, and without its multi-account detector,
+/// whose advisory clusters are read from the stored logins instead
 /// (`clusters`): every check refuses only when forced.
 fn validate_context(event: &Value, context: &Value, address: &str, settings: &Settings) -> bool {
     let soft = || !settings.force_context_validation;

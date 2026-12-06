@@ -4181,11 +4181,21 @@ verified login rows (`logged-in`, `logged-in-cached`, about one per session
 start, far fewer than the moves): after a new login row is stored, one
 distinct-wallet read for its IP and one for its anonymous id, each stopped
 after four wallets, through `client_events_login_ip_idx (ip, address)` and
-`client_events_login_anonymous_idx (anonymous_id, address)`; a login that
+`client_events_login_anonymous_idx (anonymous_id, address)`. The read is a
+skip scan (a recursive CTE): each step is one index seek to the first
+address past the previous wallet, so a wallet's repeated logins from one
+identifier cost one seek, and a read stopped after `n` wallets does at most
+`n + 1` seeks however long the history (an identifier with fewer wallets
+stops at its last). A plain `DISTINCT ... LIMIT` would walk every repeated
+login row before the next wallet; the regression test runs `EXPLAIN ANALYZE`
+on three wallets of 5,000 logins each plus a fourth and checks that at most
+one row is read a wallet. A login that
 joins an identifier shared by more than three wallets is counted
 (`explorer_account_cluster_logins_count`, by kind) and logged without the
 wallets. The operator's `GET /events-notifier/admin/clusters` (bearer
-`CATALYRST_SEGMENT_ADMIN_TOKEN`) reads a wallet's newest 500 logins through
+`CATALYRST_SEGMENT_ADMIN_TOKEN`: an operator secret of at least 32 bytes,
+from the environment or `_FILE`, refused on argv; unset, every request is
+refused) reads a wallet's newest 500 logins through
 `client_events_login_address_idx (address, created_at)`, takes at most 20 of
 their identifiers and lists at most 50 wallets each. The three indexes are
 partial on login rows, so no other event maintains them; no table is added,
