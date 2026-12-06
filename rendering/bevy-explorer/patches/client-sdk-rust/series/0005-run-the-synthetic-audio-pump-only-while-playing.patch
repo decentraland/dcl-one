@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000
+Subject: run the synthetic audio pump only while playing
+Date: 2026-12-05T17:26:48+00:00
+
+---
+diff --git a/webrtc-sys/include/livekit/synthetic_audio_device.h b/webrtc-sys/include/livekit/synthetic_audio_device.h
+index 0d0bb8db4752939071804afd58cef3a754e63eb7..55f845b6c05316ee72bec9f88a8120d205651854 100644
+--- a/webrtc-sys/include/livekit/synthetic_audio_device.h
++++ b/webrtc-sys/include/livekit/synthetic_audio_device.h
+@@ -117,11 +117,15 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
+   int32_t SetObserver(webrtc::AudioDeviceObserver* sink) override;
+ 
+  private:
++  // Both are called with mutex_ held and audio_queue_ set.
++  void StartPump();
++  void StopPump();
++
+   mutable webrtc::Mutex mutex_;
+   std::vector<int16_t> data_;
+   std::unique_ptr<webrtc::TaskQueueBase, webrtc::TaskQueueDeleter> audio_queue_;
+   webrtc::RepeatingTaskHandle audio_task_;
+-  webrtc::AudioTransport* audio_transport_;
++  webrtc::AudioTransport* audio_transport_{nullptr};
+   const webrtc::Environment& env_;
+   bool playing_{false};
+   bool initialized_{false};
+diff --git a/webrtc-sys/src/synthetic_audio_device.cpp b/webrtc-sys/src/synthetic_audio_device.cpp
+index 8074b9d90b2ec0cbb7220c2a6cfd4330b90416d3..26f772c85aedf6e21271762a695f8dd06499aa7b 100644
+--- a/webrtc-sys/src/synthetic_audio_device.cpp
++++ b/webrtc-sys/src/synthetic_audio_device.cpp
+@@ -51,30 +51,46 @@ int32_t SyntheticAudioDevice::Init() {
+       env_.task_queue_factory().CreateTaskQueue(
+           "SyntheticAudioDevice", webrtc::TaskQueueFactory::Priority::NORMAL);
+ 
+-  audio_task_ =
+-      webrtc::RepeatingTaskHandle::Start(audio_queue_.get(), [this]() {
+-        webrtc::MutexLock lock(&mutex_);
+-
+-        if (playing_) {
+-          int64_t elapsed_time_ms = -1;
+-          int64_t ntp_time_ms = -1;
+-          size_t n_samples_out = 0;
+-          void* data = data_.data();
+-
+-          // Request the AudioData, otherwise WebRTC will ignore the packets.
+-          // 10ms of audio data.
+-          audio_transport_->NeedMorePlayData(
+-              kSamplesPer10Ms, kBytesPerSample, kChannels, kSampleRate, data,
+-              n_samples_out, &elapsed_time_ms, &ntp_time_ms);
+-        }
+-
+-        return webrtc::TimeDelta::Millis(10);
+-      });
+-
+   initialized_ = true;
++  // Playout asked for before the queue existed.
++  if (playing_)
++    StartPump();
+   return 0;
+ }
+ 
++// The 10 ms pump runs only while playing: a process that never plays audio (a
++// server whose rooms subscribe to nothing) is not woken a hundred times a
++// second. It is started and stopped on its own queue, in the order asked.
++void SyntheticAudioDevice::StartPump() {
++  audio_queue_->PostTask([this]() {
++    if (audio_task_.Running())
++      return;
++    audio_task_ = webrtc::RepeatingTaskHandle::Start(
++        webrtc::TaskQueueBase::Current(), [this]() {
++          webrtc::MutexLock lock(&mutex_);
++
++          if (playing_ && audio_transport_) {
++            int64_t elapsed_time_ms = -1;
++            int64_t ntp_time_ms = -1;
++            size_t n_samples_out = 0;
++            void* data = data_.data();
++
++            // Request the AudioData, otherwise WebRTC will ignore the packets.
++            // 10ms of audio data.
++            audio_transport_->NeedMorePlayData(
++                kSamplesPer10Ms, kBytesPerSample, kChannels, kSampleRate, data,
++                n_samples_out, &elapsed_time_ms, &ntp_time_ms);
++          }
++
++          return webrtc::TimeDelta::Millis(10);
++        });
++  });
++}
++
++void SyntheticAudioDevice::StopPump() {
++  audio_queue_->PostTask([this]() { audio_task_.Stop(); });
++}
++
+ int32_t SyntheticAudioDevice::Terminate() {
+   {
+     webrtc::MutexLock lock(&mutex_);
+@@ -84,6 +100,8 @@ int32_t SyntheticAudioDevice::Terminate() {
+     initialized_ = false;
+   }
+   audio_queue_ = nullptr;
++  // The queue took its pump with it; a later Init starts a new one.
++  audio_task_ = webrtc::RepeatingTaskHandle();
+   return 0;
+ }
+ 
+@@ -155,13 +173,21 @@ bool SyntheticAudioDevice::RecordingIsInitialized() const {
+ 
+ int32_t SyntheticAudioDevice::StartPlayout() {
+   webrtc::MutexLock lock(&mutex_);
++  if (playing_)
++    return 0;
+   playing_ = true;
++  if (audio_queue_)
++    StartPump();
+   return 0;
+ }
+ 
+ int32_t SyntheticAudioDevice::StopPlayout() {
+   webrtc::MutexLock lock(&mutex_);
++  if (!playing_)
++    return 0;
+   playing_ = false;
++  if (audio_queue_)
++    StopPump();
+   return 0;
+ }
+ 
