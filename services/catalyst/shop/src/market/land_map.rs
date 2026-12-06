@@ -31,6 +31,14 @@
 //! whose token is the chain's MANA (`listings::mana_token`); another token,
 //! or a price in USD-pegged MANA, is not a MANA amount. Rental listings are the ones
 //! signed for the grid's chain and its Rentals contract.
+//!
+//! The trades are read from the LAND on-sale offers (`land_listing`) when
+//! their gate passes on the caller's snapshot at its clock and the grid's
+//! chain and registries are the offers' ([`trades_path`]): every served offer
+//! the map prices (`land_listing::map_offers_sql`), which on such a snapshot
+//! are the rows of the live read. Otherwise they are read live
+//! ([`trades_sql`]). The marks and the pass decide the path alike, each on
+//! its own snapshot, and the marks name it.
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::{PgConnection, Row};
@@ -226,6 +234,29 @@ fn trades_sql() -> String {
     )
 }
 
+/// `None` when the trades are read from the LAND on-sale offers on `conn`'s
+/// snapshot at `now`: the grid's chain is the served Ethereum chain, its
+/// registries are the offers' (`land_listing::land_network`) and the
+/// offers' gate passes (`land_listing::gate_fallback`). Otherwise what sends
+/// them live: `network`, or the gate clause.
+async fn trades_path(
+    conn: &mut PgConnection,
+    chain_id: i64,
+    land: &str,
+    estate: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<String>, sqlx::Error> {
+    let offers = super::land_listing::land_network();
+    let (eth, _) = super::catalog::served_chains();
+    if chain_id != eth
+        || !land.eq_ignore_ascii_case(offers.land_registry)
+        || !estate.eq_ignore_ascii_case(offers.estate_registry)
+    {
+        return Ok(Some("network".to_string()));
+    }
+    super::land_listing::gate_fallback(conn, offers, now.naive_utc()).await
+}
+
 /// The hex SHA-256 of the rows of `rows_sql` (a subquery), as text, ordered
 /// by `order_by` and then by the whole row: a total order, so equal rows
 /// give equal digests whatever plan reads them (a trade has a row per
@@ -312,15 +343,20 @@ fn next_expiry(contracts_p: &str, now_s_p: &str) -> String {
 /// The repair's end replaces the Estate names and raises `rebuilds` in one
 /// transaction, so these marks move and the next build whose snapshot sees
 /// that commit reads the names whole; the served grid then follows as for
-/// any change, within the map's publication floor. The clock alone changes
+/// any change, subject to the map's publication floor. The clock alone changes
 /// which orders are live: [`next_expiry`] is the second it next does, so the
 /// marks move at the very instant the build drops an expired order. Each of
 /// these reads a few index pages, not the registries' rows.
 ///
-/// The trades and rentals are small sets, marked by a digest of the very
-/// rows [`land_market`] reads at `$1`. Trade rows have both an open verdict
-/// and published LAND or Estate ownership.
-fn marks_sql() -> String {
+/// The rentals are a small set, marked by a digest of the very rows
+/// [`land_market`] reads at `$1`. The trades are marked by the path they are
+/// read on ([`trades_path`]): on the offers (`offers`), by what the offers
+/// read depends on (`land_listing::map_marks_sql`: the generation and the
+/// next clock, floor and publication transitions, a few index pages);
+/// live, by a digest of the rows, which have both an open verdict and
+/// published LAND or Estate ownership.
+fn marks_sql(offers: bool) -> String {
+    let (cte, trades) = trade_marks_sql(offers);
     format!(
         "WITH {cte} \
          SELECT EXISTS (SELECT 1 FROM shop.chain_cursor c WHERE c.indexer = 'nft' AND c.network = 'ethereum' AND {nft_ready}) AS nft_ready, \
@@ -330,23 +366,42 @@ fn marks_sql() -> String {
              {next_expiry}, \
              {orders}, \
              {data}, \
-             {trades}, \
+             coalesce({trades}, '-'), \
              {rentals}) AS marks",
-        cte = super::catalog::unified_trades_cte_of("$1", "$4", Some("$3")),
         nft_ready = chain_walk::ready_sql("c", "$1"),
         next_expiry = next_expiry("$3", "$2"),
         orders = newest_position("shop.nft_order", &orders_filter("t", "= a.addr"), "$3"),
         data = newest_position("shop.land_data", &data_filter("t", "= a.addr"), "$3"),
         verdicts_ready = super::trade_events::verdicts_ready_sql("c", "$1"),
-        trades = rows_digest(
-            &format!(
-                "SELECT {TRADE_COLUMNS} FROM unified_trades u WHERE {}",
-                land_trades_filter("$5")
-            ),
-            "x.id",
-        ),
         rentals = rows_digest(&rentals_sql("$3", "$1", "$6", "$7"), "x.id"),
     )
+}
+
+/// The trades' part of [`marks_sql`] (same parameters): its CTE items and
+/// its expression, `L.` and what the offers read depends on, or `T.` and the
+/// digest of the live rows.
+fn trade_marks_sql(offers: bool) -> (String, String) {
+    if offers {
+        let land = super::land_listing::land_network();
+        (
+            super::land_listing::publication_ctes_sql(land, "$1"),
+            super::land_listing::map_marks_sql("$1", "$4"),
+        )
+    } else {
+        (
+            super::catalog::unified_trades_cte_of("$1", "$4", Some("$3")),
+            format!(
+                "'T.' || {}",
+                rows_digest(
+                    &format!(
+                        "SELECT {TRADE_COLUMNS} FROM unified_trades u WHERE {}",
+                        land_trades_filter("$5")
+                    ),
+                    "x.id",
+                )
+            ),
+        )
+    }
 }
 
 /// The marks of what [`land_market`] would read for `land` and `estate` on
@@ -375,8 +430,11 @@ pub async fn land_market_marks(
     };
     let contracts = vec![land.to_ascii_lowercase(), estate.to_ascii_lowercase()];
     let naive_now = now.naive_utc();
+    let offers = trades_path(conn, chain_id, land, estate, now)
+        .await?
+        .is_none();
     let (nft_ready, verdicts_ready, marks): (bool, bool, String) =
-        sqlx::query_as(sqlx::AssertSqlSafe(marks_sql()))
+        sqlx::query_as(sqlx::AssertSqlSafe(marks_sql(offers)))
             .bind(naive_now)
             .bind((now.timestamp_millis() + 500).div_euclid(1000))
             .bind(&contracts)
@@ -745,7 +803,9 @@ async fn read_data(
         .collect())
 }
 
-/// The open trades of `contracts` priced in the chain's MANA at `now`.
+/// The open trades of `contracts` (the LAND and Estate registries, in that
+/// order) priced in the chain's MANA at `now`, with the node's trades floor
+/// ([`read_trades_at`]); the path is counted.
 async fn read_trades(
     state: &MarketplaceState,
     conn: &mut PgConnection,
@@ -753,12 +813,39 @@ async fn read_trades(
     contracts: &[String],
     now: DateTime<Utc>,
 ) -> Result<Vec<LandTrade>, LandMarketError> {
+    let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
+    let (path, trades) = read_trades_at(conn, chain_id, contracts, now, since).await?;
+    super::land_listing::count_map_read(path.as_deref());
+    Ok(trades)
+}
+
+/// The open trades of `contracts` priced in the chain's MANA at `now` with
+/// the trades floor `since`: from the offers when [`trades_path`] allows
+/// (`None`), otherwise live; with the path read.
+async fn read_trades_at(
+    conn: &mut PgConnection,
+    chain_id: i64,
+    contracts: &[String],
+    now: DateTime<Utc>,
+    since: Option<NaiveDateTime>,
+) -> Result<(Option<String>, Vec<LandTrade>), LandMarketError> {
     let naive_now = now.naive_utc();
+    let path = trades_path(conn, chain_id, &contracts[0], &contracts[1], now).await?;
     let rows = match super::listings::mana_token(chain_id) {
+        Some(_) if path.is_none() => {
+            let land = super::land_listing::land_network();
+            sqlx::query(sqlx::AssertSqlSafe(super::land_listing::map_offers_sql(
+                land, "$1", "$2",
+            )))
+            .bind(naive_now)
+            .bind(since)
+            .fetch_all(&mut *conn)
+            .await?
+        }
         Some(mana) => {
             sqlx::query(sqlx::AssertSqlSafe(trades_sql()))
                 .bind(naive_now)
-                .bind(super::trades::mirrored_since(&state.settings, naive_now))
+                .bind(since)
                 .bind(contracts)
                 .bind(mana)
                 .fetch_all(&mut *conn)
@@ -767,17 +854,121 @@ async fn read_trades(
         // No MANA on this chain: no trade can be priced in it.
         None => Vec::new(),
     };
-    Ok(rows
-        .iter()
-        .map(|r| LandTrade {
-            id: r.get("id"),
-            contract_address: r.get("contract_address_sent"),
-            token_id: r.get("token_id"),
-            signer: r.get("signer"),
-            price: r.get("price"),
-            created_at_ms: r.get("created_at_ms"),
-        })
-        .collect())
+    Ok((path, rows.iter().map(land_trade).collect()))
+}
+
+fn land_trade(r: &sqlx::postgres::PgRow) -> LandTrade {
+    LandTrade {
+        id: r.get("id"),
+        contract_address: r.get("contract_address_sent"),
+        token_id: r.get("token_id"),
+        signer: r.get("signer"),
+        price: r.get("price"),
+        created_at_ms: r.get("created_at_ms"),
+    }
+}
+
+/// Test hooks on Ethereum mainnet's registries, on `conn`'s snapshot at
+/// `now` with the trades floor `since`: the trades the map reads and the
+/// path it read them on; today's live read alone; and the trades' marks.
+#[cfg(test)]
+pub(crate) mod for_tests {
+    use super::*;
+
+    fn contracts() -> Vec<String> {
+        let land = crate::land_authz::LAND_MAINNET;
+        vec![
+            land.land_registry.to_string(),
+            land.estate_registry.to_string(),
+        ]
+    }
+
+    pub(crate) async fn trades(
+        conn: &mut PgConnection,
+        now: DateTime<Utc>,
+        since: Option<NaiveDateTime>,
+    ) -> (Option<String>, Vec<LandTrade>) {
+        read_trades_at(conn, 1, &contracts(), now, since)
+            .await
+            .map_err(|e| format!("{e:?}"))
+            .unwrap()
+    }
+
+    pub(crate) async fn live_trades(
+        conn: &mut PgConnection,
+        now: DateTime<Utc>,
+        since: Option<NaiveDateTime>,
+    ) -> Vec<LandTrade> {
+        sqlx::query(sqlx::AssertSqlSafe(trades_sql()))
+            .bind(now.naive_utc())
+            .bind(since)
+            .bind(contracts())
+            .bind(super::super::listings::mana_token(1).unwrap())
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap()
+            .iter()
+            .map(land_trade)
+            .collect()
+    }
+
+    /// The trades' part of the marks ([`trade_marks_sql`]) on the path
+    /// [`trades_path`] decides.
+    pub(crate) async fn trade_marks(
+        conn: &mut PgConnection,
+        now: DateTime<Utc>,
+        since: Option<NaiveDateTime>,
+    ) -> String {
+        let [land, estate] = <[String; 2]>::try_from(contracts()).unwrap();
+        let offers = trades_path(conn, 1, &land, &estate, now)
+            .await
+            .unwrap()
+            .is_none();
+        let (cte, expr) = trade_marks_sql(offers);
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "WITH {cte} SELECT coalesce({expr}, '-')"
+        )))
+        .bind(now.naive_utc())
+        .bind((now.timestamp_millis() + 500).div_euclid(1000))
+        .bind(contracts())
+        .bind(since)
+        .bind(super::super::listings::mana_token(1).unwrap())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+    }
+
+    /// The plans' text of the offers read and of the marks' probes on
+    /// `conn` (`EXPLAIN`), at `now` with the floor `since`.
+    pub(crate) async fn plans(
+        conn: &mut PgConnection,
+        now: DateTime<Utc>,
+        since: Option<NaiveDateTime>,
+    ) -> (String, String) {
+        let land = crate::land_authz::LAND_MAINNET;
+        let explain = |sql: String| format!("EXPLAIN (COSTS OFF) {sql}");
+        let read: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain(
+            super::super::land_listing::map_offers_sql(land, "$1", "$2"),
+        )))
+        .bind(now.naive_utc())
+        .bind(since)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        let (cte, expr) = trade_marks_sql(true);
+        let marks: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain(format!(
+            "WITH {cte} SELECT {expr}"
+        ))))
+        .bind(now.naive_utc())
+        .bind((now.timestamp_millis() + 500).div_euclid(1000))
+        .bind(contracts())
+        .bind(since)
+        .bind(super::super::listings::mana_token(1).unwrap())
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        (read.join("\n"), marks.join("\n"))
+    }
 }
 
 /// The open, unexpired rental listings of `contracts` at `now` signed for

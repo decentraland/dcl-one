@@ -574,7 +574,7 @@ fn top_creators_clamp_days(days: Option<i64>) -> i64 {
     clippy::cast_possible_truncation,
     reason = "clamped days and small constants"
 )]
-fn top_creators_min_sales(days: i64) -> i64 {
+pub(super) fn top_creators_min_sales(days: i64) -> i64 {
     let scaled =
         (days as f64 / TOP_CREATORS_DEFAULT_DAYS as f64) * TOP_CREATORS_MIN_SALES_PER_WINDOW as f64;
     (scaled.round() as i64).max(TOP_CREATORS_MIN_WINDOW_SALES_FLOOR)
@@ -1311,9 +1311,21 @@ pub async fn top_creators(
         CreatorSales::Published(published) => Some(published),
         CreatorSales::Fetched(_) => None,
     };
-    let read = held.as_ref().expect("a request holds its read");
-    let key = top_creators_key(days, from, read, published);
+    let read = held.as_mut().expect("a request holds its read");
+    let mut key = top_creators_key(days, from, read, published);
     let days = top_creators_clamp_days(days);
+    if days == 30
+        && let Some(fallback_key) = key.as_mut()
+    {
+        use super::creator_rail::{self, Lookup};
+        match creator_rail::lookup(&mut read.tx, from, top_creators_clamp_first(first)).await? {
+            Lookup::Page(rows) => return Ok(Some(rows)),
+            // A repair can change attribution without a new sale block. Only
+            // this native 30-day window has a source-witnessed fallback memo.
+            Lookup::Miss(witness) => fallback_key.push_str(&witness),
+            Lookup::Unavailable => key = None,
+        }
+    }
     let ranked = match key {
         Some(key) => {
             let value = memoized_holding(
@@ -1974,7 +1986,9 @@ pub async fn get_top_creators(
         } else {
             None
         };
-        let key = top_creators_key(days, from, &read, published.as_ref());
+        // A 30-day answer first checks the database standings and repair witness on this read.
+        let key = top_creators_key(days, from, &read, published.as_ref())
+            .filter(|_| top_creators_clamp_days(days) != 30);
         let (stamp, sources) = (read.stamp(), read.sources());
         if let Some(value) = key.and_then(|key| state.readers.fresh(Ttl::M15, &key)) {
             // A warm ranking answers from this read's copy, so its stamp is
@@ -2518,6 +2532,11 @@ mod tests {
 
     #[test]
     fn clamps_and_floors_follow_the_old_bounds() {
+        // The native page and creator_rail_page partial index use these floors.
+        assert_eq!(
+            (top_creators_min_sales(30), TOP_CREATORS_MIN_ITEMS),
+            (5, 10)
+        );
         assert_eq!(
             (
                 shop_clamp_first(None),

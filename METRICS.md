@@ -421,6 +421,37 @@ From outside, the request answered 503 at the 10 s bound when cold, and 4–6 s 
 | a page at 1,000 | 469 |
 | the total | 3 |
 
+**LAND sorted by name.** On a PostgreSQL 17 fixture with 90,000 owned parcels, 6,500 owned estates, 3,250 memberships and 96,500 transfer events, the legacy and indexed queries returned the same 24 complete rows in order. Buffers below are shared hits plus reads.
+
+| Statement | Buffers | Execution |
+| --- | ---: | ---: |
+| Legacy All page | 1,167,969 | 28,140 ms |
+| Indexed All page in the same snapshot | 784 | 1.74 ms |
+| Indexed All page, first SELECT on a file-copy clone | 784 (30 reads) | 3.13 ms |
+| Legacy capped total | 400,368 | 153 ms |
+
+The file-copy clone starts with cold PostgreSQL shared buffers. Its host filesystem can cache the blocks. These SQL timings exclude HTTP, serialization and the separate query for member coordinates.
+
+On the dev database, the page touched 2,393,738 buffers and its total 504,737. Sorting only the candidate keys still touched 5,797 buffers. The published rank count took 9 buffers. Fetching coordinates for the 1,466 members of the selected estates took a further 178. The ordered page uses at most `first + skip` candidates per registry and name-length stream before fetching details for `first` keys.
+
+**Writer side.** On 90,000 owned parcels and 6,500 owned estates, with names on every eighth token, each source statement was run with and without the rank triggers (`EXPLAIN ANALYZE`, rolled back):
+
+| Statement | Rows | Without | With |
+| --- | ---: | ---: | ---: |
+| Withdrawal (owner to NULL) | 1 | 0.4 ms | 0.7 ms |
+| Withdrawal | 1,000 | 6.0 ms | 41.5 ms |
+| Withdrawal | 90,000 | 791 ms | 3,249 ms |
+| Transfer between owners | 90,000 | 1,213 ms | 1,256 ms |
+| Mint | 1,000 | 5.3 ms | 36.4 ms |
+| Mint | 90,000 | 628 ms | 3,128 ms |
+| Estate sizes | 6,500 | 60 ms | 262 ms |
+| Metadata upsert (renames) | 1,000 | 5.6 ms | 30.6 ms |
+| Metadata upsert (renames) | 90,000 | 1,005 ms | 3,379 ms |
+
+A row that changes eligibility or name costs about 30 µs more, whatever the table size. A transfer between owners costs about 1 µs. With 90,000 oversize names in one registry, one more oversize name took 2 to 11 ms to place, 256 in one statement 164 ms, and 1,000 in one statement 682 ms. A respace in the current order took 143 ms. Ranking every oversize name of that registry once instead took 3.6 s, so a statement does that only when it writes more than a quarter of the registry's oversize names.
+
+The advisory lock is held from a writer's first source statement to its commit. While a transaction withdrew all 96,500 rights (3.61 s), a metadata write started meanwhile waited for it to commit, and a concurrent read of the 24 indexed keys took 18 ms. On the dev database, LAND had 240 events in about seven days, so a fold usually holds the lock for milliseconds.
+
 **Fold side.** These are the statements a rank-maintaining fold runs, measured as SELECTs on the dev database (92,598 parcels, 6,535 estates, 65,117 memberships).
 
 | Statement | Buffers | Time | When it runs |
@@ -430,6 +461,68 @@ From outside, the request answered 503 at the 10 s bound when cold, and 4–6 s 
 | every right's first transfer | 16,934 | 1.6 s | the migration step and a re-initialisation |
 
 As the fold runs them, `the_rank_maintenance_of_a_changed_fold_is_bounded` measures the estate sizes at 36 buffers and the rank upsert with both counts at 453. That's on 20,000 parcels, one owner each, and 400 estates. A fold with nothing to fold writes only the rank row's height. On the dev database, 240 LAND events fell in 48 blocks over about seven days, so changed folds cost on the order of 48 × 3.5k ≈ 170k buffers a week.
+
+### LAND on-sale page and prices (2026-12-05)
+
+The LAND page's on-sale read, `/v1/nfts?isLand=true&isOnSale=true&minEstateSize=1&sortBy=recently_listed&first=24`, and `/v1/prices?category=land`.
+
+**Before, on the dev database.** The route builder's statements, run twice as read-only prepared statements; the second run is shown. Legs off is what the dev database serves (`TRADE_LISTING_LEGS_READS` unset).
+
+| Statement | Legs off | Legs on |
+| --- | ---: | ---: |
+| page and total | 96,072 | 27,512 |
+| page and total, best direct rewrite | 57,906 | 9,018 |
+| `/v1/prices?category=land` | 73,654 | |
+
+The direct rewrite computes each listed token's sort keys once, then counts and pages from that set. It returns the same 24 rows and total (221). It still verifies every unexpired LAND listing (781 of the 5,506 in history): their verdicts alone cost 3.1k buffers. `idx_trades_type_expires` ranges over all 19,615 unexpired NFT orders to find LAND's.
+
+**After: the LAND on-sale offers** (DATABASE.md, "The LAND on-sale offers"). Measured by `the_offers_read_a_bounded_number_of_buffers` on 1,000 offers (500 by trade, 500 by legacy order) over 1,000 parcels, the pages cached:
+
+| Read | Buffers |
+| --- | ---: |
+| the gate | 14 |
+| the gate, right after consuming 1,000 trades' journal entries | 64 |
+| the first page of 24 and its total | 403 |
+| a page at 500 | 400 |
+| the price histogram | 64 |
+| today's page and total on the same fixture (legs on) | 3,085,978 |
+| the refresh's staging statement (the index job, not a request) | 23,131 |
+
+**Refresh workload.** Last week on the dev database:
+- 146 Ethereum trades were created, 41 of them selling LAND or Estates;
+- 19 Ethereum trade events;
+- LAND authorization events in 43 blocks;
+- no cancellations and no LAND legacy order events.
+
+That is on the order of 130 refreshes a week. It is an estimate: asset edits, verdict retries and takeovers aren't counted. The refresh job runs every second; a pass with nothing owed reads the journal and the state, and records itself on the state row. A refresh that changes no offer writes only the state row; one that does rewrites only the offers that changed, at a new generation.
+
+### LAND on-sale geography filters (2026-12-06)
+
+The LAND page's on-sale read with its road and near-plaza filters: the same URL plus `adjacentToRoad=true`, or `minDistanceToPlaza=1&maxDistanceToPlaza=10`.
+
+**Before, on the dev database.** The route builder's statements as the dev database runs them (listing legs reads off), with their parameters inlined, run twice in one read-only transaction:
+
+| Statement | Buffers | First run | Repeat |
+| --- | ---: | ---: | ---: |
+| road page and total (24) | 523,755 (17,529 read) | 6.2 s | 1.9 s |
+| near-plaza page and total (20) | 844,880 (3,959 read) | 3.3 s | 1.8 s |
+
+From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1.74 s for near-plaza.
+
+**After: the geography stored with each offer.** Measured by `the_offers_read_a_bounded_number_of_buffers` on 1,003 offers over 1,000 parcels and an estate of 399 parcels:
+
+| Read | Buffers |
+| --- | ---: |
+| road page and total | 191 |
+| road price histogram | 66 |
+| near-plaza page and total | 206 |
+| near-plaza price histogram | 66 |
+| today's road page on the same fixture | 42,199 |
+| today's near-plaza page on the same fixture | 52,349 |
+| the page with no geography filter | 430 |
+| the refresh's staging statement (the index job, not a request) | 30,726 |
+
+The page's plan reads no `shop.land_proximity` cell. In the staging statement, each subplan that reads an estate's cells runs once for the estate, however many offers it has.
 
 ## Factory list hint revalidation
 
@@ -543,10 +636,121 @@ relay, one second apart.
 | The same range without the CTE (planner takes `collection_event_replay_idx`) | generic | 1,469 | 10.1 |
 
 The five calls took 419 ms at the median (p95 749 ms, minimum 89 ms,
-maximum 788 ms), all answered. So a pass with no creation adds the bounded
-range alone. A pass that walks one publishes the collection about half a
-second later than its fold would have published, and no read is refused in
-between.
+maximum 788 ms), all answered; the figures time the batch alone, not the
+seed write. So a pass with no creation adds the bounded range alone. A pass
+that walks one publishes the collection about half a second later than its
+fold would have published. In between, priced reads are served the standing
+publication within its 30-minute window, and descriptive reads whatever its
+age. An authorizing read still refuses while catalogue events are walked
+past the publication, as before.
+
+## Sales coverage of collections without an NFT watch (2026-12-06)
+
+**Before:** every check of a network's sales publication (each read that
+shows a latest sale, the Account NFT page and the creators directory among
+them) asked whether a collection created by the NFT walk's time had no
+watch. It probed `shop.nft_contract` once per collection of the network.
+
+**After:** it reads the network's earliest creation time in
+`shop.nft_watch_missing`, a set that statement triggers on both tables keep
+equal to that anti-join, and compares it with the walk's time.
+
+**Method:** `EXPLAIN (ANALYZE, BUFFERS)` of the prepared statements, warm.
+Before: on the development deployment's database, read-only, with 6,251
+Polygon and 42 Ethereum collections, all watched. After: on a local
+PostgreSQL 17.6 copy of those collection keys, watches and NFT cursor times,
+with the schema of this tree. The cursor lookup, read on the development
+database by its primary key, took 2 buffers on each network.
+
+| Statement | Plan | Polygon buffers | Polygon ms | Ethereum buffers |
+| --- | --- | ---: | ---: | ---: |
+| Before: the anti-join | custom | 15,474 | 31.9 to 34.5 | 11 |
+| After: the set empty, as on the development data | custom | 1 | 0.005 | 1 |
+| After: one unwatched collection before the walk's time | custom | 2 | 0.009 | |
+| After: 6,000 unwatched collections past the walk's time | custom | 4 | 0.037 | |
+| After: the same | generic | 4 | 0.011 | 3 |
+
+An `EXISTS` over the set with the walk's time joined in read all 6,000 rows
+(70 buffers) under both plans, since the planner expected an early match. The
+minimum reads the index's first entry whatever the set holds.
+
+Writers pay the triggers. On the copy, per statement: a 100-collection
+update that changes no key 0.18 ms (it returns before taking the fence), a
+collection insert 0.07 ms, a watch insert 0.15 ms, a watch progress update
+0.07 ms and a watch delete 0.06 ms. The object pass's seed of the set read
+330 buffers in 1.4 ms.
+
+## Sales admission: late collections and Polygon store coverage (2026-12-06)
+
+**Before:** every read that admits a published sale ran two statements whose
+work grows with data:
+- One joined every late collection (a watch with a backfill) with every
+  covered one. Nothing indexes `backfill_from_block IS NOT NULL`, so it read
+  all of the network's watches.
+- On Polygon, one tested every unchecked store line through the cutoff
+  against the catalogue and the factory log: two index probes per line.
+
+**After:** both read state the writers' triggers keep exact
+(`shop.sale_backfill_state`, `shop.sale_backfill_change`,
+`shop.store_sale_issue_owed`), plus the two ends of `store_sale_unmatched`
+above the factory proof.
+
+**Method:** `EXPLAIN (ANALYZE, BUFFERS)` of the prepared statements, warm.
+- **Before, on the development deployment's database**, read-only. The
+  backfill comparison's Query Identifier equals the live statement's.
+  `pg_stat_statements` gave it 62.5 buffers per call over 109,728 calls, and
+  the store coverage 1.0 over 57,411; the development data has no unchecked
+  line.
+- **After, and the store backlogs, on a local PostgreSQL 17.6 database**
+  built from this tree's schema. It holds the development deployment's
+  watches (6,293, of them 234 late on Polygon, all covered), catalogue rows
+  (6,293) and factory creations (6,251), plus 600,000 store lines with their
+  Issue. The backlogs add unchecked lines of unlisted issuers.
+
+| Statement | Plan | Before | After |
+| --- | --- | ---: | ---: |
+| Late collections, Ethereum | custom | 29 (development); 29 (copy) | 3 |
+| Late collections, Polygon | custom | 96 (development); 88 (copy) | 3 |
+| Late collections, either network | generic | | 3 |
+| The pass's backfill tuple, no change, either network | custom, generic | the same statement as before | 3 |
+| Store coverage, no unchecked line | custom | 1 (development); 1 (copy) | 6 |
+| Store coverage, 10,000 unchecked lines | custom | 40,326 | 8 |
+| Store coverage, the same plus one owed line | custom, generic | 40,330 | 11 |
+| Store coverage, 100,001 unchecked lines | custom | 403,422 (270 ms) | 11 (under 3 ms) |
+
+A read of both networks goes from 126 buffers to 12 on the development data,
+and at most 17 with any store backlog.
+
+**Writers.** On the copy, warm, each statement's new trigger took:
+
+| Statement | Trigger time |
+| --- | ---: |
+| 100-row catalogue update of names only (returns early) | 0.12 ms |
+| 1,000 non-creation collection events (returns early) | 0.05 ms |
+| 1,000 store lines with their Issue (returns early) | 0.08 ms |
+| A backfill's progress update (returns early) | 0.03 ms |
+| One watch with a backfill | 0.63 ms |
+| One covered row | 0.36 ms |
+
+**At a skew:** one issuer with 100,000 unchecked lines, beside 100,001
+unchecked lines of other issuers:
+
+| Statement | Trigger time |
+| --- | ---: |
+| List it with a catalogue row before every line | 1.6 ms |
+| Delist it | 0.6 ms |
+| List it by a factory creation | 0.8 ms |
+| The Issue repair checks 1,000 of its lines | 1.5 ms |
+| A sales rewind deletes its newest 50,000 lines | 8.1 ms |
+| A collections rewind deletes the creation | 0.8 ms |
+| Move its creation time past half its lines | 138 ms |
+
+A recomputation scans the issuer's unchecked lines up to its first owed one,
+so the last case pays for the 50,000 lines before the new creation time.
+
+**Seed:** the object pass's seed of the changed keys is the old comparison,
+96 buffers on the development data. The seed of the owed issuers reads the
+unchecked lines, of which the development data has none.
 
 ## Marketplace v1 items before listing enrichment
 
@@ -1689,7 +1893,24 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 
 ### Continued passes
 
-A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 7 for a day back (1 order), 10 for a month (4) and 21 for a year (15), as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
+A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 10 for a month (4) and 21 for a year (15) as custom plans, and 7 for a day back (1 order) as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
+
+### The trades on the LAND offers (2026-12-06)
+
+Before, on the dev deployment (PostgreSQL 18.6, `pg_stat_statements` at 11:40Z, `TRADE_LISTING_LEGS_READS` unset, no trades floor): the poll averaged 74,512 buffers and 195 ms over 6,883 calls, and the pass's live trades read 73,545 buffers and 202 ms over 3. The poll's statement without its trade digest read 32 buffers in 0.36 ms there.
+
+When the LAND offers' gate passes (`land_listing::gate_sql`), the pass reads the served offers the map prices (`map_mana`) and the poll marks them with the generation and four minima (`land_listing::map_marks_sql`). Measured there on 136 v3 offers (227 rows, 10 pages) before `map_mana` and its indexes existed: the gate read 22 buffers, the four minima 38 together (a scan of the table each), and the offers read 559 with a `trade_assets` probe per offer, which `map_mana` replaces. In the same snapshot the live rows and the offers read agreed as multisets in every column: 136 and 136 with no floor, 69 and 69 at a floor at the median mirrored time.
+
+On a PostgreSQL 17.6 copy of the table's DDL, with half as many legacy rows as v3 rows besides, about half the v3 offers unexpired:
+
+| v3 offers, map-priced share | Offers read, no index | Indexed, custom plan (rows) | Indexed, generic plan | Four minima, no index | Indexed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 136, 100% | 7 | 1 (0) | 9 | 28 | 4 |
+| 10,000, 1% | 452 | 51 (50) | 101 | 1,808 | 7 |
+| 100,000, 1% | 4,513 | 501 (500) | 1,001 | 18,052 | 7 |
+| 100,000, 100% | 4,513 | 2,012 (50,000) | 3,534 | 18,052 | 11 |
+
+With the partial indexes the read examines the map-priced offers only (the unexpired ones in a custom plan; those under the published verdict height in a generic one), and the poll's minima stay at a few pages whatever the table holds. So on the offers path the poll is the gate, the 32 other buffers and the minima, and the pass's trades read the gate and about one buffer per map-priced offer. When the gate fails, both read live as before, plus the gate.
 
 ## Polygon curation repair counts and rows
 
@@ -1723,3 +1944,26 @@ A separate local database restart before each steady empty read gave 0.22 ms
 execution for counts and 0.21 ms for repair rows, with 3 and 3 shared reads
 respectively. The operating system retained its file cache. A first fill or chain
 switch still incurs a full replay.
+
+## Thirty-day creator standings
+
+On an isolated PostgreSQL 17.6 instance the Shop router returned the same 30 ordered rows in **71.8 ms** with the signal-row tally on a coverage miss and **18.3 ms** with published standings. Each request started with a fresh application state, after a checkpoint and eviction of the database’s relation buffers. PostgreSQL used direct data I/O. The fixture reproduced the prices and creator distribution of 1,519 signals, with 6,145 approved items and synthetic contract and sale positions on Polygon.
+
+The fallback also spent 15 buffers testing coverage. The two signal reads used 573 execution buffers in total and the roster used 251. The admitted standings page used two shared reads and the coverage check used eight hits and two reads. The unchanged admission and optional profile work is included in the router times. The Polygon build of both UTC windows took 21.1 ms on this fixture before the publisher counted the materialized input for its cap warning. A second publisher with the same inputs took 0.60 ms. The compact fixture selects a different signal plan from the larger read-only deployment sample, where signal and roster reads used 34,291 execution buffers.
+
+Three matched bulk transactions on private clones measured the source triggers separately. Median time for inserting 1,519 executions was 25.3 ms without the standings witnesses and 26.1 ms with them. For the 1,519 accompanying assets it was 43.5 and 48.1 ms. Withdrawing approval on 6,145 items took 151.8 and 143.4 ms. Median WAL was 199 bytes higher for executions and the catalogue update and equal for assets. These short timings include statement triggers and exclude the subsequent publisher.
+
+With the sale publication row locked on a local Polygon fixture of 50,306 executions, building both windows from the capped 50,000 signals took 240, 239 and 218 ms across three rolled-back trials. The current window had 62 contribution rows. Publishing again with identical inputs in the same transaction took 0.83, 0.90 and 0.65 ms. These timings include the publisher savepoint and exclude source-fold work and commit. The fixture used direct item IDs and warm local storage.
+
+A separate local PostgreSQL 17.6 fixture measured the additional time each source lock was held, from acknowledgement of lock acquisition through acknowledgement of `COMMIT`. The sales transaction locked the four `chain_cursor` rows for its network in fold order. The catalogue transaction took the projection’s exclusive advisory lock. Each then ran the actual two-window publisher. The interval includes the savepoint and commit round trips. It excludes waiting to acquire the lock and the source fold’s own work.
+
+| Network and held lock | Cold bootstrap | Warm bootstrap | Cold correction | Warm correction | Unchanged, cold / warm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ethereum sales cursors | 152.8 ms | 27.4 ms | 79.5 ms | 29.1 ms | 5.6 / 3.1 ms |
+| Ethereum catalogue advisory | 49.7 ms | 28.8 ms | 39.6 ms | 8.6 ms | 6.4 / 4.0 ms |
+| Polygon sales cursors | 337.0 ms | 367.7 ms | 256.6 ms | 220.5 ms | 1.9 / 1.2 ms |
+| Polygon catalogue advisory | 303.1 ms | 302.8 ms | 278.2 ms | 206.0 ms | 3.7 / 0.6 ms |
+
+Bootstrap started with empty standings. A correction changed one sale price or one item approval before publication. Each cold case followed a checkpoint and eviction of the database’s evictable shared buffers with direct data I/O enabled. Warm bootstrap and correction values are medians of three trials. Each remaining cell is one observation. The largest of the 40 intervals was 432.1 ms.
+
+The fixture matched the sampled source cardinalities with 759,476 executions, 732,489 assets, 12,572 items, 6,230 collections and 73,506 entries in the Issue index. The active window had 1,517 Polygon signals from 1,485 executions and two Ethereum signals from 16 candidates. The fixture used synthetic history and Issue records, with the captured creator and price distribution for the direct-ID input. Other NFT events were omitted. The local item primary key was 1.25 MiB versus 15.43 MiB in the sampled deployment. These are isolated writer timings on local storage. Production contention and storage latency can extend the lock interval.
