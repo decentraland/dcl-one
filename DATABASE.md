@@ -10640,10 +10640,15 @@ Queries, all bounded by one owner, one batch, one item or one v1 collection:
   category. A request opens one snapshot: the gate is checked on it every
   time, the rows are read on it, and a memoized answer runs no query after
   the gate;
-- the profile batch: up to 128 profiles' `(owner, URN)` pairs unnested, v2
-  pairs joined to `shop.nft` on `(network, contract_address, item_id)` and
-  `owner`, v1 pairs through `shop.collections.urn` and `wearable_id`, newest
-  transfer first (`transferred_block`, `transferred_log` descending);
+- the profile batch: up to 128 profiles' `(owner, URN)` pairs unnested,
+  newest transfer first (`transferred_block`, `transferred_log` descending,
+  then the token). v2 pairs read `nft_owner_items_idx` index-only on its four
+  keys `(owner, network, contract_address, item_id)`. v1 pairs resolve their
+  collections once (`shop.collections` has no index on `urn`; Ethereum's
+  are few), then each pair reads the same index by owner, Ethereum and the
+  collection's contract behind an `OFFSET 0` fence, comparing `wearable_id`
+  in full on the row. Without the fence the planner read every token of the
+  collection by `nft_pkey`, about 6,200 rows per pair on the dev deployment;
 - the orders guard: the shared open-trades query reads ownership by the
   exact contract and token primary key and checks for newer transfers
   with the per-token event index. Readers use the published snapshot on
@@ -10680,18 +10685,53 @@ Measured on a seeded database (3.0M Polygon tokens over 100,000 items with a
 skewed popularity, 300,000 owners of whom 20 hold about 30,000 tokens each,
 200,000 Ethereum v1 tokens and 300,000 names; PostgreSQL 18, warm cache):
 
-- the profile batch: each `(owner, URN)` pair is a `BitmapAnd` of
-  `nft_owner_idx` and `nft_item_idx`; 128 owners by 10 URNs took 220 ms, one
-  profile of 10 items 17 ms, and a 30,000-token owner wearing the ten
-  most-held items 21 ms. An index on `(owner, network, contract_address,
-  item_id)` cut those to 22, 0.2 and 0.9 ms, but at 442 MB against
-  `nft_owner_idx`'s 55 MB, and it made the planner read a 30,000-token
-  owner's inventory in 1.35 s instead of 89 ms, so it was not added;
+- the profile batch, before `nft_owner_items_idx`: each `(owner, URN)` pair
+  was a `BitmapAnd` of `nft_owner_idx` and `nft_item_idx`; 128 owners by 10
+  URNs took 220 ms, one profile of 10 items 17 ms, and a 30,000-token owner
+  wearing the ten most-held items 21 ms. An index on `(owner, network,
+  contract_address, item_id)` cut those to 22, 0.2 and 0.9 ms, but the
+  planner then read a 30,000-token owner's inventory through it, probing it
+  once per catalogue item (1.35 s instead of 89 ms). `nft_owner_items_idx`
+  is that index with the profile reads' columns included and the predicate
+  `transferred_block >= 0`, true of every row (a block number) and stated
+  only by the two profile statements, so no other reader can plan with it:
+  the inventory and the owner pages keep `nft_owner_idx`'s plans (measured
+  in METRICS.md, "Profile ownership reads");
 - an inventory read: 89 to 99 ms for a 30,000-token owner, 0.2 ms for a
   typical one;
 - `/v1/nfts`: an owner's `category=wearable` page 95 ms and its capped total
   131 ms for the 30,000-token owner, under 1 ms for a typical owner (with the
   names leg when no category is named).
+
+`nft_owner_items_idx` holds bounded columns only (`wearable_id` is unbounded
+text and stays on the heap): two `varchar(42)`, `network` under
+`nft_network_known`, two `numeric(78,0)`, a `bigint` and an `integer`, about
+211 bytes at most with ASCII addresses (each `varchar(42)` allows up to 168
+bytes of UTF-8), well inside the index tuple limit. On the dev deployment's
+5.4M tokens it takes about 800 MB. It is listed in
+`schema_migrate::CONCURRENT_INDEXES`, so migrate builds it with `CREATE INDEX
+CONCURRENTLY` after its transaction, while the nft folds keep writing
+`shop.nft` (see "Bootstrap, schema versions and local writes"). A prebuild by hand is
+optional; to take the build out of the deploy, run this in autocommit
+beforehand, with the definition of `schemas/30_shop.sql`:
+
+```sql
+CREATE INDEX CONCURRENTLY nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id)
+    INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0;
+```
+
+Migrate keeps a valid prebuild of this definition. It waits for a prebuild
+still running, and drops and builds again one that is invalid or of another
+definition (one without `transferred_block >= 0` would let an owner's
+inventory probe this index once per catalogue item). To check a prebuild:
+
+```sql
+SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
+WHERE indexrelid = to_regclass('shop.nft_owner_items_idx');
+```
+
+An invalid one is rebuilt by the next migrate, or by hand after `DROP INDEX
+CONCURRENTLY shop.nft_owner_items_idx`.
 
 A LAND or estate `/v1/nfts` page on a configured NFT walker reads the LAND
 publication and any required NFT publications in one repeatable-read snapshot.

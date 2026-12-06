@@ -1881,6 +1881,30 @@ On the 307,988-execution fixture, PostgreSQL 17.6 reported 11.6–20.0 ms inside
 
 Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 ms and 182 shared block reads for newest wearables, 0.7 ms and seven reads for Ethereum emotes, and 14.4 ms and 274 reads for price-ordered wearables. The wearable page read 24 keys per network before merging. The count consumed exactly 5,000 entries. After a historical rewrite the count needed 5,000 heap visibility checks. On an all-visible prefix the narrower count index used 31 buffer accesses and zero heap fetches, compared with 168 accesses using the time index for the same cap. On this fixture the height-count index used 12 MiB. The incrementally populated time and price indexes used 79 and 77 MiB respectively.
 
+## Profile ownership reads (2026-12-06)
+
+`POST /lambdas/profiles` checks each profile's wearables and emotes against `shop.nft` (`owned_items::TOKENS_V2_SQL` for collection-v2 items, `TOKENS_V1_SQL` for v1 ones). On the dev deployment (PostgreSQL 18.6, `pg_stat_statements` since 2026-10-19):
+
+| Statement | queryid | calls | buffers/call | storage reads/call | mean | max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| v2 | -1064037050050040829 | 25,465 | 771.8 | 129.7 | 238 ms | 45.8 s |
+| v1 | -927136580443240724 | 18,420 | 1,327.4 | 330.2 | 111 ms | 24.5 s |
+
+A real batch of 23 profiles and 172 v2 pairs took 2,436 buffers, 1,078 of them storage reads (813 ms), and 855 ms on its first run: each pair a `BitmapAnd` of `nft_item_idx` (about 559 entries per item) and `nft_owner_idx` (about 910 per owner), then a heap visit per row. A v1 batch of the dev deployment's holders (124 pairs, missing matches included) took 31,329 buffers and 218 ms: `shop.collections` has no index on `urn`, so the planner read each pair's collection by `nft_pkey` (about 6,203 tokens per pair) and filtered owner and `wearable_id`. The v1 statement collections-first (the shipped form) took 9,135 buffers there with the indexes of the time.
+
+On a PostgreSQL 17.6 copy of `shop.nft` with the dev deployment's shape (5.4M tokens, owners power-law: p50 2, p99 44, max 161,813; heap 918 MB), with `nft_owner_items_idx` (812 MB, built in 16 to 24 s on an idle machine):
+
+| Read | Before | After |
+| --- | ---: | ---: |
+| v2, 184 pairs | 3,586 buffers | 811 |
+| v2, 92 pairs | | 438 (custom 444), index-only, 0 heap fetches |
+| v1 collections-first, 121 pairs, largest holder 4,414 Ethereum tokens | 45,713 (the plain join) | 637 custom, 634 generic |
+| A 30,614-token owner's inventory (`COPIES_SQL`), custom plan | 28,216, `nft_owner_idx` | 28,216, unchanged plan |
+| The same, generic plan | 119,814 | 119,814, unchanged plan |
+| `owner = $1 LIMIT` (the owner pages' shape) | `nft_owner_idx` | `nft_owner_idx` |
+
+The copy's buffers not in shared buffers follow a build and `VACUUM ANALYZE`, so they show the shape of the work, not device-cold I/O. Without the predicate `transferred_block >= 0`, the same index made the planner probe it once per catalogue item for that owner's inventory: 67,377 buffers and 262 ms (custom), 123,038 (generic). With it, only the two profile statements can use the index.
+
 ## Explorer map marks
 
 The map's build job reads Shop's marks every 5 s (`land_map::marks_sql`). On the dev deployment (PostgreSQL 18.6, 2026-12-05, shared buffers warm) the statement as built with the trade listing legs read (`TRADE_LISTING_LEGS_READS` on, the default in tests) read 8,590 buffers a poll in 47.5 ms: 6,350 for the open-trade digest, 814 for the count of live LAND and Estate orders, 814 for their newest order (a primary-key scan of all 14,190 and a sort), and 302 each for the count and the newest of the 12,467 names (two sequential scans). The same statement with the next expiry and the newest positions read by registry, run there before the two position indexes existed, read 7,782 buffers in 32.2 ms. Its next expiry was 7 buffers, an index-only seek of `nft_order_open_idx` per registry.
