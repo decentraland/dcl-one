@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct LWWEntry {
     pub timestamp: SceneCrdtTimestamp,
     pub is_some: bool,
+    #[serde(with = "common::rpc::crdt_bytes")]
     pub data: Vec<u8>,
 }
 

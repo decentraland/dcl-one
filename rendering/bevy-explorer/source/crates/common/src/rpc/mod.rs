@@ -516,6 +516,35 @@ pub struct ReadFileResponse {
     pub hash: String,
 }
 
+/// The IPC encoding of a CRDT component payload, for `LWWEntry::data`, `CrdtGOEntry::data` and
+/// any CRDT entry type added beside them: `binary_bytes`, unless `DCL_IPC_BINARY_CRDT=0`. A
+/// msgpack receiver reads both encodings in either mode (rmp-serde hands a sequence visitor the
+/// bytes of a binary value), so the two ends need not agree.
+pub mod crdt_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    fn binary() -> bool {
+        static BINARY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        crate::util::cached_env_switch(&BINARY, "DCL_IPC_BINARY_CRDT")
+    }
+
+    pub fn serialize<S: Serializer>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error> {
+        if binary() {
+            super::binary_bytes::serialize(bytes, serializer)
+        } else {
+            bytes.serialize(serializer)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        if binary() {
+            super::binary_bytes::deserialize(deserializer)
+        } else {
+            Vec::deserialize(deserializer)
+        }
+    }
+}
+
 /// A byte buffer as one binary value in the engine's msgpack IPC, and as a sequence of numbers in
 /// a human-readable format, which is how the web hands scenes the value (serde_wasm_bindgen; the
 /// native scene host copies the bytes into a buffer, without serde). As a msgpack sequence each
