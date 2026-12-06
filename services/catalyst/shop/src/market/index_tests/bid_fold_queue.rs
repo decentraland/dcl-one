@@ -1137,9 +1137,10 @@ async fn an_idle_bid_fold_reads_a_bounded_number_of_buffers() {
         reads
     };
     // An idle pass touches no key, so under any plan it never reads a
-    // creation. The custom plan reads a few buffers; the others' remaining
-    // arms follow the planner's costs (on this small fixture a generic
-    // plan's `past` is a sequential scan of `sale_event`).
+    // creation, and no read of `sale_event` returns more than a few rows.
+    // The custom plan reads a few buffers; the others' remaining arms follow
+    // the planner's costs (on this small fixture a generic plan's `past` is
+    // a sequential scan of `sale_event` that returns nothing).
     let plans = [FoldPlan::Custom, FoldPlan::Generic, FoldPlan::NoNestedLoop];
     for kind in plans {
         let plan = explain_fold(pool, since, kind).await;
@@ -1150,6 +1151,13 @@ async fn an_idle_bid_fold_reads_a_bounded_number_of_buffers() {
         }
         for node in creation_reads(&plan) {
             assert_eq!(node["Actual Loops"], 0, "{kind:?}: {node}");
+        }
+        for node in plan_nodes(&plan) {
+            if node["Relation Name"] == "sale_event" {
+                let returned = node["Actual Rows"].as_f64().unwrap_or_default()
+                    * node["Actual Loops"].as_f64().unwrap_or_default();
+                assert!(returned <= 5.0, "{kind:?}: {node}");
+            }
         }
     }
     // Five new bids past the fold: each touched key's creation is one probe.
@@ -1171,6 +1179,11 @@ async fn an_idle_bid_fold_reads_a_bounded_number_of_buffers() {
                 "{kind:?}: {node}"
             );
             assert_eq!(node["Actual Loops"], 5, "{kind:?}: {node}");
+            // At most one row a probe (the figure is per loop).
+            assert!(
+                node["Actual Rows"].as_f64().unwrap() <= 1.0,
+                "{kind:?}: {node}"
+            );
         }
     }
     db.drop().await;
