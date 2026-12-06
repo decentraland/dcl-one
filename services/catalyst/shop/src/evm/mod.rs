@@ -1,9 +1,9 @@
-//! Economy: the meta-transaction relay, the Landiler broker/escrow/NAME
-//! custody (the old `catalyrst-economy`) over the ONE pool
-//! (`schemas/31_economy.sql`), the ONE client (`crate::http::Outbound` for
-//! the OZ relayer, the upstream forward, the JSON-RPC endpoints and the
-//! contract-addresses JSON, every call through the SSRF guard) and
-//! `jobs::spawn_periodic` for the broker reconciler. The MANA spot archive
+//! Economy: the meta-transaction relay and NAME custody (the old
+//! `catalyrst-economy`) over the ONE pool (`schemas/31_economy.sql`), the
+//! ONE client (`crate::http::Outbound` for the OZ relayer, the upstream
+//! forward, the JSON-RPC endpoints and the contract-addresses JSON, every
+//! call through the SSRF guard) and `jobs::spawn_periodic` for the broker
+//! reconciler. The MANA spot archive
 //! (`economy.price_snapshots`, the old `catalyrst-price`) shares the schema
 //! but is not part of this module yet.
 //!
@@ -37,12 +37,12 @@
 //!   commit with `ops.admin_audit`. The economy bearer is required even while
 //!   DATA/OPS writes are disabled. This emergency exemption affects every
 //!   replica sharing the database.
-//! - `/v1/broker/*`, `/v1/escrow/*`, other `/v1/admin/*`: local ledgers
-//!   (`broker_purchases`, `escrow_actions`, `name_transfers`, claimed by
-//!   idempotency key before any broadcast) + chain, behind the admin bearer
+//! - `/v1/broker/names/*`, other `/v1/admin/*`: local ledgers
+//!   (`broker_purchases`, `name_transfers`, claimed by idempotency key
+//!   before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
 //!   with the per-service listener) and the write gate.
-//! - `broker-reconcile` job: the three ledgers' unsettled rows -> receipts.
+//! - `broker-reconcile` job: the two NAME ledgers' unsettled rows -> receipts.
 //! - `relayer-accounts` job (every process): the OZ relayer's account list,
 //!   which `POST /v1/transactions` refuses as the user.
 //!
@@ -193,8 +193,6 @@ pub struct Settings {
     pub transactions_upstream_timeout: Duration,
     /// `CATALYRST_ECONOMY_ADMIN_TOKEN` (`_FILE`): the bearer of the money routes; unset refuses them.
     pub admin_token: Option<String>,
-    /// `LANDILER_ESCROW_ADDRESS`: the one escrow broker buys may deliver to.
-    pub landiler_escrow_address: Option<String>,
     /// `NAMES_CHAIN_ID` (1), `ETH_RPC_URL` (`Config::eth_rpc_url()`), `NAMES_MAX_PRICE_WEI`.
     pub names_chain_id: u64,
     pub eth_rpc_url: Option<String>,
@@ -247,7 +245,6 @@ impl Settings {
             transactions_upstream_url: None,
             transactions_upstream_timeout: upstream::DEFAULT_UPSTREAM_TIMEOUT,
             admin_token: None,
-            landiler_escrow_address: None,
             names_chain_id: 1,
             eth_rpc_url: None,
             names_signer_enabled: true,
@@ -437,11 +434,6 @@ impl Settings {
             anyhow::bail!(
                 "META_TX_BROADCAST_ENABLED=true and RELAYER_PRIVATE_KEY set, but RPC_ENDPOINT_POLYGON is empty"
             );
-        }
-        if let Some(raw) = self.landiler_escrow_address.as_deref()
-            && raw.trim().parse::<Address>().is_err()
-        {
-            anyhow::bail!("LANDILER_ESCROW_ADDRESS is not a valid address");
         }
         if oracle::exceeds_onchain_stale_tolerance(self.usd_pegged_oracle_max_age_secs) {
             tracing::warn!(
@@ -655,7 +647,7 @@ impl State {
 /// the root and nests it under `/transactions-api`, beside the Shop's
 /// checkout and treasury routers over the same state
 /// (`shop::checkout::router`, `shop::treasury::router`), which hold the
-/// broker, escrow, NAME custody and payments routes.
+/// NAME custody and payments routes.
 ///
 /// The gate is `DATA_WRITES_ENABLED`, except under `CREDITS_TRIAL_MODE`. A
 /// trial's relay broadcasts only the trial buyers' meta-transactions (every

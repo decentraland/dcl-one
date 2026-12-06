@@ -574,7 +574,7 @@ impl ChainIndex for CollectionsV1Index {
 
     /// Projects the log into the catalogue when this process owns Ethereum's,
     /// in the transaction that publishes the fold at `upto`.
-    async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<()> {
+    async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<Option<String>> {
         if self.project {
             if !self.rebuilt.load(Ordering::SeqCst) {
                 // In the publishing transaction: no reader sees the block
@@ -592,7 +592,8 @@ impl ChainIndex for CollectionsV1Index {
                 );
             }
         }
-        Ok(())
+        // The closed v1 set waits for no creation read.
+        Ok(None)
     }
 }
 

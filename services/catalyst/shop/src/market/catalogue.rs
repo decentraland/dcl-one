@@ -105,6 +105,10 @@ pub struct CatalogueRead {
     /// The gate's clock: the trades check and the reads' trade cutoff use it
     /// too, so one instant decides them all.
     pub now: DateTime<Utc>,
+    copies: AdmittedCatalogue,
+}
+
+struct AdmittedCatalogue {
     /// The mirrors' copy, when the read may return rows of a network they
     /// serve.
     mirror: Option<MirrorCopy>,
@@ -116,13 +120,16 @@ pub struct CatalogueRead {
 impl CatalogueRead {
     /// Whether the index owns `network` in this read's snapshot.
     pub fn owns(&self, network: Network) -> bool {
-        self.owned.iter().any(|(n, _)| *n == network)
+        self.copies.owned.iter().any(|(n, _)| *n == network)
     }
 
     /// Whether this read admitted item metadata on this network.
     pub(super) fn covers_items(&self, net: ChainNet) -> bool {
-        self.owned.iter().any(|(n, _)| n.db_name() == net.db_name())
-            || self.mirror.as_ref().is_some_and(|copy| {
+        self.copies
+            .owned
+            .iter()
+            .any(|(n, _)| n.db_name() == net.db_name())
+            || self.copies.mirror.as_ref().is_some_and(|copy| {
                 copy.passes.iter().any(|(mirror, network, _)| {
                     *mirror == Mirror::Items && network == net.db_name()
                 })
@@ -134,12 +141,13 @@ impl CatalogueRead {
     /// its completed passes, so such a read names no exact copy of its rows.
     /// An owned network's rows commit with the publication the key names.
     pub(super) fn reads_mirrors(&self) -> bool {
-        self.mirror.is_some()
+        self.copies.mirror.is_some()
     }
 
     /// Include the collection copy the order leg uses in the answer's stamp.
     pub(super) fn note_collection_copy(&mut self, net: ChainNet, at: NaiveDateTime) {
-        self.mirror
+        self.copies
+            .mirror
             .get_or_insert_with(MirrorCopy::default)
             .passes
             .push((Mirror::Collections, net.db_name().to_string(), at));
@@ -151,7 +159,7 @@ impl CatalogueRead {
     /// publication and generation.
     pub fn key(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(mirror) = &self.mirror {
+        if let Some(mirror) = &self.copies.mirror {
             let passes: Vec<String> = mirror
                 .passes
                 .iter()
@@ -161,7 +169,7 @@ impl CatalogueRead {
                 .collect();
             parts.push(format!("mirror[{}]", passes.join(",")));
         }
-        for (network, p) in &self.owned {
+        for (network, p) in &self.copies.owned {
             parts.push(format!(
                 "{}:index@{}#{}",
                 network.db_name(),
@@ -177,23 +185,17 @@ impl CatalogueRead {
     /// tolerates its own staleness (as the creator directory states it) but
     /// never answers across an ownership change.
     pub fn sources(&self) -> String {
-        let mut parts = Vec::new();
-        if self.mirror.is_some() {
-            parts.push("mirror".to_string());
-        }
-        for (network, _) in &self.owned {
-            parts.push(format!("index:{}", network.db_name()));
-        }
-        parts.join("|")
+        self.copies.sources()
     }
 
     /// The oldest copy the read covers, for the answer's `as_of`.
     pub fn as_of(&self) -> Option<NaiveDateTime> {
-        self.mirror
+        self.copies
+            .mirror
             .as_ref()
             .and_then(|m| m.oldest(None))
             .into_iter()
-            .chain(self.owned.iter().map(|(_, p)| p.folded_at))
+            .chain(self.copies.owned.iter().map(|(_, p)| p.folded_at))
             .min()
     }
 
@@ -223,18 +225,7 @@ impl CatalogueRead {
     /// ([`super::readers::memoized_holding`]) may lose it there, and records
     /// the stamp once the page it answers with is known to be this copy's.
     pub fn stamp(&self) -> Stamp {
-        let mut mirror = Vec::new();
-        if let Some(copy) = &self.mirror {
-            for m in [Mirror::Collections, Mirror::Items] {
-                if let Some(at) = copy.oldest(Some(m)) {
-                    mirror.push((m, at));
-                }
-            }
-        }
-        Stamp {
-            mirror,
-            index: self.owned.iter().map(|(_, p)| p.folded_at).collect(),
-        }
+        self.copies.stamp()
     }
 
     /// [`Self::trades_ready`], typed ([`super::trades::ready_checked_on`]):
@@ -247,6 +238,34 @@ impl CatalogueRead {
             .await
             .map(|_| ())
             .map_err(super::trades::CheckError::refusal)
+    }
+}
+
+impl AdmittedCatalogue {
+    fn sources(&self) -> String {
+        let mut parts = Vec::new();
+        if self.mirror.is_some() {
+            parts.push("mirror".to_string());
+        }
+        for (network, _) in &self.owned {
+            parts.push(format!("index:{}", network.db_name()));
+        }
+        parts.join("|")
+    }
+
+    fn stamp(&self) -> Stamp {
+        let mut mirror = Vec::new();
+        if let Some(copy) = &self.mirror {
+            for m in [Mirror::Collections, Mirror::Items] {
+                if let Some(at) = copy.oldest(Some(m)) {
+                    mirror.push((m, at));
+                }
+            }
+        }
+        Stamp {
+            mirror,
+            index: self.owned.iter().map(|(_, p)| p.folded_at).collect(),
+        }
     }
 }
 
@@ -707,6 +726,18 @@ async fn open(
     .map_err(failed)?;
     let states = read_states(&mut tx).await.map_err(failed)?;
     let now = Utc::now();
+    let copies = admit(state, purpose, needs, scope, &states, now)?;
+    Ok(CatalogueRead { tx, now, copies })
+}
+
+fn admit(
+    state: &MarketplaceState,
+    purpose: Purpose,
+    needs: &[Mirror],
+    scope: Option<Network>,
+    states: &[NetworkState],
+    now: DateTime<Utc>,
+) -> Result<AdmittedCatalogue, Refusal> {
     let configured = state.settings.collection_networks();
     let owned_networks: Vec<Network> = states
         .iter()
@@ -796,12 +827,7 @@ async fn open(
             .map_err(|(source, why)| refused(source, why))?,
         )
     };
-    Ok(CatalogueRead {
-        tx,
-        now,
-        mirror,
-        owned,
-    })
+    Ok(AdmittedCatalogue { mirror, owned })
 }
 
 /// A read opened only to check the gate (and a page memo) before a route
@@ -816,6 +842,42 @@ pub async fn preflight(
     open(state, purpose, needs, scope, Access::ReadOnly)
         .await
         .map_err(Refusal::into_response)
+}
+
+/// A short optional description read shares one deadline with the enrichment query.
+pub(super) async fn profile_preflight(
+    state: &MarketplaceState,
+    tx: &mut PgConnection,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<(String, Stamp)> {
+    limit_statement_to(tx, deadline).await?;
+    let states = read_states(tx).await?;
+    let copies = admit(
+        state,
+        Purpose::Describe,
+        &[Mirror::Items],
+        None,
+        &states,
+        Utc::now(),
+    )
+    .map_err(|why| anyhow::anyhow!("profile catalogue unavailable: {why:?}"))?;
+    Ok((copies.sources(), copies.stamp()))
+}
+
+pub(super) async fn limit_statement_to(
+    c: &mut PgConnection,
+    deadline: tokio::time::Instant,
+) -> sqlx::Result<()> {
+    // PostgreSQL treats 0 as unlimited. The client's deadline also bounds pool acquisition.
+    let millis = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .as_millis()
+        .max(1);
+    sqlx::query("SELECT set_config('statement_timeout',$1,true)")
+        .bind(format!("{millis}ms"))
+        .execute(c)
+        .await?;
+    Ok(())
 }
 
 /// The fixtures that hand a network to the collections index.
@@ -836,13 +898,15 @@ pub(crate) async fn begin_unchecked(state: &MarketplaceState) -> CatalogueRead {
     CatalogueRead {
         tx,
         now,
-        mirror: Some(MirrorCopy {
-            passes: ChainNet::ALL
-                .into_iter()
-                .map(|net| (Mirror::Items, net.db_name().to_string(), now.naive_utc()))
-                .collect(),
-        }),
-        owned: Vec::new(),
+        copies: AdmittedCatalogue {
+            mirror: Some(MirrorCopy {
+                passes: ChainNet::ALL
+                    .into_iter()
+                    .map(|net| (Mirror::Items, net.db_name().to_string(), now.naive_utc()))
+                    .collect(),
+            }),
+            owned: Vec::new(),
+        },
     }
 }
 
