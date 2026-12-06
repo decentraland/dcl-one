@@ -1917,6 +1917,15 @@ CREATE UNIQUE INDEX client_events_seq_idx ON social.client_events (seq) WHERE se
 -- Traveler's session read-back: a wallet's moves in one session, newest first.
 CREATE INDEX client_events_session_moves_idx ON social.client_events (address, session_id, seq)
     WHERE sub_type = 'move-to-parcel' AND seq IS NOT NULL;
+-- Account clusters (social/src/segment_webhooks/clusters.rs): the wallets of
+-- the verified logins naming one IP or one installation id, and a wallet's
+-- newest logins. Partial on login rows, so the other events maintain none.
+CREATE INDEX client_events_login_ip_idx ON social.client_events (ip, address)
+    WHERE sub_type IN ('logged-in', 'logged-in-cached') AND ip IS NOT NULL;
+CREATE INDEX client_events_login_anonymous_idx ON social.client_events (anonymous_id, address)
+    WHERE sub_type IN ('logged-in', 'logged-in-cached') AND anonymous_id IS NOT NULL;
+CREATE INDEX client_events_login_address_idx ON social.client_events (address, created_at)
+    WHERE sub_type IN ('logged-in', 'logged-in-cached');
 
 -- Every stored client event is announced on the `social.client_events`
 -- channel, the row's identity columns as JSON (never the metadata: the

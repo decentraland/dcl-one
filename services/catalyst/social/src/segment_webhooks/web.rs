@@ -35,6 +35,14 @@ pub(super) async fn forward(
         tracing::warn!(key = ?event.get("messageId"), "Segment web event: invalid event");
         return refused(StatusCode::BAD_REQUEST, "Invalid web event");
     };
+    if parsed
+        .row
+        .as_ref()
+        .and_then(|row| row.anonymous_id.as_ref())
+        .is_some_and(|id| state.settings.denied_anonymous_ids.contains(id))
+    {
+        return reply(StatusCode::OK, json!({ "ok": true, "validationPassed": 0 }));
+    }
     let validation_passed = parsed.row.is_some();
     if let Some(row) = &parsed.row {
         if is_eth_address(&row.address) {

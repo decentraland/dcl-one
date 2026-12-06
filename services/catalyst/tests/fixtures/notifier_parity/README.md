@@ -82,12 +82,12 @@ gap. Every other entry has `source.kind: "source"`.
   bound to it (`reached_bound`, seeded) and a wallet without that binding
   reaches no nudge; without a verified chain it answers 401 `Invalid
   AuthChain` and records nothing.
-- `checkpoint.string_id`, `checkpoint.full` and `checkpoint.completed`: the
-  notifier lifted the properties of `/forward-onboarding-checkpoint` as the
-  auth server's checkpoint body (`forward-onboarding-checkpoint.ts:44-56`), a
-  body that names any user. dcl-one answers as the notifier did and records
-  nothing: a Segment checkpoint is taken from `/forward` only, after the auth
-  chain (`checkpoint.rs`).
+- `checkpoint.*`: independent progress requires a fresh wallet signed-fetch
+  request with `bodySha256` bound to the exact body. These delivery fixtures
+  carry only Segment HMAC and therefore receive 401 with no progress write.
+  Positive body-bound requests, aliases, replayed login chains, altered
+  bodies and retryable storage failures are checked in
+  `social/src/segment_webhooks/tests.rs`.
 - `forward.no_received_at` and `forward.no_message_id`: the parser reads
   `receivedAt`/`timestamp` with `new Date(...).getTime()` and `messageId` as
   is (`event-parser.ts:308-309,352`), so an event without them is published

@@ -171,7 +171,7 @@ fn load_known_gaps() -> BTreeMap<String, String> {
 /// it published broken or unverified, and the writes it keyed on a wallet
 /// before any proof of it. Checked like every other entry, never a known
 /// gap: a failure is a regression.
-const ACCEPTED_ENTRIES: [&str; 11] = [
+const ACCEPTED_ENTRIES: [&str; 17] = [
     "forward.expired_chain",
     "forward.no_received_at",
     "forward.no_message_id",
@@ -183,6 +183,12 @@ const ACCEPTED_ENTRIES: [&str; 11] = [
     "checkpoint.completed",
     "forward-web.no_traits",
     "forward-web.no_page",
+    "checkpoint.unsigned",
+    "checkpoint.bad_signature",
+    "checkpoint.missing",
+    "checkpoint.zero",
+    "checkpoint.eight",
+    "checkpoint.optional_absent",
 ];
 
 fn flag(name: &str) -> bool {
@@ -433,6 +439,8 @@ async fn run_entry(entry: &Entry, pool: &PgPool) -> Outcome {
         expected_realm_url: harness.expected_realm_url.clone(),
         web_project_id: WEB_PROJECT_ID.to_string(),
         retention: Duration::from_secs(30 * 24 * 3600),
+        admin_token: None,
+        denied_anonymous_ids: Default::default(),
     };
     let state = Arc::new(State::new(pool.clone(), settings, onboarding.clone()));
     let router = Router::new().nest(

@@ -82,6 +82,12 @@ pub const FAMILIES: &[Descriptor] = &[
         Some(Unit::Count),
         &["event_type"],
     ),
+    Descriptor::counter(
+        "explorer_account_cluster_logins_count",
+        "Verified explorer logins that joined an IP or installation shared by more than three wallets.",
+        Some(Unit::Count),
+        &["kind"],
+    ),
     Descriptor::summary(
         "explorer_segment_event_delay_in_seconds",
         "Delay between the explorer event timestamp and webhook handling.",

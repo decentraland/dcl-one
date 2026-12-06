@@ -5,8 +5,8 @@
 //! waits for; then, keyed on the chain owner, the CP7 checkpoint side effect
 //! (`otp_verification_success` records CP7 reached and ends the request;
 //! `logged_in`/`logged_in_cached` record CP7 completed and continue); the
-//! row; the metrics. A checkpoint carries neither the event's email nor
-//! metadata.
+//! row; for a login, the account clusters it joins (`clusters`); the
+//! metrics. A checkpoint carries neither the event's email nor metadata.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
 
+use super::clusters::observe_login;
 use super::store::{ClientEventRow, insert_client_event};
 use super::{Settings, SharedState, gate, identity, object, parse_time, refused, reply, text};
 use crate::auth::{AuthChain, AuthLinkType, is_eth_address, parse_ephemeral_payload};
@@ -45,6 +46,12 @@ pub(super) async fn forward(
     let Ok(event) = serde_json::from_slice::<Value>(&body) else {
         return refused(StatusCode::BAD_REQUEST, "Invalid event");
     };
+    if anonymous_id(&event)
+        .as_ref()
+        .is_some_and(|id| state.settings.denied_anonymous_ids.contains(id))
+    {
+        return refused(StatusCode::FORBIDDEN, "Anonymous identifier denied");
+    }
     if text(&event, "event").is_some_and(|name| name.eq_ignore_ascii_case(OTP_VERIFICATION_SUCCESS))
     {
         return forward_otp(&event, &state.onboarding).await;
@@ -61,16 +68,22 @@ pub(super) async fn forward(
         );
         return refused(StatusCode::UNAUTHORIZED, "Invalid AuthChain");
     }
-    if matches!(parsed.row.sub_type, "logged-in" | "logged-in-cached") {
+    let login = matches!(parsed.row.sub_type, "logged-in" | "logged-in-cached");
+    if login {
         record(
             &state.onboarding,
-            checkpoint(&parsed.row.address, "completed"),
+            checkpoint(&parsed.row.address, 7, "completed"),
         )
         .await;
     }
-    if let Err(error) = insert_client_event(&state.pool, &parsed.row).await {
-        tracing::error!(%error, key = parsed.row.key, "Segment explorer event: insert failed");
-        return refused(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+    match insert_client_event(&state.pool, &parsed.row).await {
+        // A redelivered login was counted when it was first stored.
+        Ok(true) if login => observe_login(&state.pool, &parsed.row).await,
+        Ok(_) => {}
+        Err(error) => {
+            tracing::error!(%error, key = parsed.row.key, "Segment explorer event: insert failed");
+            return refused(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
+        }
     }
     let row = &parsed.row;
     if row.reported_at < row.received_at {
@@ -104,7 +117,7 @@ async fn forward_otp(event: &Value, onboarding: &OnboardingState) -> Response {
         return refused(StatusCode::UNAUTHORIZED, "Invalid AuthChain");
     };
     match event.get("properties").and_then(|p| text(p, "email")) {
-        Some(_) => record(onboarding, checkpoint(&wallet, "reached")).await,
+        Some(_) => record(onboarding, checkpoint(&wallet, 7, "reached")).await,
         None => tracing::warn!("otp_verification_success missing email property"),
     }
     reply(StatusCode::OK, json!({ "ok": true }))
@@ -112,19 +125,18 @@ async fn forward_otp(event: &Value, onboarding: &OnboardingState) -> Response {
 
 /// The owner of `context.auth_chain` when it verifies for
 /// `context.dcl_eth_address`, lower-cased.
-fn verified_owner(context: &Value) -> Option<String> {
+pub(super) fn verified_owner(context: &Value) -> Option<String> {
     let address = text(context, "dcl_eth_address")?.to_lowercase();
     let chain = serde_json::from_str::<AuthChain>(text(context, "auth_chain")?).ok()?;
     auth_chain_is_valid(Some(&chain), &address).then_some(address)
 }
 
-/// The CP7 checkpoint of a verified wallet: the wallet is its user
-/// identifier (the store resolves it to the email the auth server bound and
-/// keeps no row for a wallet without one), it names no email and it carries
-/// no metadata.
-fn checkpoint(wallet: &str, action: &str) -> CheckpointRequest {
+/// A checkpoint of a verified wallet: the wallet is its user identifier (the
+/// store resolves it to the email the auth server bound and keeps no row for
+/// a wallet without one), it names no email and it carries no metadata.
+pub(super) fn checkpoint(wallet: &str, checkpoint_id: i64, action: &str) -> CheckpointRequest {
     CheckpointRequest {
-        checkpoint_id: 7,
+        checkpoint_id,
         action: action.into(),
         user_identifier: wallet.into(),
         identifier_type: "wallet".into(),
@@ -208,7 +220,7 @@ fn parse_client_event(event: &Value, settings: &Settings) -> Option<Parsed> {
             sub_type,
             address: address.to_lowercase(),
             session_id: string("session_id"),
-            anonymous_id: string("launcher_anonymous_id"),
+            anonymous_id: anonymous_id(event),
             realm: string("realm"),
             ip: string("ip"),
             reported_at,
@@ -219,8 +231,27 @@ fn parse_client_event(event: &Value, settings: &Settings) -> Option<Parsed> {
     })
 }
 
-/// `validateExplorerContext` (`event-parser.ts:181-299`) without its cluster
-/// writes and the anonymous-id denylist: every check refuses only when forced.
+pub(super) fn anonymous_id(event: &Value) -> Option<String> {
+    let context = event.get("context")?;
+    identity(context, "launcher_anonymous_id")
+        .map(str::to_string)
+        .or_else(|| installation_id(event, context))
+}
+
+/// A Bevy event's `userId`, the installation's UUID (hyphenated, lower
+/// case): the client id of an explorer that reports no launcher id.
+fn installation_id(event: &Value, context: &Value) -> Option<String> {
+    text(context, "dcl_renderer_type")
+        .is_some_and(|renderer| renderer.starts_with("dao-bevy-"))
+        .then(|| text(event, "userId"))
+        .flatten()
+        .and_then(|id| uuid::Uuid::try_parse(id).ok())
+        .map(|id| id.hyphenated().to_string())
+}
+
+/// `validateExplorerContext` (`event-parser.ts:181-299`) without the
+/// anonymous-id denylist, its clusters read from the stored logins instead
+/// (`clusters`): every check refuses only when forced.
 fn validate_context(event: &Value, context: &Value, address: &str, settings: &Settings) -> bool {
     let soft = || !settings.force_context_validation;
     let bevy = match text(context, "dcl_renderer_type") {
@@ -612,7 +643,7 @@ mod tests {
             return;
         };
         let wallet = "0x0000000000000000000000000000000000000001";
-        record(&onboarding, checkpoint(wallet, "completed")).await;
+        record(&onboarding, checkpoint(wallet, 7, "completed")).await;
         assert!(
             onboarding.checkpoint_state(wallet, 7).await.is_none(),
             "no row for a wallet no email is bound to"
@@ -630,8 +661,8 @@ mod tests {
             })
             .await
             .unwrap();
-        record(&onboarding, checkpoint(wallet, "reached")).await;
-        record(&onboarding, checkpoint(wallet, "completed")).await;
+        record(&onboarding, checkpoint(wallet, 7, "reached")).await;
+        record(&onboarding, checkpoint(wallet, 7, "completed")).await;
         let state = onboarding
             .checkpoint_state("bound@example.com", 7)
             .await

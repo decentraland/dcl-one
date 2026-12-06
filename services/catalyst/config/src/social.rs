@@ -983,9 +983,14 @@ pub struct SocialConfig {
     pub profile_images_render_workdir: String,
 
     /// The Segment destination webhooks (`/events-notifier/forward*`): the
-    /// shared key of the `x-signature` HMAC. Unset, the routes answer 503.
+    /// shared key of the `x-signature` HMAC. Unset, delivery routes answer 503.
     #[arg(long, env = "SEGMENT_SIGNING_KEY", hide_env_values = true)]
     pub segment_signing_key: Option<String>,
+
+    /// Comma-separated anonymous identifiers refused before telemetry or progress writes.
+    /// At most 1,000 identifiers, each at most 128 UTF-8 bytes; empty disables the control.
+    #[arg(long, env = "SEGMENT_DENIED_ANONYMOUS_IDS", default_value = "", value_parser = parse_segment_denied_ids)]
+    pub segment_denied_anonymous_ids: String,
 
     /// Refuse an explorer event whose context fails the soft checks (renderer,
     /// event type, address, auth-chain shape, realm) instead of only logging them.
@@ -1011,6 +1016,29 @@ pub struct SocialConfig {
     /// Days a `social.client_events` row is kept before the purge deletes it.
     #[arg(long, env = "CLIENT_EVENTS_RETENTION_DAYS", default_value_t = 30)]
     pub client_events_retention_days: u32,
+
+    /// The bearer of `GET /events-notifier/admin/clusters`, the operator's
+    /// account-cluster inspection. Unset, the route refuses every request.
+    #[arg(long, env = "CATALYRST_SEGMENT_ADMIN_TOKEN", hide_env_values = true)]
+    pub segment_admin_token: Option<String>,
+}
+
+fn parse_segment_denied_ids(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    if raw.len() > 129_000 {
+        return Err("anonymous identifier list exceeds 129000 bytes".into());
+    }
+    let ids: Vec<_> = raw.split(',').map(str::trim).collect();
+    if ids.len() > 1_000
+        || ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+    {
+        return Err("use at most 1000 nonempty anonymous identifiers of at most 128 bytes".into());
+    }
+    Ok(ids.join(","))
 }
 
 /// The Pulse room authority (`comms::gatekeeper`).
@@ -1295,6 +1323,25 @@ mod tests {
     #[test]
     fn broadcasts_are_kept_forever_by_default() {
         assert_eq!(social(&[]).unwrap().notifications_broadcast_horizon_days, 0);
+    }
+
+    #[test]
+    fn anonymous_deny_settings_are_bounded_and_validated() {
+        assert_eq!(social(&[]).unwrap().segment_denied_anonymous_ids, "");
+        assert_eq!(
+            social(&[("SEGMENT_DENIED_ANONYMOUS_IDS", "a, b")])
+                .unwrap()
+                .segment_denied_anonymous_ids,
+            "a,b"
+        );
+        for raw in [
+            "a,,b".to_string(),
+            "x".repeat(129),
+            vec!["x"; 1001].join(","),
+            "a\nb".to_string(),
+        ] {
+            assert!(social(&[("SEGMENT_DENIED_ANONYMOUS_IDS", &raw)]).is_err());
+        }
     }
 
     #[test]

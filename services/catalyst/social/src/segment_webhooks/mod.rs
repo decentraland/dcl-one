@@ -1,100 +1,42 @@
-//! Segment destination webhooks: the events-notifier's `POST /forward`
-//! (explorer events), `POST /forward-web` (web identify events) and
-//! `POST /forward-onboarding-checkpoint`, pinned at
-//! `github.com/decentraland/events-notifier@1550a6e8`
-//! (`src/controllers/handlers/forward-*.ts`, `src/logic/event-parser.ts`).
-//! Mounted by `serve` as `.nest("/events-notifier", router(state))` behind
-//! the social writes switch. Every route takes the body Segment signs with
-//! the shared `SEGMENT_SIGNING_KEY` (`x-signature`,
-//! `shared::segment_signature`), answers `{ok, error?}` as the notifier did
-//! (401 `Invalid signature`, then the route's own 400s) and writes nothing
-//! on refusal. The notifier published each accepted event to SNS; here the
-//! event is one row of `social.client_events` (`store`), and the explorer's
-//! CP7 checkpoint is recorded in the explore onboarding state directly where
-//! the notifier posted it to the auth server. The Segment HMAC proves only
-//! that Segment delivered the event, and a write key is public: every write
-//! keyed on a wallet (a checkpoint) waits for the event's auth chain and is
-//! keyed on the chain owner, so `/forward-web` and
-//! `/forward-onboarding-checkpoint`, whose bodies merely name a wallet,
-//! write no such row. The notifier's `POST /forward-blockchain` (a tip
-//! reported by its sender) is not this router's: the shop serves it under
-//! the same prefix.
+//! Client event ingestion and independent onboarding progress.
 //!
-//! The chain proves that its owner once delegated to a key, not that the
-//! owner sent this event (nothing in the event is signed by the chain, so a
-//! chain replayed in a forged event writes under its owner), and nothing
-//! else in the event: `context.ip`,
-//! the anonymous id and `properties.email` are the client's own words, so
-//! the OTP checkpoint keeps no email of the event's, the onboarding store
-//! resolving the wallet to the email the auth server bound to it, and the
-//! node runs no multi-accounting detector over them (`event-parser.ts:
-//! 110-179`, `client-denylister.ts`): it announces every stored client
-//! event on the `social.client_events` channel (the trigger in
-//! `schemas/40_social.sql`) and applies the wallet flags notified on the
-//! `credits.wallet_flags` channel (`shop/src/credits/wallet_flags.rs`).
+//! `/forward` and `/forward-web` accept Segment HMAC deliveries into
+//! `social.client_events`; its retained login rows support advisory account
+//! clusters. Client IPs and installation identifiers are untrusted evidence,
+//! never sufficient to impose financial flags. The existing `/forward` CP7
+//! path remains keyed on the verified login-chain owner.
 //!
-//! | Route | Auth | Writes |
-//! |---|---|---|
-//! | `POST /forward` | Segment HMAC, then the auth chain | `social.client_events`, the CP7 checkpoint |
-//! | `POST /forward-web` | Segment HMAC | `social.client_events` |
-//! | `POST /forward-onboarding-checkpoint` | Segment HMAC | nothing |
+//! `/forward-onboarding-checkpoint` instead requires a fresh wallet
+//! signed-fetch signature over the path and metadata, with `bodySha256`
+//! committing to the exact body. Neither Segment's delivery signature nor a
+//! copied login chain authorizes it. Direct wallet callers need no Segment
+//! signing secret. The verified wallet resolves through the auth server's
+//! stored email binding; user, wallet, email and metadata fields in the body
+//! never select the user. Invalid proof is 401, invalid checkpoint/action
+//! 400, and failed storage 500 for retry. Social's writes switch gates all
+//! routes. A valid repeated checkpoint is idempotent.
 //!
-//! Recorded differences from the notifier:
-//! - a client event's auth chain is verified as a login (signatures, the
-//!   ephemeral expiry and the `Decentraland Login` first line,
-//!   `dcl_auth::verify_login_chain`) besides the owner check, and only the
-//!   explorer's login chain `[SIGNER, ECDSA_EPHEMERAL]` is one: a chain
-//!   ending in a signed entity, which content servers publish with every
-//!   deployment, is 401, and so is a delegation with another first line; the
-//!   notifier checked the chain's shape and owner only;
-//! - 400 where the notifier published or crashed: a body that is not JSON,
-//!   an event without a string `messageId` or without a parsable RFC 3339
-//!   `receivedAt`/`timestamp` (the notifier's `NaN` timestamps), a web
-//!   identify without `context` or `context.page` (the notifier's 500);
-//! - a web identify without `traits` is answered like one without
-//!   `traits.ethAddress`, 200 `validationPassed: 0` (its unit spec's intent;
-//!   the source threw), and an identify whose wallet is missing or not an
-//!   address stores no row;
-//! - the explorer's `sentAt` is not stored; `reported_at` is the event's
-//!   `timestamp`;
-//! - the explorer's CP7 checkpoints (`otp_verification_success` reached,
-//!   `logged_in`/`logged_in_cached` completed) are recorded after the auth
-//!   chain verified, by the chain owner (the wallet is the user identifier)
-//!   and without the OTP event's email or metadata (the store resolves the
-//!   wallet to the email the auth server bound to it, so a client-chosen
-//!   address reaches no nudge, and keeps no row for a wallet without one, so
-//!   throwaway wallets evict no user's); the notifier recorded the OTP
-//!   checkpoint by the email it carried, before any check, and
-//!   `/forward-onboarding-checkpoint` lifted a client-chosen body, which
-//!   here answers as the notifier did and records nothing;
-//! - the multi-accounting detector (`event-parser.ts:110-179`), the
-//!   anonymous-id denylist (`client-denylister.ts`) and the `/admin/anonids`
-//!   routes are not served: no event is refused for its anonymous id,
-//!   `/forward-web` answers `validationPassed: 1` for every stored identify,
-//!   and no cluster is kept: the node announces the stored events and
-//!   applies the flags notified to it;
-//! - the two delay metrics are histograms named without `_total` (their
-//!   `_sum` is the notifier's counter), the Segment-to-webhook delay measured
-//!   from the node's clock;
-//! - an unset `SEGMENT_SIGNING_KEY` answers 503 (the notifier refused to start).
-//!
-//! Routes, all `POST`:
-//!
-//! | Route | Gate | Answers |
-//! |---|---|---|
-//! | `/forward` | `x-signature` | 200 `{ok}`; 400 `Invalid event`; 401 `Invalid AuthChain` |
-//! | `/forward-web` | `x-signature` | 200 `{ok, validationPassed}`; 400 `Invalid web event structure`, `Invalid web event` |
-//! | `/forward-onboarding-checkpoint` | `x-signature` | 200 `{ok}`; 400 `Invalid checkpointId` |
+//! `SEGMENT_DENIED_ANONYMOUS_IDS` refuses listed resolved identifiers before
+//! event or progress persistence. Explorer uses the launcher id, falling
+//! back to a Bevy installation UUID; web uses `anonymousId`. A denied web
+//! identify returns `validationPassed: 0`, while explorer/checkpoint writes
+//! return 403. Identifiers are case-sensitive and clients can change them.
+//! `GET /admin/clusters` requires `CATALYRST_SEGMENT_ADMIN_TOKEN` and lists
+//! bounded groups from retained login rows; an unset token refuses access.
+//! See the account-clusters ADR and DATABASE.md for workload and trust rules.
 
 mod checkpoint;
+pub mod clusters;
 mod explorer;
 pub mod store;
+#[cfg(test)]
+mod tests;
 mod web;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::shared::routing::post;
+use crate::shared::routing::{get, post};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -107,7 +49,7 @@ use crate::jobs::{Jobs, PeriodicCfg};
 /// The settings `serve` resolves from `Config` (`SocialConfig`).
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
-    /// `SEGMENT_SIGNING_KEY`; unset, every route answers 503.
+    /// `SEGMENT_SIGNING_KEY`; unset, Segment delivery routes answer 503.
     pub signing_key: Option<String>,
     /// `FORCE_EXPLORER_CONTEXT_VALIDATION`: a soft context check refuses the event.
     pub force_context_validation: bool,
@@ -119,6 +61,11 @@ pub struct Settings {
     pub web_project_id: String,
     /// `CLIENT_EVENTS_RETENTION_DAYS`.
     pub retention: Duration,
+    /// `CATALYRST_SEGMENT_ADMIN_TOKEN`, the bearer of `GET /admin/clusters`;
+    /// unset, the route refuses every request.
+    pub admin_token: Option<String>,
+    /// Validated operator deny set; exact, case-sensitive anonymous identifiers.
+    pub denied_anonymous_ids: std::collections::BTreeSet<String>,
 }
 
 pub struct State {
@@ -171,6 +118,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/forward", post(explorer::forward))
         .route("/forward-web", post(web::forward))
         .route("/forward-onboarding-checkpoint", post(checkpoint::forward))
+        .route("/admin/clusters", get(clusters::inspect))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
 }
