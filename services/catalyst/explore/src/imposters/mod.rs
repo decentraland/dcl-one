@@ -508,10 +508,12 @@ async fn read_published(state: &State, realm: &str, key: &ImposterKey) -> Option
         .map(Bytes::from)
 }
 
-/// Publishes verified bytes. A different archive already published under
-/// the key is replaced only when it fails [`verify_archive`], through the
-/// store's claimed repair; a healthy one is kept and reported, never
-/// overwritten, and a repair another replica holds (or one that stopped
+/// Publishes `bytes` under the key once they pass [`verify_archive`]; bytes
+/// that fail it are refused with an error before the publication is touched,
+/// whether the key is absent, identical or taken. A different archive already
+/// published under the key is replaced only when it fails [`verify_archive`],
+/// through the store's claimed repair; a healthy one is kept and reported,
+/// never overwritten, and a repair another replica holds (or one that stopped
 /// holding it) is left to it.
 pub(crate) fn publish_verified(
     published: &PublishedStore,
@@ -519,6 +521,8 @@ pub(crate) fn publish_verified(
     key: &ImposterKey,
     bytes: &[u8],
 ) -> anyhow::Result<()> {
+    verify_archive(bytes, key)
+        .with_context(|| format!("{rel}: refusing to publish an invalid imposter archive"))?;
     match published.publish(rel, bytes) {
         Ok(_) => Ok(()),
         Err(e) if e.is::<Conflict>() => {
@@ -1446,6 +1450,75 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .count();
         assert_eq!(aside, 1);
+    }
+
+    /// Bytes that fail [`verify_archive`] (not a zip, a zip of another crc,
+    /// a zip without its spec) are refused before the publication is touched:
+    /// an absent key stays absent, a corrupt key keeps its bytes for a valid
+    /// repair, and a healthy key keeps serving. Valid bytes still publish.
+    #[tokio::test]
+    async fn invalid_bytes_are_never_published() {
+        let dir = tempdir("imp-invalid");
+        let shared = dir.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let mut settings = Settings::for_tests(dir.0.join("a"));
+        settings.publication_dir = Some(shared);
+        let pod = State::new(settings, crate::http::Outbound::for_tests())
+            .await
+            .unwrap();
+        let published = pod.published.clone().unwrap();
+        let enc = key::realm_dir_of("https://realm-a.example.test").unwrap();
+        let key = ImposterKey::new(0, 2, 4, 777).unwrap();
+        let rel = key.published_rel(&enc);
+        let good = realm_zip(2, 4, 777, 1);
+        let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
+        let invalid = [b"truncated".to_vec(), realm_zip(2, 4, 778, 1), no_spec];
+        let entries = |path: &std::path::Path| {
+            std::fs::read_dir(path)
+                .map(|rd| rd.flatten().count())
+                .unwrap_or(0)
+        };
+        let parent = published
+            .path(&rel)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        for bad in &invalid {
+            assert!(publish_verified(&published, &rel, &key, bad).is_err());
+            assert!(!published.contains(&rel), "an absent key stays absent");
+        }
+        let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        published.publish(&rel, b"corrupt").unwrap();
+        let before = entries(&parent);
+        for bad in &invalid {
+            assert!(publish_verified(&published, &rel, &key, bad).is_err());
+            assert_eq!(published.read(&rel).await.unwrap(), b"corrupt");
+            assert_eq!(entries(&parent), before, "nothing is set aside");
+        }
+        publish_verified(&published, &rel, &key, &good).unwrap();
+        assert_eq!(published.read(&rel).await.unwrap(), good);
+
+        let before = entries(&parent);
+        for bad in &invalid {
+            assert!(publish_verified(&published, &rel, &key, bad).is_err());
+            assert_eq!(
+                published.read(&rel).await.unwrap(),
+                good,
+                "healthy bytes stay"
+            );
+            assert_eq!(entries(&parent), before);
+        }
+        publish_verified(&published, &rel, &key, &good).unwrap();
+        let (status, source, body) =
+            body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
+        assert_eq!(
+            (status, source.as_deref(), body),
+            (StatusCode::OK, Some("published"), good)
+        );
     }
 
     #[test]
