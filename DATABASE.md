@@ -305,6 +305,8 @@ Operating the leases:
   revocation send, which claims its row before it transmits and does not use
   the fence, has `overlapping_passes_over_one_pending_row_send_once`.
 
+**The trades mirror's status counts** (`GET /v1/trades-mirror`'s `mirroredTrades` and `localTrades`) come from the one row of `shop.trades_count`. Statement triggers on `shop.trades` keep it in each writer's transaction: inserts and deletes count their rows by provenance (`mirrored_from` set or not), an update counts the rows whose `mirrored_from IS NULL` flips (such as the TS import's upsert, which turns a mirrored row local), and an offline `TRUNCATE` resets both. A statement that changes neither count writes nothing and takes no lock, so only trade inserts, deletes and provenance changes wait on each other, each from its statement to its commit. The object pass installs the function and the triggers before the seed, which counts the trades from a fresh snapshot. Trade writes wait from the first `CREATE TRIGGER` to the migration's commit, a few seconds including the seed's scan of `shop.trades`.
+
 Shop mirrors and the fence:
 
 - `collections-mirror` and `items-mirror` check it in each page's upsert and

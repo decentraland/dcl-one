@@ -524,6 +524,14 @@ From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1
 
 The page's plan reads no `shop.land_proximity` cell. In the staging statement, each subplan that reads an estate's cells runs once for the estate, however many offers it has.
 
+### Trades mirror status counts (2026-12-06)
+
+`GET /v1/trades-mirror`, which the Shop's discovery pages call on every page.
+
+**Before, on the dev database.** By pg_stat_statements, its count of `shop.trades` by provenance read 7,662 buffers (408 reads) for its one row, 129 ms, about 0.72 calls a minute. The page guard measured 1,683 ms first on 9fd4b1d85.
+
+**After: the counts from `shop.trades_count`**, kept by statement triggers: one row, one buffer. `the_mirror_counts_follow_every_trade_write` checks them against a scan after each kind of write.
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero

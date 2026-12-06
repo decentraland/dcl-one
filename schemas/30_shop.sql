@@ -20064,6 +20064,59 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER trades_listing_truncate AFTER TRUNCATE ON shop.trades
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 
+-- The trades mirror's status counts (`GET /v1/trades-mirror`): the rows of
+-- `shop.trades` mirrored from the upstream (`mirrored_from` set) and the local
+-- ones. Statement triggers keep them in each writer's transaction. A statement
+-- that changes neither count, such as an upsert that inserts nothing or an
+-- update that leaves every row's provenance, writes nothing and takes no lock.
+-- The function and the triggers precede the seed, so the object pass counts
+-- every writer that committed while it waited for `shop.trades`, and every
+-- later one counts itself.
+CREATE TABLE shop.trades_count (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    mirrored bigint NOT NULL,
+    local bigint NOT NULL
+);
+
+CREATE FUNCTION shop.count_trades() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    mirrored_delta bigint := 0;
+    local_delta bigint := 0;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        UPDATE shop.trades_count SET mirrored = 0, local = 0;
+        RETURN NULL;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL)
+        INTO mirrored_delta, local_delta FROM written;
+    END IF;
+    IF TG_OP IN ('DELETE', 'UPDATE') THEN
+        SELECT mirrored_delta - count(*) FILTER (WHERE mirrored_from IS NOT NULL),
+               local_delta - count(*) FILTER (WHERE mirrored_from IS NULL)
+        INTO mirrored_delta, local_delta FROM gone;
+    END IF;
+    IF mirrored_delta <> 0 OR local_delta <> 0 THEN
+        UPDATE shop.trades_count SET mirrored = mirrored + mirrored_delta, local = local + local_delta;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_count_insert AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_delete AFTER DELETE ON shop.trades
+REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_update AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS gone NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_truncate AFTER TRUNCATE ON shop.trades
+FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+
+INSERT INTO shop.trades_count (mirrored, local)
+SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL)
+FROM shop.trades;
+
 CREATE TRIGGER trade_assets_listing_insert AFTER INSERT ON shop.trade_assets
 REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_assets();
 CREATE TRIGGER trade_assets_listing_delete AFTER DELETE ON shop.trade_assets
