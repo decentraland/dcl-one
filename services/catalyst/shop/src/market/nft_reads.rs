@@ -831,6 +831,9 @@ enum LandRights<'a> {
     /// one primary-key probe of the right per key, and the estate size the
     /// folds keep, which the rank's gate holds equal to the member count.
     NameKeys(&'a str),
+    /// The keys of [`LAND_LISTING_KEYS`], paged from the stored offers
+    /// ([`build_land_listing_page`]), with the geography stored with them.
+    Listed,
 }
 
 /// Parcels and estates from land_authz: ownership from the latest
@@ -868,6 +871,7 @@ fn land_source(
             "CASE WHEN tr.token_address = '{estate}' THEN (SELECT count(*)::int FROM land_authz.estate_land m WHERE m.estate_token_id = tr.token_id) END"
         )
     };
+    let stored_geography = rights == LandRights::Listed && part == SoldPart::Whole;
     let (rights, mint_join, mint_time) = match rights {
         // Newest needs the first Transfer for ranking. Name, membership,
         // last transfer and sale details only need the winning token keys.
@@ -889,6 +893,18 @@ fn land_source(
                     SELECT r.* FROM land_authz.token_right r
                     WHERE (r.token_address, r.token_id) = (k.token_address, k.token_id) LIMIT 1
                   ) tr {LAND_MINT_JOIN}) tr"
+            ),
+            "",
+            "tr.created_at",
+        ),
+        // Paged from the stored offers: their geography comes with the keys.
+        LandRights::Listed if part == SoldPart::Whole => (
+            format!(
+                "(SELECT tr.*, k.distance_to_plaza AS listed_distance_to_plaza,
+                         k.adjacent_to_road AS listed_adjacent_to_road, COALESCE(minted.block_time, 0) AS created_at
+                  FROM land_authz.token_right tr
+                  JOIN {LAND_LISTING_KEYS} k ON k.token_address = tr.token_address AND k.token_id = tr.token_id
+                  {LAND_MINT_JOIN}) tr"
             ),
             "",
             "tr.created_at",
@@ -955,7 +971,13 @@ fn land_source(
     } else {
         ""
     };
-    let (geo_columns, geo_join) = if geography {
+    let (geo_columns, geo_join) = if geography && stored_geography {
+        (
+            "tr.listed_distance_to_plaza AS distance_to_plaza, tr.listed_adjacent_to_road AS adjacent_to_road"
+                .to_string(),
+            String::new(),
+        )
+    } else if geography {
         (
             format!(
                 "CASE WHEN tr.token_address = '{land}' THEN COALESCE(lp.distance_to_plaza, -1) \
@@ -1501,7 +1523,7 @@ fn candidate_legs(
                 LandRights::NameKeys(keys)
             }
             Candidates::RankedLand(keys) => LandRights::Keys(keys),
-            Candidates::ListedLand => LandRights::Keys(LAND_LISTING_KEYS),
+            Candidates::ListedLand => LandRights::Listed,
             _ => LandRights::All,
         };
         parts.push((
@@ -2257,12 +2279,15 @@ pub(super) fn build_ranked_land_page(
 /// attaches.
 const LAND_LISTING_PAGE: &str = "land_listing_page";
 
-/// [`LAND_LISTING_PAGE`]'s keys, as the LAND source reads keys.
+/// [`LAND_LISTING_PAGE`]'s keys and stored geography, as the LAND source
+/// reads them ([`LandRights::Listed`]).
 const LAND_LISTING_KEYS: &str = "land_listing_keys";
 
 /// The LAND on-sale reads the stored offers answer (`land_listing`): on
 /// sale, no owner or filter but a minimum estate size of at most one, which
-/// the reader's `estate_size > 0` already implies. The sort is the caller's
+/// the reader's `estate_size > 0` already implies, and the geography
+/// filters, which apply to the geography stored with each offer. The sort is
+/// the caller's
 /// to check: the page answers `recently_listed`, the price histogram any.
 /// Every field is named, so a new filter cannot pass unnoticed.
 pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
@@ -2292,9 +2317,11 @@ pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
         item_id,
         network,
         rental_status,
-        adjacent_to_road,
-        min_distance_to_plaza,
-        max_distance_to_plaza,
+        // Each offer carries its token's geography, which `push_filters`
+        // tests as it tests the live source's.
+        adjacent_to_road: _,
+        min_distance_to_plaza: _,
+        max_distance_to_plaza: _,
         min_estate_size,
         max_estate_size,
         min_price,
@@ -2329,9 +2356,6 @@ pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
         && item_id.is_none()
         && network.is_none()
         && rental_status.is_empty()
-        && !adjacent_to_road
-        && min_distance_to_plaza.is_none()
-        && max_distance_to_plaza.is_none()
         && min_estate_size.is_none_or(|m| m <= 1.0)
         && max_estate_size.is_none()
         && min_price.is_none()
@@ -2448,7 +2472,8 @@ pub(super) fn build_land_listing_page(
     b.push(&format!(
         "WITH {offers}, \
          {LAND_LISTING_PAGE} AS MATERIALIZED (SELECT c.* FROM land_listing_qualified c {where_sql} {sort} LIMIT {lim} OFFSET {off}), \
-         {LAND_LISTING_KEYS} AS (SELECT p.contract_address AS token_address, p.token_id FROM {LAND_LISTING_PAGE} p), \
+         {LAND_LISTING_KEYS} AS (SELECT p.contract_address AS token_address, p.token_id, p.distance_to_plaza, \
+                                        p.adjacent_to_road FROM {LAND_LISTING_PAGE} p), \
          capped AS (SELECT count(*) AS n FROM (SELECT 1 FROM land_listing_qualified c {where_sql} LIMIT {cap}) x), \
          listed AS ({}) \
          SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL ( \
