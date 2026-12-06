@@ -3820,7 +3820,7 @@ async fn estate_repair_reconciles_legacy_rows_and_recovers_an_old_writer_interva
         ]
     );
     let owner = chain_walk::test_owner(&db.pool, &ix, &IndexSettings::default()).await;
-    sqlx::query("TRUNCATE shop.land_data")
+    sqlx::query("DELETE FROM shop.land_data")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -4103,7 +4103,7 @@ async fn a_malformed_parcel_update_clears_the_fields_and_advances_the_position()
             (name, desc, block as i64, log as i32)
         );
     }
-    sqlx::query("TRUNCATE shop.land_data")
+    sqlx::query("DELETE FROM shop.land_data")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -4166,7 +4166,7 @@ async fn estate_updates_preserve_the_last_valid_document_across_folds_and_rewind
         ("2".into(), Some(String::new()), Some(String::new()), 201, 4),
     ];
     assert_eq!(rows().await.unwrap(), expected);
-    sqlx::query("TRUNCATE shop.land_data")
+    sqlx::query("DELETE FROM shop.land_data")
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -5588,7 +5588,7 @@ async fn a_rewind_leaves_land_data_as_a_rebuild_of_the_remaining_log() {
         "token 2 had no Update left at or before the cursor"
     );
 
-    sqlx::query("TRUNCATE shop.land_data")
+    sqlx::query("DELETE FROM shop.land_data")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -5712,7 +5712,7 @@ async fn a_land_data_fold_past_since_equals_a_rebuild() {
         ]
     );
 
-    sqlx::query("TRUNCATE shop.land_data")
+    sqlx::query("DELETE FROM shop.land_data")
         .execute(&db.pool)
         .await
         .unwrap();
