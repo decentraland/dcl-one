@@ -113,6 +113,10 @@ pub enum BackingStore {
 }
 
 /// A filesystem operation the namespace's contracts depend on.
+///
+/// Each one states the semantics the namespace's writers require of the filesystem backing it;
+/// nothing here probes or proves them on a target mount (a network filesystem in particular). A
+/// filesystem that refuses an operation fails the writer that needs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsOp {
     /// `O_CREAT | O_EXCL` for unique staging and spool names.
@@ -123,7 +127,11 @@ pub enum FsOp {
     RenameWithinDir,
     /// A hard link, with a copy as the fallback across filesystems.
     LinkOrCopy,
-    /// Exclusive advisory file locks.
+    /// An atomic hard link that never replaces an existing name (`link(2)` failing with
+    /// `EEXIST`), with no copy or rename fallback: of writers racing on one name exactly one
+    /// lands, which immutable publications and their repair claims depend on.
+    NoClobberLink,
+    /// Exclusive advisory file locks (`flock`) held by a live owner and released with its process.
     ExclusiveLock,
     /// Appends to an existing file.
     Append,
@@ -147,19 +155,37 @@ pub struct NamespaceSpec {
     pub fs_ops: &'static [FsOp],
 }
 
+/// Blob trees: staging under a locked `O_EXCL` owner file, written or linked (copied across
+/// filesystems), synced and renamed into place; the sweep and the collector list and stat.
 const CID_TREE_OPS: &[FsOp] = &[
     FsOp::CreateNew,
     FsOp::Fsync,
     FsOp::RenameWithinDir,
     FsOp::LinkOrCopy,
+    FsOp::ExclusiveLock,
     FsOp::ListAndStat,
 ];
+/// Keyed files a single writer replaces whole: a synced `O_EXCL` sibling renamed over the key.
+const KEYED_FILE_OPS: &[FsOp] = &[FsOp::CreateNew, FsOp::Fsync, FsOp::RenameWithinDir];
+/// Published keys: immutable bodies and repair claims land by no-clobber link from a synced
+/// sibling, corrupt files move aside and mutable manifests are replaced by rename, and keys are
+/// stat'ed for their identity and link count.
 const PUBLISHED_KEY_OPS: &[FsOp] = &[
     FsOp::CreateNew,
     FsOp::Fsync,
     FsOp::RenameWithinDir,
+    FsOp::NoClobberLink,
     FsOp::ListAndStat,
 ];
+/// Local work a request or job claims: an `O_EXCL` claim locked by its live owner, which the
+/// sweep lists and reclaims only once it takes the lock itself.
+const CLAIMED_WORK_OPS: &[FsOp] = &[
+    FsOp::CreateNew,
+    FsOp::Fsync,
+    FsOp::ExclusiveLock,
+    FsOp::ListAndStat,
+];
+/// Local work without a file claim.
 const WORK_OPS: &[FsOp] = &[FsOp::CreateNew, FsOp::Fsync, FsOp::ListAndStat];
 
 /// Every namespace of the node, in [`Namespace`] order.
@@ -216,7 +242,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         key: KeyFormat::CatalogPath,
         cleanup: Cleanup::KeyedWriter,
         backing: BackingStore::SharedDurable,
-        fs_ops: PUBLISHED_KEY_OPS,
+        fs_ops: KEYED_FILE_OPS,
     },
     NamespaceSpec {
         namespace: Namespace::ReportEvidence,
@@ -264,7 +290,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         key: KeyFormat::WorkDir,
         cleanup: Cleanup::LocalOwner,
         backing: BackingStore::PodLocal,
-        fs_ops: WORK_OPS,
+        fs_ops: CLAIMED_WORK_OPS,
     },
     NamespaceSpec {
         namespace: Namespace::WorldSceneUploads,
@@ -276,7 +302,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         key: KeyFormat::WorkDir,
         cleanup: Cleanup::LocalOwner,
         backing: BackingStore::PodLocal,
-        fs_ops: WORK_OPS,
+        fs_ops: CLAIMED_WORK_OPS,
     },
     NamespaceSpec {
         namespace: Namespace::ItemVideoUploads,
@@ -288,7 +314,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         key: KeyFormat::WorkDir,
         cleanup: Cleanup::LocalOwner,
         backing: BackingStore::PodLocal,
-        fs_ops: WORK_OPS,
+        fs_ops: CLAIMED_WORK_OPS,
     },
     NamespaceSpec {
         namespace: Namespace::PeerSnapshots,
@@ -300,7 +326,7 @@ pub const REGISTRY: &[NamespaceSpec] = &[
         key: KeyFormat::WorkDir,
         cleanup: Cleanup::LocalOwner,
         backing: BackingStore::PodLocal,
-        fs_ops: WORK_OPS,
+        fs_ops: CLAIMED_WORK_OPS,
     },
     NamespaceSpec {
         namespace: Namespace::AvatarRenders,

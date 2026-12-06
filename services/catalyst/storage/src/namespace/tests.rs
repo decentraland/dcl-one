@@ -93,6 +93,43 @@ fn only_sharded_cid_trees_are_collectable() {
     }
 }
 
+/// The declared operations follow the writers: blob trees and claimed local work lock their
+/// owners; published keys need a link that never replaces a name and never fall back to a copy.
+#[test]
+fn filesystem_contracts_name_what_their_writers_need() {
+    let ops = |ns: Namespace| ns.spec().fs_ops;
+    for ns in [
+        Namespace::Content,
+        Namespace::ItemFiles,
+        Namespace::ReportEvidence,
+        Namespace::EntityUploads,
+        Namespace::WorldSceneUploads,
+        Namespace::ItemVideoUploads,
+        Namespace::PeerSnapshots,
+        Namespace::ImposterBakes,
+        Namespace::PulseReplay,
+    ] {
+        assert!(ops(ns).contains(&FsOp::ExclusiveLock), "{}", ns.name());
+    }
+    for ns in [
+        Namespace::Content,
+        Namespace::ItemFiles,
+        Namespace::ReportEvidence,
+    ] {
+        assert!(ops(ns).contains(&FsOp::LinkOrCopy), "{}", ns.name());
+    }
+    let no_clobber: Vec<Namespace> = Namespace::ALL
+        .into_iter()
+        .filter(|ns| ops(*ns).contains(&FsOp::NoClobberLink))
+        .collect();
+    assert_eq!(no_clobber, [Namespace::AssetBundles, Namespace::Imposters]);
+    for ns in no_clobber {
+        assert!(!ops(ns).contains(&FsOp::LinkOrCopy), "{}", ns.name());
+        assert!(ops(ns).contains(&FsOp::CreateNew), "{}", ns.name());
+        assert!(ops(ns).contains(&FsOp::Fsync), "{}", ns.name());
+    }
+}
+
 #[test]
 fn the_legacy_layout_keeps_storage_root_folder_paths() {
     let root = Path::new("/data/content");
