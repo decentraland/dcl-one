@@ -608,8 +608,8 @@ fn a_scene_over_its_heap_limit_is_terminated_not_the_process() {
     });
 }
 
-/// The smallest heap cap still leaves the termination room: allocations of twice the cap, and a
-/// single one far larger than the cap, fit the raised limit, so the scene is terminated, not the
+/// The smallest heap cap still leaves the termination room: allocations of twice the cap, and
+/// single ones far larger than the cap, fit the raised limit, so the scene is terminated, not the
 /// process.
 #[test]
 fn a_scene_over_the_smallest_heap_cap_is_terminated_not_the_process() {
@@ -618,10 +618,11 @@ fn a_scene_over_the_smallest_heap_cap_is_terminated_not_the_process() {
             heap: crate::MIN_SCENE_HEAP_MB * 1024 * 1024,
             ..super::super::SCENE_LIMITS
         };
-        // under a 16 MiB cap: 32 MB allocations, and one of 200 MB
+        // under a 16 MiB cap: 32 MB allocations, and one of 200 MB and one of 450 MB
         for script in [
             "globalThis.keep = []; for (;;) { keep.push(new Array(4e6).fill(1.5)); }",
             "globalThis.keep = new Array(2.5e7).fill(1.5); for (;;) {}",
+            "globalThis.keep = new Array(5.625e7).fill(1.5); for (;;) {}",
         ] {
             let err = run_scene_with(false, false, limits, script)
                 .expect_err("the scene ran past its heap limit");

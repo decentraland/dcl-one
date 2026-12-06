@@ -260,22 +260,17 @@ fn scene_heap_bytes(setting: Option<&str>) -> Result<usize, std::num::ParseIntEr
     Ok(mb.clamp(crate::MIN_SCENE_HEAP_MB, crate::MAX_SCENE_HEAP_MB) * 1024 * 1024)
 }
 
-/// Granted on each near-limit trip while the scene is being terminated.
-const HEAP_LIMIT_MARGIN: usize = 128 * 1024 * 1024;
-
-/// The least a scene's heap limit may rise past its cap while the scene is being terminated:
-/// about V8's largest single object (a 1 GiB array backing store).
+/// The least a scene's heap limit rises past its cap while the scene is being terminated: about
+/// V8's largest single object (a 1 GiB array backing store).
 const TERMINATION_HEADROOM: usize = 1024 * 1024 * 1024;
 
-/// The heap limit after a near-limit trip at `current`, for a scene capped at `max_heap`: a
-/// margin more, up to a ceiling of the cap plus the larger of the cap and
-/// [`TERMINATION_HEADROOM`]. V8 stops the process when an allocation in flight does not fit
-/// under the limit, so the ceiling leaves room for any one allocation and the termination runs.
+/// The heap limit after a near-limit trip at `current`, for a scene capped at `max_heap`: the cap
+/// plus the larger of the cap and [`TERMINATION_HEADROOM`], at once. V8 stops the process when
+/// an allocation in flight does not fit under the limit, and it calls back only a few times for
+/// one allocation, so the whole room is granted on the first trip and the termination runs.
 fn raised_heap_limit(current: usize, max_heap: usize) -> usize {
-    let ceiling = max_heap.saturating_add(max_heap.max(TERMINATION_HEADROOM));
-    current
-        .saturating_add(HEAP_LIMIT_MARGIN)
-        .min(ceiling)
+    max_heap
+        .saturating_add(max_heap.max(TERMINATION_HEADROOM))
         .max(current)
 }
 
@@ -395,9 +390,9 @@ fn create_runtime_with_limits(
         let logged = std::sync::atomic::AtomicBool::new(false);
         runtime.add_near_heap_limit_callback(move |current, _initial| {
             end_over_limit(&logged, &format_args!("{max_heap}-byte heap cap"));
-            // V8 aborts the process if an allocation in flight still does not fit, and the
-            // termination only runs once it does, so every trip grants a margin. The ceiling
-            // bounds what a scene that keeps allocating through termination can reach.
+            // V8 stops the process if an allocation in flight still does not fit, and the
+            // termination only runs once it does. The raised limit bounds what a scene that
+            // keeps allocating through termination can reach.
             raised_heap_limit(current, max_heap)
         });
     }
@@ -1586,24 +1581,23 @@ mod tests {
         }
     }
 
-    // the limit rises by whole margins up to the cap plus the larger of the cap and the
-    // termination headroom, and is never lowered
+    // the first trip raises the limit to the cap plus the larger of the cap and the termination
+    // headroom, and it is never lowered
     #[test]
     fn the_raised_heap_limit_leaves_room_for_any_one_allocation() {
-        use super::{
-            raised_heap_limit, HEAP_LIMIT_MARGIN, MAX_SCENE_HEAP_BYTES, TERMINATION_HEADROOM,
-        };
+        use super::{raised_heap_limit, MAX_SCENE_HEAP_BYTES, TERMINATION_HEADROOM};
         let small = crate::MIN_SCENE_HEAP_MB * MIB;
-        assert_eq!(raised_heap_limit(small, small), small + HEAP_LIMIT_MARGIN);
-        let small_ceiling = small + TERMINATION_HEADROOM;
-        assert_eq!(raised_heap_limit(small_ceiling - MIB, small), small_ceiling);
-        assert_eq!(raised_heap_limit(small_ceiling, small), small_ceiling);
+        assert_eq!(
+            raised_heap_limit(small, small),
+            small + TERMINATION_HEADROOM
+        );
         let large = MAX_SCENE_HEAP_BYTES;
-        assert_eq!(raised_heap_limit(large, large), large + HEAP_LIMIT_MARGIN);
-        let large_ceiling = large + TERMINATION_HEADROOM;
-        assert_eq!(raised_heap_limit(large_ceiling - MIB, large), large_ceiling);
+        assert_eq!(
+            raised_heap_limit(large, large),
+            large + TERMINATION_HEADROOM
+        );
         let largest = crate::MAX_SCENE_HEAP_MB * MIB;
-        assert_eq!(raised_heap_limit(2 * largest, largest), 2 * largest);
+        assert_eq!(raised_heap_limit(largest, largest), 2 * largest);
         assert_eq!(raised_heap_limit(3 * largest, largest), 3 * largest);
         assert_eq!(raised_heap_limit(usize::MAX, large), usize::MAX);
     }
