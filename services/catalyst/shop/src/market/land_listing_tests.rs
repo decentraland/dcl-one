@@ -28,10 +28,11 @@ const LAND: &str = LAND_MAINNET.land_registry;
 const ESTATE: &str = LAND_MAINNET.estate_registry;
 const MINUTE: i64 = 60_000;
 
-/// The LAND on-sale shapes the offers answer, recently listed and cheapest:
-/// the three categories in each order, and the LAND page's with
-/// `includeSocialEmotes=false`, which narrows items only.
-const SHAPES: [&[(&str, &str)]; 7] = [
+/// The LAND on-sale shapes the offers answer, recently listed, cheapest and
+/// newest: the three categories in each order, the LAND page's with
+/// `includeSocialEmotes=false` (which narrows items only), and with no sort
+/// (newest's order).
+const SHAPES: [&[(&str, &str)]; 11] = [
     &[
         ("isOnSale", "true"),
         ("isLand", "true"),
@@ -73,13 +74,35 @@ const SHAPES: [&[(&str, &str)]; 7] = [
         ("minEstateSize", "1"),
         ("sortBy", "cheapest"),
     ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+        ("sortBy", "newest"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("category", "parcel"),
+        ("sortBy", "newest"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("category", "estate"),
+        ("minEstateSize", "1"),
+        ("sortBy", "newest"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+    ],
 ];
 
 /// The LAND page's geography filters on its on-sale shapes: road, the
 /// near-plaza range, each bound alone (a missing cell's -1 passes a maximum
 /// of 0, and 0 is a distance), both together, the parcel and estate tabs,
-/// and road and the range in cheapest order.
-const GEO_SHAPES: [&[(&str, &str)]; 11] = [
+/// road and the range in cheapest order, and road in newest order.
+const GEO_SHAPES: [&[(&str, &str)]; 12] = [
     &[
         ("isOnSale", "true"),
         ("isLand", "true"),
@@ -160,6 +183,13 @@ const GEO_SHAPES: [&[(&str, &str)]; 11] = [
         ("sortBy", "cheapest"),
         ("minDistanceToPlaza", "1"),
         ("maxDistanceToPlaza", "10"),
+    ],
+    &[
+        ("isOnSale", "true"),
+        ("isLand", "true"),
+        ("minEstateSize", "1"),
+        ("sortBy", "newest"),
+        ("adjacentToRoad", "true"),
     ],
 ];
 
@@ -597,6 +627,16 @@ async fn the_offers_read_like_the_live_read() {
     ))
     .await;
     fx.fold_and_publish().await;
+    // In newest order (each token's first transfer time): estate 2 at parcel
+    // 1's time, where the registry decides against the token order; parcel 12
+    // at parcel 10's (the token decides); parcel 3 with a legacy missing time
+    // (0), last until the repair below.
+    fx.sql(&format!(
+        "UPDATE land_authz.authz_event SET block_time = 1600000001 WHERE token_address = '{ESTATE}' AND token_id = 2 AND kind = 'transfer'; \
+         UPDATE land_authz.authz_event SET block_time = 1600000010 WHERE token_address = '{LAND}' AND token_id = 12 AND kind = 'transfer'; \
+         UPDATE land_authz.authz_event SET block_time = 0 WHERE token_address = '{LAND}' AND token_id = 3 AND kind = 'transfer'"
+    ))
+    .await;
     fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
     fx.trade(9, A, LAND, "1", &[150], 100_000, day, -day).await;
     fx.trade(2, B, LAND, "2", &[200], 20_000, day, -day).await;
@@ -705,6 +745,12 @@ async fn the_offers_read_like_the_live_read() {
         Refreshed::Built { reason: "land", .. }
     ));
     fx.compare_at("transferred", fx.now + 61_000, None).await;
+    // C lists parcel 7: a listed token whose first transfer (its mint, the
+    // newest key) and latest one differ.
+    fx.trade(15, C, LAND, "7", &[777], 1_000, day, -day).await;
+    fx.settle().await;
+    fx.compare_at("listed by its new owner", fx.now + 61_000, None)
+        .await;
 
     // Estate 1 emptied.
     fx.land_event(&format!(
@@ -718,6 +764,27 @@ async fn the_offers_read_like_the_live_read() {
         Refreshed::Built { reason: "land", .. }
     ));
     fx.compare("estate emptied").await;
+
+    // The block-time repair fills parcel 3's missing mint time and raises the
+    // cursor's rewrites in its statement: live until the rebuild, which
+    // rewrites parcel 3's offers alone.
+    let before = fx.generations().await;
+    fx.sql(&format!(
+        "UPDATE land_authz.authz_event SET block_time = 1600000003 WHERE token_address = '{LAND}' AND token_id = 3 AND kind = 'transfer'; \
+         UPDATE land_authz.index_cursor SET rewrites = rewrites + 1"
+    ))
+    .await;
+    assert_eq!(fx.gate().await.as_deref(), Some("land_cursor"));
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "state",
+            ..
+        }
+    ));
+    let after = fx.generations().await;
+    assert_moved(&before, &after, &format!("{LAND}/3"), "repaired mint time");
+    fx.compare("repaired mint time").await;
 
     // The trades floor: t10 mirrored an hour ago.
     fx.sql(&format!(
@@ -1877,6 +1944,12 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
             build_land_listing_page(&f, LAND_MAINNET, 24, 0, fx.now, None, LastSale::default());
         buffers(&explain(sql, args).await)
     };
+    let newest = {
+        let f = parse_filters(&pairs(SHAPES[7])).unwrap();
+        let (sql, args) =
+            build_land_listing_page(&f, LAND_MAINNET, 24, 0, fx.now, None, LastSale::default());
+        buffers(&explain(sql, args).await)
+    };
     let (sql, args) = build_land_listing_prices(&on_sale(&f), LAND_MAINNET, fx.now, None);
     let histogram = buffers(&explain(sql, args).await);
     let mut args = sqlx::postgres::PgArguments::default();
@@ -1996,13 +2069,14 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
     }
     assert_eq!(subplans, 2, "the distance and road subplans");
     eprintln!(
-        "land listing buffers: gate {gate}, page {} (skip 500: {}), cheapest page {cheapest}, histogram {histogram}; live page {live}; refresh staging {staging}",
+        "land listing buffers: gate {gate}, page {} (skip 500: {}), cheapest page {cheapest}, newest page {newest}, histogram {histogram}; live page {live}; refresh staging {staging}",
         pages[0], pages[1]
     );
     assert!(
         cheapest <= 900,
         "the cheapest page touches {cheapest} buffers"
     );
+    assert!(newest <= 900, "the newest page touches {newest} buffers");
     assert!(gate <= 40, "the gate touches {gate} buffers");
     assert!(
         pages[0] <= 900,
@@ -2769,9 +2843,9 @@ async fn the_map_reads_and_marks_by_the_eligible_offers_indexes() {
 #[test]
 fn only_the_listing_orders_read_the_stored_offers() {
     for (sort, stored) in [
-        (None, false),
+        (None, true),
         (Some(NftSortBy::Name), false),
-        (Some(NftSortBy::Newest), false),
+        (Some(NftSortBy::Newest), true),
         (Some(NftSortBy::RecentlySold), false),
         (Some(NftSortBy::RecentlyListed), true),
         (Some(NftSortBy::CheapestParcel), true),
@@ -2780,9 +2854,10 @@ fn only_the_listing_orders_read_the_stored_offers() {
     }
 }
 
-/// The route takes the stored offers for recently listed and cheapest only.
-/// With a stored offer removed behind the gate's back, those two pages lose
-/// its token while every other sort still answers the live set.
+/// The route takes the stored offers for recently listed, cheapest and newest
+/// (also with no sort) only. With a stored offer removed behind the gate's
+/// back, those pages lose its token while every other sort still answers the
+/// live set.
 #[tokio::test]
 async fn the_route_reads_the_offers_for_their_sorts_only() {
     let Some(fx) = Fixture::new("landlistingsorts", 6).await else {
@@ -2801,9 +2876,9 @@ async fn the_route_reads_the_offers_for_their_sorts_only() {
         crate::market::Settings::for_tests(),
     );
     for (sort, stored) in [
-        (None, false),
+        (None, true),
         (Some("name"), false),
-        (Some("newest"), false),
+        (Some("newest"), true),
         (Some("recently_sold"), false),
         (Some("recently_listed"), true),
         (Some("cheapest"), true),
@@ -2833,5 +2908,84 @@ async fn the_route_reads_the_offers_for_their_sorts_only() {
         let expected: &[&str] = if stored { &["1"] } else { &["1", "3"] };
         assert_eq!(route, expected, "{sort:?}");
     }
+    fx.drop().await;
+}
+
+/// Each stored token's mint time, with its row count.
+async fn mint_times(pool: &PgPool) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT token_address || '/' || token_id, minted_at, count(*) FROM shop.land_listing \
+         GROUP BY 1, 2 ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// The step that adds the mint time: a populated table built by the previous
+/// version takes the default, and readers read live until the refresh
+/// rebuilds it at this version with the true times; a database without the
+/// offers gets the whole table from the object pass after the step.
+#[tokio::test]
+async fn the_mint_time_step_upgrades_the_offers() {
+    let Some(fx) = Fixture::new("landlistingmintstep", 6).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    let step = "0125_shop_land_listing_minted_at";
+    fx.trade(3, A, LAND, "3", &[300], 3_000, day, -day).await;
+    fx.order(LAND, 3, A, 330, 3, day).await;
+    fx.settle().await;
+    let minted = (format!("{LAND}/3"), 1_600_000_003_i64, 2_i64);
+    assert_eq!(mint_times(&fx.pool).await, vec![minted.clone()]);
+    let newest: &[&[(&str, &str)]] = &[SHAPES[7], SHAPES[10]];
+    fx.compare_shapes("built", newest, fx.now, None).await;
+
+    // Offers built by the previous version, before the step.
+    fx.sql(&format!(
+        "ALTER TABLE shop.land_listing DROP COLUMN minted_at; \
+         UPDATE shop.land_listing_state SET version = 3; \
+         DELETE FROM meta.schema_steps WHERE step = '{step}'"
+    ))
+    .await;
+    crate::db::schema_migrate::migrate(&fx.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(
+        mint_times(&fx.pool).await,
+        vec![(format!("{LAND}/3"), 0, 2)],
+        "the step's default"
+    );
+    assert_eq!(fx.gate().await.as_deref(), Some("state"));
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "state",
+            ..
+        }
+    ));
+    assert_eq!(mint_times(&fx.pool).await, vec![minted.clone()]);
+    fx.compare_shapes("rebuilt", newest, fx.now, None).await;
+
+    // A database from before the offers: the step finds no table, and the
+    // object pass creates it with the mint time.
+    fx.sql(&format!(
+        "DROP TABLE shop.land_listing; DROP TABLE shop.land_listing_state; DROP TABLE shop.land_listing_removed; \
+         DELETE FROM meta.schema_steps WHERE step = '{step}'"
+    ))
+    .await;
+    crate::db::schema_migrate::migrate(&fx.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(fx.gate().await.as_deref(), Some("state"));
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "state",
+            ..
+        }
+    ));
+    assert_eq!(mint_times(&fx.pool).await, vec![minted]);
+    fx.compare_shapes("recreated", newest, fx.now, None).await;
     fx.drop().await;
 }

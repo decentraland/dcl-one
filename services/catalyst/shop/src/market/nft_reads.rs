@@ -2329,8 +2329,8 @@ const LAND_LISTING_KEYS: &str = "land_listing_keys";
 /// the reader's `estate_size > 0` already implies, and the geography
 /// filters, which apply to the geography stored with each offer. The sort is
 /// the caller's to check ([`land_listing_sorts`]): the page answers
-/// `recently_listed` and `cheapest`, the price histogram any. Every field is
-/// named, so a new filter cannot pass unnoticed.
+/// `recently_listed`, `cheapest` and `newest`, the price histogram any. Every
+/// field is named, so a new filter cannot pass unnoticed.
 pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
     let NftFilters {
         first: _,
@@ -2430,12 +2430,15 @@ fn land_listing_filters(f: &NftFilters) -> NftFilters {
 }
 
 /// Whether the stored offers answer a gated page in `sort`'s order: the
-/// orders their qualified winners carry, `order_created_at` and
-/// `order_price`, as the live read's. Every other sort reads live.
+/// orders their qualified winners carry, `order_created_at`, `order_price`
+/// and the mint time as `created_at` (`newest`, also the default), as the
+/// live read's. Every other sort reads live.
 fn land_listing_sorts(sort: Option<NftSortBy>) -> bool {
     match sort {
-        Some(NftSortBy::RecentlyListed | NftSortBy::CheapestParcel) => true,
-        Some(NftSortBy::Name | NftSortBy::Newest | NftSortBy::RecentlySold) | None => false,
+        Some(NftSortBy::RecentlyListed | NftSortBy::CheapestParcel | NftSortBy::Newest) | None => {
+            true
+        }
+        Some(NftSortBy::Name | NftSortBy::RecentlySold) => false,
     }
 }
 
@@ -3204,8 +3207,8 @@ pub(super) async fn list_page_at(
         _ => false,
     };
     let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
-    // The LAND page's recently listed and cheapest reads, from the stored
-    // offers while the gate holds on this snapshot (`land_listing`).
+    // The LAND page's recently listed, cheapest and newest reads, from the
+    // stored offers while the gate holds on this snapshot (`land_listing`).
     let offers =
         match land_listing_network(f, sources, land).filter(|_| land_listing_sorts(f.sort_by)) {
             Some(net) => super::land_listing::gate(conn, net, land_listing_clock(now_ms))

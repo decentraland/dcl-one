@@ -275,6 +275,72 @@ mod tests {
         db.drop().await;
     }
 
+    /// A row left by a retired purchase mode (`primary`, `secondary` or
+    /// `trade`) is logged and skipped: it keeps its status, and the NAME buy
+    /// after it in the same sweep still settles from its receipt.
+    #[tokio::test]
+    async fn a_row_of_a_retired_mode_is_skipped_and_the_sweep_goes_on() {
+        use alloy_primitives::{Address, Bytes};
+        use alloy_signer_local::PrivateKeySigner;
+        use std::time::Duration;
+
+        let Some(db) = crate::test_db::OwnDatabase::create("broker_retired_mode").await else {
+            return;
+        };
+        let (_chain, url) = crate::evm::fake_chain::FakeChain::new(137).spawn().await;
+        let rpc = Arc::new(crate::evm::chain::ChainComponent::new(
+            crate::http::Outbound::for_tests(),
+            &url,
+            Duration::from_secs(5),
+        ));
+        let signer = DirectSigner::new(
+            rpc,
+            &hex::encode(PrivateKeySigner::random().to_bytes()),
+            137,
+            1_000_000,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let mined = signer
+            .send_direct_call(Address::repeat_byte(0x11), Bytes::from_static(&[1]))
+            .await
+            .unwrap();
+        for (key, mode) in [("left-over", "primary"), ("name", "name-mint")] {
+            sqlx::query(
+                "INSERT INTO shop.broker_purchases \
+                 (idempotency_key, collection, escrow_address, price_wei, chain_id, mode, status, tx_hash, updated_at) VALUES \
+                 ($1, '0x00', '0x00', 0, 137, $2, 'sent', $3, timezone('UTC', now()) - interval '1 hour')",
+            )
+            .bind(key)
+            .bind(mode)
+            .bind(&mined)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let state = State::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::evm::Settings::for_tests(),
+        )
+        .unwrap();
+
+        assert_eq!(reconcile_once(&state, &signer, now()).await.unwrap(), 1);
+        let status = async |key: &str| -> String {
+            sqlx::query_scalar(
+                "SELECT status FROM shop.broker_purchases WHERE idempotency_key = $1",
+            )
+            .bind(key)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(status("left-over").await, "sent");
+        assert_eq!(status("name").await, "confirmed");
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn receipt_sweeps_resume_and_retry_a_blocked_prefix() {
         let Some(db) = crate::test_db::OwnDatabase::create("receipt_sweeps").await else {

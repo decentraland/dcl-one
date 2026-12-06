@@ -83,3 +83,42 @@ pub async fn run_once(credits: &Credits) -> Result<(), ApiError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::store::{Credits, now};
+    use super::super::tests::{OwnDatabase, scratch_wallet};
+    use super::{CAPTCHA_PURGE_AFTER, run_once};
+
+    /// The tick purges captcha challenges more than [`CAPTCHA_PURGE_AFTER`]
+    /// past their expiry and keeps the rest, recently expired or still live.
+    #[tokio::test]
+    async fn the_tick_purges_challenges_a_day_past_their_expiry() {
+        let Some(db) = OwnDatabase::create("maintenance_captcha").await else {
+            return;
+        };
+        let address = scratch_wallet().address;
+        let challenge = async |expired_for: chrono::Duration| -> i64 {
+            sqlx::query_scalar(
+                "INSERT INTO credits.captcha_challenges (address, answer_x, expires_at) VALUES ($1, 1, $2) RETURNING id",
+            )
+            .bind(&address)
+            .bind(now() - expired_for)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        let _stale = challenge(CAPTCHA_PURGE_AFTER + chrono::Duration::hours(1)).await;
+        let recent = challenge(CAPTCHA_PURGE_AFTER - chrono::Duration::hours(1)).await;
+        let live = challenge(-chrono::Duration::minutes(5)).await;
+
+        run_once(&Credits::new(db.pool.clone())).await.unwrap();
+        let left: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM credits.captcha_challenges ORDER BY id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(left, vec![recent, live]);
+        db.drop().await;
+    }
+}
