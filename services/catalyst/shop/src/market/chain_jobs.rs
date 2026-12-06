@@ -1584,15 +1584,20 @@ fn visit_projections(
         };
         add(
             "collections-index",
-            url,
+            url.clone(),
             {
                 // Only a network the operator hands it is projected: the
                 // mirror and the fold never both write a network's rows.
                 let project = settings.collections_owned.contains(&ChainNet::Matic);
+                // A projecting pass reads the creation state of what it
+                // walked from the same endpoint before it publishes.
+                let http = state.http.clone();
                 Arc::new(move || {
-                    Arc::new(super::collections_index::CollectionsIndex::projecting(
-                        project,
-                    ))
+                    let index = super::collections_index::CollectionsIndex::projecting(project);
+                    Arc::new(match &url {
+                        Some(url) => index.reading(http.clone(), url.clone()),
+                        None => index,
+                    })
                 })
             },
             Some(gate),

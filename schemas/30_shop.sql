@@ -123,6 +123,7 @@ CREATE TABLE shop.trade_assets (
     beneficiary varchar(42),
     extra text,
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
+    CONSTRAINT trade_assets_id_contract_key UNIQUE (id, contract_address),
     CONSTRAINT trade_assets_asset_type_known CHECK (asset_type IN (1, 2, 3, 4))
 );
 -- 1 and 2 (ERC20, USD-pegged MANA) carry a trade_assets_erc20 row, 3 (ERC721)
@@ -155,8 +156,26 @@ CREATE TABLE shop.trade_assets_erc20 (
 
 CREATE TABLE shop.trade_assets_item (
     asset_id uuid NOT NULL UNIQUE REFERENCES shop.trade_assets(id) ON DELETE CASCADE,
-    item_id text NOT NULL
+    item_id text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    CONSTRAINT trade_assets_item_parent_contract FOREIGN KEY (asset_id, contract_address)
+        REFERENCES shop.trade_assets (id, contract_address) ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+-- The primary-offer lookup starts at the same contract and item as the catalogue row.
+CREATE INDEX trade_assets_item_contract_item_idx ON shop.trade_assets_item (contract_address, item_id)
+    INCLUDE (asset_id) WHERE item_id ~ '^(0|[1-9][0-9]{0,77})$';
+
+CREATE FUNCTION shop.trade_item_parent_contract() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    SELECT a.contract_address INTO STRICT NEW.contract_address
+        FROM shop.trade_assets a WHERE a.id = NEW.asset_id FOR KEY SHARE;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trade_item_parent_contract BEFORE INSERT OR UPDATE OF asset_id ON shop.trade_assets_item
+    FOR EACH ROW EXECUTE FUNCTION shop.trade_item_parent_contract();
 
 CREATE TABLE shop.trades_mirror (
     id integer PRIMARY KEY CHECK (id = 1),
@@ -806,6 +825,15 @@ CREATE INDEX nft_order_open_idx ON shop.nft_order (network, contract_address, ex
 -- read builds its listed tokens from that owner's orders alone (`on_sale`,
 -- WHERE status = 'open' AND expires_at > $now AND seller = $owner), index-only.
 CREATE INDEX nft_order_open_seller_idx ON shop.nft_order (seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open';
+-- The newest write of a contract's orders on Ethereum, one backward seek:
+-- the explorer map polls it for the LAND and Estate registries every 5 s
+-- (`land_map::marks_sql`), and a continued map pass reads the orders written
+-- past a position by range (`land_map::land_market_since`). Ethereum only,
+-- the network the map reads. A fold write that applies a newer event
+-- changes `updated_block` and `updated_log`, and PostgreSQL checks a partial
+-- index's columns on every row, so such an update of this table, Polygon
+-- included, is no longer HOT (`DATABASE.md` "Map grid build workload").
+CREATE INDEX nft_order_position_idx ON shop.nft_order (contract_address, updated_block, updated_log) WHERE network = 'ethereum';
 
 -- How far each network's legacy order book (`shop.legacy_order`) is folded,
 -- and from which branch: the nft walk's last block and its hash when the
@@ -1117,6 +1145,12 @@ CREATE TABLE shop.land_data (
     updated_log integer NOT NULL,
     PRIMARY KEY (token_address, token_id)
 );
+-- The newest document of a registry, one backward seek: the explorer map
+-- polls it for the LAND and Estate registries every 5 s (`land_map::marks_sql`),
+-- and a continued map pass reads the names written past a position by range
+-- (`land_map::land_market_since`). A fold write that applies a newer
+-- document changes the indexed position, so that update is no longer HOT.
+CREATE INDEX land_data_position_idx ON shop.land_data (token_address, updated_block, updated_log);
 
 -- The static LAND map the old squid read (catalyrst/contracts/squid/src/eth/
 -- data/lands/proximities.ts, 15,502 parcels): each Genesis City parcel near
@@ -16731,6 +16765,73 @@ CREATE TABLE shop.trade_chain_state (
 
 -- A v3 cancellation names the digest: WHERE digest = ANY($1) (the fold's touched set).
 CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHERE digest IS NOT NULL;
+-- The verdicts waiting for a refold: WHERE folded_block < 0, joined to their
+-- trade on the fold's network (the trade's network, not the one the verdict
+-- was folded on: a corrected trade refolds on its new network). The digest
+-- step sets -1 on a new digest, and a rewind on every verdict of the
+-- network; the fold sets the block it folded. Empty between passes.
+CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (trade_id) WHERE folded_block < 0;
+
+-- The trades inserted since the trade-events fold last ran on their
+-- network: the fold's work for trades with no verdict row, recorded when a
+-- trade arrives instead of found by reading every trade. `network` is the
+-- trade's in lower case, the fold's key. Statement triggers fill it from
+-- every writer of `shop.trades`, and queue a trade again under its new
+-- network when an update changes it; the fold deletes the rows of its
+-- network in the statement that folds them. A trade on no walked network
+-- stays queued.
+CREATE TABLE shop.trade_fold_queue (
+    trade_id uuid PRIMARY KEY REFERENCES shop.trades(id) ON DELETE CASCADE,
+    network text NOT NULL
+);
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX trade_fold_queue_network_idx ON shop.trade_fold_queue (network);
+
+CREATE FUNCTION shop.queue_trade_fold() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_fold_queue (trade_id, network)
+    SELECT id, lower(network) FROM inserted;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_queue_fold
+AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_fold();
+
+-- A trade whose network an update changes is queued under the new one (the
+-- row it had moves): a trade with no verdict, or one at -1, is folded where
+-- it now is. A trade whose verdict is folded is dropped by the fold, as
+-- before. A trigger with transition tables takes no column list, so this
+-- runs on every update of `shop.trades` and compares the networks.
+CREATE FUNCTION shop.requeue_trade_fold() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_fold_queue (trade_id, network)
+    SELECT n.id, lower(n.network)
+    FROM updated n JOIN previous o ON o.id = n.id
+    WHERE lower(n.network) IS DISTINCT FROM lower(o.network)
+    ON CONFLICT (trade_id) DO UPDATE SET network = EXCLUDED.network;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_requeue_fold
+AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS previous NEW TABLE AS updated
+FOR EACH STATEMENT EXECUTE FUNCTION shop.requeue_trade_fold();
+
+-- An upgraded database queues, once, every trade that has no verdict row.
+-- It runs only when the object pass creates the queue, after the triggers,
+-- whose lock on `shop.trades` holds back concurrent writes until the
+-- migration commits. The migration runs READ COMMITTED, so this statement's
+-- own snapshot sees every trade committed while the lock was awaited.
+INSERT INTO shop.trade_fold_queue (trade_id, network)
+SELECT t.id, lower(t.network) FROM shop.trades t
+WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id);
 
 -- The Rentals contract's log on Ethereum (the `rentals` chain index,
 -- src/shop/rentals/index.rs), the
@@ -18021,6 +18122,176 @@ CREATE TABLE shop.bid_seller_recheck (
     CONSTRAINT bid_seller_recheck_network_known CHECK (network IN ('ethereum', 'matic'))
 );
 
+-- The nft walk's last block as the previous bids fold read it (`indexed`),
+-- written by the fold's own statement: the next fold infers the seller of
+-- the bids without one that the walk has passed since (created past this
+-- block, at or below the walk's). A rewind of the nft walk, by any binary,
+-- lowers it to the block rewound to, and the walk leaving service (diverged,
+-- quarantined, or bound to another chain: a fold then reads its block as -1)
+-- lowers it to -1; each counts itself in `rewinds` (`lower_bid_fold_mark`).
+-- So the bids past that block are revisited as the walk passes them again,
+-- or once it is back, whichever binary's fold ran meanwhile; a fold raises
+-- the mark only when no such change came after its snapshot. `folded` is false until a
+-- fold of this schema committed it: until then the fold revisits every bid
+-- an earlier fold could have left behind (each seller-less bid at or below
+-- the walk, each open bid with a later acceptance), once.
+CREATE TABLE shop.bid_fold_mark (
+    network text PRIMARY KEY,
+    nft_indexed bigint NOT NULL,
+    rewinds bigint NOT NULL DEFAULT 0,
+    folded boolean NOT NULL DEFAULT false,
+    CONSTRAINT bid_fold_mark_network_known CHECK (network IN ('ethereum', 'matic'))
+);
+
+CREATE FUNCTION shop.lower_bid_fold_mark() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.bid_fold_mark (network, nft_indexed, rewinds)
+    VALUES (NEW.network,
+            CASE WHEN NEW.diverged_at IS NULL AND NEW.quarantined_at IS NULL
+                      AND NEW.chain_id IS NOT DISTINCT FROM OLD.chain_id
+                 THEN NEW.last_block ELSE -1 END,
+            1)
+    ON CONFLICT (network) DO UPDATE
+    SET nft_indexed = LEAST(shop.bid_fold_mark.nft_indexed, EXCLUDED.nft_indexed),
+        rewinds = shop.bid_fold_mark.rewinds + 1;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER chain_cursor_nft_bid_fold_mark
+AFTER UPDATE OF last_block, diverged_at, quarantined_at, chain_id ON shop.chain_cursor
+FOR EACH ROW WHEN (NEW.indexer = 'nft' AND (NEW.last_block < OLD.last_block
+    OR (NEW.diverged_at IS NOT NULL AND OLD.diverged_at IS NULL)
+    OR (NEW.quarantined_at IS NOT NULL AND OLD.quarantined_at IS NULL)
+    OR NEW.chain_id IS DISTINCT FROM OLD.chain_id))
+EXECUTE FUNCTION shop.lower_bid_fold_mark();
+
+-- The fold's "bids without a seller the walk has passed since the last
+-- fold": a range of `created_block` past `bid_fold_mark`.
+CREATE INDEX nft_bid_seller_unknown_created_idx ON shop.nft_bid (network, created_block) WHERE seller IS NULL;
+
+-- Tokens a transfer was written for at or below the higher of the nft walk's
+-- last block and the bids fold's mark: history the fold may already have
+-- read past (a backfill, a sales history repair, a window read after a
+-- publication, or the walk again over blocks a rewind took back), whichever
+-- binary wrote it. The forward walk writes its window before it advances the
+-- cursor, so a row past both is the forward walk's, and the bids it precedes
+-- were created past the mark. Appended once per writing statement, never
+-- merged into a row already queued: the next bids fold deletes only the rows
+-- its snapshot sees, so a writer still in flight keeps its own. The fold
+-- infers again the seller of the token's bids that have none.
+CREATE TABLE shop.bid_seller_queue (
+    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL
+);
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX bid_seller_queue_network_idx ON shop.bid_seller_queue (network);
+
+CREATE FUNCTION shop.queue_bid_seller_tokens() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.bid_seller_queue (network, contract_address, token_id)
+    SELECT DISTINCT i.network, i.contract_address, i.token_id
+    FROM inserted i
+    JOIN shop.chain_cursor c ON c.indexer = 'nft' AND c.network = i.network
+    LEFT JOIN shop.bid_fold_mark m ON m.network = i.network
+    WHERE i.kind = 'transfer' AND i.block_number <= GREATEST(c.last_block, m.nft_indexed);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER nft_event_bid_seller_queue
+AFTER INSERT ON shop.nft_event
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_tokens();
+
+-- Contracts that stopped being owed a backfill (the predicate the bids
+-- fold's seller lookup reads: a backfill begun and not yet up to the block
+-- before the walk took the contract), because the backfill completed or a
+-- rewind deleted the contract's row, whichever binary did it: their bids
+-- without a seller may now have one. Appended, as `bid_seller_queue` is; the
+-- next bids fold infers those sellers again.
+CREATE TABLE shop.bid_seller_recheck_contract (
+    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL
+);
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX bid_seller_recheck_contract_network_idx ON shop.bid_seller_recheck_contract (network);
+
+CREATE FUNCTION shop.queue_bid_seller_contracts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        INSERT INTO shop.bid_seller_recheck_contract (network, contract_address)
+        SELECT o.network, o.contract_address
+        FROM old_rows o JOIN new_rows n ON n.network = o.network AND n.contract_address = o.contract_address
+        WHERE o.backfill_from_block IS NOT NULL
+          AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1
+          AND NOT (n.backfill_from_block IS NOT NULL
+                   AND COALESCE(n.backfilled_to_block, n.backfill_from_block - 1) < n.walked_from_block - 1);
+    ELSE
+        INSERT INTO shop.bid_seller_recheck_contract (network, contract_address)
+        SELECT o.network, o.contract_address
+        FROM old_rows o
+        WHERE o.backfill_from_block IS NOT NULL
+          AND COALESCE(o.backfilled_to_block, o.backfill_from_block - 1) < o.walked_from_block - 1;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER nft_contract_bid_seller_update
+AFTER UPDATE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_contracts();
+
+CREATE TRIGGER nft_contract_bid_seller_delete
+AFTER DELETE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_seller_contracts();
+
+-- Bid acceptances written at or below the sales walk's last block: history
+-- the bids fold has read past (a sales history repair), whichever binary
+-- wrote it. The forward walk writes its window before it advances the
+-- cursor, so its acceptances sit past the fold's `since`, where the fold
+-- reads them itself. Appended, as `bid_seller_queue` is; the next bids fold
+-- revisits the open bids on the token created before each one (the accepted
+-- one and the ones the contract dropped).
+CREATE TABLE shop.bid_acceptance_queue (
+    id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    token_id numeric(78,0) NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL
+);
+
+-- The fold's read and delete: WHERE network = $1.
+CREATE INDEX bid_acceptance_queue_network_idx ON shop.bid_acceptance_queue (network);
+
+CREATE FUNCTION shop.queue_bid_acceptances() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.bid_acceptance_queue (network, contract_address, token_id, block_number, log_index)
+    SELECT i.network, i.contract_address, i.token_id, i.block_number, i.log_index
+    FROM inserted i
+    JOIN shop.chain_cursor c ON c.indexer = 'sales' AND c.network = i.network
+    WHERE i.kind = 'bid_accepted' AND i.block_number <= c.last_block;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER sale_event_bid_acceptance_queue
+AFTER INSERT ON shop.sale_event
+REFERENCING NEW TABLE AS inserted
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_bid_acceptances();
+
 -- The venues a sale's royalties are computed for, with the cut the pinned
 -- contracts charge (`royaltiesCutPerMillion()`, read once at start and
 -- compared: a difference is a warning, never a rewrite). Polygon and Amoy
@@ -18233,6 +18504,90 @@ CREATE INDEX collection_event_tx_reason_idx
 CREATE INDEX collection_event_tx_unchecked_idx
     ON shop.collection_event_tx (network, attempts, block_number, log_index)
     WHERE resolved AND curator IS NULL AND NOT strict;
+
+-- Published unsettled curations for the Polygon walk. A collection with an
+-- outstanding invalidation is read directly from its events until refreshed.
+CREATE TABLE shop.curation_repair_projection (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    rescue_start bigint NOT NULL
+);
+-- Each source transaction owns its marks. A publisher can delete all marks
+-- in its snapshot while another writer marks the same key and commits.
+CREATE TABLE shop.curation_repair_dirty (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    contract_address varchar(42) NOT NULL,
+    PRIMARY KEY (writer, contract_address)
+);
+CREATE TABLE shop.curation_repair_dirty_receipt (
+    writer xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    PRIMARY KEY (writer, block_number, log_index)
+);
+CREATE TABLE shop.curation_repair_debt (
+    contract_address varchar(42) NOT NULL,
+    block_number bigint NOT NULL,
+    log_index integer NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('rowless', 'unresolved', 'unchecked')),
+    PRIMARY KEY (contract_address, block_number, log_index)
+);
+CREATE INDEX curation_repair_rowless_position_idx ON shop.curation_repair_debt (block_number, log_index)
+    WHERE reason = 'rowless';
+
+-- Repeated touches of a key in one transaction share its mark.
+CREATE FUNCTION shop.invalidate_curation_repair() RETURNS trigger AS $$
+DECLARE
+    source_rows text;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        -- TRUNCATE can empty a source even for an older snapshot, and can
+        -- remove rows inserted after its own snapshot. Coverage must have
+        -- the same visibility in both directions.
+        TRUNCATE shop.curation_repair_projection;
+        RETURN NULL;
+    END IF;
+    source_rows := CASE WHEN TG_OP = 'UPDATE' THEN
+        '(SELECT * FROM previous_rows UNION ALL SELECT * FROM changed_rows)'
+        ELSE 'changed_rows' END;
+    IF TG_TABLE_NAME = 'collection_event' THEN
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty (contract_address)
+            SELECT DISTINCT contract_address FROM %s e
+            WHERE network = ''matic'' AND kind IN (''set_approved'', ''rescue_item'', ''add_item'')
+            ON CONFLICT DO NOTHING', source_rows);
+    ELSE
+        -- The resolver locks the receipt first and a rewind locks its parent
+        -- first. Resolve the parent on the reader's snapshot, including moves.
+        IF TG_OP = 'UPDATE' THEN
+            -- Retry bookkeeping leaves the repair state and position intact.
+            source_rows := '(SELECT network, block_number, log_index
+                FROM previous_rows p FULL JOIN changed_rows n USING (network, block_number, log_index)
+                WHERE p.network IS NULL OR n.network IS NULL
+                   OR (p.resolved, p.curator, p.strict) IS DISTINCT FROM (n.resolved, n.curator, n.strict))';
+        END IF;
+        EXECUTE format('INSERT INTO shop.curation_repair_dirty_receipt (block_number, log_index)
+            SELECT DISTINCT block_number, log_index FROM %s x WHERE network = ''matic''
+            ON CONFLICT DO NOTHING', source_rows);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER collection_event_curation_insert AFTER INSERT ON shop.collection_event
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_delete AFTER DELETE ON shop.collection_event
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_update AFTER UPDATE ON shop.collection_event
+    REFERENCING OLD TABLE AS previous_rows NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_curation_truncate AFTER TRUNCATE ON shop.collection_event
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_insert AFTER INSERT ON shop.collection_event_tx
+    REFERENCING NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_delete AFTER DELETE ON shop.collection_event_tx
+    REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_update AFTER UPDATE ON shop.collection_event_tx
+    REFERENCING OLD TABLE AS previous_rows NEW TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
+CREATE TRIGGER collection_event_tx_curation_truncate AFTER TRUNCATE ON shop.collection_event_tx
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.invalidate_curation_repair();
 
 -- What the gate's check of `shop.collection_event_tx` rows resolved with a
 -- NULL curator before the strict rule has done, cumulative across restarts:
@@ -18508,6 +18863,9 @@ CREATE TABLE shop.collection_hint (
 -- One finalized address per list index: the refresh counts them and finds
 -- the indexes still to read.
 CREATE UNIQUE INDEX collection_hint_final_idx ON shop.collection_hint (network, factory, idx) WHERE finalized;
+-- Each factory proof first looks for a finalized hint still awaiting verification.
+CREATE INDEX collection_hint_pending_idx ON shop.collection_hint (network, read_block)
+    WHERE finalized AND NOT verified;
 
 -- What a collection's initialize set without an event (name, symbol,
 -- creator, approval, editability), read once by the collections index's
@@ -18776,6 +19134,14 @@ $$;
 CREATE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    -- The listing already reads the contract from the parent asset. Filling
+    -- its copy on the item detail leaves the projected leg unchanged.
+    IF TG_TABLE_NAME = 'trade_assets_item' THEN
+        IF NOT EXISTS (SELECT FROM old_rows o FULL JOIN new_rows n USING (asset_id)
+                       WHERE o.item_id IS DISTINCT FROM n.item_id) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
     IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
         INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
     ELSE
