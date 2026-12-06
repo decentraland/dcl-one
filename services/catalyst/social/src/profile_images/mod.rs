@@ -102,7 +102,9 @@ pub struct RawSettings {
     pub render_timeout_seconds: u64,
     /// `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` (1).
     pub render_max_concurrent: u64,
-    /// `PROFILE_IMAGES_RENDER_WORKDIR` (empty: `<cache dir>/.render-tmp`).
+    /// `PROFILE_IMAGES_RENDER_WORKDIR` (empty: `<cache dir>/.render-tmp`):
+    /// each render's scratch directory and its claim, held by a lock while the
+    /// render runs; pod-local scratch, since the lock holds within one host.
     pub render_workdir: String,
     /// This node's public content URL (`content.settings.content_public_url`):
     /// the renderer downloads wearables from it.
