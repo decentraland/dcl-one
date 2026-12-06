@@ -8680,16 +8680,53 @@ builds it from its own indexes.
     readiness; the Ethereum nft cursor's `reorg_rewinds` and `rebuilds`
     (`shop.chain_cursor`, raised in the transaction of a rewind, of the
     rebuild that clears the projection and of the estate repair's refold);
-    the two registries' live orders at that clock (expiry compared in
-    seconds rounded half up, as the build compares it) and their newest order
-    event; their names' count and newest document; and the SHA-256 of the
-    open MANA trades and of the open rental listings exactly as the build
-    reads them at the clock. The trade digest uses the published open
-    verdicts and the signer's published LAND/Estate ownership. It drops
-    trades with same-token transfers past that publication.
-    The counts and digests are taken at the clock, so an expiry moves them
-    too. Digesting every order and name instead would cost about 170 ms a
-    read on the synthetic database below.
+    the second at which the build next drops one of the two registries'
+    live orders (expiry compared in seconds rounded half up, as the build
+    compares it); the newest order write and the newest name document, each
+    one maximum over both registries; and the SHA-256 of the open MANA trades and of the open rental
+    listings exactly as the build reads them at the clock. The trade digest
+    uses the published open verdicts and the signer's published LAND/Estate
+    ownership. It drops trades with same-token transfers past that
+    publication. Orders and names leave, or take an older position, only in
+    a rewind, the rebuild's clear or the estate repair's refold, each of
+    which raises a counter above in its transaction; otherwise the fold
+    stamps every row it writes with a newer event, so the newest positions
+    stand for the rows. One maximum over both registries is enough, as a
+    write to either is newer than every row of both. One edge remains: the
+    walk records a fold's block (`chain_walk::record_fold`) in a transaction
+    after the fold's own, so after a crash between the two the next pass
+    folds those blocks again, and an estate repair reopened meanwhile can
+    make that refold write an Estate name at an older position, with no
+    counter raised. The repair's end replaces the Estate names and raises
+    `rebuilds` in one transaction, so the next pass whose snapshot sees that
+    commit reads Shop's orders and names whole; until then the map can keep
+    the earlier name. After the commit the served grid follows as for any
+    change: the next poll runs that pass, and its revision is stored no
+    sooner than the publication floor (1 minute, below) allows. The next expiry and the digests are taken at the
+    clock, so an expiry moves them too. The expiry is one seek per registry
+    of `nft_order_open_idx` (`expires_at >= now_s * 1000 + 500` is the
+    build's rounded rule), and each position the greater of one backward
+    seek per registry of `shop.nft_order_position_idx` (Ethereum orders by contract and
+    position, partial on `network = 'ethereum'`) and
+    `shop.land_data_position_idx` (names by registry and position): a few
+    pages each (about 20 buffers for the three), where the counts and
+    sorts they replace read 2,232 buffers a poll on the dev deployment
+    (14,190 orders, 12,467 names; `METRICS.md`). The two indexes hold one
+    entry per Ethereum order and per name (about 3 MiB and 1 MiB at those
+    volumes), written by the nft fold with the row. They index
+    `updated_block` and `updated_log`, which a fold write changes whenever
+    it applies a newer event, so such an update of either table is no longer
+    a HOT update: `shop.land_data` had only its primary key, and on
+    `shop.nft_order` PostgreSQL checks a partial index's columns on every
+    row, Polygon included (an order update that kept `status`, `expires_at`
+    and `seller` could be HOT before). A replay that writes the same
+    position can still be HOT when its page has room. A non-HOT update
+    writes a new heap tuple and an entry in each index of its table whose
+    predicate the row meets (a Polygon order gets none in the Ethereum-only
+    index). On the dev deployment's statistics on 2026-12-05, the two tables
+    had taken 551 and 13 updates (0 and 6 of them HOT) against 352,551 and
+    14,912 inserts, which write their indexes anyway. Digesting every order and name instead would cost about
+    170 ms a read on the synthetic database below.
   - With nothing moving and every source ready, the job records the
     revision the last pass left current checked again: an `UPDATE` of
     `explore_api.map_grid.checked_at` guarded on that revision's stamp and
@@ -8727,19 +8764,56 @@ builds it from its own indexes.
   index cursors and Shop's rows are therefore one state of the database: a
   rewind committed during the build, a withdrawn publication or deleted
   rows, is invisible to it, and the next pass sees it whole.
-- **LAND reads** (`explore/src/api/map/build.rs`): every LAND `token_right`
-  row with coordinates, its `estate_land` row and the `authz_event` row its
-  `(updated_block, updated_log)` names, by primary key, for the time of its
-  last rights event. Every Estate `token_right` row that holds LAND, with
-  the same event join and the name of its latest `estate_data_event` at or
-  before the snapshot cursor's `folded_block` (`estate_data_event_estate_idx`,
-  one probe per estate), the bound the marks read it with: a document the
-  walk committed past the fold shows once it is folded.
-- **Shop reads** (`shop/src/market/land_map.rs`): the Ethereum
+- **Whole and continued reads:** a process's first pass reads every input
+  below. Each pass then keeps what it read in memory (`PassInputs`), with
+  what it covers: the land-authz network, registries, `rewrites` and
+  published block, and Shop's generation (the nft cursor's `reorg_rewinds`
+  and `rebuilds`, and the newest order and name positions). The next pass
+  reads only what changed since, applies it, and composes the whole grid
+  from the result in memory, so the rules stay one function (`compose`).
+  The held inputs belong to the process, not to the lease: a process that
+  loses the job and takes it back continues from its own, and a process
+  with none (a new one, or one that never ran the job) reads everything.
+  Other registries read both sides whole. Otherwise each side checks its
+  own generation: a moved land-authz `rewrites` or an older published
+  block reads the LAND rows and estates whole, a moved nft cursor counter
+  reads the orders and names whole, and the other side still continues.
+  Nothing is stored for this. The held rows are about
+  92,600 LAND, 3,200 estates and 26,700 orders and names in memory, copied
+  once per pass while it applies the changes.
+- **LAND reads** (`explore/src/api/map/build.rs`): whole, every LAND
+  `token_right` row with coordinates, its `estate_land` row and the
+  `authz_event` row its `(updated_block, updated_log)` names, by primary
+  key, for the time of its last rights event. Every Estate `token_right` row
+  that holds LAND, with the same event join and the name of its latest
+  `estate_data_event` at or before the snapshot cursor's `folded_block`
+  (`estate_data_event_estate_idx`, one probe per estate), the bound the
+  marks read it with: a document the walk committed past the fold shows
+  once it is folded. Continued (`read_land_since`): the `authz_event` rows
+  past the held published block, with no upper bound, as the fold applies
+  every event past the published block before it publishes
+  (`authz_event_pkey` range), and the `estate_data_event` rows in (held,
+  published] (primary-key range). The LAND tokens those rights and
+  memberships name, and the estates they name or the touched LAND held
+  before, are read again by primary key with the same joins; the rest
+  stand. On the dev deployment on 2026-12-05, the whole read took 375,937
+  buffers for the LAND rows (2.5 s) and 21,833 for the estates. The
+  continued one took 3 buffers for an empty range, 9 for a day's 15
+  events, 6 for the documents, and about 12 per LAND and 11 per estate it
+  reads again.
+- **Shop reads** (`shop/src/market/land_map.rs`): whole, the Ethereum
   `shop.nft_order` rows of the LAND and Estate registries, whatever their
-  status (primary-key range). The `shop.land_data` rows of both registries,
-  with the `shop.nft_event` row their `(updated_block, updated_log)` names,
-  by primary key. The open `public_nft_order` trades that sell a token of
+  status (primary-key range), and the `shop.land_data` rows of both
+  registries, with the `shop.nft_event` row their `(updated_block,
+  updated_log)` names, by primary key. Continued (`land_market_since`),
+  while the nft cursor's counters are the held ones: the orders and names
+  written past the held positions, one range per registry of
+  `nft_order_position_idx` and `land_data_position_idx`, each the token's
+  current row, written over the held one. The newest positions themselves
+  are one backward seek per registry of the same indexes. A row changes
+  only with a newer position or a raised counter, as the marks above rely
+  on (with their one edge, an estate repair's refold after a crash), and an order's expiry is the build's to apply, so no order is read
+  for the clock alone. The trades and rentals are read whole every pass. The open `public_nft_order` trades that sell a token of
   either registry (`catalog::unified_trades_cte_of` scoped to the two
   contracts, `idx_trade_assets_sent_contract`), priced in MANA: received
   as an ERC-20 (asset type 1) whose token is the chain's MANA
@@ -8856,7 +8930,25 @@ builds it from its own indexes.
   the binary and the posture checks read neither. A node without the
   land-authz index, the nft index (`MARKETPLACE_NFT_INDEX_ENABLED`, mainnet
   only) or a trades source never builds a grid, and its map routes answer
-  the envelope.
+  the envelope. The two position indexes need no step: the migrate object
+  pass builds them with a plain `CREATE INDEX`, which holds nft fold writes
+  to `shop.nft_order` and `shop.land_data` until the migration commits.
+  On a live database, build
+  them first, outside a transaction:
+
+  ```sql
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS nft_order_position_idx
+    ON shop.nft_order (contract_address, updated_block, updated_log)
+    WHERE network = 'ethereum';
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS land_data_position_idx
+    ON shop.land_data (token_address, updated_block, updated_log);
+  ```
+
+  Then check that `pg_index.indisvalid` is true for each and that
+  `pg_get_indexdef(indexrelid)` matches `schemas/30_shop.sql`; the object
+  pass skips an index that exists by name. Drop an invalid one with
+  `DROP INDEX CONCURRENTLY` and its schema-qualified name, and build it
+  again before migrating.
 
 ## Place curation overlays
 
