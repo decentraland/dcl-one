@@ -6750,7 +6750,11 @@ recorded, not by testing every trade of the network:
     an update committed while the delete is open can move the trade to the
     other, whose drain may already have consumed that move's row while the
     verdict was still visible. The drain of the network the trade is not on
-    drops its row.
+    drops its row;
+  - when the verdicts are truncated (an offline reset), every trade, under its
+    network: a TRUNCATE fires no DELETE trigger. Its exclusive lock holds the
+    drains back until it commits. A TRUNCATE of the queue itself queues the
+    object pass's seed again.
 
   Only the digest step drains it. After its pass, in the fold's transaction,
   one statement deletes the network's rows its snapshot shows need no step:

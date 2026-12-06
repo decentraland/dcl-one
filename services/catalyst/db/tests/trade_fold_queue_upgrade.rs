@@ -243,9 +243,13 @@ async fn the_object_pass_queues_the_trades_the_digest_step_owes_once() {
             "DROP TRIGGER trades_queue_digest ON shop.trades; \
              DROP TRIGGER trades_requeue_digest ON shop.trades; \
              DROP TRIGGER trade_chain_state_queue_digest ON shop.trade_chain_state; \
+             DROP TRIGGER trade_chain_state_queue_digest_truncate ON shop.trade_chain_state; \
+             DROP TRIGGER trade_digest_queue_reseed ON shop.trade_digest_queue; \
              DROP FUNCTION shop.queue_trade_digest_inserted(); \
              DROP FUNCTION shop.queue_trade_digest_updated(); \
              DROP FUNCTION shop.queue_trade_digest_unfolded(); \
+             DROP FUNCTION shop.queue_trade_digest_reset(); \
+             DROP FUNCTION shop.reseed_trade_digest_queue(); \
              DROP TABLE shop.trade_digest_queue; \
              DROP INDEX shop.trade_chain_state_digest_failed_idx",
         )
@@ -319,6 +323,14 @@ async fn the_object_pass_queues_the_trades_the_digest_step_owes_once() {
             schema_migrate::Object::Trigger {
                 name: "trade_chain_state_queue_digest".into(),
                 table: "shop.trade_chain_state".into(),
+            },
+            schema_migrate::Object::Trigger {
+                name: "trade_chain_state_queue_digest_truncate".into(),
+                table: "shop.trade_chain_state".into(),
+            },
+            schema_migrate::Object::Trigger {
+                name: "trade_digest_queue_reseed".into(),
+                table: "shop.trade_digest_queue".into(),
             },
         ] {
             assert!(

@@ -17057,13 +17057,14 @@ WHERE NOT EXISTS (SELECT 1 FROM shop.trade_chain_state s WHERE s.trade_id = t.id
 -- The trades the digest step owes a look (`trade_events::digest_candidates_sql`),
 -- under a network in lower case: each trade inserted and each trade whose
 -- network or contract an update changes, under its network; each trade whose
--- verdict is deleted (a rebuild), under both walked networks. Statement
--- triggers fill it whichever binary writes, and only the digest step drains
--- it: after its pass, in one statement, it deletes the rows its snapshot
--- shows need no step (a digest or a failure, no V3 contract, another
--- network, no trade). Append-only, one row per change, so a change committed
--- while the step runs keeps its own row. A verdict any fold writes before
--- the step reaches its trade leaves the trade queued.
+-- verdict is deleted (a rebuild), under both walked networks; every trade
+-- when the verdicts are truncated, and the seed again when this table is.
+-- Statement triggers fill it whichever binary writes, and only the digest
+-- step drains it: after its pass, in one statement, it deletes the rows its
+-- snapshot shows need no step (a digest or a failure, no V3 contract,
+-- another network, no trade). Append-only, one row per change, so a change
+-- committed while the step runs keeps its own row. A verdict any fold writes
+-- before the step reaches its trade leaves the trade queued.
 CREATE TABLE shop.trade_digest_queue (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     trade_id uuid NOT NULL,
@@ -17128,6 +17129,42 @@ CREATE TRIGGER trade_chain_state_queue_digest
 AFTER DELETE ON shop.trade_chain_state
 REFERENCING OLD TABLE AS removed
 FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_unfolded();
+
+-- An offline TRUNCATE of the verdicts (`refuse_online_truncate` refuses it
+-- online) fires no DELETE trigger: every trade is queued again, under the
+-- network it is on. The TRUNCATE holds its exclusive lock until it commits
+-- and every drain reads the verdicts, so no drain runs meanwhile, and a move
+-- committed meanwhile keeps its own row for the network it went to.
+CREATE FUNCTION shop.queue_trade_digest_reset() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT id, lower(network) FROM shop.trades;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_chain_state_queue_digest_truncate
+AFTER TRUNCATE ON shop.trade_chain_state
+FOR EACH STATEMENT EXECUTE FUNCTION shop.queue_trade_digest_reset();
+
+-- A TRUNCATE of the queue itself queues again what the object pass seeds:
+-- every trade without a verdict and every verdict with neither a digest nor
+-- a failure.
+CREATE FUNCTION shop.reseed_trade_digest_queue() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.trade_digest_queue (trade_id, network)
+    SELECT t.id, lower(t.network) FROM shop.trades t
+    LEFT JOIN shop.trade_chain_state s ON s.trade_id = t.id
+    WHERE s.trade_id IS NULL OR (s.digest IS NULL AND s.digest_failed_at IS NULL);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trade_digest_queue_reseed
+AFTER TRUNCATE ON shop.trade_digest_queue
+FOR EACH STATEMENT EXECUTE FUNCTION shop.reseed_trade_digest_queue();
 
 -- An upgraded database queues, once, every trade without a verdict and every
 -- verdict with neither a digest nor a failure (the failures index names the

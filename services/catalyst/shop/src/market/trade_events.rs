@@ -2874,7 +2874,9 @@ ON CONFLICT (id) DO UPDATE
     /// - a same-network contract correction through the import's upsert;
     /// - a rebuild of the network a settled or failed trade was folded on
     ///   before an update moved it to the other;
-    /// - a correction committed while the drain runs, which keeps its own row.
+    /// - a correction committed while the drain runs, which keeps its own row;
+    /// - the queue truncated, and an offline reset of the verdicts with the
+    ///   queue drained, then a full fold and the next digest pass.
     #[tokio::test]
     async fn the_digest_candidates_come_from_the_queue_as_from_the_scan() {
         let Some(db) = crate::market::tests::support::OwnDb::create("trade_digest_queue").await
@@ -3117,6 +3119,42 @@ ON CONFLICT (id) DO UPDATE
         drain(pool, m).await;
         correction.commit().await.unwrap();
         assert_eq!(same("corrected during the drain").await, vec![v9.clone()]);
+
+        // The queue truncated: the object pass's seed is queued again.
+        sqlx::query("TRUNCATE shop.trade_digest_queue")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(same("the queue truncated").await, vec![v9.clone()]);
+        settle(&v9, Some(&digest(19)), None).await;
+        drain(pool, m).await;
+        assert_eq!(same("settled").await, Vec::<String>::new());
+
+        // An offline reset of the verdicts, with the queue drained: a
+        // TRUNCATE fires no DELETE trigger. The trades are owed again, a
+        // full fold leaves them owed, and the next digest pass settles them.
+        let mut reset = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+            .execute(&mut *reset)
+            .await
+            .unwrap();
+        sqlx::query("TRUNCATE shop.trade_chain_state")
+            .execute(&mut *reset)
+            .await
+            .unwrap();
+        reset.commit().await.unwrap();
+        let owed = same("an offline reset of the verdicts").await;
+        assert!(owed.contains(&v7) && owed.contains(&e1), "{owed:?}");
+        drain(pool, m).await;
+        drain(pool, e).await;
+        fold_both(pool, m, -1, 20).await;
+        fold_both(pool, e, -1, 20).await;
+        assert_eq!(same("the reset folded again").await, owed);
+        for id in &owed {
+            settle(id, Some(&digest(30)), None).await;
+        }
+        drain(pool, m).await;
+        assert_eq!(same("the next digest pass").await, Vec::<String>::new());
         db.drop().await;
     }
 
