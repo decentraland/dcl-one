@@ -405,6 +405,12 @@ fn tune_for_server() {
     }
 }
 
+/// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
+fn scene_threads(args: &Args) -> usize {
+    args.scene_threads
+        .unwrap_or(if args.orchestrated { 16 } else { 4 })
+}
+
 /// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
 /// leaves its peak behind until it is trimmed back to the OS.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -463,8 +469,7 @@ fn main() -> AppExit {
         &args.realm,
         args.location,
         args.tick_hz,
-        args.scene_threads
-            .unwrap_or(if args.orchestrated { 16 } else { 4 }),
+        scene_threads(&args),
         // orchestrated: scene console output is creator-only, served via @scene-log frames
         !args.orchestrated,
     );
@@ -477,7 +482,15 @@ fn main() -> AppExit {
         ..default()
     });
 
-    app.add_plugins(TaskPoolPlugin::default())
+    // Bevy sizes the pools from the cores this process may use, which follows a container's CPU
+    // limit when one is set
+    let mut task_pools = TaskPoolPlugin::default();
+    if let Some(threads) = args.launch.compute_threads {
+        let threads = threads.max(1);
+        task_pools.task_pool_options.compute.min_threads = threads;
+        task_pools.task_pool_options.compute.max_threads = threads;
+    }
+    app.add_plugins(task_pools)
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
 
     // world-storage delegations (per scene; CLI/env value is the single-scene fallback)
@@ -521,6 +534,9 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
+    if (args.orchestrated || args.server_mode) && common::util::headless_switch("SINGLE_THREADED") {
+        webgpu_build::run_schedules_in_order(&mut app, webgpu_build::InOrderSchedules::All);
+    }
     if !args.server_mode {
         // a test client answers `/world_state` (and, from the comms plugin, `/chat_history` and
         // `/voice_state`) without a window; with a token, the loopback server runs them
@@ -1427,6 +1443,7 @@ fn emit_scene_log(hash: &str, log: &SceneLogMessage) {
 fn emit_scene_status(
     time: Res<Time>,
     scenes: Query<&RendererSceneContext>,
+    mut removed: RemovedComponents<RendererSceneContext>,
     mut last: Local<f64>,
     mut live: Local<std::collections::HashSet<String>>,
     mut broken: Local<std::collections::HashSet<String>>,
@@ -1435,11 +1452,13 @@ fn emit_scene_status(
     // and later re-added (same hash, fresh entity) re-emits scene-live / scene-broken.
     // Without this the orchestrator's remove+re-add recovery works only once per scene
     // per engine lifetime — a re-broken scene would silently stay broken while the
-    // orchestrator still believes it is live.
-    let current: std::collections::HashSet<String> =
-        scenes.iter().map(|ctx| ctx.hash.to_string()).collect();
-    live.retain(|hash| current.contains(hash));
-    broken.retain(|hash| current.contains(hash));
+    // orchestrator still believes it is live. An entry only goes stale when a scene goes away.
+    if removed.read().count() > 0 {
+        let current: std::collections::HashSet<&str> =
+            scenes.iter().map(|ctx| &*ctx.hash).collect();
+        live.retain(|hash| current.contains(hash.as_str()));
+        broken.retain(|hash| current.contains(hash.as_str()));
+    }
 
     for ctx in scenes.iter() {
         if ctx.tick_number >= 1 && !live.contains(&*ctx.hash) {
