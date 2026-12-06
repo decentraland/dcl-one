@@ -7,6 +7,9 @@ use bytes::Bytes;
 use tracing::{debug, warn};
 
 use super::Denylist;
+use crate::namespace::{
+    MountRequirement, Namespace, StorageLayout, TreeBinding, require_mount_point,
+};
 
 use super::{
     FileIds, KnownShards, StagingNames, StorageError, create_staging_file, ensure_file_path,
@@ -43,6 +46,8 @@ pub struct Storage {
     root: PathBuf,
     known_shards: KnownShards,
     kind: &'static str,
+    namespace: Namespace,
+    layout: Arc<StorageLayout>,
     denylist: Arc<Denylist>,
     staging: StagingNames,
     /// `std::fs::hard_link`; a test swaps it to reach the copy fallback on a filesystem that
@@ -83,17 +88,33 @@ impl Storage {
     /// ([`item_files`](Self::item_files)). Creates the trees; opening them sweeps nothing
     /// (see [`sweep_stale_staging`](Self::sweep_stale_staging)).
     pub async fn from_config(root: &Path) -> Result<Self, StorageError> {
+        Self::from_layout(StorageLayout::legacy(root)).await
+    }
+
+    /// Opens the trees and scratch root `layout` binds ([`StorageLayout`]). A tree bound to a
+    /// mount point must already be one: opening fails rather than writing to a directory the
+    /// pod would lose. Any other tree is created when missing. Nothing is moved or swept.
+    pub async fn from_layout(layout: StorageLayout) -> Result<Self, StorageError> {
+        let layout = tokio::task::spawn_blocking(move || {
+            layout.validate()?;
+            Ok::<_, std::io::Error>(layout)
+        })
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))??;
+        let layout = Arc::new(layout);
         let denylist = Arc::new(Denylist::default());
         let item_files = Self::open_tree(
-            root.join("item-files"),
-            "item-files",
+            layout.item_files(),
+            Namespace::ItemFiles,
+            layout.clone(),
             denylist.clone(),
             None,
         )
         .await?;
         Self::open_tree(
-            root.join("contents"),
-            "content",
+            layout.content(),
+            Namespace::Content,
+            layout.clone(),
             denylist,
             Some(Arc::new(item_files)),
         )
@@ -101,17 +122,30 @@ impl Storage {
     }
 
     async fn open_tree(
-        root: PathBuf,
-        kind: &'static str,
+        binding: &TreeBinding,
+        namespace: Namespace,
+        layout: Arc<StorageLayout>,
         denylist: Arc<Denylist>,
         item_files: Option<Arc<Storage>>,
     ) -> Result<Self, StorageError> {
-        tokio::fs::create_dir_all(&root).await?;
+        let root = binding.dir.clone();
+        match binding.mount {
+            MountRequirement::Any => tokio::fs::create_dir_all(&root).await?,
+            MountRequirement::MountPoint => {
+                let dir = root.clone();
+                tokio::task::spawn_blocking(move || require_mount_point(&dir))
+                    .await
+                    .map_err(|e| std::io::Error::other(e.to_string()))??;
+            }
+        }
+        let kind = namespace.name();
         debug!(kind, root = %root.display(), "storage initialized");
         Ok(Self {
             known_shards: KnownShards::new(root.clone()),
             root,
             kind,
+            namespace,
+            layout,
             denylist,
             staging: StagingNames::new(),
             hard_link: |src, dst| std::fs::hard_link(src, dst),
@@ -128,6 +162,24 @@ impl Storage {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The namespace this tree holds: [`Namespace::Content`] or [`Namespace::ItemFiles`].
+    pub fn namespace(&self) -> Namespace {
+        self.namespace
+    }
+
+    /// The directories this store was opened with, shared by its item-files tree.
+    pub fn layout(&self) -> &StorageLayout {
+        &self.layout
+    }
+
+    /// The registered CID trees the blob collector may unlink from: this store and its
+    /// item-files tree, each checked against [`Namespace::collectable`].
+    pub fn cid_trees(&self) -> impl Iterator<Item = &Storage> {
+        std::iter::once(self)
+            .chain(self.item_files.as_deref())
+            .filter(|tree| tree.namespace.collectable())
     }
 
     /// Removes the staging files of writers that died before their rename, answering how many.
@@ -199,9 +251,16 @@ impl Storage {
         Ok(())
     }
 
-    /// A directory beside the blob tree (`<STORAGE_ROOT_FOLDER>/tmp`): same filesystem, never walked as content.
+    /// The scratch root the layout binds, never walked as content: `<STORAGE_ROOT_FOLDER>/tmp`
+    /// beside the blob tree in the legacy layout, where storing a spooled part is a hard link;
+    /// any directory in an explicit one, where it may be a copy.
     pub fn scratch_dir(&self) -> PathBuf {
-        self.root.parent().unwrap_or(&self.root).join("tmp")
+        self.layout.scratch().to_path_buf()
+    }
+
+    /// The directory of a `/local/scratch` namespace ([`StorageLayout::scratch_dir_of`]).
+    pub fn scratch_dir_of(&self, namespace: Namespace) -> Option<PathBuf> {
+        self.layout.scratch_dir_of(namespace)
     }
 
     /// Stores the bytes of `src` under `hash` without reading them into memory; `src` is left in place.

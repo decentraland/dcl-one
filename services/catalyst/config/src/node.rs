@@ -2,6 +2,8 @@
 
 use clap::Args;
 
+use crate::storage::StorageConfig;
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
 #[derive(Args, Clone, Debug)]
 pub struct NodeConfig {
@@ -59,12 +61,8 @@ pub struct NodeConfig {
     #[arg(long, env = "INDEX_METRICS_BIND", default_value = "127.0.0.1:5008")]
     pub index_metrics_bind: String,
 
-    #[arg(
-        long,
-        env = "STORAGE_ROOT_FOLDER",
-        default_value = "/var/lib/catalyst/content"
-    )]
-    pub storage_root_folder: String,
+    #[command(flatten)]
+    pub storage: StorageConfig,
 
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     pub rust_log: String,
@@ -389,7 +387,10 @@ mod tests {
         assert_eq!(cli.node.http_server_port, 5210);
         assert_eq!(cli.node.bind_addr(), "127.0.0.1:5210");
         assert_eq!(cli.node.serve_metrics_bind, "127.0.0.1:5006");
-        assert_eq!(cli.node.storage_root_folder, "/var/lib/catalyst/content");
+        assert_eq!(
+            cli.node.storage.storage_root_folder,
+            "/var/lib/catalyst/content"
+        );
         assert_eq!(cli.node.rust_log, "info");
         assert_eq!(cli.node.pg_pool_size, 60);
         assert_eq!(cli.node.sync_pool_size(), 16);

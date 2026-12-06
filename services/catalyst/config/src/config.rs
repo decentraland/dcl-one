@@ -14,6 +14,7 @@ pub use crate::{
     price::PriceConfig,
     shop::{EconomyConfig, MarketUpstreamsConfig, MarketplaceConfig, ShopConfig},
     social::{MessageRouterConfig, RoomAuthorityConfig, SocialConfig, presence_badges},
+    storage::StorageConfig,
     worlds::{WorldsConfig, WorldsContentConfig, WorldsFedConfig},
 };
 

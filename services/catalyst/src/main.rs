@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use catalyst::config::Config;
+use catalyst::config::{Config, StorageConfig};
 use catalyst::{comms, content, db, explore, http, ops, storage};
 use catalyst_config::posture;
 
@@ -279,12 +279,8 @@ enum CameraReelCommand {
         /// camera-reel-service's public bucket (its `BUCKET_URL`).
         #[arg(long, env = "CAMERA_REEL_SOURCE_BUCKET_URL", hide_env_values = true)]
         bucket_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: StorageConfig,
         /// Source rows per page.
         #[arg(long, default_value_t = 500, value_parser = clap::value_parser!(i64).range(1..=10_000))]
         batch: i64,
@@ -364,12 +360,8 @@ enum ContentCommand {
     RepairProfileSnapshots {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: StorageConfig,
         /// The peers asked for a missing render (comma-separated).
         #[arg(long, env = "SYNC_SOURCE")]
         sync_source: String,
@@ -432,12 +424,8 @@ enum StorageCommand {
         allow_empty_reference_set: bool,
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
-        #[arg(
-            long,
-            env = "STORAGE_ROOT_FOLDER",
-            default_value = "/var/lib/catalyst/content"
-        )]
-        storage_root_folder: String,
+        #[command(flatten)]
+        storage: StorageConfig,
         #[arg(long, env = "GLOBAL_SCENES_URN")]
         global_scenes_urn: Option<String>,
     },
@@ -1082,7 +1070,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     database_url,
                     source_database_url,
                     bucket_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     batch,
                     concurrency,
                     dry_run,
@@ -1117,9 +1105,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to CAMERA_REEL_SOURCE_DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
             let client = http::Outbound::new(
                 http::HttpClientCfg::default().with_total_timeout(import::FETCH_TIMEOUT),
             )
@@ -1187,7 +1173,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             command:
                 ContentCommand::RepairProfileSnapshots {
                     database_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     sync_source,
                     batch,
                 },
@@ -1205,9 +1191,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
             let report =
                 content::profile_snapshots::repair(&pool, &storage, &client, &servers, batch)
                     .await?;
@@ -1221,7 +1205,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     min_age_secs,
                     allow_empty_reference_set,
                     database_url,
-                    storage_root_folder,
+                    storage: storage_settings,
                     global_scenes_urn,
                 },
         } => {
@@ -1236,9 +1220,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             )
             .await
             .context("connecting to DATABASE_URL")?;
-            let storage = storage::Storage::from_config(Path::new(&storage_root_folder))
-                .await
-                .with_context(|| format!("opening STORAGE_ROOT_FOLDER {storage_root_folder}"))?;
+            let storage = catalyst::settings::open_storage(&storage_settings).await?;
             let globals: Vec<String> = global_scenes_urn
                 .map(|r| r.split_whitespace().map(str::to_string).collect())
                 .unwrap_or_default();

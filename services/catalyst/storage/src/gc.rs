@@ -993,7 +993,7 @@ pub async fn collect(
         min_age_seconds: options.min_age.as_secs(),
         ..GcReport::default()
     };
-    for tree in std::iter::once(storage).chain(storage.item_files().map(|tree| &**tree)) {
+    for tree in storage.cid_trees() {
         let mut orphans: Vec<String> = Vec::new();
         let mut chunk: Vec<String> = Vec::with_capacity(CHUNK);
         let mut ids = tree.all_file_ids(None);

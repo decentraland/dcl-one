@@ -1,8 +1,47 @@
 //! Settings shared by the HTTP server and the indexing worker.
-use crate::{config::Config, jobs, land_authz, shop};
+use crate::{config::Config, config::StorageConfig, jobs, land_authz, shop, storage};
 use anyhow::Context;
 use shop::types::{ChainId, EvmAddress};
+use std::path::Path;
 use std::time::Duration;
+
+/// The blob store's directories from the storage settings: `STORAGE_ROOT_FOLDER`'s layout,
+/// with each directory a `STORAGE_*_DIR` setting names in place of its default. The upload
+/// spools keep their names under the scratch root. Refuses directories that overlap, so no
+/// route or collector of one tree reaches another's files.
+pub fn storage_layout(settings: &StorageConfig) -> anyhow::Result<storage::StorageLayout> {
+    let layout = storage::StorageLayout::legacy(Path::new(&settings.storage_root_folder))
+        .with_directories(
+            settings.storage_content_dir.clone(),
+            settings.storage_item_files_dir.clone(),
+            settings.storage_scratch_dir.clone(),
+        );
+    let dirs = [
+        ("content", layout.content().dir.as_path()),
+        ("item-files", layout.item_files().dir.as_path()),
+        ("scratch", layout.scratch()),
+    ];
+    for (i, (a, dir_a)) in dirs.iter().enumerate() {
+        for (b, dir_b) in &dirs[i + 1..] {
+            anyhow::ensure!(
+                !dir_a.starts_with(dir_b) && !dir_b.starts_with(dir_a),
+                "the {a} directory {} and the {b} directory {} overlap ({})",
+                dir_a.display(),
+                dir_b.display(),
+                settings.describe(),
+            );
+        }
+    }
+    Ok(layout)
+}
+
+/// Opens the blob store the storage settings name ([`storage_layout`]): `serve` and every
+/// operator command that reads or collects blobs, so none opens another tree.
+pub async fn open_storage(settings: &StorageConfig) -> anyhow::Result<storage::Storage> {
+    storage::Storage::from_layout(storage_layout(settings)?)
+        .await
+        .with_context(|| format!("opening the blob store ({})", settings.describe()))
+}
 
 /// The job runner `serve` and `index` both build: leased in
 /// `JOB_LEASE_NAMESPACE` unless `JOB_LEASES_ENABLED=false`, standing fleet
@@ -238,6 +277,118 @@ pub(crate) fn land_settings(config: &Config) -> anyhow::Result<land_authz::Setti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn storage_settings(args: &[&str]) -> StorageConfig {
+        let mut argv = vec!["x", "--database-url", "postgres:///catalyst"];
+        argv.extend(args);
+        Config::parse_for_tests(&argv).unwrap().node.storage
+    }
+
+    #[test]
+    fn the_storage_root_alone_keeps_its_layout() {
+        let settings = storage_settings(&["--storage-root-folder", "/srv/node"]);
+        let layout = storage_layout(&settings).unwrap();
+        assert_eq!(
+            layout,
+            storage::StorageLayout::legacy(Path::new("/srv/node"))
+        );
+        assert_eq!(layout.content().dir, Path::new("/srv/node/contents"));
+        assert_eq!(layout.item_files().dir, Path::new("/srv/node/item-files"));
+        assert_eq!(layout.scratch(), Path::new("/srv/node/tmp"));
+    }
+
+    /// One override moves one directory; the others stay under the root, and the upload spools
+    /// keep their names under a moved scratch root.
+    #[test]
+    fn each_storage_directory_moves_on_its_own() {
+        use storage::Namespace;
+        let root = ["--storage-root-folder", "/srv/node"];
+        let content = storage_layout(&storage_settings(
+            &[&root[..], &["--storage-content-dir", "/shared/content"]].concat(),
+        ))
+        .unwrap();
+        assert_eq!(content.content().dir, Path::new("/shared/content"));
+        assert_eq!(content.item_files().dir, Path::new("/srv/node/item-files"));
+        assert_eq!(content.scratch(), Path::new("/srv/node/tmp"));
+
+        let items = storage_layout(&storage_settings(
+            &[
+                &root[..],
+                &["--storage-item-files-dir", "/shared/item-files"],
+            ]
+            .concat(),
+        ))
+        .unwrap();
+        assert_eq!(items.content().dir, Path::new("/srv/node/contents"));
+        assert_eq!(items.item_files().dir, Path::new("/shared/item-files"));
+
+        let scratch = storage_layout(&storage_settings(
+            &[&root[..], &["--storage-scratch-dir", "/local/scratch"]].concat(),
+        ))
+        .unwrap();
+        assert_eq!(scratch.content().dir, Path::new("/srv/node/contents"));
+        assert_eq!(scratch.scratch(), Path::new("/local/scratch"));
+        for (namespace, spool) in [
+            (Namespace::EntityUploads, "content-uploads"),
+            (Namespace::WorldSceneUploads, "worlds-uploads"),
+            (Namespace::ItemVideoUploads, "item-videos"),
+        ] {
+            assert_eq!(
+                scratch.scratch_dir_of(namespace),
+                Some(Path::new("/local/scratch").join(spool)),
+                "{namespace:?}"
+            );
+        }
+    }
+
+    /// Overlapping directories would let one tree's routes or collector reach another's files.
+    #[test]
+    fn overlapping_storage_directories_are_refused() {
+        for args in [
+            // The item-files tree would sit inside the content tree.
+            &["--storage-content-dir", "/srv/node"][..],
+            &["--storage-item-files-dir", "/srv/node/contents"],
+            &["--storage-scratch-dir", "/srv/node/contents/tmp"],
+            &[
+                "--storage-content-dir",
+                "/shared/blobs",
+                "--storage-item-files-dir",
+                "/shared/blobs/private",
+            ],
+        ] {
+            let settings =
+                storage_settings(&[&["--storage-root-folder", "/srv/node"][..], args].concat());
+            let err = storage_layout(&settings).unwrap_err().to_string();
+            assert!(err.contains("overlap"), "{args:?}: {err}");
+            assert!(err.contains("STORAGE_ROOT_FOLDER=/srv/node"), "{err}");
+        }
+    }
+
+    /// The store opens the directories the settings name, creating none under the root that an
+    /// override replaced.
+    #[tokio::test]
+    async fn the_store_opens_the_directories_the_settings_name() {
+        let base =
+            std::env::temp_dir().join(format!("catalyst-storage-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let content = base.join("content");
+        let settings = storage_settings(&[
+            "--storage-root-folder",
+            root.to_str().unwrap(),
+            "--storage-content-dir",
+            content.to_str().unwrap(),
+        ]);
+        let store = open_storage(&settings).await.unwrap();
+        assert_eq!(store.root(), content);
+        assert!(content.is_dir());
+        assert!(!root.join("contents").exists());
+        assert_eq!(
+            store.item_files().map(|items| items.root().to_path_buf()),
+            Some(root.join("item-files"))
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn the_collections_index_owns_each_named_network_once() {

@@ -1,5 +1,4 @@
 //! `catalyst serve`: builds every domain's state and router and runs the HTTP server.
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -250,17 +249,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         comms::gatekeeper::streaming::backfill_admin_place_keys(&pool).await?;
     }
 
-    let storage_root = Path::new(&config.node.storage_root_folder);
-    let storage = Arc::new(
-        storage::Storage::from_config(storage_root)
-            .await
-            .with_context(|| {
-                format!(
-                    "opening STORAGE_ROOT_FOLDER {}",
-                    config.node.storage_root_folder
-                )
-            })?,
-    );
+    let storage = Arc::new(crate::settings::open_storage(&config.node.storage).await?);
 
     storage.denylist().bind_authority(pool.clone());
 

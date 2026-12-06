@@ -4,6 +4,9 @@
 //!
 //! Local filesystem only: that is the only backend production ever ran.
 //!
+//! The trees and the upload scratch root can also be bound one by one ([`StorageLayout`],
+//! [`Storage::from_layout`]); the [`namespace`] registry declares every file namespace of the node.
+//!
 //! Locally generated snapshots (`content::snapshot_gen`) are content-addressed
 //! and stored beside the other blobs. Peer snapshots use temporary staging files.
 //!
@@ -46,12 +49,14 @@ pub const FAMILIES: &[dcl_metrics::Descriptor] = &[
 mod denylist;
 mod file_ids;
 pub mod gc;
+pub mod namespace;
 pub mod upload_spool;
 
 use content::set_times_to_now;
 pub use content::{CheckedContent, FileInfo, OpenedContent, Storage, store_file_copy_fallbacks};
 pub use denylist::Denylist;
 pub use file_ids::FileIds;
+pub use namespace::{Namespace, StorageLayout, TreeBinding};
 
 use crate::auth::is_canonical_cid;
 use sha1::{Digest, Sha1};
