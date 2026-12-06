@@ -574,7 +574,7 @@ fn top_creators_clamp_days(days: Option<i64>) -> i64 {
     clippy::cast_possible_truncation,
     reason = "clamped days and small constants"
 )]
-fn top_creators_min_sales(days: i64) -> i64 {
+pub(super) fn top_creators_min_sales(days: i64) -> i64 {
     let scaled =
         (days as f64 / TOP_CREATORS_DEFAULT_DAYS as f64) * TOP_CREATORS_MIN_SALES_PER_WINDOW as f64;
     (scaled.round() as i64).max(TOP_CREATORS_MIN_WINDOW_SALES_FLOOR)

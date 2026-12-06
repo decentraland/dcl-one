@@ -1,12 +1,16 @@
 //! Native 30-day standings. Each publisher attests its own marker only. Both
 //! networks add their contributions to the same revenue and catalogue totals.
 
+use std::sync::LazyLock;
+
 use axum::response::Response;
 use sqlx::{Connection, PgConnection, Row};
 use uuid::Uuid;
 
 use super::chain_walk::ChainNet;
-use super::shop::TopCreator;
+use super::shop::{
+    TOP_CREATORS_DEFAULT_DAYS, TOP_CREATORS_MIN_ITEMS, TopCreator, top_creators_min_sales,
+};
 use super::{items, listings, readers, trending_sales};
 
 const BUILD_PARTS: &str = concat!(
@@ -224,15 +228,24 @@ pub(super) async fn coverage(c: &mut PgConnection, from: i64) -> sqlx::Result<(b
         .await
 }
 
+// Keep the floors visible to PostgreSQL when it plans a prepared page against
+// the partial index. Both the tally and the indexed page use the same policy.
+static PAGE_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!("SELECT creator,least(volume,{max_volume}::numeric)::text AS volume_wei,
+        sales,items,collections FROM shop.creator_rail_standing WHERE window_start=$1 AND sales>={min_sales} AND items>={TOP_CREATORS_MIN_ITEMS}
+        ORDER BY least(volume,{max_volume}::numeric) DESC,creator LIMIT $2", min_sales=top_creators_min_sales(TOP_CREATORS_DEFAULT_DAYS), max_volume=u128::MAX)
+});
+
 pub(super) async fn page(
     c: &mut PgConnection,
     from: i64,
     first: i64,
 ) -> sqlx::Result<Vec<TopCreator>> {
-    let rows = sqlx::query("SELECT creator,least(volume,340282366920938463463374607431768211455::numeric)::text AS volume_wei,
-        sales,items,collections FROM shop.creator_rail_standing WHERE window_start=$1 AND sales>=5 AND items>=10
-        ORDER BY least(volume,340282366920938463463374607431768211455::numeric) DESC,creator LIMIT $2")
-        .bind(from).bind(first).fetch_all(c).await?;
+    let rows = sqlx::query(PAGE_SQL.as_str())
+        .bind(from)
+        .bind(first)
+        .fetch_all(c)
+        .await?;
     Ok(rows
         .iter()
         .map(|r| TopCreator {
@@ -245,4 +258,41 @@ pub(super) async fn page(
             profile: None,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn creator_rail_page_can_seek_its_partial_index_with_a_generic_plan() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("SET LOCAL enable_seqscan=off; SET LOCAL enable_sort=off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let explain = format!(
+            "EXPLAIN (GENERIC_PLAN, COSTS OFF, FORMAT JSON) {}",
+            PAGE_SQL.as_str()
+        );
+        let plan: serde_json::Value = sqlx::raw_sql(sqlx::AssertSqlSafe(explain))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+            .get(0);
+        let limit = &plan[0]["Plan"];
+        assert_eq!(limit["Node Type"], "Limit", "{plan}");
+        let scan = &limit["Plans"][0];
+        assert!(
+            matches!(
+                scan["Node Type"].as_str(),
+                Some("Index Scan" | "Index Only Scan")
+            ),
+            "{plan}"
+        );
+        assert_eq!(scan["Index Name"], "creator_rail_page", "{plan}");
+    }
 }
