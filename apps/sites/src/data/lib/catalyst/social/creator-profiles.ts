@@ -1,7 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { z } from "zod";
 
-import { PROFILE_FACES_PATH } from "@web-core/catalyst/memberProfiles";
+import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
 
 import { profileFaceUrl } from "../../auth/profile-face-url";
 import { postPublicJSON } from "../client";
@@ -45,7 +45,7 @@ export async function fetchCreatorProfiles(
   signal?: AbortSignal,
 ): Promise<CreatorProfiles> {
   if (!addresses.length) return {};
-  const rows = await postPublicJSON(PROFILE_FACES_PATH, { ids: addresses }, { signal });
+  const rows = await postProfileFaces((path) => postPublicJSON(path, { ids: addresses }, { signal }));
   const out: CreatorProfiles = {};
   for (const entry of ProfilesEnvelope.parse(rows)) {
     const avatar = entry.avatars[0];

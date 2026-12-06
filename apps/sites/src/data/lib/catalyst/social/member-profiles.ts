@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { PROFILE_FACES_PATH } from "@web-core/catalyst/memberProfiles";
+import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
 
 import { profileFaceUrl } from "../../auth/profile-face-url";
 import { siteBase } from "../bases";
@@ -82,11 +82,8 @@ export async function fetchMemberProfiles(
   const faceBase = named ? base : siteBase();
   const profiles: MemberProfiles = {};
   for (let i = 0; i < addresses.length; i += BATCH) {
-    const batch = await postPublicJSON(
-      PROFILE_FACES_PATH,
-      { ids: addresses.slice(i, i + BATCH) },
-      { ...opts, base, allowEmpty: true },
-    );
+    const ids = addresses.slice(i, i + BATCH);
+    const batch = await postProfileFaces((path) => postPublicJSON(path, { ids }, { ...opts, base, allowEmpty: true }));
     for (const envelope of Array.isArray(batch) ? batch : []) {
       // One unreadable profile must not cost the rest of its batch their names.
       const parsed = Envelope.safeParse(envelope);
