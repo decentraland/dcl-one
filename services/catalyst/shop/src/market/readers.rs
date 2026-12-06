@@ -114,6 +114,8 @@ pub struct Caches {
     pub(super) ranked_profiles: super::search::RankedProfilePages,
     /// At most one ranked profile SQL read per node, including distinct pages.
     pub(super) ranked_profile_reader: Arc<tokio::sync::Mutex<()>>,
+    /// Wake queued callers when their ranked page may now be in the memo.
+    pub(super) ranked_profile_ready: tokio::sync::watch::Sender<()>,
     /// The keys a background read is refreshing, or whose last refresh failed
     /// ([`Caches::begin_refresh`]).
     refreshing: parking_lot::Mutex<HashMap<String, Refresh>>,
@@ -168,6 +170,7 @@ impl Default for Caches {
             m10: TtlMap::bounded(Ttl::M10.duration(), MAX_ENTRIES),
             m15: TtlMap::bounded(Ttl::M15.duration(), MAX_ENTRIES),
             ranked_profile_reader: Arc::default(),
+            ranked_profile_ready: tokio::sync::watch::Sender::new(()),
             ranked_profiles: TtlMap::bounded(Duration::from_secs(2), 64),
             refreshing: parking_lot::Mutex::default(),
             next_claim: AtomicU64::new(0),

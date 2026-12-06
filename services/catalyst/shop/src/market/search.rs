@@ -405,43 +405,62 @@ async fn seek_ranked_page(
 ) -> anyhow::Result<Arc<RankedProfilePage>> {
     let deadline = tokio::time::Instant::now() + DIRECTORY_WAIT;
     let key = (sources.to_owned(), addresses.to_vec());
-    if let Some(page) = state.readers.ranked_profiles.get_fresh(&key) {
-        return Ok(page);
-    }
-    // Waiting belongs to the request. Only the permit holder may leave a
-    // read running after a disconnect. Recheck the page under the permit.
-    let reader = tokio::time::timeout_at(
-        deadline,
-        Arc::clone(&state.readers.ranked_profile_reader).lock_owned(),
-    )
-    .await?;
-    if let Some(page) = state.readers.ranked_profiles.get_fresh(&key) {
+    let mut ready = state.readers.ranked_profile_ready.subscribe();
+    let cached = || state.readers.ranked_profiles.get_fresh(&key);
+    // Keep our place in the reader queue while other pages publish. If our
+    // own page appears, use it immediately even while another reader runs.
+    let wait_for_page = async {
+        loop {
+            if let Some(page) = cached() {
+                return page;
+            }
+            ready.changed().await.expect("the state owns the sender");
+        }
+    };
+    let reader = tokio::select! {
+        biased;
+        page = wait_for_page => return Ok(page),
+        () = tokio::time::sleep_until(deadline) => anyhow::bail!("profile seek deadline expired"),
+        reader = Arc::clone(&state.readers.ranked_profile_reader).lock_owned() => reader,
+    };
+    if let Some(page) = cached() {
         return Ok(page);
     }
     let state = Arc::clone(state);
     let task = tokio::spawn(async move {
         let _reader = reader;
-        let mut read =
-            tokio::time::timeout_at(deadline, catalogue::profile_preflight(&state, deadline))
-                .await?
-                .map_err(|r| anyhow::anyhow!("profile preflight returned {}", r.status()))?;
-        anyhow::ensure!(read.sources() == key.0, "catalogue sources changed");
-        anyhow::ensure!(
-            tokio::time::Instant::now() < deadline,
-            "profile seek deadline expired"
-        );
-        // PostgreSQL bounds the SELECT itself. Keep the permit until the
-        // backend replies, even if the HTTP deadline expires first.
-        catalogue::limit_statement_to(&mut read.tx, deadline).await?;
-        let rows = sqlx::query_as(include_str!("ranked_profiles.sql"))
-            .bind(&key.1)
-            .fetch_all(&mut *read.tx)
-            .await?;
-        let page = Arc::new(RankedProfilePage {
-            rows,
-            stamp: read.stamp(),
-        });
+        let mut connection = tokio::time::timeout_at(deadline, state.pool.acquire()).await??;
+        let exchange = async {
+            use sqlx::Connection;
+            let mut tx = connection
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .await?;
+            let (sources, stamp) = catalogue::profile_preflight(&state, &mut tx, deadline).await?;
+            anyhow::ensure!(sources == key.0, "catalogue sources changed");
+            catalogue::limit_statement_to(&mut tx, deadline).await?;
+            let rows = sqlx::query_as(include_str!("ranked_profiles.sql"))
+                .bind(&key.1)
+                .fetch_all(&mut *tx)
+                .await?;
+            let page = Arc::new(RankedProfilePage { rows, stamp });
+            tx.rollback().await?;
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "profile seek deadline expired"
+            );
+            Ok::<_, anyhow::Error>(page)
+        };
+        let page = match tokio::time::timeout_at(deadline, exchange).await {
+            Ok(Ok(page)) => page,
+            result => {
+                // A server-side timeout cannot end a stalled network reply.
+                // Discard the socket and free its pool slot without awaiting cleanup.
+                drop(connection.detach());
+                return result?;
+            }
+        };
         state.readers.ranked_profiles.insert(key, Arc::clone(&page));
+        state.readers.ranked_profile_ready.send_replace(());
         Ok::<_, anyhow::Error>(page)
     });
     tokio::time::timeout_at(deadline, task).await??
@@ -1021,6 +1040,9 @@ pub async fn get_search_suggest(
 }
 
 #[cfg(test)]
+mod ranked_profile_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1035,143 +1057,6 @@ mod tests {
             items,
             collections: 1,
         }
-    }
-
-    async fn admit_mirror_profiles(pool: &sqlx::PgPool) {
-        sqlx::query(
-            "INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
-            SELECT m,n,'test',timezone('UTC',now()) FROM unnest(ARRAY['collections','items']) m
-            CROSS JOIN unnest(ARRAY['ethereum','matic']) n",
-        )
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn ranked_profiles_releases_a_blocked_preflight_connection() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
-            return;
-        };
-        let state =
-            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        admit_mirror_profiles(&pool).await;
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE shop.collection_projection IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        assert!(
-            ranked_profiles(&state, "mirror", &["missing".to_string()])
-                .await
-                .is_none()
-        );
-        // The blocker still owns one connection. The seek must release the other.
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            sqlx::query("SELECT 1").execute(&pool),
-        )
-        .await
-        .expect("seek released its backend")
-        .unwrap();
-        lock.rollback().await.unwrap();
-        assert_eq!(
-            ranked_profiles(&state, "mirror", &["missing".to_string()]).await,
-            Some(HashMap::new()),
-            "the same page can seek immediately after its deadline"
-        );
-    }
-
-    #[tokio::test]
-    async fn ranked_profiles_can_seek_immediately_after_a_source_handover() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
-            return;
-        };
-        let state =
-            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        admit_mirror_profiles(&pool).await;
-        let addresses = ["missing".to_string()];
-        assert!(
-            ranked_profiles(&state, "index:ethereum|index:matic", &addresses)
-                .await
-                .is_none()
-        );
-        assert_eq!(
-            ranked_profiles(&state, "mirror", &addresses).await,
-            Some(HashMap::new())
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_ranked_profiles_share_one_admitted_read() {
-        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
-            return;
-        };
-        let state =
-            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        admit_mirror_profiles(&pool).await;
-        let held = pool.acquire().await.unwrap();
-        let ids = ["missing".to_string()];
-        let leader = ranked_profiles(&state, "mirror", &ids);
-        let follower = ranked_profiles(&state, "mirror", &ids);
-        tokio::pin!(leader, follower);
-        assert!(futures::poll!(&mut leader).is_pending());
-        assert!(futures::poll!(&mut follower).is_pending());
-        drop(held);
-        assert_eq!(leader.await, Some(HashMap::new()));
-
-        // Occupy the only connection. The overlapping caller can finish only
-        // from the leader's result. It cannot run another preflight.
-        let _held = pool.acquire().await.unwrap();
-        assert_eq!(follower.await, Some(HashMap::new()));
-    }
-
-    #[tokio::test]
-    async fn ranked_profiles_keep_the_reader_when_the_first_caller_disconnects() {
-        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
-            return;
-        };
-        let state =
-            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        admit_mirror_profiles(&pool).await;
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-
-        let caller_state = Arc::clone(&state);
-        let first = tokio::spawn(async move {
-            ranked_profiles(&caller_state, "mirror", &["missing".into()]).await
-        });
-        tokio::time::timeout(DIRECTORY_WAIT, async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
-                 AND database = (SELECT oid FROM pg_database WHERE datname=current_database())
-                 AND relation = 'content.active_pointers'::regclass)",
-            )
-            .fetch_one(&mut *lock)
-            .await
-            .unwrap()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the first caller reached the locked SELECT");
-
-        first.abort();
-        assert!(first.await.unwrap_err().is_cancelled());
-        assert!(
-            state.readers.ranked_profile_reader.try_lock().is_err(),
-            "the database still has the first read"
-        );
-        let ids = ["missing".into()];
-        let follower = ranked_profiles(&state, "mirror", &ids);
-        tokio::pin!(follower);
-        assert!(futures::poll!(&mut follower).is_pending());
-        lock.rollback().await.unwrap();
-        assert_eq!(follower.await, Some(HashMap::new()));
     }
 
     /// A feed never waits long on the creator directory. With none read yet and that read held up
