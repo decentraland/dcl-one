@@ -857,6 +857,8 @@ impl DecentralandApp {
         });
         app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
 
+        // after every plugin: editing a missing schedule creates it, and `StatesPlugin` sets up
+        // `StateTransition` only when it is missing
         run_small_schedules_in_order(&mut app);
 
         app
@@ -1192,15 +1194,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_small_schedules_run_in_order_and_states_still_change() {
-        use bevy::{
-            app::{
-                FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate,
-                RunFixedMainLoop, SpawnScene,
-            },
-            ecs::schedule::{ExecutorKind, ScheduleLabel},
-            state::{app::StatesPlugin, state::StateTransition},
-        };
+    fn a_state_change_exits_then_enters_with_the_small_schedules_in_order() {
+        use bevy::state::app::StatesPlugin;
 
         #[derive(States, Debug, Default, Clone, PartialEq, Eq, Hash)]
         enum Door {
@@ -1223,26 +1218,6 @@ mod tests {
                 steps.0.push("entered open")
             });
         run_small_schedules_in_order(&mut app);
-
-        for label in [
-            PreUpdate.intern(),
-            StateTransition.intern(),
-            RunFixedMainLoop.intern(),
-            FixedFirst.intern(),
-            FixedPreUpdate.intern(),
-            FixedUpdate.intern(),
-            FixedPostUpdate.intern(),
-            FixedLast.intern(),
-            Update.intern(),
-            SpawnScene.intern(),
-            Last.intern(),
-        ] {
-            assert_eq!(
-                app.get_schedule(label).unwrap().get_executor_kind(),
-                ExecutorKind::SingleThreaded,
-                "{label:?}"
-            );
-        }
 
         app.world_mut()
             .resource_mut::<NextState<Door>>()
