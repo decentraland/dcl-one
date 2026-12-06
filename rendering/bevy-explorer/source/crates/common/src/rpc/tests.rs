@@ -481,6 +481,41 @@ fn a_binary_crdt_receiver_reads_a_payload_encoded_as_a_number_list() {
     assert_eq!(decoded.data, [0, 127, 128, 255]);
 }
 
+// a receiver with binary payloads off still reads a peer that sends them binary; the switch is
+// read once per process, so the receiver is a child process with it off
+#[test]
+fn a_crdt_receiver_with_binary_payloads_off_reads_a_binary_payload() {
+    const CHILD: &str = "DCL_COMMON_CHILD_TEST";
+    let name = format!(
+        "{}::a_crdt_receiver_with_binary_payloads_off_reads_a_binary_payload",
+        module_path!().split_once("::").unwrap().1
+    );
+    if std::env::var(CHILD).as_deref() != Ok(name.as_str()) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, &name)
+            .env("DCL_IPC_BINARY_CRDT", "0")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child {name} failed: {:?}\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(with = "super::crdt_bytes")]
+        data: Vec<u8>,
+    }
+    // fixarray of 1, then bin8 of length 4 and the bytes verbatim
+    let decoded: Entry = rmp_serde::from_slice(&[0x91, 0xc4, 4, 0, 127, 128, 255]).unwrap();
+    assert_eq!(decoded.data, [0, 127, 128, 255]);
+}
+
 // what the engine and the scene host exchange is a reply already encoded, inside a frame: the
 // frame carries it as one binary value, whatever bytes it holds
 #[test]
