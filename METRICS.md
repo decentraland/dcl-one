@@ -1670,3 +1670,36 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 ### Continued passes
 
 A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the PostgreSQL 17.6 copy described above, the orders and names past a position took 7 and 25 buffers for 6 rows each: one range of each position index per registry, plus a log probe per name. Trades and rentals are read whole.
+
+## Polygon curation repair counts and rows
+
+At a published collections height, the count and rowless queries each probed
+16,791 historical receipts. Their top-level plans touched 89,574 and 73,139
+shared buffers in 308 and 228 ms respectively. Filtering receipts first
+still examined 89,048 collection events and checked the item histories of
+1,610 receiptless rescues. Every one failed the eligibility rule. That rewrite
+used 49,952 and 49,955 buffers for empty debt. Replaying only the collection
+with the most add, rescue and approval events at that height (249) used 725
+buffers and 2.02 ms in a generic plan, with 225 receipt probes.
+
+An isolated PostgreSQL 17 fixture contained 48,000 adds, 17,800 rescues and
+7,400 approvals across 800 collections. The status job's initial publication
+checked all 23,600 eligible positions. The following measurements sum shared
+hits and reads in warm generic plans. Removing one receipt made one collection
+dirty and left one row to repair.
+
+| Query | Published, empty | One dirty collection | Full replay, same dirty fixture |
+| --- | ---: | ---: | ---: |
+| Count and distinct unknown collections | 6 | 212 | 72,242 |
+| Ordered rowless positions and original event payload | 11 | 213 | 72,242 |
+
+Published empty reads touched no historical event or receipt. The dirty reads
+probed 31 receipts in the affected collection. Immediately after inserting
+and consuming the initial 23,600 receipt marks and 2,400 collection marks,
+the empty reads touched 165 and 166 buffers. Marking all 800 collections
+dirty cost 156,600 and 156,605 buffers to replay their histories separately.
+
+A separate local database restart before each steady empty read gave 0.22 ms
+execution for counts and 0.21 ms for repair rows, with 3 and 3 shared reads
+respectively. The operating system retained its file cache. A first fill or chain
+switch still incurs a full replay.
