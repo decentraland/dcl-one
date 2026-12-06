@@ -1697,10 +1697,21 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
             "{net:?}: past the backoff"
         );
 
-        // A row held without a digest and never marked (as an older binary
-        // left it) is settled on the next fold.
+        // A row held without a digest and never marked, with no queue row
+        // (as an older binary left it before this one's first pass), is
+        // settled by the network's one-time scan.
         sqlx::query("UPDATE shop.trade_chain_state SET digest = NULL, status = 'open', digest_failed_at = NULL WHERE trade_id = $1::uuid")
             .bind(&kept.0)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM shop.trade_fold_queue WHERE trade_id = $1::uuid")
+            .bind(&kept.0)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM shop.trade_digest_scanned WHERE network = $1")
+            .bind(net.db_name())
             .execute(&db.pool)
             .await
             .unwrap();
@@ -1717,8 +1728,16 @@ async fn a_v3_cancellation_applies_on_the_stored_digest_and_a_trade_without_one_
         assert_eq!(
             chain_state(&db.pool, &kept.0).await,
             (Some(kept.1.clone()), "cancelled".to_string(), false),
-            "{net:?}: an unmarked row without a digest is retried at once"
+            "{net:?}: the scan settles an unmarked row without a digest"
         );
+        let scanned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM shop.trade_digest_scanned WHERE network = $1)",
+        )
+        .bind(net.db_name())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(scanned, "{net:?}: the scan is not run again");
         db.drop().await;
     }
 }

@@ -6733,7 +6733,26 @@ matching published LAND authorization fold.
 
 The digest step selects at most 2,000 V3 trades of the network per
 statement: those without a verdict row, and those whose row has no digest
-and no failure newer than 10 minutes. For each trade it takes the stored
+and no failure newer than 10 minutes. It reads them where they are
+recorded, not by testing every trade of the network:
+- the queued trades (`shop.trade_fold_queue`, below). A trade without a
+  verdict row is queued from its insert. The fold keeps the row of a V3
+  trade the step has not settled yet, with neither a digest nor a failure,
+  so a trade the fold reached first is still named there;
+- the failures due again, through `trade_chain_state_digest_failed_idx`
+  (only failed rows: the other contracts' trades have no digest either, and
+  never a failure);
+- once per network, every V3 trade, as the step did on every pass before the
+  queue. The network enters `shop.trade_digest_scanned` in the fold's
+  transaction once a pass's step left nothing, and from then the step reads
+  the two sources above. A row an earlier binary's fold wrote before the step
+  reached its trade, with no queue row left, is read there once. A database
+  that gained the queue before this scan can hold such a row only from that
+  window, and the scan reads it. Outside that window none appears. If one
+  ever did, a rebuild would read it: a rebuild queues every trade of the
+  network again.
+
+For each trade it takes the stored
 digest when the signature recovers the signer over it. Otherwise it rebuilds
 the digest from the row on the same condition. A trade that gains a digest
 is refolded (`folded_block = -1`). A trade that cannot get one is marked
@@ -6753,16 +6772,20 @@ testing every trade:
   the fold last ran on its network, keyed by the trade's network in lower
   case. A statement trigger on `shop.trades` fills it for every writer.
   Another queues a trade again under its new network when an update
-  changes it, moving its row. The fold deletes its network's rows on its
-  statement's snapshot and folds the trades among them that still have no
-  folded verdict. A trade on no walked network stays queued.
+  changes it, moving its row. The fold folds the queued trades of its
+  network that still have no folded verdict and deletes their rows on its
+  statement's snapshot, except a V3 trade's that the digest step has not
+  settled yet, which the next pass's step reads. A trade on no walked
+  network stays queued.
 - **`trade_chain_state_unfolded_idx`.** It indexes the verdicts at
   `folded_block = -1`: a new digest, or a rewind. The fold takes those whose
   trade is on its network, by the trade's network as the full scan read it,
   not by the network stored on the verdict.
 
 A rebuild deletes the network's verdicts and refolds every trade, so it
-needs neither. The signature arm looks up each event's trade by its unique
+needs neither. It also queues every trade of the network again, in its own
+transaction, because the digests went with the verdicts and the digest step
+names V3 trades from the queue. The signature arm looks up each event's trade by its unique
 `hashed_signature`. A join let the planner hash every trade whenever it
 expected many events past the cursor.
 

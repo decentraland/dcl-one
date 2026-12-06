@@ -16771,6 +16771,22 @@ CREATE INDEX trade_chain_state_digest_idx ON shop.trade_chain_state (digest) WHE
 -- step sets -1 on a new digest, and a rewind on every verdict of the
 -- network; the fold sets the block it folded. Empty between passes.
 CREATE INDEX trade_chain_state_unfolded_idx ON shop.trade_chain_state (trade_id) WHERE folded_block < 0;
+-- The digest step's retries: the verdicts whose digest could not be
+-- established, by their last failure. Only failures: the rows of trades on
+-- the other contracts have no digest either, and never a failure.
+CREATE INDEX trade_chain_state_digest_failed_idx ON shop.trade_chain_state (digest_failed_at)
+    WHERE digest IS NULL AND digest_failed_at IS NOT NULL;
+
+-- The networks whose digest step read every V3 trade once, as the step did
+-- on every pass before the queue: from then it reads the queued trades and
+-- the failures due again. A database that gains this table reads its trades
+-- once per network, so a verdict row the queue no longer names (a fold of an
+-- earlier binary wrote it before the step reached its trade) gets its
+-- digest. Written in the fold's transaction once a pass's step left nothing.
+CREATE TABLE shop.trade_digest_scanned (
+    network text PRIMARY KEY,
+    scanned_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now())
+);
 
 -- The trades inserted since the trade-events fold last ran on their
 -- network: the fold's work for trades with no verdict row, recorded when a
