@@ -368,6 +368,78 @@ The owner is the seller with the most open legacy orders (1,409).
 | LAND browse, `isLand` + on sale, recently listed | 5.7 s, 20,302 read | 1.15 s, 4,012 read | 1.16 s, 2,520 read | 0.15 s |
 | NAMEs, `category=ens` + on sale | 1.1 s, 693 read | 1.0 s | 0.21 s, 1,550 read | 0.10 s |
 
+A separate PostgreSQL 17.6 rehearsal exercised the HTTP Account handler with
+the live trade reader, a synthetic Polygon collection and the same page size.
+The large seller had 1,409 open orders, the small seller had one. Each pair
+returned byte-identical JSON, including the total and attached orders.
+Neither page returned estate parcels or rentals. The table counts shared
+execution hits plus reads, summed once per route statement. The elapsed
+times are single local observations with plan collection enabled.
+
+| Seller and reader | Pre-page buffers | Page and attached orders, buffers | HTTP time |
+| --- | ---: | ---: | ---: |
+| Large, exact | 44 | 28,253 | 60 ms |
+| Large, published rank | 43 | 299 | 88 ms |
+| Small, exact | 44 | 53 | 31 ms |
+| Small, published rank | 43 | 63 | 17 ms |
+
+The synthetic database had no latest-sale publication. A separate populated
+Polygon input admission checked 6,251 eligible collections for a missing NFT
+watch, used 15,474 buffers and took 37.0 and 39.9 ms in two runs. That check
+precedes the seller page. These local HTTP samples used resident data.
+
+A separate 24-estate page had 411 fixed execution buffers with no children.
+Returning 2,400 parcels raised the total to 445. Adding 24 open listings
+with one period each raised it to 664. Adding another 8,191 periods raised
+it to 747. Each complete response matched the exact reader. The observed
+increases were 0.015 buffers per parcel, 9.125 per listing including its
+first period, and 0.011 per additional period (rounded up). All rental
+asset seeks were included in fixed work. The budget allocates four buffers
+per parcel, twenty per open listing and two per period in addition to the
+500 fixed buffers. The four resident-data HTTP calls took 16–37 ms.
+
+A second PostgreSQL 17.6 rehearsal used the two captured sellers’ orders,
+NFTs, items, collections and watches, with addresses remapped consistently.
+The catalogue held about 5.5 million NFTs and 157,686 trades. Its legacy
+order table contained the 1,410 captured orders. Synthetic sales publication
+covered 6,251 Polygon collection watches and 234 backfills. Each timed
+loopback HTTP GET ran after an independent PostgreSQL restart and file-cache
+eviction. A maintenance connection found zero target-database shared buffers
+before the request. Timing ended on receipt of the complete body. Separate
+cold requests supplied execution buffers. The temporary construction index
+and staging tables had been removed before measurement.
+
+| Seller and reader | Cold HTTP | Pre-page buffers | Page and orders | Returned / total |
+| --- | ---: | ---: | ---: | ---: |
+| Large, exact | 1,085.6 ms | 21,050 | 1,699,415 | 24 / 1,409 |
+| Large, ranked | 185.5 ms | 21,052 | 468 | 24 / 1,409 |
+| Small, exact | 148.2 ms | 21,050 | 2,325 | 1 / 1 |
+| Small, ranked | 90.0 ms | 21,052 | 80 | 1 / 1 |
+
+Each response matched its exact counterpart byte for byte, including its
+winning orders. Both sellers returned zero parcels, rental listings and
+periods. The large ranked page used 7 buffers to select source variants,
+61 for ranks and totals and 400 for hydration. The two missing-watch checks
+used 1,681 and 19,120 buffers. Deducting both leaves 251 other admission
+buffers, including 211 for backfill comparisons. The corresponding fixed
+work is 719 buffers on the large route and 331 on the small route. The
+complete large route exceeds the 500-buffer target.
+
+For one token in a large collection, the writer's trade-reference lookup used
+1,394 shared buffers with the guarded numeric comparison and 29 with an
+equality seek on `trade_assets_erc721_token_idx`. Replaying the final SQL on
+the catalogue fixture used 1,389 and 29 buffers respectively. Both returned
+the same two trades. Across all 139,424 eligible trade legs, the two
+predicates selected identical keys and multiplicities.
+
+In the single-collection synthetic writer test, a competing source transaction
+was already waiting on the publication lock when the measured mutation
+started. Twenty single-token transfers took 89 ms at p95 and 127 ms worst
+through the competing commit. Six whole-collection deletions and restorations
+took 1.77 s median and 2.40 s worst. Twenty small cursor moves took 29 ms at
+p95, and twenty clock updates took 22 ms at p95. Those times include the
+competing transaction's own commit and the local client barrier.
+
 **Before.** `on_sale` held every listed token: 75,764 of them, from all 73,154 open, unexpired legacy orders and 2,624 v3 listings.
 - An owner's read probed `nft_pkey` once per listed token to find the owner's: 74,170 probes in the count and again in the page. That cost 32,597 + 14,609 blocks read on run 1.
 - The LAND and NAMEs reads spent most of their time in `v3_listed`, which checked 19,298 public listing legs (3.9 s and 5.5k blocks read cold for LAND), and in the `nft_order` sequential scan (13,716 blocks).

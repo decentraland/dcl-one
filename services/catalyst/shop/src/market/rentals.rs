@@ -20,6 +20,7 @@ use crate::rentals::types::RentalListing;
 pub(super) async fn unclaimed_land(
     land: &mut crate::land_authz::indexer::ReadySnapshot,
     owner: &str,
+    account_generation: Option<i64>,
 ) -> Result<Vec<String>, axum::response::Response> {
     use super::chain_walk::{self, ChainNet};
     use super::{Source, unavailable};
@@ -44,21 +45,34 @@ pub(super) async fn unclaimed_land(
         ));
     };
     let registries = chain.registries();
-    let behind: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
+    let behind: bool = if let Some(active) = account_generation {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM shop.account_listing_custody
+            WHERE generation=$1 AND arrival_block>$2 AND arrival_block<=$3)",
+        )
+        .bind(active)
+        .bind(head)
+        .bind(land_head)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(super::readers::index_read_error)?
+    } else {
+        sqlx::query_scalar(
+            "SELECT EXISTS (
             SELECT 1 FROM land_authz.authz_event e
             JOIN land_authz.token_right t USING (token_address,token_id)
             WHERE e.block_number > $1 AND e.block_number <= $4 AND e.kind='transfer'
               AND e.token_address=ANY($2) AND t.owner=$3
         )",
-    )
-    .bind(head)
-    .bind(registries.as_slice())
-    .bind(chain.venue())
-    .bind(land_head)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(super::readers::index_read_error)?;
+        )
+        .bind(head)
+        .bind(registries.as_slice())
+        .bind(chain.venue())
+        .bind(land_head)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(super::readers::index_read_error)?
+    };
     if behind {
         tracing::debug!(
             rentals_folded_block = head,
@@ -68,6 +82,10 @@ pub(super) async fn unclaimed_land(
             Source::RentalsIndex,
             "The rentals index has not reached the transfer into custody",
         ));
+    }
+    if account_generation.is_some() {
+        // Seller attribution is included in the admitted Account rank.
+        return Ok(Vec::new());
     }
     sqlx::query_scalar(
         "WITH candidates AS (
@@ -128,12 +146,13 @@ pub(super) async fn require_sepolia_listings(
 /// The old `get_open_rentals` bound.
 pub const NEWEST_LISTINGS: i64 = 1000;
 
-const COLUMNS: &str = "SELECT r.id, r.contract_address, r.token_id::text AS token_id, r.network, r.chain_id, r.expiration, \
+const LISTING: &str = "SELECT r.id, r.contract_address, r.token_id::text AS token_id, r.network, r.chain_id, r.expiration, \
      r.nonces, r.signature, r.rental_contract_address, r.status::text AS status, r.target, r.rented_days, \
      r.created_at, r.updated_at, r.started_at, l.lessor, l.tenant, a.nft_id, a.category, a.search_text, \
      (SELECT jsonb_agg(jsonb_build_array(p.min_days::text, p.max_days::text, p.price_per_day::text) ORDER BY p.min_days) \
-        FROM signatures.rental_periods p WHERE p.rental_id = r.id) AS periods \
-     FROM signatures.rentals r \
+        FROM signatures.rental_periods p WHERE p.rental_id = r.id) AS periods";
+
+const SOURCES: &str = "FROM signatures.rentals r \
      JOIN signatures.rental_listings l ON l.id = r.id \
      JOIN signatures.rental_assets a ON a.contract_address = r.contract_address AND a.token_id = r.token_id \
      WHERE EXISTS (SELECT 1 FROM signatures.rental_periods p WHERE p.rental_id = r.id) ";
@@ -163,11 +182,40 @@ pub async fn listings_of_nfts<'e>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{COLUMNS} AND r.chain_id=$3 AND a.nft_id = ANY($1) AND r.status = ANY($2::signatures.rental_status[]) ORDER BY r.created_at, r.id"
+        "{LISTING} {SOURCES} AND r.chain_id=$3 AND a.nft_id = ANY($1) AND r.status = ANY($2::signatures.rental_status[]) ORDER BY r.created_at, r.id"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(nft_ids)
         .bind(statuses)
+        .bind(chain_id)
+        .fetch_all(conn)
+        .await?;
+    Ok(rows.iter().map(row_to_listing).collect())
+}
+
+/// The published Account page has at most 24 asset IDs. Issue one indexed
+/// rental lookup per distinct ID in the page, preserving listing order.
+pub(super) async fn account_open_listings(
+    conn: &mut sqlx::PgConnection,
+    chain_id: i64,
+    nft_ids: &[String],
+) -> Result<Vec<RentalListing>, sqlx::Error> {
+    if nft_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "{LISTING} FROM (SELECT DISTINCT unnest($1::text[]) AS id) k
+         CROSS JOIN LATERAL (SELECT a.* FROM signatures.rental_assets a
+             WHERE a.nft_id=k.id LIMIT 1) a
+         CROSS JOIN LATERAL (SELECT r.* FROM signatures.rentals r
+             WHERE r.contract_address=a.contract_address AND r.token_id=a.token_id
+               AND r.status='open' AND r.chain_id=$2 LIMIT 1) r
+         JOIN signatures.rental_listings l ON l.id=r.id
+         WHERE EXISTS (SELECT FROM signatures.rental_periods p WHERE p.rental_id=r.id)
+         ORDER BY r.created_at,r.id"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(nft_ids)
         .bind(chain_id)
         .fetch_all(conn)
         .await?;
@@ -184,7 +232,7 @@ pub async fn newest_listings<'e>(
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{COLUMNS} AND r.chain_id=$3 AND r.status = ANY($1::signatures.rental_status[]) ORDER BY r.created_at DESC, r.id LIMIT $2"
+        "{LISTING} {SOURCES} AND r.chain_id=$3 AND r.status = ANY($1::signatures.rental_status[]) ORDER BY r.created_at DESC, r.id LIMIT $2"
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(statuses)
@@ -262,6 +310,15 @@ mod tests {
         let got = listings_of_nfts(&pool, 1, std::slice::from_ref(&nft_id), &statuses(&[]))
             .await
             .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        let account = account_open_listings(&mut connection, 1, &[nft_id.clone(), nft_id.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&account).unwrap(),
+            serde_json::to_value(&got).unwrap()
+        );
+        drop(connection);
         assert_eq!(
             got.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
             [open.as_str()]

@@ -109,6 +109,27 @@ enum PostureCommand {
 
 #[derive(Subcommand)]
 enum ShopCommand {
+    /// Build a hidden Account on-sale generation with the reader's mirror policy.
+    AccountListingsBuild {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long, env = "TRADES_SYNC_UPSTREAM_URL", hide_env_values = true)]
+        trades_sync_upstream_url: Option<String>,
+        #[arg(long, env = "TRADES_SYNC_INTERVAL_SECS", default_value_t = 900)]
+        trades_sync_interval_secs: u64,
+    },
+    /// Publish a completed Account generation after applying its captured changes.
+    AccountListingsActivate {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long)]
+        generation: i64,
+    },
+    /// Switch Account reads back to the exact reader.
+    AccountListingsRollback {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
     /// Move a chain notification producer's cursor (`shop.notification_cursor`)
     /// back, with its replay floor, so its next passes announce every sale,
     /// royalty, rental or transfer after that point again (runbook:
@@ -870,6 +891,52 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             db::bootstrap(&pool).await?;
             let out = content::denylist::import_file(&pool, &bytes, &added_by).await?;
             println!("{}", serde_json::to_string(&out)?);
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsBuild {
+                    database_url,
+                    trades_sync_upstream_url,
+                    trades_sync_interval_secs,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let age = trades_sync_upstream_url
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .is_none()
+                .then(|| {
+                    catalyst::shop::market::trades::max_age(std::time::Duration::from_secs(
+                        trades_sync_interval_secs.max(60),
+                    ))
+                });
+            let generation = catalyst::shop::market::account_listing::build(&pool, age).await?;
+            println!("{generation}");
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsActivate {
+                    database_url,
+                    generation,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            catalyst::shop::market::account_listing::activate(&pool, generation).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command: ShopCommand::AccountListingsRollback { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            sqlx::query("UPDATE shop.account_listing_state SET version=version+1,serving=false WHERE singleton").execute(&pool).await?;
             Ok(())
         }
         Command::Shop {

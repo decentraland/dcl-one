@@ -1307,8 +1307,14 @@ mod tests {
             "shop.trade_assets_item",
             "shop.nft",
         ] {
+            // Isolate the trade-listing guard from the overlapping Account guard.
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SET LOCAL shop.account_listing_offline_reset = on")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             let refused = sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {table} CASCADE")))
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await;
             assert!(
                 refused.is_err_and(|e| e.to_string().contains("offline reset")),
@@ -1316,7 +1322,7 @@ mod tests {
             );
         }
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+        sqlx::raw_sql("SET LOCAL shop.account_listing_offline_reset = on; SET LOCAL shop.trade_listing_offline_reset = on")
             .execute(&mut *tx)
             .await
             .unwrap();

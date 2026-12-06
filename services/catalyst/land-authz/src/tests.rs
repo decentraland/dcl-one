@@ -1151,8 +1151,8 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
         (tokens, accounts, estates)
     };
     let after_incremental = snapshot(db.pool.clone()).await;
-    sqlx::query(
-        "TRUNCATE land_authz.token_right, land_authz.account_right, land_authz.estate_land",
+    sqlx::raw_sql(
+        "DELETE FROM land_authz.token_right; DELETE FROM land_authz.account_right; DELETE FROM land_authz.estate_land",
     )
     .execute(&db.pool)
     .await
