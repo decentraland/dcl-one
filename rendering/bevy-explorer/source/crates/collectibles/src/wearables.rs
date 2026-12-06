@@ -570,9 +570,16 @@ pub struct UsedWearables(pub HashSet<CollectibleUrn<Wearable>>);
 
 fn retain_wearables(
     used: Query<&UsedWearables>,
+    changed_used: Query<(), Changed<UsedWearables>>,
+    mut removed_used: RemovedComponents<UsedWearables>,
     mut collectibles: ResMut<Collectibles<Wearable>>,
     frame: Res<FrameCount>,
 ) {
+    let any_removed = removed_used.read().count() > 0;
+    if changed_used.is_empty() && !any_removed && !collectibles.has_due_expiry(frame.0) {
+        return;
+    }
+
     let urns = used.iter().fold(
         HashSet::<&CollectibleUrn<Wearable>>::default(),
         |mut urns, used| {

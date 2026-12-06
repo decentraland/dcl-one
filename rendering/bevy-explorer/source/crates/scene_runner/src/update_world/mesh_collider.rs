@@ -280,6 +280,43 @@ struct ColliderState {
     placed: bool,
 }
 
+enum EntityColliders {
+    One([(ColliderId, ColliderHandle); 1]),
+    Many(Vec<(ColliderId, ColliderHandle)>),
+}
+
+impl EntityColliders {
+    #[inline]
+    fn as_slice(&self) -> &[(ColliderId, ColliderHandle)] {
+        match self {
+            Self::One(single) => single.as_slice(),
+            Self::Many(many) => many.as_slice(),
+        }
+    }
+
+    fn push(&mut self, item: (ColliderId, ColliderHandle)) {
+        match self {
+            Self::Many(many) => many.push(item),
+            Self::One(_) => {
+                if let Self::One([first]) = std::mem::replace(self, Self::Many(Vec::new())) {
+                    *self = Self::Many(vec![first, item]);
+                }
+            }
+        }
+    }
+
+    /// Removes `id` and returns `true` if no colliders remain for this entity.
+    fn remove(&mut self, id: &ColliderId) -> bool {
+        match self {
+            Self::One([single]) => &single.0 == id,
+            Self::Many(many) => {
+                many.retain(|(cid, _)| cid != id);
+                many.is_empty()
+            }
+        }
+    }
+}
+
 #[derive(Component, Default)]
 pub struct SceneColliderData {
     /// Every change a query can see (a collider added, removed, moved, reshaped, or switched on
@@ -289,6 +326,9 @@ pub struct SceneColliderData {
     /// overlaps.
     collider_set: ColliderSet,
     scaled_collider: bimap::BiMap<ColliderId, ColliderHandle>,
+    /// Per-entity index over `scaled_collider` so `closest_point_to_entity` checks only the
+    /// target entity's colliders instead of scanning every collider in the scene.
+    entity_colliders: HashMap<SceneEntityId, EntityColliders>,
     collider_state: HashMap<ColliderId, ColliderState>,
     bvh: BroadPhaseBvh,
     changes: ColliderChanges,
@@ -515,6 +555,14 @@ impl SceneColliderData {
         let handle = self.collider_set.insert(new_collider);
         self.changes.changed(handle, groups);
         self.scaled_collider.insert(id.to_owned(), handle);
+        match self.entity_colliders.entry(id.entity) {
+            bevy::platform::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(EntityColliders::One([(id.to_owned(), handle)]));
+            }
+            bevy::platform::collections::hash_map::Entry::Occupied(mut o) => {
+                o.get_mut().push((id.to_owned(), handle));
+            }
+        }
         debug!("set {id:?} collider");
     }
 
@@ -1453,25 +1501,65 @@ impl SceneColliderData {
         entity: SceneEntityId,
         collision_mask: u32,
     ) -> Option<(Vec3, ColliderId)> {
+        self.closest_point_to_entity_within(origin, entity, collision_mask, f32::INFINITY)
+    }
+
+    /// Closest point on any enabled collider owned by `entity` matching `collision_mask`,
+    /// rejecting colliders whose world-space AABB lies strictly beyond `max_distance` (plus a
+    /// small margin) or strictly beyond the best exact hit found so far.
+    pub(crate) fn closest_point_to_entity_within(
+        &self,
+        origin: Vec3,
+        entity: SceneEntityId,
+        collision_mask: u32,
+        max_distance: f32,
+    ) -> Option<(Vec3, ColliderId)> {
+        if max_distance.is_nan() || max_distance < 0.0 {
+            return None;
+        }
+        let entries = self.entity_colliders.get(&entity)?.as_slice();
         let mask = Group::from_bits_truncate(collision_mask);
         let groups = InteractionGroups::new(mask, mask, InteractionTestMode::And);
-        let origin_pt = origin.as_dvec3().into();
+        let origin_pt: Point<f64> = origin.as_dvec3().into();
+        let max_d2 = if max_distance.is_finite() {
+            let bound = f64::from(max_distance) + 1e-4;
+            bound * bound
+        } else {
+            f64::INFINITY
+        };
         let mut best: Option<(f64, Vec3, ColliderId)> = None;
-        for (cid, handle) in self.scaled_collider.iter() {
-            if cid.entity != entity {
-                continue;
-            }
+        for (cid, handle) in entries {
             let Some(collider) = self.collider_set.get(*handle) else {
                 continue;
             };
             if !collider.is_enabled() || !collider.collision_groups().test(groups) {
                 continue;
             }
+            let aabb = collider.compute_aabb();
+            let dx = (aabb.mins.x - origin_pt.x)
+                .max(0.0)
+                .max(origin_pt.x - aabb.maxs.x);
+            let dy = (aabb.mins.y - origin_pt.y)
+                .max(0.0)
+                .max(origin_pt.y - aabb.maxs.y);
+            let dz = (aabb.mins.z - origin_pt.z)
+                .max(0.0)
+                .max(origin_pt.z - aabb.maxs.z);
+            let aabb_d2 = dx * dx + dy * dy + dz * dz;
+            if aabb_d2 > max_d2 {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_some_and(|(prev_d2, _, _)| aabb_d2 > *prev_d2)
+            {
+                continue;
+            }
             let proj = collider
                 .shape()
                 .project_point(collider.position(), &origin_pt, true);
             let d2 = (proj.point - origin_pt).norm_squared();
-            if best.as_ref().is_none_or(|(prev_d2, _, _)| d2 < *prev_d2) {
+            if d2 <= max_d2 && best.as_ref().is_none_or(|(prev_d2, _, _)| d2 < *prev_d2) {
                 best = Some((d2, DVec3::from(proj.point).as_vec3(), cid.clone()));
             }
         }
@@ -1516,6 +1604,13 @@ impl SceneColliderData {
         }
 
         self.scaled_collider.remove_by_left(id);
+        if let bevy::platform::collections::hash_map::Entry::Occupied(mut o) =
+            self.entity_colliders.entry(id.entity)
+        {
+            if o.get_mut().remove(id) {
+                o.remove();
+            }
+        }
         self.collider_state.remove(id);
         self.appeared.remove(id);
         self.avatar_inside.remove(id);
@@ -2633,5 +2728,95 @@ mod tests {
                 assert!((h - y).abs() < 1e-3, "x {x}: {h} vs the floor {y}");
             }
         }
+    }
+
+    #[test]
+    fn closest_point_to_entity_tracks_add_replace_remove_masks_and_bounds() {
+        let mut colliders = SceneColliderData::default();
+        let target = SceneEntityId::new(100, 0);
+        let other = SceneEntityId::new(101, 0);
+        let pointer_mask = ColliderLayer::ClPointer as u32;
+        let physics_mask = ColliderLayer::ClPhysics as u32;
+
+        let make_box = |centre: Vec3, mask: u32| {
+            let group = Group::from_bits_truncate(mask);
+            ColliderBuilder::cuboid(0.5, 0.5, 0.5)
+                .translation(centre.as_dvec3().into())
+                .collision_groups(InteractionGroups::new(
+                    group,
+                    group,
+                    InteractionTestMode::And,
+                ))
+                .build()
+        };
+
+        let id_far = ColliderId::new(target, None, 0);
+        let id_near = ColliderId::new(target, None, 1);
+        let id_phys = ColliderId::new(target, None, 2);
+        let id_other = ColliderId::new(other, None, 0);
+
+        colliders.set_collider(
+            &id_far,
+            make_box(Vec3::new(10.0, 0.0, 0.0), pointer_mask),
+            None,
+        );
+        colliders.set_collider(
+            &id_near,
+            make_box(Vec3::new(3.0, 0.0, 0.0), pointer_mask),
+            None,
+        );
+        colliders.set_collider(
+            &id_phys,
+            make_box(Vec3::new(1.0, 0.0, 0.0), physics_mask),
+            None,
+        );
+        colliders.set_collider(
+            &id_other,
+            make_box(Vec3::new(0.5, 0.0, 0.0), pointer_mask),
+            None,
+        );
+
+        // Physics-only collider at x=1 and other entity at x=0.5 are ignored; near pointer box wins.
+        let (pt, cid) = colliders
+            .closest_point_to_entity(Vec3::ZERO, target, pointer_mask)
+            .unwrap();
+        assert_eq!(cid, id_near);
+        assert!((pt - Vec3::new(2.5, 0.0, 0.0)).length() < 1e-4, "{pt:?}");
+
+        // Bounded lookup rejects when AABB is strictly beyond max_distance, accepts at boundary.
+        assert!(colliders
+            .closest_point_to_entity_within(Vec3::ZERO, target, pointer_mask, 2.0)
+            .is_none());
+        let (_, cid_bound) = colliders
+            .closest_point_to_entity_within(Vec3::ZERO, target, pointer_mask, 2.5)
+            .unwrap();
+        assert_eq!(cid_bound, id_near);
+
+        // Replacing id_near in-place moves it without leaving stale handles behind.
+        colliders.set_collider(
+            &id_near,
+            make_box(Vec3::new(20.0, 0.0, 0.0), pointer_mask),
+            None,
+        );
+        let (pt, cid) = colliders
+            .closest_point_to_entity(Vec3::ZERO, target, pointer_mask)
+            .unwrap();
+        assert_eq!(cid, id_far);
+        assert!((pt - Vec3::new(9.5, 0.0, 0.0)).length() < 1e-4, "{pt:?}");
+
+        // Removing colliders leaves only remaining shapes on target.
+        colliders.remove_collider(&id_far);
+        let (_, cid) = colliders
+            .closest_point_to_entity(Vec3::ZERO, target, pointer_mask)
+            .unwrap();
+        assert_eq!(cid, id_near);
+        colliders.remove_collider(&id_near);
+        colliders.remove_collider(&id_phys);
+        assert!(colliders
+            .closest_point_to_entity(Vec3::ZERO, target, pointer_mask)
+            .is_none());
+        assert!(colliders
+            .closest_point_to_entity(Vec3::ZERO, other, pointer_mask)
+            .is_some());
     }
 }

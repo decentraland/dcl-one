@@ -44,10 +44,12 @@ use crate::voice_chat::VoiceRoomTrack;
 use crate::{
     global_crdt::{PlayerMessage, PlayerUpdate},
     livekit::{
-        participant::{ActiveSpeaker, HostedBy, LivekitParticipant},
-        plugin::{PlayerUpdateTask, PlayerUpdateTasksMut},
+        participant::{
+            ActiveSpeaker, HostedBy, HostingParticipants, LivekitParticipant, ParticipantIndex,
+        },
+        plugin::PlayerUpdateTasksMut,
         track::{
-            Audio, Camera, LivekitTrack, Microphone, PublishedBy, ScreenshareAudio,
+            Audio, Camera, LivekitTrack, Microphone, PublishedBy, Publishing, ScreenshareAudio,
             ScreenshareVideo, SubscribeToAudioTrack, SubscribeToTrack, Subscribed, Subscribing,
             TrackPublished, TrackSubscribed, TrackUnpublished, TrackUnsubscribed,
             UnsubscribeToTrack, Unsubscribed, Unsubscribing, Video,
@@ -117,25 +119,37 @@ impl Plugin for LivekitTrackPlugin {
 fn track_published(
     trigger: Trigger<TrackPublished>,
     mut commands: Commands,
+    rooms: Query<(&ParticipantIndex, Option<&HostingParticipants>)>,
     participants: Query<(Entity, &LivekitParticipant, &HostedBy, Has<ActiveSpeaker>)>,
     scene_rooms: Query<&crate::SceneRoom>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut player_update_tasks: PlayerUpdateTasksMut,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    let TrackPublished { participant, track } = trigger.event();
+    let TrackPublished {
+        room: event_room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((participant_entity, _, hosted_by, has_active_speaker)) = participants
-        .iter()
-        .find(|(_, livekit_participant, _, _)| livekit_participant.sid() == participant.sid())
-    else {
+    let identity = participant.identity();
+    let identity_str = identity.as_str();
+
+    let found = rooms.get(*event_room).ok().and_then(|(index, hosting)| {
+        index.find_by_sid(
+            hosting,
+            &participants,
+            identity_str,
+            &participant.sid(),
+            |(_, p, _, _)| p,
+        )
+    });
+
+    let Some((participant_entity, _, hosted_by, has_active_speaker)) = found else {
         debug_panic!("No participant entity with sid {}.", participant.sid());
     };
 
     let room_entity = hosted_by.get();
-
-    let identity = participant.identity();
-    let identity_str = identity.as_str();
 
     debug!(
         "{} ({}) published {:?} ({:?}) track {}.",
@@ -223,56 +237,62 @@ fn track_published(
         if track.source() == TrackSource::Microphone {
             entity_cmd.try_insert(ProximityMicrophone);
         }
-        let task = livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room_entity,
-                        message: PlayerMessage::AudioStreamAvailable {
-                            transport: room_entity,
-                        },
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        });
-        player_update_tasks.push(PlayerUpdateTask {
-            runtime: (*livekit_runtime).clone(),
-            task,
-        });
+        player_update_tasks.send(
+            sender,
+            PlayerUpdate {
+                transport_id: room_entity,
+                message: PlayerMessage::AudioStreamAvailable {
+                    transport: room_entity,
+                },
+                address,
+            }
+            .into(),
+            &livekit_runtime,
+        );
     }
 }
 
 fn track_unpublished(
     trigger: Trigger<TrackUnpublished>,
     mut commands: Commands,
+    rooms: Query<(&ParticipantIndex, Option<&HostingParticipants>)>,
     tracks: Query<(Entity, &LivekitTrack, &PublishedBy)>,
-    participants: Query<(Entity, &LivekitParticipant, &HostedBy)>,
+    participants: Query<(Entity, &LivekitParticipant, &HostedBy, Option<&Publishing>)>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut player_update_tasks: PlayerUpdateTasksMut,
     livekit_runtime: LivekitRuntimeRes,
 ) {
-    let TrackUnpublished { participant, track } = trigger.event();
+    let TrackUnpublished {
+        room: event_room,
+        participant,
+        track,
+    } = trigger.event();
 
-    let Some((participant_entity, _, hosted_by)) = participants
-        .iter()
-        .find(|(_, livekit_participant, _)| livekit_participant.sid() == participant.sid())
-    else {
+    let found = rooms.get(*event_room).ok().and_then(|(index, hosting)| {
+        index.find_by_sid(
+            hosting,
+            &participants,
+            participant.identity().as_str(),
+            &participant.sid(),
+            |(_, p, _, _)| p,
+        )
+    });
+
+    let Some((participant_entity, _, hosted_by, publishing)) = found else {
         debug_panic!("No participant entity with sid {}.", participant.sid());
     };
     let room_entity = hosted_by.get();
 
-    let Some((entity, published_by)) =
-        tracks
-            .iter()
-            .find_map(|(entity, livekit_track, published_by)| {
-                if livekit_track.sid() == track.sid() {
-                    Some((entity, published_by))
-                } else {
-                    None
-                }
-            })
+    let Some((entity, published_by)) = publishing
+        .into_iter()
+        .flat_map(|publishing| tracks.iter_many(publishing.collection()))
+        .find_map(|(entity, livekit_track, published_by)| {
+            if livekit_track.sid() == track.sid() {
+                Some((entity, published_by))
+            } else {
+                None
+            }
+        })
     else {
         debug_panic!("No track entity with sid {}.", track.sid());
     };
@@ -305,25 +325,18 @@ fn track_unpublished(
         let Some(sender) = transport_senders.get(room_entity) else {
             return;
         };
-        let task = livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room_entity,
-                        message: PlayerMessage::AudioStreamUnavailable {
-                            transport: room_entity,
-                        },
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        });
-
-        player_update_tasks.push(PlayerUpdateTask {
-            runtime: (*livekit_runtime).clone(),
-            task,
-        });
+        player_update_tasks.send(
+            sender,
+            PlayerUpdate {
+                transport_id: room_entity,
+                message: PlayerMessage::AudioStreamUnavailable {
+                    transport: room_entity,
+                },
+                address,
+            }
+            .into(),
+            &livekit_runtime,
+        );
     }
 }
 

@@ -94,7 +94,7 @@ impl Default for LocomotionSpeeds {
     }
 }
 
-#[derive(Component, Default, Debug)]
+#[derive(Component, Default, Debug, PartialEq)]
 pub struct PlayerModifiers {
     pub hide: bool,
     pub hide_profile: bool,
@@ -118,13 +118,95 @@ pub struct PlayerModifiers {
     pub locomotion_scenes: Vec<Entity>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveAvatarArea {
     pub entity: Entity,
     pub allow_locomotion: PermissionState,
 }
 
 impl PlayerModifiers {
+    pub fn reset_preserving_capacity(&mut self) {
+        let Self {
+            hide,
+            hide_profile,
+            walk_speed,
+            run_speed,
+            friction,
+            gravity,
+            jump_height,
+            fall_speed,
+            control_type,
+            turn_speed,
+            block_all,
+            block_run,
+            block_walk,
+            block_jump,
+            block_emote,
+            areas,
+            hide_scenes,
+            locomotion_scenes,
+        } = self;
+        *hide = false;
+        *hide_profile = false;
+        *walk_speed = None;
+        *run_speed = None;
+        *friction = None;
+        *gravity = None;
+        *jump_height = None;
+        *fall_speed = None;
+        *control_type = None;
+        *turn_speed = None;
+        *block_all = false;
+        *block_run = false;
+        *block_walk = false;
+        *block_jump = false;
+        *block_emote = false;
+        areas.clear();
+        hide_scenes.clear();
+        locomotion_scenes.clear();
+    }
+
+    pub fn copy_from(&mut self, other: &Self) {
+        let Self {
+            hide,
+            hide_profile,
+            walk_speed,
+            run_speed,
+            friction,
+            gravity,
+            jump_height,
+            fall_speed,
+            control_type,
+            turn_speed,
+            block_all,
+            block_run,
+            block_walk,
+            block_jump,
+            block_emote,
+            areas,
+            hide_scenes,
+            locomotion_scenes,
+        } = self;
+        *hide = other.hide;
+        *hide_profile = other.hide_profile;
+        *walk_speed = other.walk_speed;
+        *run_speed = other.run_speed;
+        *friction = other.friction;
+        *gravity = other.gravity;
+        *jump_height = other.jump_height;
+        *fall_speed = other.fall_speed;
+        *control_type = other.control_type;
+        *turn_speed = other.turn_speed;
+        *block_all = other.block_all;
+        *block_run = other.block_run;
+        *block_walk = other.block_walk;
+        *block_jump = other.block_jump;
+        *block_emote = other.block_emote;
+        areas.clone_from(&other.areas);
+        hide_scenes.clone_from(&other.hide_scenes);
+        locomotion_scenes.clone_from(&other.locomotion_scenes);
+    }
+
     pub fn combine(&self, user: &PrimaryUser) -> PrimaryUser {
         PrimaryUser {
             walk_speed: self.walk_speed.unwrap_or(user.walk_speed),

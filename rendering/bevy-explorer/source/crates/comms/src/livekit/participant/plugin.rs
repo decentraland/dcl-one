@@ -30,7 +30,7 @@ use crate::{
             ParticipantDisconnected, ParticipantIndex, ParticipantMetadataChanged,
             ParticipantPayload,
         },
-        plugin::{PlayerUpdateTask, PlayerUpdateTasksMut},
+        plugin::PlayerUpdateTasksMut,
         room::LivekitRoom,
         track::{Camera as CameraTrack, Publishing, Video},
         LivekitRuntimeRes,
@@ -151,22 +151,16 @@ fn participant_connected(
         if let Some(address) = participant.identity().as_str().as_h160() {
             let transport_id = *room_entity;
             if let Some(sender) = transport_senders.get(transport_id) {
-                let task = livekit_runtime.spawn(async move {
-                    sender
-                        .send(
-                            PlayerUpdate {
-                                transport_id,
-                                message: PlayerMessage::Joined,
-                                address,
-                            }
-                            .into(),
-                        )
-                        .await
-                });
-                player_update_tasks.push(PlayerUpdateTask {
-                    runtime: livekit_runtime.clone(),
-                    task,
-                });
+                player_update_tasks.send(
+                    sender,
+                    PlayerUpdate {
+                        transport_id,
+                        message: PlayerMessage::Joined,
+                        address,
+                    }
+                    .into(),
+                    &livekit_runtime,
+                );
             }
         }
     }
@@ -221,18 +215,14 @@ fn participant_disconnected(
             // the transport (or its context) may already be torn down; skip only the
             // notification — the participant entity below must still be despawned
             if let Some(sender) = transport_senders.get(transport_id) {
-                let task = livekit_runtime.spawn(async move {
-                    sender
-                        .send(NetworkUpdate::PlayerLeft {
-                            transport_id,
-                            address,
-                        })
-                        .await
-                });
-                player_update_tasks.push(PlayerUpdateTask {
-                    runtime: (*livekit_runtime).clone(),
-                    task,
-                });
+                player_update_tasks.send(
+                    sender,
+                    NetworkUpdate::PlayerLeft {
+                        transport_id,
+                        address,
+                    },
+                    &livekit_runtime,
+                );
             }
         }
     }
@@ -294,7 +284,7 @@ fn admit_member<M: RoomMember>(
     }
     let entity = cmd.id();
     if let Ok(mut index) = indexes.get_mut(room) {
-        index.insert(key, entity);
+        index.admit(key, entity);
     }
     Some(entity)
 }
@@ -380,9 +370,7 @@ fn participant_entity_removed<M: RoomMember>(
             // a rejoin under the same identity may have replaced the entry already
             if let Ok(mut index) = indexes.get_mut(hosted.get()) {
                 let key = ParticipantIndex::key(&identity);
-                if index.get(&key) == Some(&trigger.target()) {
-                    index.remove(&key);
-                }
+                index.remove_entity(&key, trigger.target());
             }
             rate_limiter.windows.remove(&(hosted.get(), identity));
         }
@@ -475,44 +463,28 @@ fn participant_payload(
         return;
     };
 
-    let task = if let Some(address) = identity.as_str().as_h160() {
+    let update = if let Some(address) = identity.as_str().as_h160() {
         trace!(
             "[{}] received [{}] packet {message:?} from {address}",
             room_entity,
             packet.protocol_version
         );
-        livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    PlayerUpdate {
-                        transport_id: room,
-                        message: PlayerMessage::PlayerData(message),
-                        address,
-                    }
-                    .into(),
-                )
-                .await
-        })
+        PlayerUpdate {
+            transport_id: room,
+            message: PlayerMessage::PlayerData(message),
+            address,
+        }
+        .into()
     } else {
-        let address = identity.to_string();
-        livekit_runtime.spawn(async move {
-            sender
-                .send(
-                    NonPlayerUpdate {
-                        transport_id: room,
-                        address,
-                        message,
-                    }
-                    .into(),
-                )
-                .await
-        })
+        NonPlayerUpdate {
+            transport_id: room,
+            address: identity.to_string(),
+            message,
+        }
+        .into()
     };
 
-    player_update_tasks.push(PlayerUpdateTask {
-        runtime: (*livekit_runtime).clone(),
-        task,
-    });
+    player_update_tasks.send(sender, update, &livekit_runtime);
 }
 
 /// Withdraws the presence of senders that were never announced (see [`UnannouncedParticipants`]):
@@ -537,18 +509,14 @@ fn retire_unannounced_participants(
             }
             rate_limiter.windows.remove(&(room, identity.clone()));
             if let (Some(sender), Some(address)) = (sender.clone(), identity.as_str().as_h160()) {
-                let task = livekit_runtime.spawn(async move {
-                    sender
-                        .send(NetworkUpdate::PlayerLeft {
-                            transport_id: room,
-                            address,
-                        })
-                        .await
-                });
-                player_update_tasks.push(PlayerUpdateTask {
-                    runtime: (*livekit_runtime).clone(),
-                    task,
-                });
+                player_update_tasks.send(
+                    sender,
+                    NetworkUpdate::PlayerLeft {
+                        transport_id: room,
+                        address,
+                    },
+                    &livekit_runtime,
+                );
             }
             false
         });
@@ -969,6 +937,53 @@ mod tests {
         assert_eq!(members(&mut world), vec![("PA_new", false)]);
         assert_eq!(indexed(&world, room), Some("PA_new"));
         assert_eq!(world.resource::<Leaves>().0, vec![true]);
+    }
+
+    #[test]
+    fn a_rejoin_invalidates_exact_index_before_and_after_flush_until_old_leaves() {
+        let (mut world, room) = room_world();
+        join(&mut world, room, "PA_old", false);
+        let hosted_len = |world: &World| {
+            world
+                .get::<HostingParticipants>(room)
+                .map_or(0, |h| h.collection().len())
+        };
+        assert!(world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
+
+        // Reconnect triggered without flushing commands yet: hosted still has 1 entity,
+        // by_identity still has 1 key, yet is_exact_for must already be false.
+        world.trigger(Joined {
+            room,
+            member: Member {
+                sid: "PA_new",
+                identity: "0xAbC",
+            },
+            local: false,
+        });
+        assert_eq!(hosted_len(&world), 1);
+        assert!(!world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
+
+        // Still false after flush while both PA_old and PA_new coexist.
+        world.flush();
+        assert_eq!(hosted_len(&world), 2);
+        assert!(!world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
+
+        // Once PA_old departs and flushes, the index is exact again.
+        leave(&mut world, room, "PA_old");
+        assert_eq!(hosted_len(&world), 1);
+        assert!(world
+            .get::<ParticipantIndex>(room)
+            .unwrap()
+            .is_exact_for(hosted_len(&world)));
     }
 
     #[test]

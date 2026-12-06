@@ -79,8 +79,8 @@ impl DmUserStates<'_, '_> {
     /// Their privacy if they are in the private chat room.
     fn in_private_chat_room(&self, address: Address) -> Option<Option<DmPrivacy>> {
         let index = self.rooms.single().ok()?;
-        let entity = index.get(&ParticipantIndex::key(&format!("{address:#x}")))?;
-        self.participants.get(*entity).ok().map(|privacy| privacy.0)
+        let entity = index.get_by_prefixed_address(address)?;
+        self.participants.get(entity).ok().map(|privacy| privacy.0)
     }
 
     fn in_world(&self, address: Address) -> bool {

@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{platform::collections::HashSet, prelude::*};
 use bevy_console::ConsoleCommand;
 use common::sets::PostUpdateSets;
 use console::DoAddConsoleCommand;
@@ -11,10 +11,10 @@ use texture_camera::CameraLayers;
 
 use crate::{
     animate::{ActiveEmote, EmoteProp},
-    find_bone,
+    find_bones,
     pause_hidden::PausedAnimation,
     two_bone_ik::solve_two_bone,
-    AvatarShape,
+    AvatarProcessed, AvatarShape,
 };
 
 /// World/default render layer. Avatars whose `CameraLayers` doesn't include
@@ -125,16 +125,28 @@ fn foot_ik_console_command(
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn cache_foot_ik_rig(
     mut commands: Commands,
     config: Res<FootIkConfig>,
+    changed_needs_rig: Query<
+        Entity,
+        (
+            With<AvatarShape>,
+            Without<FootIkRig>,
+            Or<(Added<AvatarShape>, Changed<Children>, Changed<CameraLayers>)>,
+        ),
+    >,
     needs_rig: Query<(Entity, Option<&CameraLayers>), (With<AvatarShape>, Without<FootIkRig>)>,
+    built: Query<&ChildOf, Added<AvatarProcessed>>,
+    mut removed_layers: RemovedComponents<CameraLayers>,
+    mut removed_rig: RemovedComponents<FootIkRig>,
     has_rig: Query<(Entity, &FootIkRig, Option<&CameraLayers>), With<AvatarShape>>,
+    processed: Query<(), With<AvatarProcessed>>,
     children_q: Query<&Children>,
     name_q: Query<&Name>,
     props_q: Query<(), With<EmoteProp>>,
     globals: Query<&GlobalTransform>,
-    mut log_counter: Local<u32>,
 ) {
     // Invalidate any cached rig whose bones no longer exist (e.g. a wearable
     // reload despawned the old armature), or whose avatar has flipped to a
@@ -159,17 +171,35 @@ pub(crate) fn cache_foot_ik_rig(
         }
     }
 
-    for (avatar, layers) in &needs_rig {
+    let mut candidates = HashSet::new();
+    candidates.extend(&changed_needs_rig);
+    candidates.extend(built.iter().map(ChildOf::parent));
+    candidates.extend(removed_layers.read());
+    candidates.extend(removed_rig.read());
+
+    for avatar in candidates {
+        let Ok((_, layers)) = needs_rig.get(avatar) else {
+            continue;
+        };
         if is_display_only(layers) {
             continue;
         }
-        let hips = find_bone(avatar, "avatar_hips", &children_q, &name_q, &props_q);
-        let lu = find_bone(avatar, "avatar_leftupleg", &children_q, &name_q, &props_q);
-        let ll = find_bone(avatar, "avatar_leftleg", &children_q, &name_q, &props_q);
-        let lf = find_bone(avatar, "avatar_leftfoot", &children_q, &name_q, &props_q);
-        let ru = find_bone(avatar, "avatar_rightupleg", &children_q, &name_q, &props_q);
-        let rl = find_bone(avatar, "avatar_rightleg", &children_q, &name_q, &props_q);
-        let rf = find_bone(avatar, "avatar_rightfoot", &children_q, &name_q, &props_q);
+
+        let [hips, lu, ll, lf, ru, rl, rf] = find_bones(
+            avatar,
+            [
+                "avatar_hips",
+                "avatar_leftupleg",
+                "avatar_leftleg",
+                "avatar_leftfoot",
+                "avatar_rightupleg",
+                "avatar_rightleg",
+                "avatar_rightfoot",
+            ],
+            &children_q,
+            &name_q,
+            &props_q,
+        );
 
         if let (Some(hips), Some(lu), Some(ll), Some(lf), Some(ru), Some(rl), Some(rf)) =
             (hips, lu, ll, lf, ru, rl, rf)
@@ -194,19 +224,20 @@ pub(crate) fn cache_foot_ik_rig(
                 },
                 FootIkRuntime::default(),
             ));
-        } else if config.enabled {
-            *log_counter = log_counter.wrapping_add(1);
-            if *log_counter % 120 == 1 {
-                let mut all_names = Vec::new();
-                collect_descendant_names(avatar, &children_q, &name_q, &mut all_names, 0);
-                warn!(
-                    "foot_ik: missing bones (hips={} lu={} ll={} lf={} ru={} rl={} rf={}); descendant names ({}): {:?}",
-                    hips.is_some(), lu.is_some(), ll.is_some(), lf.is_some(),
-                    ru.is_some(), rl.is_some(), rf.is_some(),
-                    all_names.len(),
-                    all_names.iter().take(80).collect::<Vec<_>>(),
-                );
-            }
+        } else if config.enabled
+            && children_q
+                .get(avatar)
+                .is_ok_and(|kids| kids.iter().any(|c| processed.contains(c)))
+        {
+            let mut all_names = Vec::new();
+            collect_descendant_names(avatar, &children_q, &name_q, &mut all_names, 0);
+            warn!(
+                "foot_ik: missing bones (hips={} lu={} ll={} lf={} ru={} rl={} rf={}); descendant names ({}): {:?}",
+                hips.is_some(), lu.is_some(), ll.is_some(), lf.is_some(),
+                ru.is_some(), rl.is_some(), rf.is_some(),
+                all_names.len(),
+                all_names.iter().take(80).collect::<Vec<_>>(),
+            );
         }
     }
 }
@@ -269,8 +300,57 @@ struct LegEngState {
 struct FootIkRuntime {
     /// Animation-driven IK strength, ramped toward 1.0 while in an idle pose.
     anim_w: f32,
+    /// Whether the previous frame ran the raycast + smoothing step (`anim_w > 1e-4`), so resuming
+    /// from an inactive walk/emote snaps `last_final_rel` instead of clamping against stale Y.
+    was_active: bool,
+    /// Whether the avatar has taken the zero-weight early return at least once since spawn/reset.
+    /// Distinguishes resuming idle after walking (snap `engaged` to `target_eng`) from initial
+    /// spawn directly into idle (ramp `engaged` smoothly from `0.0`).
+    skipped_inactive_frame: bool,
     /// Per-leg engagement + rate-limited final-Y state.
     legs: [LegEngState; 2],
+}
+
+impl FootIkRuntime {
+    fn step_anim_weight(&mut self, target: f32, transition: f32, dt: f32) -> (f32, f32, bool) {
+        let prev_w_anim = self.anim_w;
+        self.anim_w = if target > self.anim_w {
+            (self.anim_w + dt / transition).min(target)
+        } else {
+            (self.anim_w - dt / transition).max(target)
+        };
+        let w_anim = self.anim_w;
+        let skip = w_anim <= 1e-4 && target == 0.0;
+        if skip {
+            self.was_active = false;
+            self.skipped_inactive_frame = true;
+            for leg in &mut self.legs {
+                leg.engaged = 0.0;
+            }
+        }
+        (prev_w_anim, w_anim, skip)
+    }
+
+    fn step_leg_engaged(
+        &mut self,
+        leg_idx: usize,
+        reach_ok: bool,
+        eng_step: f32,
+        was_active: bool,
+        resumed_after_skip: bool,
+        prev_w_anim: f32,
+    ) -> f32 {
+        let state = &mut self.legs[leg_idx];
+        let target_eng = if reach_ok { 1.0 } else { 0.0 };
+        state.engaged = if !was_active && resumed_after_skip && prev_w_anim <= 1e-4 {
+            target_eng
+        } else if target_eng > state.engaged {
+            (state.engaged + eng_step).min(target_eng)
+        } else {
+            (state.engaged - eng_step).max(target_eng)
+        };
+        state.engaged
+    }
 }
 
 /// Fresh (post-PlayerUpdate) globals for one avatar's relevant rig nodes.
@@ -366,18 +446,6 @@ fn apply_foot_ik(
             *runtime = FootIkRuntime::default();
             continue;
         }
-        // Phase 1: fresh globals (see `read_avatar_globals`).
-        let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
-            continue;
-        };
-        let avatar_global = g.avatar;
-        // Scale world-unit thresholds by the avatar's Y scale so a non-unit
-        // avatar (e.g. shrunk/grown via wearable or emote) still plants its
-        // feet correctly. The IK math itself already operates in world space
-        // via GlobalTransform-derived positions, so limb lengths and the
-        // pelvis-drop math don't need any scale fixup — only these tuned
-        // thresholds do. Y-scale only: shear isn't expected on avatars.
-        let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
 
         // Animation-driven IK strength: ramp toward 1.0 while the active emote
         // is an idle pose, otherwise toward 0.0, at a rate set by the emote's
@@ -389,12 +457,30 @@ fn apply_foot_ik(
             .map(|e| e.transition_seconds())
             .unwrap_or(config.min_transition_seconds)
             .max(config.min_transition_seconds);
-        runtime.anim_w = if target > runtime.anim_w {
-            (runtime.anim_w + dt / transition).min(target)
-        } else {
-            (runtime.anim_w - dt / transition).max(target)
+        // When IK strength has fully ramped out and is not ramping back in, skip
+        // the 10 TransformHelper walks and ground raycasts. Clear `was_active` and
+        // `legs[i].engaged` so stale engagement never leaks onto unreachable ground
+        // when idle resumes; on the first active frame rising from `prev_w_anim <= 1e-4`
+        // after an inactive frame, snap `engaged` to `target_eng` so `w_anim` controls
+        // ramp-in cleanly without changing initial spawn ramp-in.
+        let (prev_w_anim, w_anim, skip) = runtime.step_anim_weight(target, transition, dt);
+        if skip {
+            continue;
+        }
+        // Phase 1: fresh globals (see `read_avatar_globals`).
+        let Some(g) = read_avatar_globals(avatar_ent, rig, &tx.p1(), &parents) else {
+            continue;
         };
-        let w_anim = runtime.anim_w;
+        let was_active = std::mem::replace(&mut runtime.was_active, true);
+        let resumed_after_skip = std::mem::replace(&mut runtime.skipped_inactive_frame, false);
+        let avatar_global = g.avatar;
+        // Scale world-unit thresholds by the avatar's Y scale so a non-unit
+        // avatar (e.g. shrunk/grown via wearable or emote) still plants its
+        // feet correctly. The IK math itself already operates in world space
+        // via GlobalTransform-derived positions, so limb lengths and the
+        // pelvis-drop math don't need any scale fixup — only these tuned
+        // thresholds do. Y-scale only: shear isn't expected on avatars.
+        let s = avatar_global.compute_transform().scale.y.abs().max(1e-3);
 
         // Bound the raycasts to scenes containing *this* avatar's position, plus the ground
         // outside any scene.
@@ -444,22 +530,21 @@ fn apply_foot_ik(
         let mut leg_w = [0.0f32; 2];
 
         for i in 0..2 {
+            let was_engaged = was_active && runtime.legs[i].engaged > 1e-3;
+            let reach_ok = raw[i].as_ref().is_some_and(|p| p.reach_ok);
+            let engaged = runtime.step_leg_engaged(
+                i,
+                reach_ok,
+                eng_step,
+                was_active,
+                resumed_after_skip,
+                prev_w_anim,
+            );
             let state = &mut runtime.legs[i];
-            let was_engaged = state.engaged > 1e-3;
-
-            let target_eng = match raw[i].as_ref() {
-                Some(p) if p.reach_ok => 1.0,
-                _ => 0.0,
-            };
-            state.engaged = if target_eng > state.engaged {
-                (state.engaged + eng_step).min(target_eng)
-            } else {
-                (state.engaged - eng_step).max(target_eng)
-            };
 
             // Engagement clamped by (not multiplied with) w_anim; both gate
             // independently and the lower wins.
-            let w = w_anim.min(state.engaged);
+            let w = w_anim.min(engaged);
             leg_w[i] = w;
 
             if state.engaged <= 1e-3 {
@@ -754,4 +839,49 @@ fn compute_leg_ik(
         knee_local_rot,
         foot_local_rot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foot_ik_initial_spawn_ramps_engagement_while_post_walk_resume_snaps() {
+        let mut rt = FootIkRuntime::default();
+
+        // Initial spawn directly into idle on reachable ground: engaged ramps by eng_step (0.2),
+        // not snapped to 1.0, so leg_w = min(w_anim=0.5, engaged=0.2) = 0.2.
+        let (prev_w, w_anim, skip) = rt.step_anim_weight(1.0, 0.2, 0.1);
+        assert!(!skip);
+        let was_active = std::mem::replace(&mut rt.was_active, true);
+        let resumed = std::mem::replace(&mut rt.skipped_inactive_frame, false);
+        let eng = rt.step_leg_engaged(0, true, 0.2, was_active, resumed, prev_w);
+        assert!((w_anim - 0.5).abs() < 1e-5);
+        assert!((eng - 0.2).abs() < 1e-5);
+
+        // Walk until zero weight -> takes early return and clears engaged.
+        let (_, _, skip1) = rt.step_anim_weight(0.0, 0.2, 0.1);
+        assert!(skip1);
+        assert!(!rt.was_active);
+        assert_eq!(rt.legs[0].engaged, 0.0);
+
+        // Resume idle on unreachable ground: engaged stays 0.0 (no unreachable IK leak).
+        let (prev_w, _, skip2) = rt.step_anim_weight(1.0, 0.2, 0.1);
+        assert!(!skip2);
+        let was_active = std::mem::replace(&mut rt.was_active, true);
+        let resumed = std::mem::replace(&mut rt.skipped_inactive_frame, false);
+        let eng_unreach = rt.step_leg_engaged(0, false, 0.2, was_active, resumed, prev_w);
+        assert_eq!(eng_unreach, 0.0);
+
+        // Walk again to zero weight, then resume idle on reachable ground: engaged snaps to 1.0
+        // so w_anim controls ramp-in cleanly.
+        assert!(rt.step_anim_weight(0.0, 0.2, 0.1).2);
+        let (prev_w, w_anim, skip3) = rt.step_anim_weight(1.0, 0.2, 0.1);
+        assert!(!skip3);
+        let was_active = std::mem::replace(&mut rt.was_active, true);
+        let resumed = std::mem::replace(&mut rt.skipped_inactive_frame, false);
+        let eng_reach = rt.step_leg_engaged(0, true, 0.2, was_active, resumed, prev_w);
+        assert_eq!(eng_reach, 1.0);
+        assert!((w_anim.min(eng_reach) - 0.5).abs() < 1e-5);
+    }
 }

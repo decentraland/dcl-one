@@ -2,7 +2,7 @@
 // written back to its scene so an agent can measure the UI through the CRDT snapshot.
 
 use bevy::{
-    platform::collections::{HashMap, HashSet},
+    platform::collections::HashMap,
     prelude::*,
     ui::{CalculatedClip, ComputedNode},
 };
@@ -17,7 +17,15 @@ use crate::{
     initialize_scene::SuperUserScene, renderer_context::RendererSceneContext, SceneEntity,
 };
 
-pub fn write_ui_layout_feedback(
+#[derive(Default)]
+pub(crate) struct LayoutFeedbackState {
+    generation: u64,
+    /// Per scene root: last feedback written for each entity and the generation it was last seen.
+    entries: HashMap<Entity, HashMap<SceneEntityId, (PbUiLayoutFeedback, u64)>>,
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn write_ui_layout_feedback(
     // the root's UiLink goes when its UI is torn down; the context stays to clear the feedback
     mut scenes: Query<(Option<&UiLink>, &mut RendererSceneContext), Without<SuperUserScene>>,
     named: Query<(&SceneEntity, &UiLink, &UiTransform)>,
@@ -28,9 +36,15 @@ pub fn write_ui_layout_feedback(
         Option<&CalculatedClip>,
     )>,
     hierarchy: Query<(&Node, Option<&ChildOf>)>,
-    mut written: Local<HashMap<Entity, HashSet<SceneEntityId>>>,
+    mut state: Local<LayoutFeedbackState>,
 ) {
-    let mut seen: HashMap<Entity, HashSet<SceneEntityId>> = HashMap::new();
+    if named.is_empty() && state.entries.is_empty() {
+        return;
+    }
+
+    state.generation = state.generation.wrapping_add(1);
+    let generation = state.generation;
+    let entries = &mut state.entries;
 
     for (scene_entity, link, transform) in named.iter() {
         if transform.element_id.is_none() || !link.is_window_ui {
@@ -65,41 +79,51 @@ pub fn write_ui_layout_feedback(
             }
         };
 
+        let next = PbUiLayoutFeedback {
+            rect: Some(to_canvas(rect)),
+            visible_rect: visible.then(|| to_canvas(shown)),
+            visible,
+            draw_order: computed.stack_index(),
+        };
+
+        let scene_entries = entries.entry(scene_entity.root).or_default();
+        match scene_entries.get_mut(&scene_entity.id) {
+            Some((prev, seen_gen)) => {
+                *seen_gen = generation;
+                if !context.is_added() && *prev == next {
+                    continue;
+                }
+                *prev = next.clone();
+            }
+            None => {
+                scene_entries.insert(scene_entity.id, (next.clone(), generation));
+            }
+        }
         context.update_crdt_if_different(
             SceneComponentId::UI_LAYOUT_FEEDBACK,
             CrdtType::LWW_ENT,
             scene_entity.id,
-            &PbUiLayoutFeedback {
-                rect: Some(to_canvas(rect)),
-                visible_rect: visible.then(|| to_canvas(shown)),
-                visible,
-                draw_order: computed.stack_index(),
-            },
+            &next,
         );
-        seen.entry(scene_entity.root)
-            .or_default()
-            .insert(scene_entity.id);
     }
 
     // a node that lost its element_id, its UiTransform or its UI root stops being reported (a
     // deleted one takes it along)
-    for (root, ids) in written.iter() {
+    entries.retain(|root, scene_entries| {
         let Ok((_, mut context)) = scenes.get_mut(*root) else {
-            continue;
+            return false;
         };
-        let still = seen.get(root);
-        let stale: Vec<SceneEntityId> = ids
-            .iter()
-            .filter(|id| {
-                context.bevy_entity(**id).is_some() && still.is_none_or(|s| !s.contains(*id))
-            })
-            .copied()
-            .collect();
-        for id in stale {
-            context.clear_crdt(SceneComponentId::UI_LAYOUT_FEEDBACK, CrdtType::LWW_ENT, id);
-        }
-    }
-    *written = seen;
+        scene_entries.retain(|id, (_, seen_gen)| {
+            if *seen_gen == generation {
+                return true;
+            }
+            if context.bevy_entity(*id).is_some() {
+                context.clear_crdt(SceneComponentId::UI_LAYOUT_FEEDBACK, CrdtType::LWW_ENT, *id);
+            }
+            false
+        });
+        !scene_entries.is_empty()
+    });
 }
 
 // a node inside a display:none ancestor keeps its last computed size, so walk up
@@ -120,7 +144,7 @@ fn displayed(hierarchy: &Query<(&Node, Option<&ChildOf>)>, mut ui_entity: Entity
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::SystemId;
+    use bevy::{ecs::system::SystemId, platform::collections::HashSet};
     use dcl_component::{
         proto_components::sdk::components::PbUiTransform, DclReader, SceneEntityId,
     };
@@ -274,6 +298,70 @@ mod tests {
             feedback(&mut world, root),
             None,
             "a torn-down UI root clears its nodes"
+        );
+    }
+
+    #[test]
+    fn deleted_ui_entity_does_not_reinsert_clear_tombstone() {
+        let mut world = World::new();
+        let system = world.register_system(write_ui_layout_feedback);
+        let root_node = ui_node(
+            &mut world,
+            Vec2::new(100.0, 100.0),
+            Vec2::new(200.0, 200.0),
+            None,
+        );
+        let node = ui_node(
+            &mut world,
+            Vec2::new(50.0, 50.0),
+            Vec2::new(40.0, 20.0),
+            Some(root_node),
+        );
+        let root = world.spawn_empty().id();
+        let mut scene = context(root);
+        let named = world.spawn_empty().id();
+        scene.associate_bevy_entity(named_id(), named);
+        world.entity_mut(root).insert((
+            UiLink {
+                ui_entity: root_node,
+                ..Default::default()
+            },
+            scene,
+        ));
+        world.entity_mut(named).insert((
+            SceneEntity {
+                root,
+                scene_id: SceneId::DUMMY,
+                id: named_id(),
+            },
+            UiLink {
+                ui_entity: node,
+                ..Default::default()
+            },
+            UiTransform::from(PbUiTransform {
+                element_id: Some("score".to_owned()),
+                ..Default::default()
+            }),
+        ));
+
+        run(&mut world, system);
+        assert!(feedback(&mut world, root).is_some());
+
+        // Simulate entity deletion and CRDT cleanup before feedback runs again.
+        world.entity_mut(named).despawn();
+        let mut scene = world.get_mut::<RendererSceneContext>(root).unwrap();
+        scene.set_dead(named_id());
+        scene.crdt_store.clean_up(&HashSet::from_iter([named_id()]));
+
+        run(&mut world, system);
+        let scene = world.get::<RendererSceneContext>(root).unwrap();
+        assert!(
+            !scene
+                .crdt_store
+                .lww
+                .get(&SceneComponentId::UI_LAYOUT_FEEDBACK)
+                .is_some_and(|c| c.last_write.contains_key(&named_id())),
+            "deleted entities must not have empty clear_crdt tombstones re-inserted"
         );
     }
 }
