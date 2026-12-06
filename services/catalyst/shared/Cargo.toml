@@ -41,7 +41,7 @@ ts-rs = { workspace = true, optional = true }
 alloy = { workspace = true, optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [features]
