@@ -987,7 +987,13 @@ CREATE TABLE shop.nft (
     sold_at bigint,
     PRIMARY KEY (network, contract_address, token_id),
     CONSTRAINT nft_network_known CHECK (network IN ('ethereum', 'matic'))
-);
+)
+-- Vacuumed and analyzed after 10,000 changes, not a fraction of its millions
+-- of rows: it changes slowly, and its index-only scans need a current
+-- visibility map (step 0122 sets the same on existing databases).
+WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000,
+      autovacuum_vacuum_insert_scale_factor = 0, autovacuum_vacuum_insert_threshold = 10000,
+      autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = 10000);
 
 -- /v1/nfts?owner=, the wallet leg of /v3/catalog/suggested and the
 -- co-ownership scan: WHERE owner = $1.

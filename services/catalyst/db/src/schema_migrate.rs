@@ -193,6 +193,46 @@ fn upper(w: &str) -> String {
     w.to_ascii_uppercase()
 }
 
+/// Whether the parenthesized list that ends `stmt` (`ALTER TABLE t SET (…)`
+/// or `RESET (…)`) names only autovacuum storage parameters, each set to a
+/// number or a boolean (`set`) or named alone (reset), with nothing after
+/// the list.
+fn autovacuum_parameters(stmt: &str, set: bool) -> bool {
+    let Some((_, rest)) = stmt.split_once('(') else {
+        return false;
+    };
+    let Some((list, after)) = rest.split_once(')') else {
+        return false;
+    };
+    let key = |k: &str| {
+        let k = k.trim().to_ascii_lowercase();
+        let name = k.strip_prefix("toast.").unwrap_or(&k);
+        name.strip_prefix("autovacuum_").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+    };
+    let literal = |v: &str| {
+        let v = v.trim();
+        let v = v
+            .strip_prefix('\'')
+            .and_then(|v| v.strip_suffix('\''))
+            .unwrap_or(v);
+        let number = v.strip_prefix(['-', '+']).unwrap_or(v);
+        let digits = number.bytes().filter(u8::is_ascii_digit).count();
+        let points = number.bytes().filter(|&b| b == b'.').count();
+        (digits > 0 && points <= 1 && digits + points == number.len())
+            || matches!(
+                v.to_ascii_lowercase().as_str(),
+                "true" | "false" | "on" | "off"
+            )
+    };
+    after.trim().trim_end_matches(';').trim().is_empty()
+        && list.split(',').all(|part| match part.split_once('=') {
+            Some((k, v)) => set && key(k) && literal(v),
+            None => !set && key(part),
+        })
+}
+
 /// `stmt` split at its top-level commas (outside parentheses and quotes).
 fn top_level_comma_parts(stmt: &str) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -463,7 +503,12 @@ const UNLOGGED_LOCK_TIMEOUT: &str = "5s";
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
 /// a default or a NOT NULL (`IF EXISTS` where the syntax has it), creates a
 /// hash-named function (`name_<12 hex digits>`, skipped when present),
-/// replaces a function body, comments, backfills with `UPDATE`, or makes a
+/// replaces a function body, comments, backfills with `UPDATE`, sets or
+/// resets a table's autovacuum storage parameters (`SET (autovacuum_… = 0,
+/// …)` or `RESET (…)`, `toast.autovacuum_…` too, each set to a number or a
+/// boolean, as the statement's only action: they take a SHARE UPDATE
+/// EXCLUSIVE lock and touch no row; any other storage parameter, alone or
+/// mixed in, is refused), or makes a
 /// table of [`DISPOSABLE`] unlogged (`SET UNLOGGED`: the rows stay and a
 /// binary still running reads and writes it as before; the table is
 /// rewritten under its exclusive lock, which is held until the migration's
@@ -558,6 +603,20 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ("RENAME", _) => refuse(
                     "a step never renames: the binary being replaced still runs against the old names",
                 ),
+                // `SET (` or `RESET (`: the first parenthesis follows the keyword.
+                ("SET" | "RESET", _)
+                    if stmt
+                        .find('(')
+                        .is_some_and(|open| words(&stmt[..open]).len() == i + 2) =>
+                {
+                    if autovacuum_parameters(stmt, k(i + 1) == "SET") {
+                        Ok(StepStatement::Plain)
+                    } else {
+                        refuse(
+                            "a step sets or resets only autovacuum storage parameters (autovacuum_* or toast.autovacuum_*), each set to a number or a boolean, as the statement's only action; any other storage parameter is its own reviewed change",
+                        )
+                    }
+                }
                 ("SET", "UNLOGGED") if k(i + 3).is_empty() => {
                     let table = table.replace('"', "");
                     if DISPOSABLE.contains(&table.as_str()) {
@@ -2061,6 +2120,91 @@ mod tests {
         );
         assert!(view_replacement("CREATE TABLE a.t (c int)").is_none());
         assert!(view_replacement("CREATE MATERIALIZED VIEW a.v AS SELECT 1").is_none());
+    }
+
+    #[test]
+    fn a_step_sets_or_resets_autovacuum_storage_parameters_and_no_other() {
+        for ok in [
+            "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 10000)",
+            "ALTER TABLE IF EXISTS a.t SET (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000,\n    autovacuum_analyze_scale_factor = 0.05, autovacuum_vacuum_insert_threshold = -1)",
+            "ALTER TABLE a.t SET (toast.autovacuum_enabled = false)",
+            "ALTER TABLE ONLY a.t SET (autovacuum_enabled = on)",
+            "alter table if exists only a.t set(AUTOVACUUM_VACUUM_COST_DELAY='2', autovacuum_enabled = 'true');",
+            "ALTER TABLE a.t RESET (autovacuum_vacuum_threshold)",
+            "ALTER TABLE IF EXISTS a.t RESET (autovacuum_vacuum_threshold, toast.autovacuum_enabled)",
+        ] {
+            assert_eq!(classify_step(ok), Ok(StepStatement::Plain), "{ok}");
+        }
+        // The commas inside the parentheses separate parameters, not actions.
+        assert_eq!(
+            top_level_comma_parts(
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1, autovacuum_analyze_threshold = 2)"
+            )
+            .len(),
+            1
+        );
+        let parameters = "only autovacuum storage parameters";
+        for (bad, why) in [
+            ("ALTER TABLE a.t SET (fillfactor = 90)", parameters),
+            ("ALTER TABLE a.t SET (parallel_workers = 4)", parameters),
+            (
+                "ALTER TABLE a.t SET (toast.vacuum_truncate = false)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 10000, fillfactor = 90)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t RESET (autovacuum_vacuum_threshold, fillfactor)",
+                parameters,
+            ),
+            ("ALTER TABLE a.t SET (autovacuum_enabled)", parameters),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = current_setting('x'))",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1.2.3)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = '')",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t RESET (autovacuum_vacuum_threshold = 1)",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (\"autovacuum_enabled\" = false)",
+                parameters,
+            ),
+            ("ALTER TABLE a.t SET ()", parameters),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 1) NOWAIT",
+                parameters,
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_vacuum_threshold = 10000), ADD COLUMN IF NOT EXISTS c int",
+                "several actions",
+            ),
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, SET (autovacuum_vacuum_threshold = 10000)",
+                "several actions",
+            ),
+            (
+                "ALTER TABLE a.t SET (autovacuum_enabled = false), SET UNLOGGED",
+                "several actions",
+            ),
+            ("ALTER TABLE a.t SET LOGGED", "persistence"),
+            ("ALTER TABLE a.t SET UNLOGGED", "DISPOSABLE"),
+            ("ALTER TABLE a.t SET SCHEMA b", "does not know"),
+            ("ALTER TABLE a.t SET TABLESPACE b", "does not know"),
+        ] {
+            let err = classify_step(bad).expect_err(bad);
+            assert!(err.contains(why), "{bad}: {err}");
+        }
     }
 
     #[test]
