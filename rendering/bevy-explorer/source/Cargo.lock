@@ -4473,6 +4473,7 @@ dependencies = [
  "num",
  "num-derive",
  "num-traits",
+ "rmp-serde",
  "serde",
  "system_bridge",
  "tokio",
