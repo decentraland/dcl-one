@@ -10667,6 +10667,8 @@ global flag.
 4. A lessor's LAND held by the rentals venue is one primary-key probe per admitted custody key, merged in page order.
 5. The selected keys hydrate as before. The v3 winner is evaluated at the detail instant and the detail mirror cutoff.
 
+**Named limit.** A seller with 1,000 tokens of 100 offers each, none of them live, makes every token's probe walk all its offers in the leader: an unloaded run measured 1,915 reads, about 1.27 s at the worst read latency (`METRICS.md`). It is accepted as is; a lower public-total cap would not change it, since the cost is the probes, not the count.
+
 **The writer.** Row triggers on the sources record the keys a transaction
 touched in `shop.account_listing_capture`. A deferred trigger runs once per
 transaction:
@@ -10684,14 +10686,14 @@ A cursor move or the passage of time writes no row.
    - Each one is its own transaction with a two-second lock timeout, and a busy table waits for a later round.
    - The schema pass installs none of them, so a migration never queues the writers of a hot table.
 2. **Builds** when nothing is built, when the built rows' constants (registrar, LAND registries, watched venues, served chains) are not the binary's, or when an install was missing while capture was on.
-   - Starting a build turns capture on, then waits until every transaction older than that has ended, before it recomputes every key with an open order or an NFT order's sent leg, page by page.
+   - Starting a build turns capture on. Once that has committed, a later transaction takes its own id as the capture point, and the build waits until every transaction up to that id has ended. A writer whose trigger read capture off was assigned its id before the start committed, so it is below the point. Then the build recomputes every key with an open order or an NFT order's sent leg, page by page.
    - An interrupted build is started over by the next pass; the old build's pages and finalizer are refused.
 3. **Serves or stops serving**, by the value of `ACCOUNT_LISTINGS`:
    - `serve` (the default) serves the built rows;
    - `build` keeps the exact reader;
    - `off` builds nothing and stops serving.
 
-   A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again.
+   A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again. It is a smoke check: nine sellers catch a systematic difference, not a single stale key, and do not prove the rows exact.
 
 The operator commands do the same steps by hand, without the comparison: `catalyst shop account-listings-build` (prints the epoch), `account-listings-activate --epoch N` and `account-listings-rollback` (back to the exact reader; capture continues).
 

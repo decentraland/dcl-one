@@ -48,8 +48,10 @@ CREATE TABLE shop.account_listing_state (
     -- The served chain of each network.
     eth_chain bigint,
     matic_chain bigint,
-    -- The transaction that turned capture on (account_listing_begin).
-    capture_xid bigint,
+    -- The transaction that turned capture on (account_listing_begin), and
+    -- the capture point taken after it committed (account_listing_capture_mark).
+    capture_started bigint,
+    capture_point bigint,
     build_id bigint NOT NULL DEFAULT 0,
     epoch bigint NOT NULL DEFAULT 0,
     cursor text,
@@ -960,13 +962,13 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.account_listing
 -- ---------------------------------------------------------------- build and pruning
 
 -- Start a build: turn capture on, invalidate any earlier build and return
--- its (build id, epoch). Turning capture on records this transaction's id:
--- a writer that wrote before it, uncaptured, may still be running, and no
--- build page runs until every such writer has ended
--- (account_listing_build_page), so the pages read its rows. One that writes
--- after it captures; at REPEATABLE READ with an older snapshot it fails to
--- serialize (account_listing_capturing). Rows left from before capture are
--- cleared.
+-- its (build id, epoch). A writer that read capture off may still be
+-- running, uncaptured; once this transaction has committed,
+-- account_listing_capture_mark takes the point no build page passes until
+-- every such writer has ended (account_listing_build_page), so the pages
+-- read its rows. A writer whose trigger runs after the commit captures; at
+-- REPEATABLE READ with an older snapshot it fails to serialize
+-- (account_listing_capturing). Rows left from before capture are cleared.
 CREATE FUNCTION shop.account_listing_begin(p_registrar text, p_land text, p_estate text, p_land_backed text[],
                                            p_eth_chain bigint, p_matic_chain bigint)
 RETURNS TABLE (build_id bigint, epoch bigint) LANGUAGE plpgsql AS $$
@@ -978,7 +980,7 @@ BEGIN
         DELETE FROM shop.account_listing_offer;
         DELETE FROM shop.account_listing_token;
         DELETE FROM shop.account_listing_missing;
-        UPDATE shop.account_listing_state SET capture_xid = txid_current() WHERE singleton;
+        UPDATE shop.account_listing_state SET capture_started = txid_current(), capture_point = NULL WHERE singleton;
     END IF;
     RETURN QUERY
     UPDATE shop.account_listing_state s SET capturing = true, registrar = p_registrar, land_registry = p_land,
@@ -989,10 +991,38 @@ BEGIN
 END
 $$;
 
+-- Take the capture point, once, in a transaction after the one that turned
+-- capture on: this transaction's own id, assigned after the row lock below,
+-- which waits for that start to commit. A writer whose trigger read capture
+-- off read it before the start committed, and its id was assigned at its
+-- row write, before its trigger ran; ids are assigned in order, so its id
+-- is below the point. (A snapshot's xmax is not such a point: it is the
+-- newest completed id plus one, and an open writer's id can equal it.)
+-- Returns whether capture is on with its point taken.
+CREATE FUNCTION shop.account_listing_capture_mark() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    started bigint;
+    point bigint;
+BEGIN
+    SELECT s.capture_started, s.capture_point INTO started, point
+    FROM shop.account_listing_state s WHERE s.singleton AND s.capturing FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    IF point IS NULL THEN
+        IF txid_status(started) = 'in progress' THEN
+            RAISE EXCEPTION 'the capture point is taken after the capture start commits' USING ERRCODE = '55000';
+        END IF;
+        UPDATE shop.account_listing_state SET capture_point = txid_current() WHERE singleton;
+    END IF;
+    RETURN true;
+END
+$$;
+
 -- Whether every writer that may have written uncaptured has ended: no
--- transaction with an id at or below the capture start is still running.
+-- transaction with an id at or below the capture point is still running.
 CREATE FUNCTION shop.account_listing_capture_settled() RETURNS boolean LANGUAGE sql VOLATILE AS $$
-    SELECT coalesce(txid_snapshot_xmin(txid_current_snapshot()) > s.capture_xid, false)
+    SELECT coalesce(txid_snapshot_xmin(txid_current_snapshot()) > s.capture_point, false)
     FROM shop.account_listing_state s WHERE s.singleton
 $$;
 

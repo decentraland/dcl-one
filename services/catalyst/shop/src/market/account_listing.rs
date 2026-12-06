@@ -669,9 +669,10 @@ pub async fn install(pool: &PgPool) -> Result<(usize, usize)> {
                 tx.commit().await?;
                 created += 1;
             }
-            // Busy: another round. Created meanwhile by another installer: done.
+            // Busy: another round. Created meanwhile by another installer
+            // (an index racing another's insert into the catalog: 23505): done.
             Err(e) if sql_code(&e).as_deref() == Some("55P03") => missing += 1,
-            Err(e) if matches!(sql_code(&e).as_deref(), Some("42710" | "42P07")) => {}
+            Err(e) if matches!(sql_code(&e).as_deref(), Some("42710" | "42P07" | "23505")) => {}
             Err(e) => return Err(e).with_context(|| format!("installing {object} on {relation}")),
         }
     }
@@ -740,8 +741,16 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
         .await?;
     }
     tx.commit().await?;
-    // A writer that wrote before capture started, uncaptured, may still be
-    // running: the pages read its rows only once it has ended.
+    // A writer that read capture off, uncaptured, may still be running: the
+    // capture point is taken now that the start has committed, and the pages
+    // read that writer's rows only once it has ended.
+    let marked: bool = sqlx::query_scalar("SELECT shop.account_listing_capture_mark()")
+        .fetch_one(pool)
+        .await?;
+    ensure!(
+        marked,
+        "Account listing capture was turned off during the build start"
+    );
     let started = Instant::now();
     while !sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_settled()")
         .fetch_one(pool)

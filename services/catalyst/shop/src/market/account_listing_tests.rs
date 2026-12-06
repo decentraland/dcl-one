@@ -819,6 +819,14 @@ async fn build_pages_wait_for_writers_older_than_the_capture_start() {
             .await
             .unwrap()
     };
+    // No point yet: nothing is settled.
+    assert!(!settled().await);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_mark()")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
     assert!(!settled().await);
     let refused = sqlx::query("SELECT shop.account_listing_build_page($1, $2, '', 16)")
         .bind(build_id)
@@ -840,5 +848,98 @@ async fn build_pages_wait_for_writers_older_than_the_capture_start() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    db.drop().await;
+}
+
+/// A READ COMMITTED writer whose trigger reads capture off while the build
+/// start is still open, and that stays open after the start commits, is
+/// waited for: its id may follow the start's, so only a point taken after
+/// the start committed covers it. The build then reads its write.
+#[tokio::test]
+async fn a_writer_that_read_capture_off_inside_the_start_is_read_by_the_build() {
+    let Some(db) = OwnDb::create("account_start_window").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    assert_eq!(install(pool).await.unwrap().1, 0);
+    // The start, held between its first write and its commit.
+    let mut start = connect(pool).await;
+    exec(&mut start, "BEGIN").await;
+    let c = constants();
+    sqlx::query("SELECT build_id, epoch FROM shop.account_listing_begin($1, $2, $3, $4, $5, $6)")
+        .bind(&c.registrar)
+        .bind(&c.land_registry)
+        .bind(&c.estate_registry)
+        .bind(&c.land_backed)
+        .bind(c.eth_chain)
+        .bind(c.matic_chain)
+        .execute(&mut start)
+        .await
+        .unwrap();
+    // In the start's transaction there is no point to take.
+    let early = sqlx::query("SELECT shop.account_listing_capture_mark()")
+        .execute(&mut start)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        early.as_database_error().unwrap().code().as_deref(),
+        Some("55000")
+    );
+    exec(&mut start, "ROLLBACK; BEGIN").await;
+    sqlx::query("SELECT build_id, epoch FROM shop.account_listing_begin($1, $2, $3, $4, $5, $6)")
+        .bind(&c.registrar)
+        .bind(&c.land_registry)
+        .bind(&c.estate_registry)
+        .bind(&c.land_backed)
+        .bind(c.eth_chain)
+        .bind(c.matic_chain)
+        .execute(&mut start)
+        .await
+        .unwrap();
+    // Its trigger reads capture off (the start is uncommitted); it stays open.
+    let mut writer = connect(pool).await;
+    exec(
+        &mut writer,
+        &format!("BEGIN; {}", order(2, SELLER, 4102444800000)),
+    )
+    .await;
+    exec(&mut start, "COMMIT").await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_mark()")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    let settled = async || {
+        sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_capture_settled()")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    assert!(
+        !settled().await,
+        "settled while a writer that read capture off is open"
+    );
+    let building = tokio::spawn({
+        let pool = pool.clone();
+        async move { build(&pool).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !building.is_finished(),
+        "the build ran while that writer was open"
+    );
+    exec(&mut writer, "COMMIT").await;
+    building.await.unwrap().unwrap();
+    let listed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.account_listing_token WHERE token_id = 2 AND owner_match",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(listed, 1, "the build missed the writer's order");
+    drop((start, writer));
+    assert_rebuilds(pool).await;
     db.drop().await;
 }
