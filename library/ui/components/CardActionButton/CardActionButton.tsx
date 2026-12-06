@@ -1,24 +1,85 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { GeneralLike } from '../../foundations/icons/general'
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from 'react'
+import { GeneralLike, GeneralLikeFilled } from '../../foundations/icons/general'
 import styles from './CardActionButton.module.css'
 
-export type CardActionButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
-  /** The button has no visible text, so it needs an accessible name. */
-  'aria-label': string
-  /** The 24px glyph; the foundations thumbs-up (`GeneralLike`) when not given. */
-  icon?: ReactNode
-  /** `md` is the Figma 57 × 46; `sm` is the 36px square the Explorer HUD draws on its event cards. */
-  size?: 'md' | 'sm'
+type ToggleAppearance = {
+  appearance: 'toggle'
+  size?: 'xl' | 'lg' | 'md' | 'sm'
+  viewport?: 'desktop' | 'mobile' | 'responsive'
+  /** Shows the idle background. */
+  container?: boolean
 }
 
-/**
- * An icon-only action of a card, named by `aria-label`. A caller that uses it as a toggle (a like, a save)
- * passes `aria-pressed`: the button keeps every native button attribute.
- */
-export function CardActionButton({ icon, size = 'md', className, type = 'button', ...rest }: CardActionButtonProps) {
+type BaseProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
+  'aria-label': string
+  icon?: ReactNode
+}
+
+export type CardActionButtonProps = BaseProps &
+  (
+    | {
+        appearance?: 'legacy'
+        size?: 'md' | 'sm'
+        viewport?: never
+        container?: never
+        pressedIcon?: never
+      }
+    | (ToggleAppearance & {
+        /** Icon used when the toggle is on. */
+        pressedIcon?: ReactNode
+      })
+  )
+
+/** An icon-only card action. Persistent toggles expose their state via aria-pressed. */
+export function CardActionButton({
+  appearance = 'legacy',
+  icon,
+  size,
+  className,
+  type = 'button',
+  viewport = 'desktop',
+  container = true,
+  pressedIcon,
+  ...rest
+}: CardActionButtonProps) {
+  const toggle = appearance === 'toggle'
+  const pressed = rest['aria-pressed'] === true || rest['aria-pressed'] === 'true'
+  // A busy toggle is disabled while its request runs, and still shows the state it holds.
+  const showPressed = toggle && pressed
+  const DefaultIcon = showPressed ? GeneralLikeFilled : GeneralLike
   return (
-    <button {...rest} type={type} className={[styles.root, size === 'sm' && styles.sm, className].filter(Boolean).join(' ')}>
-      {icon ?? <GeneralLike className={styles.icon} focusable="false" aria-hidden="true" />}
+    <button
+      {...rest}
+      type={type}
+      className={[styles.root, !toggle && size === 'sm' && styles.sm, className].filter(Boolean).join(' ')}
+      data-appearance={toggle ? 'toggle' : undefined}
+      data-size={toggle ? (size ?? 'lg') : undefined}
+      data-viewport={toggle ? viewport : undefined}
+      data-container={toggle ? container : undefined}
+    >
+      {(showPressed ? pressedIcon : undefined) ??
+        icon ?? <DefaultIcon className={styles.icon} focusable="false" aria-hidden="true" />}
     </button>
+  )
+}
+
+export type CardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'children' | 'href'> & {
+  'aria-label': string
+  href: string
+  icon: ReactNode
+} & (Omit<ToggleAppearance, 'container'> | { appearance?: 'legacy'; size?: never; viewport?: never })
+
+/** A card action that opens a URL and retains native link behavior. */
+export function CardActionLink({ icon, className, appearance, size = 'lg', viewport = 'desktop', ...rest }: CardActionLinkProps) {
+  return (
+    <a
+      {...rest}
+      className={[styles.root, className].filter(Boolean).join(' ')}
+      data-appearance={appearance === 'toggle' ? appearance : undefined}
+      data-size={appearance === 'toggle' ? size : undefined}
+      data-viewport={appearance === 'toggle' ? viewport : undefined}
+    >
+      {icon}
+    </a>
   )
 }
