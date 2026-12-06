@@ -975,6 +975,13 @@ pub enum MigrateError {
     )]
     InvalidIndex(String),
     #[error(
+        "the steps and every object but the listed concurrent indexes are committed; building those concurrently \
+         failed: {0}. Run `catalyst schema migrate` again."
+    )]
+    AfterCommit(Box<MigrateError>),
+    #[error("{0} is listed in CONCURRENT_INDEXES, but {1}. Nothing was applied.")]
+    NotConcurrent(String, &'static str),
+    #[error(
         "the database retains objects retired by schema release 3: {0}. Inspect the release state; nothing was applied."
     )]
     RetiredDrift(String),
@@ -1017,6 +1024,11 @@ pub struct Migrated {
     /// The indexes of [`CONCURRENT_INDEXES`] built with `CREATE INDEX
     /// CONCURRENTLY` after the transaction.
     pub built_concurrently: Vec<Object>,
+    /// Invalid indexes of the layout that are not listed, left as they are:
+    /// a concurrent build by hand that failed or is still running. Status
+    /// reports each as missing; once it is dropped (`DROP INDEX
+    /// CONCURRENTLY`), the next run creates it.
+    pub invalid_kept: Vec<Object>,
 }
 
 impl Migrated {
@@ -1154,10 +1166,14 @@ async fn create_missing(
         if let Object::Index(name) = object
             && present(conn, name).await?
         {
-            // An invalid index of that name: a failed concurrent build by hand.
-            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP INDEX {name}")))
-                .execute(&mut *conn)
-                .await?;
+            // An invalid index of that name: a concurrent build by hand that
+            // failed or still runs. Dropping it here would hold ACCESS
+            // EXCLUSIVE on its table until the commit, and wait behind a
+            // running build that waits for this transaction.
+            tracing::warn!(index = %name, "schema migrate: an invalid index is left as it is; \
+                drop it (DROP INDEX CONCURRENTLY) once no build of it runs, and the next run creates it");
+            done.invalid_kept.push(object.clone());
+            return Ok(());
         }
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(conn)
@@ -1223,6 +1239,15 @@ async fn migrate_in_one(
     let steps = parse_steps(migrations);
     let linted = lint_steps(&steps)?;
     let plan = plan(sql)?;
+    for name in concurrent {
+        if let Some(p) = plan
+            .iter()
+            .find(|p| matches!(&p.step, Step::Create { object: Object::Index(i), .. } if i == name))
+        {
+            concurrent_build(&p.sql)
+                .map_err(|why| MigrateError::NotConcurrent((*name).to_string(), why))?;
+        }
+    }
     let mut tx = pool.begin().await?;
     // Each statement takes its own snapshot whatever the database's or the
     // role's default: a seed that follows a `CREATE TRIGGER` must see every
@@ -1394,7 +1419,12 @@ async fn migrate_in_one(
     }
 
     tx.commit().await?;
-    build_concurrently(pool, &deferred, &mut done).await?;
+    build_concurrently(pool, &deferred, &mut done)
+        .await
+        .map_err(|e| match e {
+            MigrateError::InvalidIndex(_) => e,
+            other => MigrateError::AfterCommit(Box::new(other)),
+        })?;
     Ok(done)
 }
 
@@ -1405,7 +1435,8 @@ async fn migrate_in_one(
 /// ordinary migration runs beside them: building a large table's index in
 /// the transaction would hold their writes on its SHARE lock for the whole
 /// build. A fresh `catalyst schema apply` builds them as the layout spells
-/// them, in its one transaction.
+/// them, in its one transaction. A unique index, or an `ON ONLY` one, is
+/// never listed ([`concurrent_build`]).
 pub const CONCURRENT_INDEXES: &[&str] = &[];
 
 /// The session advisory lock two migrations' concurrent builds share.
@@ -1428,6 +1459,9 @@ const CONCURRENT_BUILD_REPORT: std::time::Duration = std::time::Duration::from_s
 /// the transaction's work committed; the next run builds it again. The
 /// session checks its client every 10 s, so the build of a migration whose
 /// process died stops and leaves an invalid index for the next run to drop.
+/// A build of the index another session runs (a prebuild by hand) is waited
+/// for, then its result checked like any other. Neither wait has a bound of
+/// its own: the deploy's controller bounds the Job.
 async fn build_concurrently(
     pool: &PgPool,
     deferred: &[(String, String)],
@@ -1437,6 +1471,8 @@ async fn build_concurrently(
         return Ok(());
     }
     let mut conn = pool.acquire().await?.detach();
+    // The client check is a startup option of the pool's connections too;
+    // set here so this session's never depends on it.
     sqlx::raw_sql(
         "SET statement_timeout = 0; SET lock_timeout = 0; SET client_connection_check_interval = '10s'",
     )
@@ -1459,7 +1495,8 @@ async fn build_concurrently(
     }
     for (name, sql) in deferred {
         let object = Object::Index(name.clone());
-        let table = index_table(sql).ok_or_else(|| unclassified(sql))?;
+        let (table, build) = concurrent_build(sql).map_err(|_| unclassified(sql))?;
+        wait_for_other_build(&mut conn, pool, name).await?;
         let wanted = layout_definition(&mut conn, sql, &table).await?;
         if exists(&mut conn, &object).await? && index_definition(&mut conn, name).await? == wanted {
             continue;
@@ -1470,7 +1507,6 @@ async fn build_concurrently(
                 .execute(&mut conn)
                 .await?;
         }
-        let build = concurrently(sql).ok_or_else(|| unclassified(sql))?;
         tracing::info!(index = %name, "schema migrate: building the index concurrently");
         let built = {
             let run = sqlx::raw_sql(sqlx::AssertSqlSafe(build)).execute(&mut conn);
@@ -1488,9 +1524,13 @@ async fn build_concurrently(
             || !exists(&mut conn, &object).await?
             || index_definition(&mut conn, name).await? != wanted
         {
-            let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(drop))
+            if let Err(error) = sqlx::raw_sql(sqlx::AssertSqlSafe(drop))
                 .execute(&mut conn)
-                .await;
+                .await
+            {
+                tracing::warn!(index = %name, %error,
+                    "schema migrate: the failed concurrent build's index could not be dropped; the next run drops it");
+            }
             built?;
             return Err(MigrateError::InvalidIndex(name.clone()));
         }
@@ -1504,6 +1544,82 @@ async fn build_concurrently(
     Ok(())
 }
 
+/// Waits while another session builds the index `name` concurrently
+/// (`pg_stat_progress_create_index` names it once its build began), logging
+/// every [`CONCURRENT_BUILD_REPORT`].
+async fn wait_for_other_build(
+    conn: &mut sqlx::PgConnection,
+    pool: &PgPool,
+    name: &str,
+) -> sqlx::Result<()> {
+    let mut reported = tokio::time::Instant::now();
+    loop {
+        let builder: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_progress_create_index \
+             WHERE index_relid = to_regclass($1) AND pid <> pg_backend_pid() LIMIT 1",
+        )
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(pid) = builder else {
+            return Ok(());
+        };
+        if reported.elapsed() >= CONCURRENT_BUILD_REPORT {
+            reported = tokio::time::Instant::now();
+            tracing::info!(index = %name, pid, "schema migrate: waiting for another session's build of the index");
+            report_build(pool, pid, name).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// The table and the `CREATE INDEX CONCURRENTLY` of a listed index's layout
+/// statement, or why it is never built that way.
+fn concurrent_build(sql: &str) -> Result<(String, String), &'static str> {
+    let w = words(sql);
+    let name_at = match w.as_slice() {
+        [c, i, ..] if upper(c) == "CREATE" && upper(i) == "INDEX" => 2,
+        [c, u, i, ..] if upper(c) == "CREATE" && upper(u) == "UNIQUE" && upper(i) == "INDEX" => {
+            return Err(
+                "it is a unique index: between dropping a stale one and the end of its concurrent build, \
+                 nothing would enforce it",
+            );
+        }
+        _ => return Err("it is not a CREATE INDEX"),
+    };
+    match w.get(name_at + 1..name_at + 3) {
+        Some([on, only]) if upper(on) == "ON" && upper(only) == "ONLY" => {
+            Err("it is an ON ONLY index, which PostgreSQL never builds concurrently")
+        }
+        Some([on, table]) if upper(on) == "ON" => {
+            let build = concurrently(sql).ok_or("it is not a CREATE INDEX")?;
+            Ok(((*table).to_string(), build))
+        }
+        _ => Err("its name is not followed by ON and its table"),
+    }
+}
+
+/// [`words`], each with its byte offset in `stmt`.
+fn word_spans(stmt: &str) -> Vec<(usize, &str)> {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (at, c) in stmt.char_indices() {
+        let separator = c.is_whitespace() || c == '(' || c == ')' || c == ',';
+        match (separator, start) {
+            (true, Some(from)) => {
+                spans.push((from, &stmt[from..at]));
+                start = None;
+            }
+            (false, None) => start = Some(at),
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        spans.push((from, &stmt[from..]));
+    }
+    spans
+}
+
 fn unclassified(sql: &str) -> MigrateError {
     MigrateError::Layout(LayoutError::Unclassified(sql.chars().take(120).collect()))
 }
@@ -1515,6 +1631,7 @@ fn lock_holder_sql() -> String {
         "SELECT a.pid, coalesce(nullif(a.application_name, ''), '-'), coalesce((now() - a.query_start)::text, '-') \
          FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
          WHERE l.locktype = 'advisory' AND l.granted \
+           AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) \
            AND ((l.classid::bigint << 32) | l.objid::bigint) = {CONCURRENT_BUILD_LOCK}"
     )
 }
@@ -1601,34 +1718,24 @@ async fn layout_definition(
     sql: &str,
     table: &str,
 ) -> Result<Option<String>, MigrateError> {
-    let w = words(sql);
+    let w = word_spans(sql);
     let name_at = match w.as_slice() {
-        [_, u, ..] if upper(u) == "UNIQUE" => 3,
+        [_, (_, u), ..] if upper(u) == "UNIQUE" => 3,
         _ => 2,
     };
-    let name = w.get(name_at).ok_or_else(|| unclassified(sql))?;
-    let on = sql
-        .find(&format!(" ON ONLY {table}"))
-        .map(|at| (at, format!(" ON ONLY {table}").len()))
-        .or_else(|| {
-            sql.find(&format!(" ON {table}"))
-                .map(|at| (at, format!(" ON {table}").len()))
-        })
-        .ok_or_else(|| unclassified(sql))?;
-    let head = &sql[..on.0];
-    let named = head
-        .rfind(name)
-        .map(|at| {
-            format!(
-                "{}catalyst_index_probe_idx{}",
-                &head[..at],
-                &head[at + name.len()..]
-            )
-        })
-        .ok_or_else(|| unclassified(sql))?;
+    let (Some(&(name_at, name)), Some(&(_, on)), Some(&(table_at, on_table))) =
+        (w.get(name_at), w.get(name_at + 1), w.get(name_at + 2))
+    else {
+        return Err(unclassified(sql));
+    };
+    if upper(on) != "ON" || on_table != table {
+        return Err(unclassified(sql));
+    }
     let probe = format!(
-        "{named} ON pg_temp.catalyst_index_probe{}",
-        &sql[on.0 + on.1..]
+        "{}catalyst_index_probe_idx{}pg_temp.catalyst_index_probe{}",
+        &sql[..name_at],
+        &sql[name_at + name.len()..table_at],
+        &sql[table_at + table.len()..]
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP TABLE IF EXISTS pg_temp.catalyst_index_probe; CREATE TEMP TABLE catalyst_index_probe (LIKE {table})"
@@ -1669,15 +1776,17 @@ fn index_table(sql: &str) -> Option<String> {
 
 /// `CREATE [UNIQUE] INDEX ...` as `CREATE [UNIQUE] INDEX CONCURRENTLY ...`.
 fn concurrently(sql: &str) -> Option<String> {
-    let sql = sql.trim_start();
-    let w = words(sql);
-    let index_at = match w.as_slice() {
-        [c, i, ..] if upper(c) == "CREATE" && upper(i) == "INDEX" => 1,
-        [c, u, i, ..] if upper(c) == "CREATE" && upper(u) == "UNIQUE" && upper(i) == "INDEX" => 2,
+    let w = word_spans(sql);
+    let (at, keyword) = match w.as_slice() {
+        [(_, c), i, ..] if upper(c) == "CREATE" && upper(i.1) == "INDEX" => *i,
+        [(_, c), (_, u), i, ..]
+            if upper(c) == "CREATE" && upper(u) == "UNIQUE" && upper(i.1) == "INDEX" =>
+        {
+            *i
+        }
         _ => return None,
     };
-    let keyword = w[index_at];
-    let end = sql.find(keyword)? + keyword.len();
+    let end = at + keyword.len();
     Some(format!("{} CONCURRENTLY{}", &sql[..end], &sql[end..]))
 }
 
@@ -3361,54 +3470,247 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         db.drop().await;
     }
 
-    /// An invalid leftover (a failed concurrent build) is a gap, and the next
-    /// migration drops and rebuilds it, listed (concurrently) or not (in the
-    /// transaction).
+    /// An invalid leftover (a failed concurrent build by hand) is a gap. A
+    /// migration that lists it drops and rebuilds it concurrently; one that
+    /// does not leaves it as it is, never taking its table's ACCESS EXCLUSIVE
+    /// lock in the transaction, and creates it once it is dropped.
     #[tokio::test]
-    async fn an_invalid_index_is_a_gap_and_is_rebuilt() {
-        let index = "CREATE UNIQUE INDEX t_v_key ON cx.t (v)";
+    async fn an_invalid_index_is_a_gap_rebuilt_when_listed_and_left_otherwise() {
+        let index = "CREATE INDEX t_r_idx ON cx.t ((100 / v))";
         let Some((db, layout)) = concurrent_fixture("cx-invalid", index).await else {
             return;
         };
         let pool = db.pool.clone();
+        let object = Object::Index("cx.t_r_idx".into());
         for listed in [true, false] {
-            sqlx::raw_sql("INSERT INTO cx.t VALUES (5000, 1)")
-                .execute(&pool)
-                .await
-                .unwrap();
             assert!(
-                sqlx::raw_sql("CREATE UNIQUE INDEX CONCURRENTLY t_v_key ON cx.t (v)")
+                sqlx::raw_sql("CREATE INDEX CONCURRENTLY t_r_idx ON cx.t ((100 / (v - v)))")
                     .execute(&pool)
                     .await
                     .is_err(),
-                "the duplicate fails the build"
+                "every row divides by zero"
             );
-            assert_eq!(valid_index(&pool, "cx.t_v_key").await, Some(false));
-            sqlx::raw_sql("DELETE FROM cx.t WHERE id = 5000")
-                .execute(&pool)
-                .await
-                .unwrap();
+            assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(false));
             assert!(
                 gaps(&pool, &layout)
                     .await
                     .unwrap()
                     .indexes()
-                    .contains(&"index cx.t_v_key".to_string()),
+                    .contains(&"index cx.t_r_idx".to_string()),
                 "an invalid index is missing"
             );
-            let concurrent: &[&str] = if listed { &["cx.t_v_key"] } else { &[] };
+            let concurrent: &[&str] = if listed { &["cx.t_r_idx"] } else { &[] };
             let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, concurrent)
                 .await
                 .unwrap();
-            let object = Object::Index("cx.t_v_key".into());
-            assert_eq!(done.built_concurrently.contains(&object), listed);
-            assert_eq!(done.created.contains(&object), !listed);
-            assert_eq!(valid_index(&pool, "cx.t_v_key").await, Some(true));
-            sqlx::raw_sql("DROP INDEX cx.t_v_key")
+            assert!(!done.created.contains(&object));
+            if listed {
+                assert_eq!(done.built_concurrently, std::slice::from_ref(&object));
+                assert!(done.invalid_kept.is_empty());
+            } else {
+                assert!(done.built_concurrently.is_empty());
+                assert_eq!(done.invalid_kept, std::slice::from_ref(&object));
+                assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(false));
+                sqlx::raw_sql("DROP INDEX CONCURRENTLY cx.t_r_idx")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, concurrent)
+                    .await
+                    .unwrap();
+                assert!(done.created.contains(&object), "{done:?}");
+            }
+            assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(true));
+            sqlx::raw_sql("DROP INDEX cx.t_r_idx")
                 .execute(&pool)
                 .await
                 .unwrap();
         }
+        db.drop().await;
+    }
+
+    /// A concurrent build another session still runs (a prebuild by hand,
+    /// here waiting for a writer) is never dropped. Unlisted, the migration
+    /// leaves the invalid index as it is and returns without waiting on the
+    /// build; listed, it waits for that build after its commit and keeps the
+    /// index the build leaves valid.
+    #[tokio::test]
+    async fn a_build_another_session_runs_is_left_alone_or_waited_for() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-running", "CREATE INDEX t_v_idx ON cx.t (v)").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO cx.t VALUES (2000, 2000)")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let mut by_hand = pool.acquire().await.unwrap().detach();
+        let building = tokio::spawn(async move {
+            sqlx::raw_sql("CREATE INDEX CONCURRENTLY t_v_idx ON cx.t (v)")
+                .execute(&mut by_hand)
+                .await
+                .map(|_| ())
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let running: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_progress_create_index WHERE index_relid = to_regclass('cx.t_v_idx'))",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if running {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the build by hand waits for the writer");
+        let object = Object::Index("cx.t_v_idx".into());
+        let unlisted = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &[]),
+        )
+        .await
+        .expect("an unlisted migration never waits on the running build")
+        .unwrap();
+        assert_eq!(unlisted.invalid_kept, std::slice::from_ref(&object));
+        assert!(!building.is_finished(), "the build by hand still runs");
+        let listed = tokio::spawn({
+            let (pool, layout) = (pool.clone(), layout.clone());
+            async move {
+                migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_idx"]).await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(
+            !listed.is_finished(),
+            "a listed migration waits for the running build"
+        );
+        writer.commit().await.unwrap();
+        building.await.unwrap().unwrap();
+        let done = listed.await.unwrap().unwrap();
+        assert!(
+            done.built_concurrently.is_empty(),
+            "the build by hand is kept: {done:?}"
+        );
+        assert_eq!(valid_index(&pool, "cx.t_v_idx").await, Some(true));
+        db.drop().await;
+    }
+
+    /// A listed build that fails (a row its expression divides by zero on) is
+    /// dropped, and the migration's error says the rest is committed; the
+    /// next run builds it.
+    #[tokio::test]
+    async fn a_failed_listed_build_is_dropped_and_reported_after_commit() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-fail", "CREATE INDEX t_r_idx ON cx.t ((100 / v))").await
+        else {
+            return;
+        };
+        let layout = format!("{layout}\nCREATE TABLE cx.other (id int);");
+        let pool = db.pool.clone();
+        sqlx::raw_sql("INSERT INTO cx.t VALUES (5000, 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let failed =
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_r_idx"]).await;
+        let Err(MigrateError::AfterCommit(inner)) = &failed else {
+            panic!("an error after the commit: {failed:?}");
+        };
+        assert!(inner.to_string().contains("division by zero"), "{inner}");
+        assert!(failed.unwrap_err().to_string().contains("are committed"));
+        assert_eq!(
+            valid_index(&pool, "cx.t_r_idx").await,
+            None,
+            "the failed build's index is dropped"
+        );
+        let other: bool = sqlx::query_scalar("SELECT to_regclass('cx.other') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(other, "the transaction's objects are committed");
+        sqlx::raw_sql("DELETE FROM cx.t WHERE id = 5000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let done = migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_r_idx"])
+            .await
+            .unwrap();
+        assert_eq!(
+            done.built_concurrently,
+            [Object::Index("cx.t_r_idx".into())]
+        );
+        assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(true));
+        db.drop().await;
+    }
+
+    /// A unique index is refused from the list before anything is applied.
+    #[tokio::test]
+    async fn a_unique_index_is_refused_from_the_list() {
+        let Some((db, layout)) =
+            concurrent_fixture("cx-unique", "CREATE UNIQUE INDEX t_v_key ON cx.t (v)").await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        let refused =
+            migrate_in_one(&pool, &layout, crate::MIGRATIONS_SQL, None, &["cx.t_v_key"]).await;
+        assert!(
+            matches!(&refused, Err(MigrateError::NotConcurrent(name, _)) if name == "cx.t_v_key"),
+            "{refused:?}"
+        );
+        assert_eq!(valid_index(&pool, "cx.t_v_key").await, None);
+        db.drop().await;
+    }
+
+    /// The layout's definition, read off the probe, equals the built index's
+    /// for any spelling: lowercase, line breaks and tabs, expressions,
+    /// INCLUDE, another method, NULLS NOT DISTINCT.
+    #[tokio::test]
+    async fn the_layout_definition_reads_any_spelling() {
+        let Some((db, _)) =
+            concurrent_fixture("cx-spell", "CREATE INDEX t_v_idx ON cx.t (v)").await
+        else {
+            return;
+        };
+        let mut conn = db.pool.acquire().await.unwrap();
+        for (name, sql) in [
+            ("cx.t_a", "create index t_a on cx.t (v)"),
+            (
+                "cx.t_b",
+                "CREATE INDEX t_b\n    ON cx.t\t(v DESC NULLS LAST)",
+            ),
+            ("cx.t_c", "CREATE INDEX t_c ON cx.t ((v * 2)) WHERE v > 3"),
+            ("cx.t_d", "CREATE INDEX t_d ON cx.t (v) INCLUDE (id)"),
+            ("cx.t_e", "CREATE INDEX t_e ON cx.t USING hash (v)"),
+            (
+                "cx.t_f",
+                "CREATE UNIQUE INDEX t_f ON cx.t (v) NULLS NOT DISTINCT",
+            ),
+        ] {
+            let wanted = layout_definition(&mut conn, sql, "cx.t").await.unwrap();
+            assert!(wanted.is_some(), "{sql}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(
+                index_definition(&mut conn, name).await.unwrap(),
+                wanted,
+                "{sql}"
+            );
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP INDEX {name}")))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        drop(conn);
         db.drop().await;
     }
 
@@ -3445,15 +3747,34 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
         db.drop().await;
     }
 
+    /// Every listed index is a `CREATE INDEX` of the layout that can be built
+    /// concurrently, and no follow-up of the layout targets one (a deferred
+    /// build never runs follow-ups).
     #[test]
     fn concurrent_indexes_are_indexes_of_the_layout() {
         let planned = plan(crate::SCHEMA_SQL).unwrap();
         for name in CONCURRENT_INDEXES {
+            let created = planned
+                .iter()
+                .find(|p| matches!(&p.step, Step::Create { object: Object::Index(i), .. } if i == name))
+                .unwrap_or_else(|| panic!("{name} is a CREATE INDEX of schema.sql"));
+            concurrent_build(&created.sql).unwrap_or_else(|why| panic!("{name}: {why}"));
             assert!(
-                planned.iter().any(|p| matches!(&p.step, Step::Create { object: Object::Index(i), .. } if i == name)),
-                "{name} is a CREATE INDEX of schema.sql"
+                !planned
+                    .iter()
+                    .any(|p| matches!(&p.step, Step::FollowUp(Object::Index(i)) if i == name)),
+                "{name} has no follow-up"
             );
         }
+        assert!(concurrent_build("CREATE UNIQUE INDEX a ON s.t (c)").is_err());
+        assert!(concurrent_build("CREATE INDEX a ON ONLY s.t (c)").is_err());
+        assert_eq!(
+            concurrent_build("create index a\n\ton s.t (c)"),
+            Ok((
+                "s.t".into(),
+                "create index CONCURRENTLY a\n\ton s.t (c)".into()
+            ))
+        );
         assert_eq!(
             concurrently("CREATE INDEX a_idx ON s.t (c) WHERE c > 0").as_deref(),
             Some("CREATE INDEX CONCURRENTLY a_idx ON s.t (c) WHERE c > 0")
@@ -3510,7 +3831,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
     #[tokio::test]
     async fn a_second_migration_waits_for_the_running_build() {
         let Some((db, layout)) =
-            concurrent_fixture("cx-wait", "CREATE UNIQUE INDEX t_v_key ON cx.t (v)").await
+            concurrent_fixture("cx-wait", "CREATE INDEX t_r_idx ON cx.t ((100 / v))").await
         else {
             return;
         };
@@ -3531,7 +3852,7 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
                         &layout,
                         crate::MIGRATIONS_SQL,
                         Some(crate::RELEASE_SQL),
-                        &["cx.t_v_key"],
+                        &["cx.t_r_idx"],
                     )
                     .await
                 }
@@ -3553,25 +3874,17 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
             .await
             .expect("the second migration waits for the build lock");
             if left_valid {
-                sqlx::raw_sql("CREATE UNIQUE INDEX t_v_key ON cx.t (v)")
+                sqlx::raw_sql("CREATE INDEX t_r_idx ON cx.t ((100 / v))")
                     .execute(&mut first)
                     .await
                     .unwrap();
             } else {
-                sqlx::raw_sql("INSERT INTO cx.t VALUES (5000, 1)")
-                    .execute(&mut first)
-                    .await
-                    .unwrap();
                 assert!(
-                    sqlx::raw_sql("CREATE UNIQUE INDEX CONCURRENTLY t_v_key ON cx.t (v)")
+                    sqlx::raw_sql("CREATE INDEX CONCURRENTLY t_r_idx ON cx.t ((100 / (v - v)))")
                         .execute(&mut first)
                         .await
                         .is_err()
                 );
-                sqlx::raw_sql("DELETE FROM cx.t WHERE id = 5000")
-                    .execute(&mut first)
-                    .await
-                    .unwrap();
             }
             assert!(!second.is_finished(), "the second migration still waits");
             drop(first);
@@ -3581,8 +3894,8 @@ INSERT INTO {schema}.env_variables SELECT * FROM {schema}.world_storage;
                 left_valid,
                 "a valid index is kept, an invalid one rebuilt: {done:?}"
             );
-            assert_eq!(valid_index(&pool, "cx.t_v_key").await, Some(true));
-            sqlx::raw_sql("DROP INDEX cx.t_v_key")
+            assert_eq!(valid_index(&pool, "cx.t_r_idx").await, Some(true));
+            sqlx::raw_sql("DROP INDEX cx.t_r_idx")
                 .execute(&pool)
                 .await
                 .unwrap();
