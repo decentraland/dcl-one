@@ -97,7 +97,7 @@ impl SignalSale {
     }
 }
 
-const RECENT_SALES: &str = include_str!("trending_signals.sql");
+const RECENT_SALES: &str = concat!("SELECT ", include_str!("trending_signals.sql"));
 
 pub(super) fn warn_if_capped(net: ChainNet, from: i64, cap: i64, count: i64) {
     if count >= cap {

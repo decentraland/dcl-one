@@ -1317,14 +1317,14 @@ pub async fn top_creators(
     if days == 30
         && let Some(fallback_key) = key.as_mut()
     {
-        let (covered, witness) = super::creator_rail::coverage(&mut read.tx, from).await?;
-        if covered {
-            return super::creator_rail::page(&mut read.tx, from, top_creators_clamp_first(first))
-                .await
-                .map(Some);
+        use super::creator_rail::{self, Lookup};
+        match creator_rail::lookup(&mut read.tx, from, top_creators_clamp_first(first)).await? {
+            Lookup::Page(rows) => return Ok(Some(rows)),
+            // A repair can change attribution without a new sale block. Only
+            // this native 30-day window has a source-witnessed fallback memo.
+            Lookup::Miss(witness) => fallback_key.push_str(&witness),
+            Lookup::Unavailable => key = None,
         }
-        // An Issue repair can change attribution without a new sale block.
-        fallback_key.push_str(&witness);
     }
     let ranked = match key {
         Some(key) => {
@@ -2545,6 +2545,11 @@ mod tests {
 
     #[test]
     fn clamps_and_floors_follow_the_old_bounds() {
+        // The native page and creator_rail_page partial index use these floors.
+        assert_eq!(
+            (top_creators_min_sales(30), TOP_CREATORS_MIN_ITEMS),
+            (5, 10)
+        );
         assert_eq!(
             (
                 shop_clamp_first(None),

@@ -19581,15 +19581,14 @@ BEGIN
     IF TG_OP='TRUNCATE' THEN
         PERFORM shop.mark_creator_rail('ethereum',first_slot);
         PERFORM shop.mark_creator_rail('matic',first_slot);
-    ELSIF TG_LEVEL='STATEMENT' THEN
-        FOR net IN SELECT DISTINCT network FROM changed_rows ORDER BY network LOOP
+    ELSIF first_slot=96 THEN
+        FOR net IN SELECT DISTINCT network FROM changed_rows WHERE kind='issue_v1' ORDER BY network LOOP
             PERFORM shop.mark_creator_rail(net,first_slot);
         END LOOP;
     ELSE
-        IF TG_OP <> 'INSERT' THEN PERFORM shop.mark_creator_rail(OLD.network,first_slot); END IF;
-        IF TG_OP='INSERT' OR (TG_OP='UPDATE' AND NEW.network<>OLD.network) THEN
-            PERFORM shop.mark_creator_rail(NEW.network,first_slot);
-        END IF;
+        FOR net IN SELECT DISTINCT network FROM changed_rows ORDER BY network LOOP
+            PERFORM shop.mark_creator_rail(net,first_slot);
+        END LOOP;
     END IF;
     RETURN NULL;
 END $$;
@@ -19599,9 +19598,23 @@ CREATE TRIGGER creator_rail_sale_execution_insert AFTER INSERT ON shop.sale_exec
 CREATE TRIGGER creator_rail_sale_execution_delete AFTER DELETE ON shop.sale_execution
     REFERENCING OLD TABLE AS changed_rows
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE FUNCTION shop.creator_rail_sale_execution_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,block_number,log_index)
+        WHERE (o.network,o.block_time,o.kind)
+              IS DISTINCT FROM (n.network,n.block_time,n.kind)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,0);
+    END LOOP;
+    RETURN NULL;
+END $$;
 CREATE TRIGGER creator_rail_sale_execution_update AFTER UPDATE ON shop.sale_execution
-    FOR EACH ROW WHEN ((OLD.network,OLD.block_number,OLD.log_index,OLD.block_time,OLD.kind) IS DISTINCT FROM
-        (NEW.network,NEW.block_number,NEW.log_index,NEW.block_time,NEW.kind)) EXECUTE FUNCTION shop.creator_rail_source_change('0');
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_sale_execution_changed();
 CREATE TRIGGER creator_rail_sale_execution_truncate AFTER TRUNCATE ON shop.sale_execution
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
 CREATE TRIGGER creator_rail_sale_asset_insert AFTER INSERT ON shop.sale_asset
@@ -19610,9 +19623,23 @@ CREATE TRIGGER creator_rail_sale_asset_insert AFTER INSERT ON shop.sale_asset
 CREATE TRIGGER creator_rail_sale_asset_delete AFTER DELETE ON shop.sale_asset
     REFERENCING OLD TABLE AS changed_rows
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
+CREATE FUNCTION shop.creator_rail_sale_asset_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,block_number,log_index,ordinal)
+        WHERE (o.network,o.contract_address,o.token_id,o.item_id,o.price::text,o.currency)
+              IS DISTINCT FROM (n.network,n.contract_address,n.token_id,n.item_id,n.price::text,n.currency)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,0);
+    END LOOP;
+    RETURN NULL;
+END $$;
 CREATE TRIGGER creator_rail_sale_asset_update AFTER UPDATE ON shop.sale_asset
-    FOR EACH ROW WHEN ((OLD.network,OLD.block_number,OLD.log_index,OLD.ordinal,OLD.contract_address,OLD.token_id,OLD.item_id,OLD.price::text,OLD.currency) IS DISTINCT FROM
-        (NEW.network,NEW.block_number,NEW.log_index,NEW.ordinal,NEW.contract_address,NEW.token_id,NEW.item_id,NEW.price::text,NEW.currency)) EXECUTE FUNCTION shop.creator_rail_source_change('0');
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_sale_asset_changed();
 CREATE TRIGGER creator_rail_sale_asset_truncate AFTER TRUNCATE ON shop.sale_asset
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('0');
 CREATE TRIGGER creator_rail_items_insert AFTER INSERT ON shop.items
@@ -19649,19 +19676,48 @@ CREATE TRIGGER creator_rail_collections_insert AFTER INSERT ON shop.collections
 CREATE TRIGGER creator_rail_collections_delete AFTER DELETE ON shop.collections
     REFERENCING OLD TABLE AS changed_rows
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('64');
+CREATE FUNCTION shop.creator_rail_collections_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,contract_address)
+        WHERE (o.network,o.chain_id,o.urn)
+              IS DISTINCT FROM (n.network,n.chain_id,n.urn)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,64);
+    END LOOP;
+    RETURN NULL;
+END $$;
 CREATE TRIGGER creator_rail_collections_update AFTER UPDATE ON shop.collections
-    FOR EACH ROW WHEN ((OLD.network,OLD.chain_id,OLD.contract_address,OLD.urn) IS DISTINCT FROM
-        (NEW.network,NEW.chain_id,NEW.contract_address,NEW.urn)) EXECUTE FUNCTION shop.creator_rail_source_change('64');
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_collections_changed();
 CREATE TRIGGER creator_rail_collections_truncate AFTER TRUNCATE ON shop.collections
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('64');
 CREATE TRIGGER creator_rail_nft_event_insert AFTER INSERT ON shop.nft_event
-    FOR EACH ROW WHEN ((NEW.kind='issue_v1')) EXECUTE FUNCTION shop.creator_rail_source_change('96');
+    REFERENCING NEW TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('96');
 CREATE TRIGGER creator_rail_nft_event_delete AFTER DELETE ON shop.nft_event
-    FOR EACH ROW WHEN ((OLD.kind='issue_v1')) EXECUTE FUNCTION shop.creator_rail_source_change('96');
+    REFERENCING OLD TABLE AS changed_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('96');
+CREATE FUNCTION shop.creator_rail_nft_event_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE net text;
+BEGIN
+    FOR net IN
+        SELECT DISTINCT coalesce(o.network,n.network)
+        FROM old_rows o FULL JOIN new_rows n USING (network,block_number,log_index)
+        WHERE (o.kind='issue_v1' OR n.kind='issue_v1') AND (o.network,o.kind,o.contract_address,o.token_id,o.detail)
+              IS DISTINCT FROM (n.network,n.kind,n.contract_address,n.token_id,n.detail)
+        ORDER BY 1
+    LOOP
+        PERFORM shop.mark_creator_rail(net,96);
+    END LOOP;
+    RETURN NULL;
+END $$;
 CREATE TRIGGER creator_rail_nft_event_update AFTER UPDATE ON shop.nft_event
-    FOR EACH ROW WHEN (((OLD.kind='issue_v1') OR (NEW.kind='issue_v1')) AND
-        (OLD.network,OLD.kind,OLD.contract_address,OLD.token_id,OLD.block_number,OLD.log_index,OLD.detail) IS DISTINCT FROM
-        (NEW.network,NEW.kind,NEW.contract_address,NEW.token_id,NEW.block_number,NEW.log_index,NEW.detail)) EXECUTE FUNCTION shop.creator_rail_source_change('96');
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_nft_event_changed();
 CREATE TRIGGER creator_rail_nft_event_truncate AFTER TRUNCATE ON shop.nft_event
     FOR EACH STATEMENT EXECUTE FUNCTION shop.creator_rail_source_change('96');
 CREATE TABLE shop.creator_rail_publication (

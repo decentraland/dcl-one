@@ -2,7 +2,7 @@
 //! networks add their contributions to the same revenue and catalogue totals.
 
 use axum::response::Response;
-use sqlx::{PgConnection, Row};
+use sqlx::{Connection, PgConnection, Row};
 use uuid::Uuid;
 
 use super::chain_walk::ChainNet;
@@ -10,7 +10,7 @@ use super::shop::TopCreator;
 use super::{items, listings, readers, trending_sales};
 
 const BUILD_PARTS: &str = concat!(
-    "WITH signals AS MATERIALIZED (",
+    "WITH signals AS MATERIALIZED (SELECT e.block_time, ",
     include_str!("trending_signals.sql"),
     include_str!("creator_rail_publish.sql")
 );
@@ -41,6 +41,36 @@ pub(super) async fn publish(
     net: ChainNet,
     writer: Writer,
 ) -> sqlx::Result<()> {
+    let mut build = c.begin().await?;
+    match publish_in(&mut build, net, writer).await {
+        Ok(()) => build.commit().await,
+        Err(error) => {
+            build.rollback().await?;
+            tracing::warn!(network = net.db_name(), %error, "creator standings unavailable; continuing source publication");
+            // If another publisher holds this row, its attestation can cover
+            // this commit only if its source markers and witnesses still match.
+            // A missing derived table must not stop the source writer either.
+            let mut clear = c.begin().await?;
+            let result = sqlx::query(
+                "UPDATE shop.creator_rail_publication SET window_start=NULL
+                WHERE network IN (SELECT network FROM shop.creator_rail_publication
+                    WHERE network=$1 AND window_start IS NOT NULL FOR UPDATE SKIP LOCKED)",
+            )
+            .bind(net.db_name())
+            .execute(&mut *clear)
+            .await;
+            match result {
+                Ok(_) => clear.commit().await,
+                Err(error) => {
+                    tracing::warn!(network = net.db_name(), %error, "could not clear creator standings attestation");
+                    clear.rollback().await
+                }
+            }
+        }
+    }
+}
+
+async fn publish_in(c: &mut PgConnection, net: ChainNet, writer: Writer) -> sqlx::Result<()> {
     let name = net.db_name();
     let from = items::midnight_days_ago(30);
     sqlx::query(
@@ -89,7 +119,10 @@ pub(super) async fn publish(
             .await?;
             // Each network retires its own previous day. The last to retire it
             // also removes the combined rows whose contributions are now zero.
-            sqlx::query("DELETE FROM shop.creator_rail_standing WHERE window_start<$1 AND sales=0 AND items=0")
+            sqlx::query("WITH retired AS MATERIALIZED (SELECT window_start,creator FROM shop.creator_rail_standing
+                    WHERE window_start<$1 AND sales=0 AND items=0 ORDER BY window_start,creator FOR UPDATE SKIP LOCKED)
+                 DELETE FROM shop.creator_rail_standing s USING retired r
+                 WHERE (s.window_start,s.creator)=(r.window_start,r.creator)")
                 .bind(from).execute(&mut *c).await?;
         }
         sqlx::query("UPDATE shop.creator_rail_publication SET window_start=$2,changes=$3,built_sale_block=$4,roster_changes=$5
@@ -148,23 +181,58 @@ pub(super) async fn build_parts(
     Ok(())
 }
 
-pub(super) async fn coverage(c: &mut PgConnection, from: i64) -> Result<(bool, String), Response> {
+pub(super) enum Lookup {
+    Page(Vec<TopCreator>),
+    Miss(String),
+    Unavailable,
+}
+
+/// The optional index and coverage check share the request's snapshot. If
+/// either fails, recover the snapshot and tally without a witness memo key.
+pub(super) async fn lookup(
+    c: &mut PgConnection,
+    from: i64,
+    first: i64,
+) -> Result<Lookup, Response> {
+    let mut sp = c.begin().await.map_err(readers::index_read_error)?;
+    let result = async {
+        let (covered, witness) = coverage(&mut sp, from).await?;
+        if covered {
+            page(&mut sp, from, first).await.map(Lookup::Page)
+        } else {
+            Ok(Lookup::Miss(witness))
+        }
+    }
+    .await;
+    match result {
+        Ok(answer) => {
+            sp.commit().await.map_err(readers::index_read_error)?;
+            Ok(answer)
+        }
+        Err(error) => {
+            sp.rollback().await.map_err(readers::index_read_error)?;
+            tracing::warn!(%error, "creator standings read failed; using the exact tally");
+            Ok(Lookup::Unavailable)
+        }
+    }
+}
+
+pub(super) async fn coverage(c: &mut PgConnection, from: i64) -> sqlx::Result<(bool, String)> {
     sqlx::query_as(include_str!("creator_rail_check.sql"))
         .bind(from)
         .fetch_one(c)
         .await
-        .map_err(readers::index_read_error)
 }
 
 pub(super) async fn page(
     c: &mut PgConnection,
     from: i64,
     first: i64,
-) -> Result<Vec<TopCreator>, Response> {
+) -> sqlx::Result<Vec<TopCreator>> {
     let rows = sqlx::query("SELECT creator,least(volume,340282366920938463463374607431768211455::numeric)::text AS volume_wei,
         sales,items,collections FROM shop.creator_rail_standing WHERE window_start=$1 AND sales>=5 AND items>=10
         ORDER BY least(volume,340282366920938463463374607431768211455::numeric) DESC,creator LIMIT $2")
-        .bind(from).bind(first).fetch_all(c).await.map_err(readers::index_read_error)?;
+        .bind(from).bind(first).fetch_all(c).await?;
     Ok(rows
         .iter()
         .map(|r| TopCreator {

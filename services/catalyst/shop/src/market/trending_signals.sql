@@ -1,4 +1,4 @@
-SELECT e.block_time, a.network, a.contract_address, coalesce(a.item_id, v1.item_id)::text AS item_id,
+a.network, a.contract_address, coalesce(a.item_id, v1.item_id)::text AS item_id,
          a.price::text AS price, coalesce(i.creator, v1.creator) AS creator
      FROM shop.sale_execution e
      JOIN shop.sale_asset a USING (network, block_number, log_index)
