@@ -56,7 +56,10 @@
 
       devShells = eachSystem (system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) (import ./infra/dev/pnpm-overlay.nix) ]; };
+          # The pnpm the shells carry: nixpkgs' pnpm_12, raised to 12.21.0 (the version the projects pin) while
+          # nixpkgs ships an older one. Below 12.10.0 it is open to CVE-2026-145650.
+          shellPnpm = pkgs.pnpm-fleet.override { pnpm_12 = pkgs.pnpm_12.override { nodejs-slim = pkgs.nodejs-slim_26; }; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
           dev = pkgs.writeShellScriptBin "foundation-dev" ''
             exec python3 "''${FOUNDATION_DEV_ROOT:?Enter nix develop first}/tooling/dev.py" "$@"
@@ -65,11 +68,6 @@
             buildInputs = [ pkgs.openssl ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             OPENSSL_NO_VENDOR = "1";
-            # Keep pnpm's virtual store inside each project. The pnpm these shells carry (nixpkgs
-            # pnpm 12.9.0) writes outside the store when the global virtual store is on
-            # (CVE-2026-145650, fixed in 12.10.0); this env var outranks a user's config.yaml.
-            # Drop it once nixpkgs ships pnpm 12.10.0 or later.
-            pnpm_config_virtual_store_type = "project";
             shellHook = builtins.readFile ./infra/dev/shell-hook.sh;
           } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # The prebuilt V8 the image build links (infra/packages/catalyst.nix), so a dev
@@ -82,7 +80,7 @@
           };
           default = pkgs.mkShell (environment // {
             packages = with pkgs; [
-              rust nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
+              rust nodejs_26 shellPnpm
               postgresql_18 process-compose watchexec livekit livekit-ingress valkey nats-server python3 bashInteractive
               gitMinimal git-lfs gh ripgrep libarchive pkg-config cmake clang protobuf curl jq ffmpeg-headless dev
             ];
@@ -111,14 +109,12 @@
                 extensions = [ "rust-src" ];
               })
               just wasm-pack wasm-bindgen-cli_0_2_114 binaryen nodejs_26 python3 gitMinimal
-              (pnpm.override { nodejs-slim = nodejs-slim_26; })
+              shellPnpm
               pkg-config cmake clang protobuf
             ] ++ lib.optionals stdenv.hostPlatform.isLinux [ udev ];
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             PNPM = "pnpm";
             pnpm_config_manage_package_manager_versions = "false";
-            # As in environment: no global virtual store under nixpkgs pnpm 12.9.0 (CVE-2026-145650).
-            pnpm_config_virtual_store_type = "project";
           };
           # The native Explorer's loop, `cargo build` and `just native-debug` in
           # rendering/bevy-explorer/source: the toolchain, the build tools and the libraries of the
@@ -129,14 +125,9 @@
           native = import ./infra/packages/bevy-explorer-native.nix { inherit pkgs; };
           explorerHook = builtins.readFile ./infra/dev/explorer-shell-hook.sh;
           explorerTools = with pkgs; native.tools ++ [
-            rust just python3 gitMinimal nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
+            rust just python3 gitMinimal nodejs_26 shellPnpm
           ];
-          # As in environment: no global virtual store under nixpkgs pnpm 12.9.0 (CVE-2026-145650).
-          explorerNode = {
-            PNPM = "pnpm";
-            pnpm_config_manage_package_manager_versions = "false";
-            pnpm_config_virtual_store_type = "project";
-          };
+          explorerNode = { PNPM = "pnpm"; pnpm_config_manage_package_manager_versions = "false"; };
           explorer =
             if pkgs.stdenv.hostPlatform.isDarwin then pkgs.mkShellNoCC (explorerNode // {
               packages = explorerTools;
