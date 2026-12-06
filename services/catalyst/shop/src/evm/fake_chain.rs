@@ -266,14 +266,19 @@ impl FakeChain {
             .contains(&hash)
     }
 
-    /// Takes an outside transaction from `from` at `nonce`, as one sent by
-    /// another holder of the same key would be, and returns its hash. It
-    /// mines like any other.
-    pub(crate) fn take_outside(&self, from: Address, nonce: u64) -> B256 {
+    /// Takes an outside transaction at the next pending nonce, as one sent
+    /// by another holder of the same key would be, and returns its hash.
+    /// Refuses a nonce gap: queued transactions do not raise the pending count.
+    pub(crate) fn take_pending_outside(&self, from: Address, nonce: u64) -> B256 {
         let mut ledger = self.ledger.lock().unwrap();
         assert!(
             !ledger.held.contains_key(&(from, nonce)),
             "nonce {nonce} of {from:#x} is already held"
+        );
+        assert_eq!(
+            nonce,
+            ledger.pending_count(from),
+            "the outside transaction must be pending, without a lower nonce gap"
         );
         let mut seed = b"outside".to_vec();
         seed.extend_from_slice(from.as_slice());

@@ -495,13 +495,15 @@ async fn two_instances_send_every_money_operation_once() {
     // the rows store.
     let shared = shared_nonces(&recorded);
     // Another holder of the relayer key (a stray signer, an instance on an
-    // older build) takes the NAME transfer's nonce, so at least one recorded
+    // older build) takes the lowest recorded nonce, so at least one recorded
     // send loses its nonce whatever the signer's nonce choice: it must wait
     // for finality and then be released, never sent beside the outside one.
+    // There must be no lower gap: a queued outside transaction would not be
+    // visible in the pending count that this scenario uses to detect it.
     let forced = recorded
         .iter()
-        .find(|one| one.key == "transfer-1")
-        .expect("the NAME transfer is recorded");
+        .min_by_key(|one| one.nonce)
+        .expect("the lost sends are recorded");
 
     // Both instances take every request at once, beside overlapping passes.
     // The first two NAME sends the node takes lose their answers (no relay
@@ -511,7 +513,7 @@ async fn two_instances_send_every_money_operation_once() {
     for chain in [&polygon, &ethereum] {
         chain.hold_mining(true);
     }
-    let outside = ethereum.take_outside(forced.from, forced.nonce);
+    let outside = ethereum.take_pending_outside(forced.from, forced.nonce);
     let mut tasks = JoinSet::new();
     for op in &ops {
         for on in [&a, &b] {
