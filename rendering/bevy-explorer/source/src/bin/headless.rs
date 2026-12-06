@@ -532,26 +532,8 @@ fn main() -> AppExit {
         ..default()
     });
 
-    // a pod sees the node's cores, not its share of them: size the pools for the scenes it
-    // runs, which the scene threads bound
+    // Bevy sizes the pools from the cores this process may use, which follows a pod's CPU limit
     let mut task_pools = TaskPoolPlugin::default();
-    if (args.orchestrated || args.server_mode) && common::util::headless_switch("BOUNDED_POOLS") {
-        let few_scene_threads = scene_threads(&args) <= 2;
-        let (compute, async_compute, io) = if few_scene_threads {
-            (1, 1, 2)
-        } else {
-            (2, 1, 4)
-        };
-        let options = &mut task_pools.task_pool_options;
-        for (policy, threads) in [
-            (&mut options.compute, compute),
-            (&mut options.async_compute, async_compute),
-            (&mut options.io, io),
-        ] {
-            policy.min_threads = threads;
-            policy.max_threads = threads;
-        }
-    }
     if let Some(threads) = args.launch.compute_threads {
         let threads = threads.max(1);
         task_pools.task_pool_options.compute.min_threads = threads;
