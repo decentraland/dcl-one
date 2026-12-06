@@ -16,7 +16,12 @@
 //! a zip under a realm directory that is no valid encoded realm is landed
 //! in the store alone. `IMPOSTER_BAKES_DIR` moves the queue and the staging
 //! directories out of the store root into that local workspace
-//! (`wanted/`, `inflight/`, `staging/`).
+//! (`wanted/`, `inflight/`, `staging/`). Each bake's staging directory is
+//! made as `.pending-<uuid>`, locked, and only then named `bake-<uuid>`
+//! ([`StagingLock::create`]); the sweep at startup removes only directories
+//! of exactly those names whose lock it can take (or an unlocked, empty
+//! `.pending-` one) and that are a day old, and keeps any other name, link,
+//! file or entry it cannot inspect.
 //!
 //! The queue lives under the store root (`BVIMPOSTERS_STORE_ROOT`): a miss
 //! leaves a marker `bake/wanted/<level>,<x>,<y>` (at most `queue_depth` of
@@ -138,6 +143,30 @@ impl BakeTarget {
 /// The lock file a bake holds in its staging directory from creation
 /// through harvest.
 const STAGING_OWNER: &str = ".owner";
+/// A bake's staging directory: `bake-<uuid>`, made under this name only
+/// once its lock is held.
+const STAGING_PREFIX: &str = "bake-";
+/// A staging directory being made: `.pending-<uuid>`, until its lock is held.
+const PENDING_PREFIX: &str = ".pending-";
+
+/// Whether `name` is `<prefix><uuid>` exactly as this module writes it (a
+/// lowercase hyphenated uuid); any other name is no staging directory.
+fn generated(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|id| {
+        uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+    })
+}
+
+/// Where [`StagingLock::create_paused`] can stop, for tests to interleave a
+/// sweep: the directory made, its lock file made, the lock held, and the
+/// directory renamed to its final name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Creation {
+    Made,
+    Opened,
+    Locked,
+    Named,
+}
 
 /// A bake's hold on its staging directory: an exclusive lock on
 /// [`STAGING_OWNER`], held by the process until dropped (or the process
@@ -147,14 +176,63 @@ pub(crate) struct StagingLock(
 );
 
 impl StagingLock {
-    /// Takes the lock of `staging`, creating its lock file; `Ok(None)` when
-    /// a live holder has it.
+    /// Makes a new staging directory under `dir`, already locked: it is
+    /// made as `.pending-<uuid>`, its lock file is made and locked, and
+    /// only then is it renamed `bake-<uuid>`, so a `bake-` directory never
+    /// exists unlocked while its bake lives. Each step after the first
+    /// checks that a sweep did not remove what the previous made; one that
+    /// did fails the bake, never lets it work in a removed directory.
+    pub(crate) fn create(dir: &Path) -> Result<(PathBuf, Self)> {
+        Self::create_paused(dir, |_, _| {})
+    }
+
+    fn create_paused(
+        dir: &Path,
+        mut pause: impl FnMut(Creation, &Path),
+    ) -> Result<(PathBuf, Self)> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let id = uuid::Uuid::new_v4();
+        let pending = dir.join(format!("{PENDING_PREFIX}{id}"));
+        std::fs::create_dir(&pending).with_context(|| format!("creating {}", pending.display()))?;
+        pause(Creation::Made, &pending);
+        let file = owner_file(&pending, true)
+            .with_context(|| format!("creating the lock of {}", pending.display()))?;
+        pause(Creation::Opened, &pending);
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                anyhow::bail!(
+                    "{} was taken by a sweep while being made",
+                    pending.display()
+                )
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", pending.display()));
+            }
+        }
+        pause(Creation::Locked, &pending);
+        anyhow::ensure!(
+            same_file(&file, &pending.join(STAGING_OWNER)),
+            "{} was swept while being made",
+            pending.display()
+        );
+        let staging = dir.join(format!("{STAGING_PREFIX}{id}"));
+        std::fs::rename(&pending, &staging)
+            .with_context(|| format!("naming {}", staging.display()))?;
+        pause(Creation::Named, &staging);
+        anyhow::ensure!(
+            same_file(&file, &staging.join(STAGING_OWNER)),
+            "{} was swept while being made",
+            staging.display()
+        );
+        Ok((staging, Self(file)))
+    }
+
+    /// Takes the lock of an existing `staging` directory without creating
+    /// anything; `Ok(None)` when a live holder has it, `NotFound` when it
+    /// has no lock file.
     pub(crate) fn try_take(staging: &Path) -> std::io::Result<Option<Self>> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(staging.join(STAGING_OWNER))?;
+        let file = owner_file(staging, false)?;
         match file.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
@@ -164,32 +242,71 @@ impl StagingLock {
     }
 }
 
+/// The lock file of `staging`, made new when `create`, never through a link.
+fn owner_file(staging: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(create);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(staging.join(STAGING_OWNER))
+}
+
 /// Removes staging directories a bake left more than a day ago whose
-/// holder is gone: a directory whose [`StagingLock`] a live process holds
-/// is kept, however old (the store's `tmp/` sweep covers the legacy
-/// layout).
+/// holder is gone: only real directories named exactly as
+/// [`StagingLock::create`] names them, and only once their lock can be
+/// taken; a directory whose lock a live process holds is kept, however
+/// old. A `.pending-` directory that never got its lock file is removed
+/// only while empty, so a creator paused before making it finds no
+/// directory and fails, or keeps the one it filled. Anything else (other
+/// names, links, files, a `bake-` directory without a lock file, entries
+/// that cannot be inspected) is kept. The store's `tmp/` sweep covers the
+/// legacy layout.
 fn sweep_abandoned_staging(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     let cutoff = SystemTime::now() - Duration::from_secs(86_400);
     for entry in rd.flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|md| md.modified())
-            .is_ok_and(|m| m < cutoff);
-        if !old || !entry.file_name().to_string_lossy().starts_with("bake-") {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let pending = generated(name, PENDING_PREFIX);
+        if !pending && !generated(name, STAGING_PREFIX) {
             continue;
         }
-        match StagingLock::try_take(&entry.path()) {
+        let path = entry.path();
+        let md = match std::fs::symlink_metadata(&path) {
+            Ok(md) => md,
+            Err(e) => {
+                tracing::warn!(dir = %path.display(), error = %e, "bake staging uninspectable, kept");
+                continue;
+            }
+        };
+        if !md.file_type().is_dir() {
+            tracing::warn!(path = %path.display(), "bake staging name on no directory, kept");
+            continue;
+        }
+        if !md.modified().is_ok_and(|m| m < cutoff) {
+            continue;
+        }
+        match StagingLock::try_take(&path) {
             Ok(Some(_held)) => {
-                let _ = std::fs::remove_dir_all(entry.path());
+                let _ = std::fs::remove_dir_all(&path);
             }
             Ok(None) => {
-                tracing::info!(dir = %entry.path().display(), "old bake staging still held, kept");
+                tracing::info!(dir = %path.display(), "old bake staging still held, kept");
+            }
+            Err(e) if pending && e.kind() == std::io::ErrorKind::NotFound => {
+                if let Err(e) = std::fs::remove_dir(&path) {
+                    tracing::info!(dir = %path.display(), error = %e, "unlocked pending bake staging not empty, kept");
+                }
             }
             Err(e) => {
-                tracing::warn!(dir = %entry.path().display(), error = %e, "bake staging lock unreadable, kept");
+                tracing::warn!(dir = %path.display(), error = %e, "bake staging lock unreadable, kept");
             }
         }
     }
@@ -592,17 +709,15 @@ fn kill_group(pid: u32) {
 }
 
 pub async fn run_bake(cfg: &BakeConfig, target: &BakeTarget, tile: TileKey) -> Result<usize> {
-    let staging = target
-        .staging_dir
-        .join(format!("bake-{}", uuid::Uuid::new_v4()));
-    tokio::fs::create_dir_all(&staging)
-        .await
-        .with_context(|| format!("creating {}", staging.display()))?;
-    // Held until this function returns: through the bake, the harvest and
-    // the removal of the directory, so no sweep takes it meanwhile.
-    let _owner = StagingLock::try_take(&staging)
-        .with_context(|| format!("locking {}", staging.display()))?
-        .with_context(|| format!("{} is held by another bake", staging.display()))?;
+    // The lock is held until this function returns: through the bake, the
+    // harvest and the removal of the directory, so no sweep takes it
+    // meanwhile.
+    let (staging, _owner) = {
+        let dir = target.staging_dir.clone();
+        tokio::task::spawn_blocking(move || StagingLock::create(&dir))
+            .await
+            .context("staging task")??
+    };
 
     let mut argv: Vec<String> = cfg.wrapper.split_whitespace().map(String::from).collect();
     argv.push(cfg.bin.clone());
@@ -723,7 +838,7 @@ pub(crate) fn harvest(target: &BakeTarget, staging: &Path, max_level: u8) -> Res
                 }
                 let mut harvested = false;
                 if let (Some(published), Some(dir)) = (&target.published, &realm_dir) {
-                    super::publish_verified(published, &key.published_rel(dir), &bytes)?;
+                    super::publish_verified(published, &key.published_rel(dir), &key, &bytes)?;
                     harvested = true;
                 }
                 // The realm-free store takes every zip without publications,
@@ -935,11 +1050,10 @@ mod tests {
         let dir = tempdir("bake-sweep-lock");
         let store = store(&dir);
         let workspace = dir.0.join("scratch");
-        let held = workspace.join("staging/bake-held");
-        let abandoned = workspace.join("staging/bake-abandoned");
-        std::fs::create_dir_all(&held).unwrap();
-        std::fs::create_dir_all(&abandoned).unwrap();
-        let lock = StagingLock::try_take(&held).unwrap().unwrap();
+        let staging = workspace.join("staging");
+        let (held, lock) = StagingLock::create(&staging).unwrap();
+        let (abandoned, gone) = StagingLock::create(&staging).unwrap();
+        drop(gone);
         assert!(StagingLock::try_take(&held).unwrap().is_none());
         for path in [&held, &abandoned] {
             age(path, Duration::from_secs(2 * 86_400));
@@ -951,6 +1065,103 @@ mod tests {
         age(&held, Duration::from_secs(2 * 86_400));
         BakeTarget::new(store, Some(workspace), None);
         assert!(!held.exists());
+    }
+
+    /// The sweep removes only real directories named exactly as a bake
+    /// names them, a day old and unlocked; every other name, a link, a
+    /// file, a `bake-` directory without its lock file and a non-empty
+    /// unlocked `.pending-` one are kept, and nothing is created in any of
+    /// them or behind a link.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_removes_only_generated_abandoned_directories() {
+        let dir = tempdir("bake-sweep-names");
+        let staging = dir.0.join("staging");
+        let outside = dir.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        let id = || uuid::Uuid::new_v4().to_string();
+        let mkdir = |name: &str, owner: bool| {
+            let path = staging.join(name);
+            std::fs::create_dir(&path).unwrap();
+            if owner {
+                std::fs::write(path.join(STAGING_OWNER), b"").unwrap();
+            }
+            path
+        };
+        let removed = [
+            mkdir(&format!("bake-{}", id()), true),
+            mkdir(&format!(".pending-{}", id()), true),
+            mkdir(&format!(".pending-{}", id()), false),
+        ];
+        let filled_pending = mkdir(&format!(".pending-{}", id()), false);
+        std::fs::write(filled_pending.join("work"), b"x").unwrap();
+        let upper = id().to_uppercase();
+        let kept = [
+            mkdir("bake-held", true),
+            mkdir(&format!("bake-{upper}"), true),
+            mkdir(&format!("bake-{}x", id()), true),
+            mkdir(&format!("bake-{}", id().replace('-', "")), true),
+            mkdir(&format!(".retired-{}", id()), true),
+            mkdir(&format!("pending-{}", id()), true),
+            mkdir(&format!("bake-{}", id()), false),
+            filled_pending,
+        ];
+        let fresh = mkdir(&format!("bake-{}", id()), true);
+        let link = staging.join(format!("bake-{}", id()));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let file = staging.join(format!("bake-{}", id()));
+        std::fs::write(&file, b"x").unwrap();
+        for path in removed.iter().chain(&kept) {
+            age(path, Duration::from_secs(2 * 86_400));
+        }
+        sweep_abandoned_staging(&staging);
+        for path in &removed {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in kept.iter().chain([&fresh]) {
+            assert!(path.is_dir(), "{}", path.display());
+        }
+        assert!(!kept[6].join(STAGING_OWNER).exists(), "no lock file made");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(file.is_file());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// A sweep running at every point where a bake pauses while making its
+    /// staging directory, with the directory already a day old: before the
+    /// lock is held the sweep may remove the directory, and the bake then
+    /// fails; once it is held the sweep keeps it. No bake ever goes on in a
+    /// directory the sweep removed or without holding its lock.
+    #[test]
+    fn a_sweep_during_a_paused_creation_never_removes_a_live_staging() {
+        let dir = tempdir("bake-sweep-paused");
+        let staging = dir.0.join("staging");
+        for at in [
+            Creation::Made,
+            Creation::Opened,
+            Creation::Locked,
+            Creation::Named,
+        ] {
+            let created = StagingLock::create_paused(&staging, |step, path| {
+                if step == at {
+                    age(path, Duration::from_secs(2 * 86_400));
+                    sweep_abandoned_staging(&staging);
+                }
+            });
+            match (at, created) {
+                (Creation::Made | Creation::Opened, Err(_)) => {}
+                (Creation::Locked | Creation::Named, Ok((path, lock))) => {
+                    assert!(path.is_dir(), "{at:?}");
+                    assert!(StagingLock::try_take(&path).unwrap().is_none(), "{at:?}");
+                    drop(lock);
+                    std::fs::remove_dir_all(&path).unwrap();
+                }
+                (at, created) => panic!("{at:?}: {:?}", created.map(|(path, _)| path)),
+            }
+            let left: Vec<_> = std::fs::read_dir(&staging).unwrap().flatten().collect();
+            assert!(left.is_empty(), "{at:?}: {left:?}");
+        }
     }
 
     #[cfg(unix)]

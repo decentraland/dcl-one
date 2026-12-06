@@ -809,7 +809,8 @@ mod tests {
         assert_eq!((got, source), (second, Source::Published));
     }
 
-    /// A published manifest that no longer verifies is set aside, never served.
+    /// A published manifest that no longer verifies is never served, and
+    /// the read leaves it in place for the next refresh to replace.
     #[tokio::test]
     async fn a_corrupt_published_manifest_is_never_served() {
         let dir = crate::filecache::tests::tempdir("ab-cdn-corrupt");
@@ -819,7 +820,7 @@ mod tests {
         let key = "manifest/bafkentity_mac.json";
         published.replace(key, b"{truncated").unwrap();
         assert!(cache.serve_manifest(key, disabled_origin).await.is_err());
-        assert!(!published.contains(key));
+        assert_eq!(published.read(key).await.unwrap(), b"{truncated");
     }
 
     fn touch_old(path: &std::path::Path) {

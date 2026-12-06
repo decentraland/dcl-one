@@ -29,11 +29,35 @@
 //! filesystem's rename is atomic for readers (local POSIX filesystems; on
 //! NFS only for readers through the same server, nothing more is assumed).
 //!
-//! Keys never name a dot-prefixed segment, so a sibling in progress, or a
-//! file set aside as corrupt (`.<name>.corrupt-<uuid>`), is no key.
-//! [`PublishedStore::read_verified`] sets a file that fails its check aside
-//! and reports it absent, so it is never served and a later verified
-//! publication repairs the key.
+//! Keys never name a dot-prefixed segment, so a sibling in progress, a
+//! repair claim (`.<name>.repair-claim`) or a file set aside as corrupt
+//! (`.<name>.corrupt-<uuid>`), is no key. Reading never changes the store:
+//! [`PublishedStore::read_verified`] reports a file that fails its check
+//! absent and leaves it where it is.
+//!
+//! A managed repair ([`PublishedStore::repair`]) replaces an immutable key
+//! only when the file there fails the caller's check, and only while it
+//! holds the key's repair claim: a sibling hard-linked into place, which,
+//! like a publication, never replaces an existing name, so of repairs racing
+//! on one key from any replica or process sharing the mount exactly one
+//! holds it. The claim is taken before the key is read, and held through the
+//! check, the write, the sync and the swap: the holder moves the corrupt
+//! file aside (kept as evidence) and links the new bytes in, again without
+//! replacing anything, so a healthy file another writer landed is never
+//! overwritten. [`PublishedStore::retire`] takes the same claim, so nothing
+//! else removes an occupied key during a repair; a plain publication only
+//! ever fills an absent key. A repair that finds healthy bytes keeps them
+//! when identical and refuses with [`Conflict`] when not.
+//!
+//! A claim is never taken over by age. A process that stops while holding
+//! one leaves it behind, and every later repair and retirement of that key
+//! refuses with [`RepairClaimed`] (serving and plain publication go on). To
+//! recover, an operator stops every writer of the store, checks the key's
+//! file (and any `.corrupt-` evidence beside it), and removes the claim by
+//! hand. This trades availability of repair for never letting two repairs
+//! swap one key; it assumes only that the shared filesystem makes a hard
+//! link atomic, which local POSIX filesystems and NFS do, not that it offers
+//! working advisory locks or any database lease.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -65,6 +89,30 @@ impl std::fmt::Display for Conflict {
 }
 
 impl std::error::Error for Conflict {}
+
+/// The key's repair claim is held: by a repair in progress, or left by one
+/// that stopped (see the module docs for the operator's recovery).
+#[derive(Debug)]
+pub struct RepairClaimed(pub PathBuf);
+
+impl std::fmt::Display for RepairClaimed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is held by another repair or was left by one that stopped; \
+             it is never taken over: stop the store's writers, check the key and remove it by hand",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for RepairClaimed {}
+
+/// A held repair claim: its path and the file this holder linked there.
+struct Claim {
+    path: PathBuf,
+    id: FileId,
+}
 
 #[derive(Clone, Debug)]
 pub struct PublishedStore {
@@ -224,10 +272,6 @@ impl PublishedStore {
     /// The published bytes; `None` when absent, unreadable, behind a link
     /// or no valid key.
     pub fn read_blocking(&self, rel: &str) -> Option<Vec<u8>> {
-        self.read_with_identity(rel).map(|(bytes, _)| bytes)
-    }
-
-    fn read_with_identity(&self, rel: &str) -> Option<(Vec<u8>, FileId)> {
         let path = match self.entry(rel, false) {
             Ok(Entry::File(path)) => path,
             Ok(Entry::Absent) => return None,
@@ -236,15 +280,13 @@ impl PublishedStore {
                 return None;
             }
         };
-        let read = || -> std::io::Result<(Vec<u8>, FileId)> {
-            let mut f = open_no_follow(&path)?;
-            let id = FileId::of(&f.metadata()?);
+        let read = || -> std::io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
-            f.read_to_end(&mut bytes)?;
-            Ok((bytes, id))
+            open_no_follow(&path)?.read_to_end(&mut bytes)?;
+            Ok(bytes)
         };
         match read() {
-            Ok(read) => Some(read),
+            Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "published file unreadable");
@@ -264,9 +306,8 @@ impl PublishedStore {
     }
 
     /// The published bytes when `verify` accepts them. A file it refuses is
-    /// set aside (renamed to a dot-prefixed sibling, which is no key) and
-    /// reported absent: corrupt bytes are never served, and the key is free
-    /// for a verified publication to repair.
+    /// reported absent and left in place: a read never changes the store,
+    /// and only a [`Self::repair`] replaces a corrupt file.
     pub async fn read_verified<V>(&self, rel: &str, verify: V) -> Option<Vec<u8>>
     where
         V: FnOnce(&[u8]) -> Result<()> + Send + 'static,
@@ -274,14 +315,11 @@ impl PublishedStore {
         let store = self.clone();
         let rel = rel.to_string();
         tokio::task::spawn_blocking(move || {
-            let (bytes, id) = store.read_with_identity(&rel)?;
+            let bytes = store.read_blocking(&rel)?;
             match verify(&bytes) {
                 Ok(()) => Some(bytes),
                 Err(e) => {
-                    tracing::error!(key = %rel, error = %format!("{e:#}"), "published file failed verification, set aside");
-                    if let Err(e) = store.set_aside(&rel, id) {
-                        tracing::warn!(key = %rel, error = %format!("{e:#}"), "corrupt published file not set aside");
-                    }
+                    tracing::error!(key = %rel, error = %format!("{e:#}"), "published file failed verification, not served");
                     None
                 }
             }
@@ -289,27 +327,6 @@ impl PublishedStore {
         .await
         .ok()
         .flatten()
-    }
-
-    /// Renames the file of `rel` to `.<name>.corrupt-<uuid>` when it is
-    /// still the file `id` names (not one a repair landed meanwhile).
-    fn set_aside(&self, rel: &str, id: FileId) -> Result<()> {
-        let Entry::File(target) = self.entry(rel, false)? else {
-            return Ok(());
-        };
-        if FileId::of(&std::fs::symlink_metadata(&target)?) != id {
-            return Ok(());
-        }
-        let parent = target.parent().context("a published key has a parent")?;
-        let aside = parent.join(format!(
-            ".{}.corrupt-{}",
-            file_name(&target),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::rename(&target, &aside)
-            .with_context(|| format!("setting {} aside", target.display()))?;
-        sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
-        Ok(())
     }
 
     /// Publishes `bytes`, already verified by the caller, under the
@@ -387,6 +404,177 @@ impl PublishedStore {
             .context("publication task")?
     }
 
+    /// Publishes `bytes` under the immutable key `rel`, replacing the file
+    /// there only when `verify` refuses it, under the key's repair claim
+    /// (see the module docs). `bytes` must pass `verify` themselves, or
+    /// nothing is touched. An absent key is published as by
+    /// [`Self::publish`]; healthy bytes there are kept when identical and
+    /// refuse with [`Conflict`] otherwise; a held claim refuses with
+    /// [`RepairClaimed`].
+    pub fn repair<V>(&self, rel: &str, bytes: &[u8], verify: V) -> Result<Published>
+    where
+        V: Fn(&[u8]) -> Result<()>,
+    {
+        self.repair_paused(rel, bytes, &verify, || {})
+    }
+
+    /// [`Self::repair`], calling `pause` once the claim is held and before
+    /// the key is read, so tests can interleave other writers there.
+    fn repair_paused(
+        &self,
+        rel: &str,
+        bytes: &[u8],
+        verify: &dyn Fn(&[u8]) -> Result<()>,
+        pause: impl FnOnce(),
+    ) -> Result<Published> {
+        verify(bytes).with_context(|| {
+            format!("refusing to repair {rel} with bytes that fail their check")
+        })?;
+        self.entry(rel, true)?;
+        let target = self.root.join(rel);
+        let claim = self.claim(&target)?;
+        pause();
+        let repaired = self.repair_claimed(rel, &target, bytes, verify);
+        let released = self.release(claim);
+        let published = repaired?;
+        released?;
+        Ok(published)
+    }
+
+    /// The repair proper, with the claim held.
+    fn repair_claimed(
+        &self,
+        rel: &str,
+        target: &Path,
+        bytes: &[u8],
+        verify: &dyn Fn(&[u8]) -> Result<()>,
+    ) -> Result<Published> {
+        let Entry::File(_) = self.entry(rel, false)? else {
+            return self.publish(rel, bytes);
+        };
+        let (existing, id) = (|| -> std::io::Result<(Vec<u8>, FileId)> {
+            let mut f = open_no_follow(target)?;
+            let id = FileId::of(&f.metadata()?);
+            let mut existing = Vec::new();
+            f.read_to_end(&mut existing)?;
+            Ok((existing, id))
+        })()
+        .with_context(|| format!("reading {} to repair it", target.display()))?;
+        if verify(&existing).is_ok() {
+            return if existing == bytes {
+                Ok(Published::Kept)
+            } else {
+                Err(Conflict(rel.to_string()).into())
+            };
+        }
+        let parent = target.parent().context("a published key has a parent")?;
+        let sibling = self.sibling(target, "publishing");
+        let aside = self.sibling(target, "corrupt");
+        let swapped = write_synced(&sibling, bytes).and_then(|()| {
+            std::fs::rename(target, &aside)
+                .with_context(|| format!("setting {} aside", target.display()))?;
+            if FileId::of(&std::fs::symlink_metadata(&aside)?) != id {
+                // Not the file judged corrupt: something outside the claim
+                // changed the key. Put it back unless a publication took its
+                // place, and repair nothing.
+                if std::fs::hard_link(&aside, target).is_ok() {
+                    let _ = std::fs::remove_file(&aside);
+                }
+                sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
+                anyhow::bail!(
+                    "{} changed outside its repair claim; nothing repaired",
+                    target.display()
+                );
+            }
+            let linked = std::fs::hard_link(&sibling, target);
+            sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
+            match linked {
+                Ok(()) => Ok(Published::Written),
+                // A plain publication filled the key once it was free.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.compare(rel, bytes),
+                Err(e) => Err(e).with_context(|| format!("repairing {}", target.display())),
+            }
+        });
+        let _ = std::fs::remove_file(&sibling);
+        swapped
+    }
+
+    /// [`Self::repair`] off the async runtime.
+    pub async fn repair_async<V>(
+        &self,
+        rel: &str,
+        bytes: bytes::Bytes,
+        verify: V,
+    ) -> Result<Published>
+    where
+        V: Fn(&[u8]) -> Result<()> + Send + 'static,
+    {
+        let store = self.clone();
+        let rel = rel.to_string();
+        tokio::task::spawn_blocking(move || store.repair(&rel, &bytes, verify))
+            .await
+            .context("repair task")?
+    }
+
+    /// Takes the repair claim of `target` (`.<name>.repair-claim`) by
+    /// hard-linking a synced sibling recording this holder to it: a link
+    /// never replaces an existing name, so one holder wins on any
+    /// filesystem with atomic links. A held claim is never taken over.
+    fn claim(&self, target: &Path) -> Result<Claim> {
+        let parent = target.parent().context("a published key has a parent")?;
+        let path = parent.join(format!(".{}.repair-claim", file_name(target)));
+        let staged = self.sibling(target, "claiming");
+        let record = format!(
+            "pid {} since {}\n",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default()
+        );
+        write_synced(&staged, record.as_bytes())?;
+        let linked = std::fs::hard_link(&staged, &path);
+        // A link whose reply was lost (NFS) reports `AlreadyExists` though it
+        // was made; the staged file's link count tells.
+        let made = linked.is_ok() || links(&staged) == Some(2);
+        let id = std::fs::symlink_metadata(&staged).map(|md| FileId::of(&md));
+        let _ = std::fs::remove_file(&staged);
+        if let Err(e) = linked
+            && !made
+        {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err(RepairClaimed(path).into());
+            }
+            return Err(e).with_context(|| format!("claiming {}", path.display()));
+        }
+        let claim = Claim {
+            id: id.with_context(|| format!("inspecting the claim {}", path.display()))?,
+            path,
+        };
+        if let Err(e) = sync_dir(parent) {
+            let _ = self.release(claim);
+            return Err(e).with_context(|| format!("syncing {}", parent.display()));
+        }
+        Ok(claim)
+    }
+
+    /// Removes a claim this holder took, if it is still the file it linked.
+    fn release(&self, claim: Claim) -> Result<()> {
+        let held = std::fs::symlink_metadata(&claim.path)
+            .with_context(|| format!("the held claim {} is gone", claim.path.display()))?;
+        anyhow::ensure!(
+            FileId::of(&held) == claim.id,
+            "the held claim {} was replaced; left in place",
+            claim.path.display()
+        );
+        std::fs::remove_file(&claim.path)
+            .with_context(|| format!("releasing {}", claim.path.display()))?;
+        if let Some(parent) = claim.path.parent() {
+            sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
+        }
+        Ok(())
+    }
+
     fn sibling(&self, target: &Path, marker: &str) -> PathBuf {
         let parent = target.parent().unwrap_or(&self.root);
         parent.join(format!(
@@ -397,21 +585,41 @@ impl PublishedStore {
     }
 
     /// Explicit retirement by the key's publisher; `Ok(false)` when absent.
+    /// It holds the key's repair claim, so it never removes a file a repair
+    /// is replacing, and refuses with [`RepairClaimed`] while one is held.
     /// Nothing calls this on a byte budget or pod eviction.
     pub fn retire(&self, rel: &str) -> Result<bool> {
         let Entry::File(target) = self.entry(rel, false)? else {
             return Ok(false);
         };
-        match std::fs::remove_file(&target) {
-            Ok(()) => {
-                if let Some(parent) = target.parent() {
-                    sync_dir(parent).with_context(|| format!("syncing {}", parent.display()))?;
-                }
-                Ok(true)
-            }
+        let claim = self.claim(&target)?;
+        let retired = match std::fs::remove_file(&target) {
+            Ok(()) => target
+                .parent()
+                .map_or(Ok(()), sync_dir)
+                .with_context(|| format!("syncing after retiring {}", target.display()))
+                .map(|()| true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e).with_context(|| format!("retiring {}", target.display())),
-        }
+        };
+        let released = self.release(claim);
+        let retired = retired?;
+        released?;
+        Ok(retired)
+    }
+}
+
+/// The link count of `path`, where the platform reports one.
+fn links(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(path).ok().map(|md| md.nlink())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
     }
 }
 
@@ -675,26 +883,266 @@ mod tests {
         assert!(outside.join("secret").exists());
     }
 
-    /// Bytes failing their check are set aside, never served, and a
-    /// verified publication repairs the key.
-    #[tokio::test]
-    async fn a_corrupt_file_is_set_aside_and_repaired() {
-        let dir = tempdir("publication-corrupt");
-        let store = store_at(&dir.0.join("pub"));
-        store.publish("v1/k", b"garbage").unwrap();
-        let check = |b: &[u8]| {
-            anyhow::ensure!(b == b"good", "bad bytes");
-            Ok(())
-        };
-        assert!(store.read_verified("v1/k", check).await.is_none());
-        assert!(!store.contains("v1/k"));
-        assert_eq!(store.publish("v1/k", b"good").unwrap(), Published::Written);
-        assert_eq!(store.read_verified("v1/k", check).await.unwrap(), b"good");
-        let aside = std::fs::read_dir(dir.0.join("pub/v1"))
+    fn check_good(b: &[u8]) -> Result<()> {
+        anyhow::ensure!(b.starts_with(b"good"), "bad bytes");
+        Ok(())
+    }
+
+    /// The names beside a key, sorted, with the uuid of each sibling cut.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
-            .count();
-        assert_eq!(aside, 1);
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let cut = name.len().saturating_sub(37);
+                match name.split_at_checked(cut) {
+                    Some((head, tail))
+                        if tail.starts_with('-') && uuid::Uuid::parse_str(&tail[1..]).is_ok() =>
+                    {
+                        format!("{head}-*")
+                    }
+                    _ => name,
+                }
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    fn inode(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(path).unwrap().ino()
+    }
+
+    /// A read whose check refuses the bytes, however stale its view, never
+    /// changes the store: the file stays, the same file, and only a claimed
+    /// repair replaces it, keeping the corrupt one aside as evidence.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reads_never_change_the_store_and_a_repair_replaces_corrupt_bytes() {
+        let dir = tempdir("publication-corrupt");
+        let store = store_at(&dir.0.join("pub"));
+        let path = store.path("v1/k").unwrap();
+        store.publish("v1/k", b"garbage").unwrap();
+        let before = inode(&path);
+        assert!(store.read_verified("v1/k", check_good).await.is_none());
+        assert!(store.contains("v1/k"));
+        assert_eq!(inode(&path), before);
+        assert_eq!(names(&dir.0.join("pub/v1")), vec!["k"]);
+
+        // A plain publication never overwrites the corrupt file.
+        let err = store.publish("v1/k", b"good").unwrap_err();
+        assert!(err.is::<Conflict>(), "{err:#}");
+        assert_eq!(
+            store.repair("v1/k", b"good", check_good).unwrap(),
+            Published::Written
+        );
+        assert_eq!(
+            store.read_verified("v1/k", check_good).await.unwrap(),
+            b"good"
+        );
+        assert_eq!(names(&dir.0.join("pub/v1")), vec![".k.corrupt-*", "k"]);
+
+        // A reader still judging by the old file's check refuses the new
+        // bytes, and changes nothing.
+        let repaired = inode(&path);
+        let stale = |b: &[u8]| {
+            anyhow::ensure!(b == b"garbage", "not what this reader expects");
+            Ok(())
+        };
+        assert!(store.read_verified("v1/k", stale).await.is_none());
+        assert_eq!(inode(&path), repaired);
+        assert_eq!(store.read("v1/k").await.unwrap(), b"good");
+    }
+
+    /// Healthy bytes are never replaced by a repair: identical ones are
+    /// kept, other ones refused; bytes failing their own check touch
+    /// nothing, not even an absent key.
+    #[tokio::test]
+    async fn a_repair_keeps_healthy_bytes_and_refuses_bad_ones() {
+        let dir = tempdir("publication-repair-healthy");
+        let store = store_at(&dir.0.join("pub"));
+        let err = store.repair("v1/absent/k", b"bad", check_good).unwrap_err();
+        assert!(
+            !err.is::<Conflict>() && !err.is::<RepairClaimed>(),
+            "{err:#}"
+        );
+        assert!(!store.contains("v1/absent/k"));
+        assert!(
+            !dir.0.join("pub/v1").exists(),
+            "nothing created for refused bytes"
+        );
+
+        assert_eq!(
+            store.repair("v1/k", b"good one", check_good).unwrap(),
+            Published::Written
+        );
+        assert_eq!(
+            store.repair("v1/k", b"good one", check_good).unwrap(),
+            Published::Kept
+        );
+        let err = store.repair("v1/k", b"good two", check_good).unwrap_err();
+        assert!(err.is::<Conflict>(), "{err:#}");
+        assert!(store.repair("v1/k", b"bad", check_good).is_err());
+        assert_eq!(store.read("v1/k").await.unwrap(), b"good one");
+        assert_eq!(names(&dir.0.join("pub/v1")), vec!["k"]);
+    }
+
+    /// Two stores opened independently on one root, as two replicas do.
+    /// Replica B has seen the old corrupt file; replica A holds the claim,
+    /// paused before it reads. B can neither repair nor publish over the
+    /// key meanwhile, and once A's healthy X lands, B's Y is refused and
+    /// only identical bytes are kept.
+    #[test]
+    fn independent_replicas_never_both_repair_one_key() {
+        let dir = tempdir("publication-replicas");
+        let root = dir.0.join("pub");
+        let a = store_at(&root);
+        let b = PublishedStore::open(root.clone()).unwrap();
+        a.publish("v1/k", b"garbage").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert!(rt.block_on(b.read_verified("v1/k", check_good)).is_none());
+
+        let claimed = std::sync::Barrier::new(2);
+        let resume = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            let repair_a = s.spawn(|| {
+                a.repair_paused("v1/k", b"good X", &check_good, || {
+                    claimed.wait();
+                    resume.wait();
+                })
+            });
+            claimed.wait();
+            let err = b.repair("v1/k", b"good Y", check_good).unwrap_err();
+            assert!(err.is::<RepairClaimed>(), "{err:#}");
+            let err = b.retire("v1/k").unwrap_err();
+            assert!(err.is::<RepairClaimed>(), "{err:#}");
+            let err = b.publish("v1/k", b"good Y").unwrap_err();
+            assert!(err.is::<Conflict>(), "{err:#}");
+            assert_eq!(b.read_blocking("v1/k").unwrap(), b"garbage");
+            resume.wait();
+            assert_eq!(repair_a.join().unwrap().unwrap(), Published::Written);
+        });
+
+        let err = b.repair("v1/k", b"good Y", check_good).unwrap_err();
+        assert!(err.is::<Conflict>(), "{err:#}");
+        assert_eq!(
+            b.repair("v1/k", b"good X", check_good).unwrap(),
+            Published::Kept
+        );
+        assert_eq!(b.read_blocking("v1/k").unwrap(), b"good X");
+        assert_eq!(names(&root.join("v1")), vec![".k.corrupt-*", "k"]);
+    }
+
+    /// Many independent stores repair one corrupt key at once with
+    /// different healthy bodies, retrying while the claim is held: exactly
+    /// one lands, every other is refused, and no reader ever sees a body
+    /// replaced by another.
+    #[test]
+    fn racing_independent_repairs_land_exactly_one_body() {
+        let dir = tempdir("publication-repair-race");
+        let root = dir.0.join("pub");
+        let first = store_at(&root);
+        first.publish("v1/k", b"garbage").unwrap();
+        let bodies: Vec<Vec<u8>> = (0u8..8)
+            .map(|i| {
+                let mut body = b"good".to_vec();
+                body.extend(std::iter::repeat_n(i, 1 << 18));
+                body
+            })
+            .collect();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let results = std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let path = first.path("v1/k").unwrap();
+                let mut landed: Option<Vec<u8>> = None;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Ok(bytes) = std::fs::read(&path)
+                        && bytes != b"garbage"
+                    {
+                        assert_eq!(
+                            landed.get_or_insert_with(|| bytes.clone()),
+                            &bytes,
+                            "replaced"
+                        );
+                    }
+                }
+            });
+            let repairs: Vec<_> = bodies
+                .iter()
+                .map(|body| {
+                    let store = PublishedStore::open(root.clone()).unwrap();
+                    s.spawn(move || {
+                        loop {
+                            match store.repair("v1/k", body, check_good) {
+                                Err(e) if e.is::<RepairClaimed>() => std::thread::yield_now(),
+                                other => return other,
+                            }
+                        }
+                    })
+                })
+                .collect();
+            let results: Vec<_> = repairs.into_iter().map(|r| r.join().unwrap()).collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            reader.join().unwrap();
+            results
+        });
+        let winners: Vec<usize> = (0..results.len())
+            .filter(|i| matches!(results[*i], Ok(Published::Written)))
+            .collect();
+        assert_eq!(winners.len(), 1, "{results:?}");
+        for (i, result) in results.iter().enumerate() {
+            if i != winners[0] {
+                assert!(result.as_ref().unwrap_err().is::<Conflict>(), "{result:?}");
+            }
+        }
+        assert_eq!(first.read_blocking("v1/k").unwrap(), bodies[winners[0]]);
+        assert_eq!(names(&root.join("v1")), vec![".k.corrupt-*", "k"]);
+    }
+
+    /// A claim left by a repair that stopped is never taken over, however
+    /// old: repairs and retirements of the key refuse until an operator
+    /// removes it, the corrupt file stays untouched, and serving and plain
+    /// publication of other keys go on.
+    #[test]
+    fn a_crashed_claim_blocks_repair_until_removed_by_hand() {
+        let dir = tempdir("publication-crashed-claim");
+        let store = store_at(&dir.0.join("pub"));
+        store.publish("v1/k", b"garbage").unwrap();
+        let claim = dir.0.join("pub/v1/.k.repair-claim");
+        std::fs::write(&claim, b"pid 1 since 0\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&claim)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        for _ in 0..2 {
+            let err = store.repair("v1/k", b"good", check_good).unwrap_err();
+            assert!(err.is::<RepairClaimed>(), "{err:#}");
+        }
+        assert!(store.retire("v1/k").unwrap_err().is::<RepairClaimed>());
+        assert_eq!(std::fs::read(&claim).unwrap(), b"pid 1 since 0\n");
+        assert_eq!(store.read_blocking("v1/k").unwrap(), b"garbage");
+        assert_eq!(
+            store.publish("v1/other", b"good").unwrap(),
+            Published::Written
+        );
+        assert_eq!(
+            names(&dir.0.join("pub/v1")),
+            vec![".k.repair-claim", "k", "other"]
+        );
+
+        std::fs::remove_file(&claim).unwrap();
+        assert_eq!(
+            store.repair("v1/k", b"good", check_good).unwrap(),
+            Published::Written
+        );
+        assert!(!claim.exists());
     }
 }

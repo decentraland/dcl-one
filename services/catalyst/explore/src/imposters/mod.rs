@@ -31,7 +31,9 @@
 //! `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`), shared by every
 //! replica and never evicted: a request is answered first from the archive
 //! of its own realm (no other realm's archive stands in for it), verified
-//! against its key on every read (a corrupt one is set aside, never served).
+//! against its key on every read (a corrupt one is never served, and a
+//! verified archive for its key replaces it through the store's claimed
+//! repair; a read changes nothing).
 //! The local store, the memory cache and the upstream are keyed without a
 //! realm, so with publications on they answer only requests of the
 //! upstream's configured realm (none without an upstream), and bakes land
@@ -73,7 +75,7 @@ use serde_json::json;
 
 use crate::filecache::{FileCache, Served, Source, Supply};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::publication::{Conflict, PublishedStore, overlapping};
+use crate::publication::{Conflict, Published, PublishedStore, overlapping};
 use key::{ImposterKey, parse_spec_request, parse_zip_request};
 
 pub const DEFAULT_STORE_ROOT: &str = "/var/lib/catalyst/bvimposters";
@@ -483,34 +485,59 @@ async fn fetch_upstream(state: &State, key: &ImposterKey) -> anyhow::Result<Opti
     Ok(Some(body))
 }
 
+/// Whether `bytes` are an archive of `key` that may be served: the zip
+/// matches the key and carries its spec.
+pub(crate) fn verify_archive(bytes: &[u8], key: &ImposterKey) -> anyhow::Result<()> {
+    zips::verify_zip(bytes, key)?;
+    zips::extract_spec(bytes, key)?.context("no spec member")?;
+    Ok(())
+}
+
 /// The archive published for the request's own realm, if any, verified
-/// against its key (a corrupt one is set aside and reported absent).
+/// against its key (a corrupt one is reported absent and left in place for
+/// [`publish_verified`] to repair).
 async fn read_published(state: &State, realm: &str, key: &ImposterKey) -> Option<Bytes> {
     let published = state.published.as_ref()?;
     let dir = key::realm_dir_of_encoded(realm)?;
     let check = *key;
     published
         .read_verified(&key.published_rel(&dir), move |bytes| {
-            zips::verify_zip(bytes, &check)?;
-            zips::extract_spec(bytes, &check)?.context("no spec member")?;
-            Ok(())
+            verify_archive(bytes, &check)
         })
         .await
         .map(Bytes::from)
 }
 
-/// Publishes verified bytes; a different archive already published under
-/// the key is kept and reported, never overwritten.
+/// Publishes verified bytes. A different archive already published under
+/// the key is replaced only when it fails [`verify_archive`], through the
+/// store's claimed repair; a healthy one is kept and reported, never
+/// overwritten, and a repair another replica holds (or one that stopped
+/// holding it) is left to it.
 pub(crate) fn publish_verified(
     published: &PublishedStore,
     rel: &str,
+    key: &ImposterKey,
     bytes: &[u8],
 ) -> anyhow::Result<()> {
     match published.publish(rel, bytes) {
         Ok(_) => Ok(()),
         Err(e) if e.is::<Conflict>() => {
-            tracing::error!(key = rel, error = %format!("{e:#}"), "imposter archive conflicts with its publication");
-            Ok(())
+            let check = *key;
+            match published.repair(rel, bytes, |b| verify_archive(b, &check)) {
+                Ok(Published::Written) => {
+                    tracing::warn!(key = rel, "corrupt imposter archive repaired");
+                    Ok(())
+                }
+                Ok(Published::Kept) => Ok(()),
+                Err(e) if e.is::<Conflict>() => {
+                    tracing::error!(key = rel, error = %format!("{e:#}"), "imposter archive conflicts with its publication");
+                    Ok(())
+                }
+                Err(e) => {
+                    tracing::error!(key = rel, error = %format!("{e:#}"), "imposter archive not repaired");
+                    Ok(())
+                }
+            }
         }
         Err(e) => Err(e),
     }
@@ -523,8 +550,8 @@ async fn land_upstream(state: &State, key: &ImposterKey, bytes: Bytes) -> anyhow
     if let (Some(published), Some(up)) = (&state.published, &state.settings.upstream)
         && let Some(dir) = key::realm_dir_of(&up.realm)
     {
-        let (published, rel) = (published.clone(), key.published_rel(&dir));
-        tokio::task::spawn_blocking(move || publish_verified(&published, &rel, &bytes))
+        let (published, rel, key) = (published.clone(), key.published_rel(&dir), *key);
+        tokio::task::spawn_blocking(move || publish_verified(&published, &rel, &key, &bytes))
             .await
             .context("publication task")??;
     }
@@ -1363,8 +1390,10 @@ mod tests {
     }
 
     /// A published archive that no longer matches its key, or lost its
-    /// spec, is set aside and answered as absent, never served, and a
-    /// verified publication repairs it.
+    /// spec, is answered as absent, never served and never changed by the
+    /// read; a plain publication cannot overwrite it, and a verified
+    /// archive repairs it through the claimed repair, keeping the corrupt
+    /// file aside. A healthy archive is never replaced that way.
     #[tokio::test]
     async fn a_corrupt_published_archive_is_never_served() {
         let dir = tempdir("imp-corrupt");
@@ -1379,6 +1408,7 @@ mod tests {
         let enc = key::realm_dir_of("https://realm-a.example.test").unwrap();
         let key = ImposterKey::new(0, 2, 4, 777).unwrap();
         let rel = key.published_rel(&enc);
+        let good = realm_zip(2, 4, 777, 1);
         let no_spec = zips::stored_zip_bytes(&[("2,4.boimp".to_string(), vec![1; 8])]).unwrap();
         for corrupt in [b"truncated".to_vec(), realm_zip(2, 4, 778, 1), no_spec] {
             published.publish(&rel, &corrupt).unwrap();
@@ -1386,14 +1416,36 @@ mod tests {
                 let (status, _, _) = body_of(get_in_realm(&pod, &enc, 0, file).await).await;
                 assert_eq!(status, StatusCode::NOT_FOUND);
             }
-            assert!(!published.contains(&rel));
+            assert_eq!(
+                published.read(&rel).await.unwrap(),
+                corrupt,
+                "a read changes nothing"
+            );
+            assert!(published.publish(&rel, &good).unwrap_err().is::<Conflict>());
+            assert!(published.retire(&rel).unwrap());
         }
-        published.publish(&rel, &realm_zip(2, 4, 777, 1)).unwrap();
+        published.publish(&rel, b"truncated").unwrap();
+        publish_verified(&published, &rel, &key, &good).unwrap();
         let (status, source, _) = body_of(get_in_realm(&pod, &enc, 0, key.zip_name()).await).await;
         assert_eq!(
             (status, source.as_deref()),
             (StatusCode::OK, Some("published"))
         );
+        let other = realm_zip(2, 4, 777, 2);
+        assert_ne!(other, good);
+        publish_verified(&published, &rel, &key, &other).unwrap();
+        assert_eq!(
+            published.read(&rel).await.unwrap(),
+            good,
+            "healthy bytes stay"
+        );
+        let key_path = published.path(&rel).unwrap();
+        let aside = std::fs::read_dir(key_path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .count();
+        assert_eq!(aside, 1);
     }
 
     #[test]
