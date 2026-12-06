@@ -237,7 +237,11 @@ async fn a_world_grant_is_paid_once_and_bounded_by_the_ceiling() {
     let Some(pool) = crate::db::scratch::pool(8).await else {
         return;
     };
-    let state = super::tests::grant_state(pool.clone(), Some(10_000));
+    let mut state = super::tests::grant_state(pool.clone(), Some(10_000));
+    let root = crate::auth::wallet::Wallet::random().unwrap();
+    let settings = &mut std::sync::Arc::get_mut(&mut state).unwrap().settings;
+    settings.scene_rewards_enabled = true;
+    settings.scene_rewards_trusted_roots = vec![root.address()];
     let credits = &state.credits;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let world = format!("q{}.dcl.eth", &suffix[..12]);
@@ -340,7 +344,33 @@ async fn a_world_grant_is_paid_once_and_bounded_by_the_ceiling() {
         Err(GrantRefusal::RecipientNotEligible)
     );
 
-    let paid = grant(ask("bafkscene1", "o1", player), true).await.unwrap();
+    // Exercise the actual HTTP authentication and grant path with a freshly
+    // minted authoritative claim and the exact request body hash.
+    let app = super::tests::app(state.clone()).nest("/shop-api", super::shop_router(state.clone()));
+    let body = json!({ "recipient": player, "outcomeId": "o1", "recipientConnected": true });
+    let scope = ask("bafkscene1", "o1", player).claim;
+    let path = format!("/credits/scene-rewards/programs/{id}/grants");
+    let headers = delegated_grant_headers(&root, &scope, &path, &body);
+    let mut changed = body.clone();
+    changed["recipient"] = json!("0x00000000000000000000000000000000000000a9");
+    let (status, _, response) =
+        crate::outfits::testkit::send(&app, "POST", &path, headers.clone(), Some(changed)).await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{response}");
+    let (status, _, response) =
+        crate::outfits::testkit::send(&app, "POST", &path, headers, Some(body.clone())).await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "{response}");
+    let paid = Paid {
+        replayed: response["replayed"].as_bool().unwrap(),
+        receipt_id: response["receiptId"].as_str().unwrap().into(),
+        usd_cents: response["usdCents"].as_i64().unwrap(),
+    };
+    let alias = format!("/shop-api/scene-rewards/programs/{id}/grants");
+    let headers = delegated_grant_headers(&root, &scope, &alias, &body);
+    let (status, _, response) =
+        crate::outfits::testkit::send(&app, "POST", &alias, headers, Some(body)).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{response}");
+    assert_eq!(response["receiptId"], paid.receipt_id);
+    assert_eq!(response["replayed"], true);
     assert!(!paid.replayed);
     assert_eq!(paid.usd_cents, 40);
     let again = grant(ask("bafkscene1", "o1", player), false).await.unwrap();
@@ -465,4 +495,74 @@ async fn program_writes_and_their_audit_records_commit_together() {
     .unwrap();
     assert_eq!(count, 0);
     db.drop().await;
+}
+
+fn delegated_grant_headers(
+    root: &crate::auth::wallet::Wallet,
+    scope: &DelegationScope,
+    path: &str,
+    body: &Value,
+) -> axum::http::HeaderMap {
+    use crate::shared::authoritative_delegation::mint_credits_envelope;
+    use crate::shared::signed_fetch::{
+        AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER, AUTH_TIMESTAMP_HEADER, build_payload_v6,
+    };
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use sha2::{Digest as _, Sha256};
+    let encoded = mint_credits_envelope(
+        root,
+        scope,
+        "wire-test",
+        std::time::Duration::from_secs(900),
+        Utc::now(),
+    )
+    .unwrap();
+    let envelope: Value = serde_json::from_slice(&STANDARD.decode(encoded).unwrap()).unwrap();
+    let ephemeral = crate::auth::wallet::Wallet::from_hex(
+        envelope["ephemeral"]["privateKey"].as_str().unwrap(),
+    )
+    .unwrap();
+    let timestamp = Utc::now().timestamp_millis().to_string();
+    let metadata = json!({
+        "hashPayload": hex::encode(Sha256::digest(body.to_string().as_bytes())),
+        "signer": "dcl:authoritative-server",
+        "isGuest": false,
+        "realmName": scope.world,
+        "sceneId": scope.scene_id,
+        "parcel": scope.parcel,
+    })
+    .to_string();
+    let payload = build_payload_v6("post", path, &timestamp, &metadata);
+    let chain = [
+        crate::auth::AuthLink {
+            link_type: crate::auth::AuthLinkType::SIGNER,
+            payload: ephemeral.address(),
+            signature: None,
+        },
+        crate::auth::AuthLink {
+            link_type: crate::auth::AuthLinkType::EcdsaSignedEntity,
+            signature: Some(ephemeral.sign_message(payload.as_bytes()).unwrap()),
+            payload,
+        },
+    ];
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(AUTH_TIMESTAMP_HEADER, timestamp.parse().unwrap());
+    headers.insert(AUTH_METADATA_HEADER, metadata.parse().unwrap());
+    headers.insert(
+        "x-authoritative-scope",
+        STANDARD
+            .encode(envelope["scope"].to_string())
+            .parse()
+            .unwrap(),
+    );
+    for (index, link) in chain.iter().enumerate() {
+        headers.insert(
+            format!("{AUTH_CHAIN_HEADER_PREFIX}{index}")
+                .parse::<axum::http::HeaderName>()
+                .unwrap(),
+            serde_json::to_string(link).unwrap().parse().unwrap(),
+        );
+    }
+    headers
 }
