@@ -43,9 +43,8 @@ use wallet::{
     sign_request, Wallet,
 };
 
-// On linux-gnu the engine runs on glibc's malloc: with mimalloc it held about twice its live heap
-// and kept the load-time peak. The choice is per build, so every run there has it; the settings
-// that go with it on a server are `tune_for_server`'s.
+// A linux-gnu build runs on glibc's malloc, whose arenas a server limits and trims
+// (`tune_for_server`); the choice is per build, so every run of that build has it.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -54,8 +53,11 @@ const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 /// Allocations of this size and over are mapped on their own and unmapped when freed.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
-/// Malloc arenas in the engine; the scene host has one per scene thread, and no fewer than this.
+/// Malloc arenas in the engine.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_ARENAS: u8 = 2;
+/// The fewest malloc arenas the scene host gets: it has one per scene thread.
+const MIN_SCENE_HOST_ARENAS: usize = 2;
 /// Seconds between returning freed memory to the OS, in the engine and in the scene host.
 const MALLOC_TRIM_SECS: u64 = 10;
 
@@ -405,8 +407,10 @@ fn disable_transparent_huge_pages() {
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
 /// to hold less memory, which pays on a packed node and not in a local run. In the engine: the
 /// malloc arena limit, the fixed mmap threshold for large allocations
-/// (`DCL_HEADLESS_MMAP_LARGE_ALLOCS`) and the periodic trim. Called before any thread starts, so
-/// no malloc arena but the first exists yet and the JS sidecar inherits the environment.
+/// (`DCL_HEADLESS_MMAP_LARGE_ALLOCS`) and the periodic trim. Called before any other thread
+/// starts, so no malloc arena but the first exists when the engine's limit is set, and before the
+/// JS sidecar, which inherits the variables it sets. The trim thread it starts reads no
+/// environment.
 fn tune_for_server(args: &Args) {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -445,7 +449,7 @@ fn tune_for_server(args: &Args) {
         // glibc reads its own variable when the sidecar starts; an operator's value stands
         if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
             // one per scene thread: with fewer, scene threads wait on each other's allocations
-            let arenas = scene_threads(args).max(usize::from(MALLOC_ARENAS));
+            let arenas = scene_threads(args).max(MIN_SCENE_HOST_ARENAS);
             std::env::set_var("MALLOC_ARENA_MAX", arenas.to_string());
         }
         if std::env::var_os(dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
@@ -532,7 +536,8 @@ fn main() -> AppExit {
         ..default()
     });
 
-    // Bevy sizes the pools from the cores this process may use, which follows a pod's CPU limit
+    // Bevy sizes the pools from the cores this process may use, which follows a container's CPU
+    // limit when one is set
     let mut task_pools = TaskPoolPlugin::default();
     if let Some(threads) = args.launch.compute_threads {
         let threads = threads.max(1);
@@ -583,37 +588,8 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
-    // a server's systems are small: running them in order beats handing each to a compute thread
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("SINGLE_THREADED") {
-        use bevy::{
-            app::{
-                FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate,
-                RunFixedMainLoop, SpawnScene,
-            },
-            ecs::schedule::ExecutorKind,
-            state::state::StateTransition,
-            transform::plugins::PropagateTransforms,
-        };
-        let in_order = |schedule: &mut Schedule| {
-            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
-        };
-        // the schedules bevy runs inside these count too: state transitions once a frame, the
-        // fixed timestep 64 times a second, transform propagation twice a frame. Their plugins
-        // are added by now, so each schedule exists with its systems
-        app.edit_schedule(First, in_order)
-            .edit_schedule(PreUpdate, in_order)
-            .edit_schedule(StateTransition, in_order)
-            .edit_schedule(RunFixedMainLoop, in_order)
-            .edit_schedule(FixedFirst, in_order)
-            .edit_schedule(FixedPreUpdate, in_order)
-            .edit_schedule(FixedUpdate, in_order)
-            .edit_schedule(FixedPostUpdate, in_order)
-            .edit_schedule(FixedLast, in_order)
-            .edit_schedule(Update, in_order)
-            .edit_schedule(SpawnScene, in_order)
-            .edit_schedule(PostUpdate, in_order)
-            .edit_schedule(PropagateTransforms, in_order)
-            .edit_schedule(Last, in_order);
+        webgpu_build::run_schedules_in_order(&mut app, webgpu_build::InOrderSchedules::All);
     }
     if !args.server_mode {
         // a test client answers `/world_state` (and, from the comms plugin, `/chat_history` and

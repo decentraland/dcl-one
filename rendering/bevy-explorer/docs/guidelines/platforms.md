@@ -237,8 +237,8 @@ Explorer's wgpu (upstream `v24.0.5` plus the series in `rendering/bevy-explorer/
 
 The headless binary applies these at startup (`src/bin/headless.rs`); the server image sets
 none of them. The JS sidecar inherits the engine's environment. The settings marked
-`--orchestrated` spend CPU to hold less memory, which pays on a packed server node: a
-production server is always orchestrated, and a local run keeps the allocators' defaults.
+`--orchestrated` spend CPU to hold less memory, which pays on a packed server node: a production
+server is always orchestrated, and a local run keeps the allocators' default tuning.
 
 | Setting | What it is | Default | Applies to | Override |
 |---|---|---|---|---|
@@ -248,12 +248,12 @@ production server is always orchestrated, and a local run keeps the allocators' 
 | `DCL_HEADLESS_SKIP_MEMORY_SAMPLER` | No memory sampling thread: the thread reads the process's memory four times a second for the clients' debug panel, performance sampler and frame analytics, none of which a headless run has. `MemoryStatus` then has no reading | on | every headless run | set it to `0` |
 | Transparent huge pages | Off for the engine process (`PR_SET_THP_DISABLE`) and, inherited, the sidecar. On a node with THP `always`, both otherwise commit several times the memory they use | off | every headless run on Linux | none |
 | Engine allocator | glibc malloc in a linux-gnu build, mimalloc in the others, chosen at compile time. The sidecar is on mimalloc in every build | per build | every run of that build | none |
-| Engine malloc arenas | The engine's limit on glibc arenas (`mallopt(M_ARENA_MAX)`). glibc's own is 8 per core, and each arena keeps its own free memory | 2 | `--orchestrated`, linux-gnu | set `MALLOC_ARENA_MAX`: the engine then leaves glibc's limit as that variable set it |
+| Engine malloc arenas | The engine's limit on glibc arenas (`mallopt(M_ARENA_MAX)`). glibc's own is 8 per core, and each arena keeps its own free memory | 2 | `--orchestrated`, linux-gnu | set `MALLOC_ARENA_MAX`: the engine then leaves glibc's limit as that variable set it. glibc ignores a value that is not a positive whole number, so with one the engine runs with glibc's 8 per core |
 | `DCL_HEADLESS_MMAP_LARGE_ALLOCS` | The engine's threshold for mapping an allocation on its own is fixed at 128 KiB, glibc's starting value (`mallopt(M_MMAP_THRESHOLD)`). glibc otherwise raises it, up to 32 MiB, each time a mapped block is freed, and a scene's load-time buffers then stay in the heap until the next trim. Fixed, every allocation of that size and over costs an `mmap` and a `munmap`, with fresh zeroed pages | on | `--orchestrated`, linux-gnu | set it to `0`: glibc's dynamic threshold |
 | Engine memory trim | A thread calls `malloc_trim`, which returns the freed memory glibc keeps in its arenas (`dcl_deno::start_malloc_trim`) | every 10 s | `--orchestrated`, linux-gnu | none |
 | `MIMALLOC_PURGE_DELAY` | Milliseconds before the sidecar's mimalloc returns freed pages to the OS; mimalloc's own default is 10 | `0` | `--orchestrated` | set the variable |
-| `MALLOC_ARENA_MAX` | glibc's own variable, set for the sidecar: V8 allocates its native memory with glibc malloc, whatever the Rust allocator is. With fewer arenas than scene threads, the threads wait on each other's allocations | one per scene thread (`--scene-threads`, 16 when absent), and no fewer than 2 | `--orchestrated`; glibc reads it on linux-gnu | set the variable, which glibc then also reads in the engine, where it stands in place of the engine's own limit |
-| `DCL_SCENE_MALLOC_TRIM_SECS` | Seconds between the sidecar's own `malloc_trim` calls, from the same thread helper; 0 = never | `10` | `--orchestrated`; the sidecar reads it on linux-gnu | set the variable |
+| `MALLOC_ARENA_MAX` | glibc's own variable, set for the sidecar: V8 allocates its native memory with glibc malloc, whatever the Rust allocator is. With fewer arenas than scene threads, the threads wait on each other's allocations | one per scene thread (`--scene-threads`, 16 when absent), and no fewer than 2 | `--orchestrated`; glibc reads it on linux-gnu | set the variable, which glibc then also reads in the engine, where it stands in place of the engine's own limit. A value glibc ignores, one that is not a positive whole number, leaves both processes on glibc's 8 per core |
+| `DCL_SCENE_MALLOC_TRIM_SECS` | Seconds between the sidecar's own `malloc_trim` calls, from the same thread helper; 0 = never, and a value that is not a whole number of seconds is reported and also means never | `10` | `--orchestrated`; the sidecar reads it on linux-gnu | set the variable |
 | `DCL_HEADLESS_SCENE_HOST_ALLOCATOR` | `0` leaves the sidecar's `MALLOC_ARENA_MAX` and `DCL_SCENE_MALLOC_TRIM_SECS` unset | on | `--orchestrated` | set it to `0` |
 | `DCL_HEADLESS_LAZY_ENTITY_TABLE` | A scene's entity tables, one in the engine and two in the sidecar, grow to the highest entity id the scene has used, their capacity doubling up to the whole table. Built whole they hold a slot for each of the 65,536 ids: 1 MiB in the engine and 256 KiB each in the sidecar, for every scene. The scene loader sets it per scene (`load_scene_javascript`) | on | every run without a renderer | set it to `0`: the tables are built whole, as the clients build them |
 

@@ -64,8 +64,7 @@ pub struct LaunchOptions {
     pub log_fps: Option<bool>,
 
     /// Compute task-pool threads (on web, the workers the page spawns for it); absent = from the
-    /// core count, or on a headless server from the scenes it runs. The server a web page runs
-    /// has no compute workers and ignores it
+    /// core count. The server a web page runs has no compute workers and ignores it
     #[arg(long, value_name = "n", help_heading = SETTINGS)]
     pub compute_threads: Option<usize>,
 
