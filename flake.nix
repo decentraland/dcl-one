@@ -65,6 +65,11 @@
             buildInputs = [ pkgs.openssl ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             OPENSSL_NO_VENDOR = "1";
+            # Keep pnpm's virtual store inside each project. The pnpm these shells carry (nixpkgs
+            # pnpm 12.9.0) writes outside the store when the global virtual store is on
+            # (CVE-2026-145650, fixed in 12.10.0); this env var outranks a user's config.yaml.
+            # Drop it once nixpkgs ships pnpm 12.10.0 or later.
+            pnpm_config_virtual_store_type = "project";
             shellHook = builtins.readFile ./infra/dev/shell-hook.sh;
           } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # The prebuilt V8 the image build links (infra/packages/catalyst.nix), so a dev
@@ -112,6 +117,8 @@
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             PNPM = "pnpm";
             pnpm_config_manage_package_manager_versions = "false";
+            # As in environment: no global virtual store under nixpkgs pnpm 12.9.0 (CVE-2026-145650).
+            pnpm_config_virtual_store_type = "project";
           };
           # The native Explorer's loop, `cargo build` and `just native-debug` in
           # rendering/bevy-explorer/source: the toolchain, the build tools and the libraries of the
@@ -124,7 +131,12 @@
           explorerTools = with pkgs; native.tools ++ [
             rust just python3 gitMinimal nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
           ];
-          explorerNode = { PNPM = "pnpm"; pnpm_config_manage_package_manager_versions = "false"; };
+          # As in environment: no global virtual store under nixpkgs pnpm 12.9.0 (CVE-2026-145650).
+          explorerNode = {
+            PNPM = "pnpm";
+            pnpm_config_manage_package_manager_versions = "false";
+            pnpm_config_virtual_store_type = "project";
+          };
           explorer =
             if pkgs.stdenv.hostPlatform.isDarwin then pkgs.mkShellNoCC (explorerNode // {
               packages = explorerTools;
