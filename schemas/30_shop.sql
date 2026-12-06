@@ -20143,6 +20143,13 @@ CREATE TABLE shop.land_listing (
     verdict_block bigint,
     generation bigint NOT NULL,
     map_mana boolean,
+    -- The token's geography as the live read takes it from
+    -- `shop.land_proximity`: a parcel's own cell (-1 and false without one);
+    -- an estate's least non-negative distance over its parcels (-1 when none
+    -- has one) and whether any of them touches a road. Every row of a token
+    -- holds the same pair.
+    distance_to_plaza smallint NOT NULL DEFAULT -1,
+    adjacent_to_road boolean NOT NULL DEFAULT false,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
@@ -20340,6 +20347,25 @@ REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECU
 CREATE TRIGGER nft_order_land_listing_offline_truncate BEFORE TRUNCATE ON shop.nft_order
 FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER nft_order_land_listing_truncate AFTER TRUNCATE ON shop.nft_order
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
+
+-- `shop.land_proximity` is static, reseeded only by a rebuild. A write to it
+-- still changes the offers' geography without moving the LAND cursor, so
+-- every statement notes a rebuild in its own transaction, and a TRUNCATE is
+-- an offline reset.
+CREATE FUNCTION shop.note_land_listing_proximity() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO shop.land_listing_dirty (kind) VALUES ('rebuild');
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER land_proximity_land_listing_write AFTER INSERT OR UPDATE OR DELETE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_proximity();
+CREATE TRIGGER land_proximity_land_listing_offline_truncate BEFORE TRUNCATE ON shop.land_proximity
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
+CREATE TRIGGER land_proximity_land_listing_truncate AFTER TRUNCATE ON shop.land_proximity
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_land_listing_truncate();
 
 -- Commit-ordered publication marker for this owner's display cache.
