@@ -8,8 +8,8 @@ start time refuse every pair Pulse used before. The floor covers pairs signed
 before the start. The journal covers pairs signed ahead of the clock, and pairs
 whose signing time is still fresh on a replacement host with a slower clock.
 
-The [node volume layout ADR](../../../../docs/adr/2026-11-24-node-volume-layout.md)
-puts the journal on a retained single-writer volume at
+The [proposed node volume layout](https://github.com/decentraland/dcl-one/blob/dda8c6a0b1b25798f0e6a0fb9740a89a5ddf979b/docs/adr/2026-11-24-node-volume-layout.md)
+places the journal on a retained single-writer volume at
 `/local/state/pulse-replay/journal.tsv`. This page describes how Pulse binds and
 recovers that journal.
 
