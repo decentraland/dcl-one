@@ -187,11 +187,14 @@ impl CrdtStore {
                 last_write,
                 updates,
             } = state;
-            let last_write = HashMap::from_iter(
-                updates
-                    .drain()
-                    .map(|update| (update, last_write.get(&update).unwrap().clone())),
-            );
+            let entry = |update: SceneEntityId| (update, last_write.get(&update).unwrap().clone());
+            // the set keeps its memory between batches, unless it grew far past this one: a
+            // clear costs its capacity
+            let last_write = if updates.capacity() > 4 * updates.len().max(16) {
+                std::mem::take(updates).into_iter().map(entry).collect()
+            } else {
+                updates.drain().map(entry).collect()
+            };
             lww.insert(
                 *component_id,
                 CrdtLWWState {
@@ -729,6 +732,30 @@ mod test {
         assert_eq!(written.timestamp, SceneCrdtTimestamp(3));
         assert!(written.is_some);
         assert_eq!(written.data, b"a");
+    }
+
+    #[test]
+    fn a_dirty_set_that_grew_far_past_a_batch_gives_its_memory_back() {
+        let mut store = CrdtStore::default();
+        for id in 0..1000 {
+            assert!(put(&mut store, id, 1, b"a"));
+        }
+        assert_eq!(
+            store.take_updates().lww[&SceneComponentId(1)]
+                .last_write
+                .len(),
+            1000
+        );
+        assert!(store.lww[&SceneComponentId(1)].updates.capacity() >= 1000);
+
+        assert!(put(&mut store, 1, 2, b"b"));
+        assert_eq!(
+            store.take_updates().lww[&SceneComponentId(1)]
+                .last_write
+                .len(),
+            1
+        );
+        assert!(store.lww[&SceneComponentId(1)].updates.capacity() < 1000);
     }
 
     #[test]
