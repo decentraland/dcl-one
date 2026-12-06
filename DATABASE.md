@@ -6708,14 +6708,13 @@ index (`shop.mana_transfer`, the `mana_transfers` cursor) can decide them
 - Age check: `MARKETPLACE_TIP_MAX_AGE_SECS` compares the transfer's block
   time with the claim's time, never with the time it settles. A late
   settlement judges the tip as an on-time one would have.
-- Reorgs: the expiry window is an hour of published chain, far deeper than a
-  Polygon reorg. A diverged cursor withdraws its publication, which stops
+- Reorgs: expiry follows the published chain window. A diverged cursor
+  withdraws its publication, which stops
   both settlement and expiry until the recovery publishes again.
-- Open decision: if the index never publishes again (its walk turned off
-  for good, or rebound to another chain), its claims stay, within the
-  bounds above, until an operator deletes them. No wall-clock ceiling
-  applies. Whether a tip should still notify after days without an index is
-  a product decision that has not been made.
+- Retention: if the index never publishes again (its walk turned off
+  for good, or rebound to another chain), its claims stay under the
+  admission and eviction rules above until an operator deletes them.
+  No wall-clock ceiling applies: recovery may notify a tip days later.
 
 ## Shop trade verdicts
 

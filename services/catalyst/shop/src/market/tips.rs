@@ -80,8 +80,8 @@ use crate::shared::signed_fetch::{self, PayloadPolicy, SignedPath};
 pub const KIND: &str = "tip_received";
 const SUBTYPE: &str = "tip-received";
 const NET: ChainNet = ChainNet::Matic;
-/// How long a claim waits for its transfer to be mined (the old service's
-/// window), in chain time: the published MANA index's head block time past
+/// How long a claim waits for its transfer to be mined, in chain time:
+/// the published MANA index's head block time past
 /// the claim, not the wall clock.
 pub const CLAIM_WINDOW_SECS: i64 = 3600;
 /// How old the index head may be when a forward is stored: further behind,
