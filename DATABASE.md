@@ -11219,7 +11219,7 @@ The procedure:
 3. Restart the writer.
 4. Reopen reads once the cursor is published again (`folded_block` not NULL).
 
-### The LAND on-sale offers: the LAND page's recently listed reads
+### The LAND on-sale offers: the LAND page's recently listed and cheapest reads
 
 The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
 
@@ -11270,11 +11270,11 @@ A failure rolls everything back, the consumed entries included.
 
 `catalyst_shop_land_listing_reads_total{path}` counts the LAND page's reads by path (`offers`, or the clause). `catalyst_shop_land_listing_refreshes_total{reason}` counts the refreshes that built (by reason), cleared or stood down. `catalyst_shop_land_listing_copied_total{kind}` counts the drain's copies.
 
-**The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts and pages those winners, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. The price histogram reads the winners' prices.
+**The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts those winners by the requested order, `recently_listed` (`order_created_at`) or `cheapest` (`order_price`, the legacy price first, with the live read's tie keys), pages them, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. Every other sort reads live (`land_listing_sorts`). The price histogram reads the winners' prices.
 
 **The shapes**, on sale with no owner or other filter but a minimum estate size of at most one and the geography filters (`adjacentToRoad`, `minDistanceToPlaza`, `maxDistanceToPlaza`), which test the stored geography before the sort, the page and the capped total, as `push_filters` tests the live source's. The page's details take the geography from the page's keys rather than reading `shop.land_proximity` again:
 
-| Shape | `/v1/nfts` (`recently_listed`) | `/v1/prices` |
+| Shape | `/v1/nfts` (`recently_listed`, `cheapest`) | `/v1/prices` |
 | --- | --- | --- |
 | `isLand` / `category=land` | page and capped total | prices |
 | `category=parcel` | page and capped total | prices |
