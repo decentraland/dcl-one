@@ -1605,7 +1605,18 @@ async fn a_publication_credit_settles_and_expires_as_a_purchase_credit_does() {
         .await
         .unwrap();
     assert_eq!(
-        super::store::Credits::new(lane.pool.clone())
+        lane.state
+            .credits
+            .expire_stale_authorizations()
+            .await
+            .unwrap(),
+        0,
+        "held until the index has read past its expiry"
+    );
+    super::usage_tests::index_folded_past_now(&lane.pool).await;
+    assert_eq!(
+        lane.state
+            .credits
             .expire_stale_authorizations()
             .await
             .unwrap(),

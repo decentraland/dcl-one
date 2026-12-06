@@ -73,8 +73,11 @@ async fn copy_row(
     .unwrap();
 }
 
+/// A database of the test's own. These tests write the copy's one
+/// `shop.mirror_state` row inside transactions that also write other rows,
+/// and concurrent ones over one database deadlock.
 async fn pool() -> Option<PgPool> {
-    let pool = crate::db::scratch::pool(4).await?;
+    let pool = crate::db::scratch::isolated_pool(4).await?;
     super::support::publish_registry_index(&mut pool.acquire().await.unwrap(), false).await;
     Some(pool)
 }

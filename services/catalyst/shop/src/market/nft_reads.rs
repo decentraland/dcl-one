@@ -827,6 +827,13 @@ enum LandRights<'a> {
     /// The keys of the named CTE, ranked from the maintained rank columns
     /// ([`build_ranked_land_page`]).
     Keys(&'a str),
+    /// The keys of the named CTE in name order ([`build_ranked_land_page`]):
+    /// one primary-key probe of the right per key, and the estate size the
+    /// folds keep, which the rank's gate holds equal to the member count.
+    NameKeys(&'a str),
+    /// The keys of [`LAND_LISTING_KEYS`], paged from the stored offers
+    /// ([`build_land_listing_page`]), with the geography stored with them.
+    Listed,
 }
 
 /// Parcels and estates from land_authz: ownership from the latest
@@ -857,6 +864,14 @@ fn land_source(
     let on = last_sale.on(ChainNet::Ethereum);
     let (land, estate) = net.map_or(("", ""), |n| (n.land_registry, n.estate_registry));
     let owned = format!("tr.token_address IN ('{land}', '{estate}') AND tr.owner IS NOT NULL");
+    let estate_size = if matches!(rights, LandRights::NameKeys(_)) {
+        "tr.estate_size".to_owned()
+    } else {
+        format!(
+            "CASE WHEN tr.token_address = '{estate}' THEN (SELECT count(*)::int FROM land_authz.estate_land m WHERE m.estate_token_id = tr.token_id) END"
+        )
+    };
+    let stored_geography = rights == LandRights::Listed && part == SoldPart::Whole;
     let (rights, mint_join, mint_time) = match rights {
         // Newest needs the first Transfer for ranking. Name, membership,
         // last transfer and sale details only need the winning token keys.
@@ -867,6 +882,29 @@ fn land_source(
                 "(SELECT tr.*, COALESCE(minted.block_time, 0) AS created_at
                   FROM land_authz.token_right tr {LAND_MINT_JOIN} WHERE {owned}
                   ORDER BY created_at DESC, tr.token_address, tr.token_id LIMIT {window}) tr"
+            ),
+            "",
+            "tr.created_at",
+        ),
+        LandRights::NameKeys(keys) if part == SoldPart::Whole => (
+            format!(
+                "(SELECT tr.*, COALESCE(minted.block_time, 0) AS created_at
+                  FROM {keys} k CROSS JOIN LATERAL (
+                    SELECT r.* FROM land_authz.token_right r
+                    WHERE (r.token_address, r.token_id) = (k.token_address, k.token_id) LIMIT 1
+                  ) tr {LAND_MINT_JOIN}) tr"
+            ),
+            "",
+            "tr.created_at",
+        ),
+        // Paged from the stored offers: their geography comes with the keys.
+        LandRights::Listed if part == SoldPart::Whole => (
+            format!(
+                "(SELECT tr.*, k.distance_to_plaza AS listed_distance_to_plaza,
+                         k.adjacent_to_road AS listed_adjacent_to_road, COALESCE(minted.block_time, 0) AS created_at
+                  FROM land_authz.token_right tr
+                  JOIN {LAND_LISTING_KEYS} k ON k.token_address = tr.token_address AND k.token_id = tr.token_id
+                  {LAND_MINT_JOIN}) tr"
             ),
             "",
             "tr.created_at",
@@ -933,7 +971,13 @@ fn land_source(
     } else {
         ""
     };
-    let (geo_columns, geo_join) = if geography {
+    let (geo_columns, geo_join) = if geography && stored_geography {
+        (
+            "tr.listed_distance_to_plaza AS distance_to_plaza, tr.listed_adjacent_to_road AS adjacent_to_road"
+                .to_string(),
+            String::new(),
+        )
+    } else if geography {
         (
             format!(
                 "CASE WHEN tr.token_address = '{land}' THEN COALESCE(lp.distance_to_plaza, -1) \
@@ -968,7 +1012,7 @@ fn land_source(
                 NULL::text AS item_category, NULL::text[] AS body_shapes, ld.description, NULL::boolean AS is_smart, NULL::boolean AS emote_loop, \
                 NULL::boolean AS emote_has_sound, NULL::boolean AS emote_has_geometry, NULL::text AS emote_outcome_type, NULL::text AS creator, \
                 NULL::text AS collection_name, tr.x, tr.y, el.estate_token_id::text AS parcel_estate_id, eld.name AS parcel_estate_name, \
-                CASE WHEN tr.token_address = '{estate}' THEN (SELECT count(*)::int FROM land_authz.estate_land m WHERE m.estate_token_id = tr.token_id) END AS estate_size, \
+                {estate_size} AS estate_size, \
                 {geo_columns} \
          FROM {from} {geo_join} \
          LEFT JOIN shop.land_data ld ON ld.token_address = tr.token_address AND ld.token_id = tr.token_id \
@@ -1014,6 +1058,33 @@ fn body_shapes(genders: &[String]) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Splits canonical `contract-token` ids into lowercased contract addresses
+/// and canonical decimal uint256 token ids. Malformed or non-canonical ids
+/// (which can never match `contract_address || '-' || token_id::text`) are
+/// skipped so `::numeric` casts never fail.
+fn parse_nft_ids(ids: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut contracts = Vec::new();
+    let mut tokens = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if let Some((contract, token)) = id.rsplit_once('-')
+            && !contract.is_empty()
+            && !token.is_empty()
+            && token.len() <= 78
+            && token.bytes().all(|b| b.is_ascii_digit())
+            && (token == "0" || !token.starts_with('0'))
+        {
+            let contract = contract.to_ascii_lowercase();
+            let token = token.to_string();
+            if seen.insert((contract.clone(), token.clone())) {
+                contracts.push(contract);
+                tokens.push(token);
+            }
+        }
+    }
+    (contracts, tokens)
+}
+
 /// The WHERE of the candidate set, over the `c` alias.
 fn push_filters(b: &mut Builder, f: &NftFilters, wheres: &mut Vec<String>) {
     if let Some(o) = &f.owner {
@@ -1055,15 +1126,29 @@ fn push_filters(b: &mut Builder, f: &NftFilters, wheres: &mut Vec<String>) {
         wheres.push(format!("c.contract_address = ANY({p})"));
     }
     if !f.ids.is_empty() {
-        let p = b.bind_strings(
-            &f.ids
-                .iter()
-                .map(|i| i.to_ascii_lowercase())
-                .collect::<Vec<_>>(),
-        );
-        wheres.push(format!(
-            "(c.contract_address || '-' || c.token_id::text) = ANY({p})"
-        ));
+        let (contracts, tokens) = parse_nft_ids(&f.ids);
+        if contracts.is_empty() {
+            wheres.push("FALSE".into());
+        } else {
+            let mut unique_contracts = contracts.clone();
+            unique_contracts.sort_unstable();
+            unique_contracts.dedup();
+            let mut unique_tokens = tokens.clone();
+            unique_tokens.sort_unstable();
+            unique_tokens.dedup();
+            if unique_contracts.len() == 1 || unique_tokens.len() == 1 {
+                let uc = b.bind_strings(&unique_contracts);
+                let ut = b.bind_strings(&unique_tokens);
+                wheres.push(format!("c.contract_address = ANY({uc})"));
+                wheres.push(format!("c.token_id = ANY({ut}::text[]::numeric[])"));
+            } else {
+                let c = b.bind_strings(&contracts);
+                let t = b.bind_strings(&tokens);
+                wheres.push(format!(
+                    "(c.contract_address, c.token_id) IN (SELECT k.c, k.t::numeric FROM unnest({c}::text[], {t}::text[]) AS k(c, t))"
+                ));
+            }
+        }
     }
     if let Some(i) = &f.item_id {
         let id = i
@@ -1372,6 +1457,10 @@ enum Candidates<'a> {
     /// The LAND keys of the named CTE, ranked and paged already
     /// ([`build_ranked_land_page`]).
     RankedLand(&'a str),
+    /// The LAND keys of [`LAND_LISTING_KEYS`], paged already from the
+    /// stored offers, whose order columns come from [`LAND_LISTING_PAGE`]
+    /// rather than the live order legs ([`build_land_listing_page`]).
+    ListedLand,
     /// Unfiltered capped count. Read the cheaper NAME source first.
     UnfilteredTotal,
 }
@@ -1416,6 +1505,7 @@ fn candidate_legs(
             Candidates::Every
             | Candidates::NewestLand(_)
             | Candidates::RankedLand(_)
+            | Candidates::ListedLand
             | Candidates::UnfilteredTotal => false,
             Candidates::ListedWhenFiltered => on_sale_only(f),
             Candidates::Listed => true,
@@ -1470,7 +1560,11 @@ fn candidate_legs(
     if sources.land && ethereum {
         let rights = match from {
             Candidates::NewestLand(window) => LandRights::Newest(window),
+            Candidates::RankedLand(keys) if f.sort_by == Some(NftSortBy::Name) => {
+                LandRights::NameKeys(keys)
+            }
             Candidates::RankedLand(keys) => LandRights::Keys(keys),
+            Candidates::ListedLand => LandRights::Listed,
             _ => LandRights::All,
         };
         parts.push((
@@ -1488,11 +1582,37 @@ fn candidate_legs(
         ));
     }
     let now_ms_p = b.bind_i64(now_ms);
-    let legacy = format!(
-        "LEFT JOIN LATERAL (SELECT o.* FROM shop.nft_order o WHERE o.network = b.network AND o.contract_address = b.contract_address \
-                           AND o.token_id = b.token_id AND o.status = 'open' AND o.expires_at > {now_ms_p} AND o.seller = b.owner) lo ON true"
-    );
-    let (prefix, columns, v3, restrict) = if orders {
+    let projected = from == Candidates::ListedLand;
+    let legacy = if projected {
+        // The page's own order columns, as [`land_listing::qualified_ctes_sql`]
+        // decided them on this snapshot.
+        format!(
+            "LEFT JOIN LATERAL (SELECT p.order_id, p.order_marketplace AS marketplace_address, p.legacy_price AS price, \
+                                       p.legacy_expires_at AS expires_at, p.legacy_created_at AS created_at, \
+                                       p.legacy_updated_at AS updated_at \
+                                FROM {LAND_LISTING_PAGE} p WHERE p.contract_address = b.contract_address \
+                                  AND p.token_id = b.token_id AND p.order_id IS NOT NULL) lo ON true"
+        )
+    } else {
+        format!(
+            "LEFT JOIN LATERAL (SELECT o.* FROM shop.nft_order o WHERE o.network = b.network AND o.contract_address = b.contract_address \
+                               AND o.token_id = b.token_id AND o.status = 'open' AND o.expires_at > {now_ms_p} AND o.seller = b.owner) lo ON true"
+        )
+    };
+    let (prefix, columns, v3, restrict) = if orders && projected {
+        (
+            String::new(),
+            "v3.amount_received AS v3_price, v3.created_at AS v3_created_at, \
+             COALESCE(lo.price, v3.amount_received) AS order_price, \
+             COALESCE(lo.created_at * 1000, (EXTRACT(EPOCH FROM v3.created_at) * 1000)::bigint) AS order_created_at",
+            format!(
+                " LEFT JOIN LATERAL (SELECT p.v3_price AS amount_received, p.v3_created_at AS created_at \
+                FROM {LAND_LISTING_PAGE} p WHERE p.contract_address = b.contract_address AND p.token_id = b.token_id \
+                AND p.v3_price IS NOT NULL) v3 ON true"
+            ),
+            false,
+        )
+    } else if orders {
         let now_p = b.bind_time(
             chrono::DateTime::from_timestamp_millis(now_ms)
                 .unwrap_or_default()
@@ -1906,8 +2026,8 @@ pub fn build_nfts_page(
     (b.sql, b.args)
 }
 
-/// The LAND page's default "all" reads, which the maintained rank answers
-/// ([`ranked_land_counts`], [`build_ranked_land_page`]): newest first, no
+/// The LAND page's default "all" reads, which the maintained ranks answer
+/// ([`ranked_land_counts`], [`build_ranked_land_page`]): newest first or by name, no
 /// order status, owner or filter but a minimum estate size of at most one,
 /// which the reader's `estate_size > 0` already implies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1983,7 +2103,7 @@ pub(super) fn ranked_land_shape(f: &NftFilters) -> Option<RankedLand> {
         unclaimed_land,
         include_social_emotes: _,
     } = f;
-    let default_read = matches!(sort_by, None | Some(NftSortBy::Newest))
+    let default_read = matches!(sort_by, None | Some(NftSortBy::Newest | NftSortBy::Name))
         && owner.is_none()
         && tenant.is_none()
         && is_on_sale.is_none()
@@ -2088,13 +2208,14 @@ async fn ranked_land(
     Ok(counts.map(|counts| (shape, land, counts)))
 }
 
-/// The page of a [`RankedLand`] read: each registry's owned keys newest
-/// first from its rank index, `first + skip` of them at most, merged and
-/// paged before any detail attaches, then the LAND source's rows for those
-/// keys alone, in the page's order. The first transfer's block orders as
-/// its time while the rank is current ([`ranked_land_counts`]); a block's
-/// tokens order by address and numeric id, as the page's `created_at`
-/// ties do.
+/// The page of a [`RankedLand`] read: each registry's owned keys in mint
+/// or name order, `first + skip` of them at most, merged and paged before
+/// any detail attaches, then the LAND source's rows for those keys alone,
+/// in the page's order. The first transfer's block orders as its time
+/// while the rank is current ([`ranked_land_counts`]); a block's tokens
+/// order by address and numeric id, as the page's `created_at` ties do.
+/// By name, a registry's names up to 2,000 bytes and its longer names
+/// (by their ordinal) each give one window, merged on the names themselves.
 #[allow(
     clippy::too_many_arguments,
     reason = "build_nfts_page's inputs for the one ranked source"
@@ -2115,7 +2236,25 @@ pub(super) fn build_ranked_land_page(
     let window = b.bind_i64(first + skip);
     let lim = b.bind_i64(first);
     let off = b.bind_i64(skip);
+    let by_name = f.sort_by == Some(NftSortBy::Name);
     let stream = |registry: &str, nonempty: bool| {
+        if by_name {
+            let eligible = if nonempty { " AND r.nonempty" } else { "" };
+            let source = format!(
+                "FROM land_authz.token_name_rank r WHERE r.token_address = '{registry}' AND r.owned{eligible}"
+            );
+            return format!(
+                "(SELECT * FROM ((SELECT r.token_address, r.token_id, r.name {source} \
+                    AND (r.name IS NULL OR octet_length(r.name) <= 2000) \
+                    ORDER BY r.name ASC NULLS LAST, r.token_id LIMIT {window}) UNION ALL \
+                    (SELECT k.token_address, k.token_id, d.name FROM ( \
+                       SELECT r.token_address, r.token_id {source} AND octet_length(r.name) > 2000 \
+                       ORDER BY r.long_order, r.token_id LIMIT {window} \
+                     ) k CROSS JOIN LATERAL (SELECT t.name FROM land_authz.token_name_rank t \
+                       WHERE (t.token_address, t.token_id) = (k.token_address, k.token_id) LIMIT 1) d)) candidates \
+                  ORDER BY name ASC NULLS LAST, token_id LIMIT {window})"
+            );
+        }
         format!(
             "(SELECT r.token_address, r.token_id, r.minted_block FROM land_authz.token_right r \
               WHERE r.token_address = '{registry}' AND r.owner IS NOT NULL{} \
@@ -2156,10 +2295,15 @@ pub(super) fn build_ranked_land_page(
     } else {
         format!("WHERE {}", wheres.join(" AND "))
     };
+    let rank_order = if by_name {
+        "k.name ASC NULLS LAST"
+    } else {
+        "k.minted_block DESC NULLS LAST"
+    };
     b.push(&format!(
         "WITH {prefix}ranked_keys AS MATERIALIZED ( \
            SELECT k.token_address, k.token_id FROM ({}) k \
-           ORDER BY k.minted_block DESC NULLS LAST, k.token_address, k.token_id OFFSET {off} LIMIT {lim}), \
+           ORDER BY {rank_order}, k.token_address, k.token_id OFFSET {off} LIMIT {lim}), \
          listed AS ({}) \
          SELECT c.*, c.token_id::text AS token_text, c.issued_id::text AS issued_text, \
                 c.item_blockchain_id::text AS item_text, c.legacy_price::text AS legacy_price_text \
@@ -2167,6 +2311,256 @@ pub(super) fn build_ranked_land_page(
         streams.join(" UNION ALL "),
         legs.join(" UNION ALL "),
         sort_sql(f.sort_by),
+    ));
+    (b.sql, b.args)
+}
+
+/// The page of a gated LAND on-sale read ([`land_listing_shape`]), its
+/// keys sorted and paged from the stored offers' winners before any detail
+/// attaches.
+const LAND_LISTING_PAGE: &str = "land_listing_page";
+
+/// [`LAND_LISTING_PAGE`]'s keys and stored geography, as the LAND source
+/// reads them ([`LandRights::Listed`]).
+const LAND_LISTING_KEYS: &str = "land_listing_keys";
+
+/// The LAND on-sale reads the stored offers answer (`land_listing`): on
+/// sale, no owner or filter but a minimum estate size of at most one, which
+/// the reader's `estate_size > 0` already implies, and the geography
+/// filters, which apply to the geography stored with each offer. The sort is
+/// the caller's to check ([`land_listing_sorts`]): the page answers
+/// `recently_listed`, `cheapest` and `newest`, the price histogram any. Every
+/// field is named, so a new filter cannot pass unnoticed.
+pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
+    let NftFilters {
+        first: _,
+        skip: _,
+        sort_by: _,
+        category,
+        owner,
+        tenant,
+        is_on_sale,
+        is_on_rent,
+        search,
+        is_land,
+        is_wearable_head,
+        is_wearable_accessory,
+        is_wearable_smart,
+        wearable_category,
+        wearable_genders,
+        emote_category,
+        emote_genders,
+        emote_play_mode,
+        contract_addresses,
+        creator,
+        token_id,
+        item_rarities,
+        item_id,
+        network,
+        rental_status,
+        // Each offer carries its token's geography, which `push_filters`
+        // tests as it tests the live source's.
+        adjacent_to_road: _,
+        min_distance_to_plaza: _,
+        max_distance_to_plaza: _,
+        min_estate_size,
+        max_estate_size,
+        min_price,
+        max_price,
+        emote_has_geometry,
+        emote_has_sound,
+        emote_outcome_type,
+        rental_days,
+        ids,
+        unclaimed_land,
+        // Narrows items only: the live LAND source's rows carry no outcome
+        // type, so it passes every one ([`land_listing_filters`]).
+        include_social_emotes: _,
+    } = f;
+    let on_sale = *is_on_sale == Some(true)
+        && owner.is_none()
+        && tenant.is_none()
+        && !is_on_rent
+        && search.as_deref().is_none_or(|s| s.trim().is_empty())
+        && !is_wearable_head
+        && !is_wearable_accessory
+        && !is_wearable_smart
+        && wearable_category.is_none()
+        && wearable_genders.is_empty()
+        && emote_category.is_none()
+        && emote_genders.is_empty()
+        && emote_play_mode.is_empty()
+        && contract_addresses.is_empty()
+        && creator.is_empty()
+        && token_id.is_none()
+        && item_rarities.is_empty()
+        && item_id.is_none()
+        && network.is_none()
+        && rental_status.is_empty()
+        && min_estate_size.is_none_or(|m| m <= 1.0)
+        && max_estate_size.is_none()
+        && min_price.is_none()
+        && max_price.is_none()
+        && !emote_has_geometry
+        && !emote_has_sound
+        && emote_outcome_type.is_none()
+        && rental_days.is_empty()
+        && ids.is_empty()
+        && unclaimed_land.is_empty();
+    if !on_sale {
+        return None;
+    }
+    match (is_land, category) {
+        (true, None) => Some(RankedLand::Land),
+        (false, Some(NftCategory::Parcel)) => Some(RankedLand::Parcels),
+        (false, Some(NftCategory::Estate)) => Some(RankedLand::Estates),
+        _ => None,
+    }
+}
+
+/// `f` as the stored offers' reads filter it: without `includeSocialEmotes`.
+/// That filter (`c.emote_outcome_type IS NULL`) narrows items only, and the
+/// live LAND source's rows carry no outcome type, so it passes every LAND
+/// row; the stored offers' rows have no such column to test.
+fn land_listing_filters(f: &NftFilters) -> NftFilters {
+    NftFilters {
+        include_social_emotes: None,
+        ..f.clone()
+    }
+}
+
+/// Whether the stored offers answer a gated page in `sort`'s order: the
+/// orders their qualified winners carry, `order_created_at`, `order_price`
+/// and the mint time as `created_at` (`newest`, also the default), as the
+/// live read's. Every other sort reads live.
+fn land_listing_sorts(sort: Option<NftSortBy>) -> bool {
+    match sort {
+        Some(NftSortBy::RecentlyListed | NftSortBy::CheapestParcel | NftSortBy::Newest) | None => {
+            true
+        }
+        Some(NftSortBy::Name | NftSortBy::RecentlySold) => false,
+    }
+}
+
+/// The LAND network whose stored offers a read of `f` over `sources` may
+/// take ([`land_listing_shape`] over the LAND source alone), before the
+/// gate (`land_listing::gate`); `None` reads as before.
+fn land_listing_network(
+    f: &NftFilters,
+    sources: Sources,
+    land: Option<LandNetwork>,
+) -> Option<LandNetwork> {
+    land_listing_shape(f)?;
+    (sources
+        == Sources {
+            land: true,
+            ..Default::default()
+        })
+    .then_some(land)
+    .flatten()
+}
+
+/// The request clock `now_ms` as the gate and the offers' clauses compare
+/// it: the timestamp the page binds.
+fn land_listing_clock(now_ms: i64) -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap_or_default()
+        .naive_utc()
+}
+
+/// The page and capped total of a gated LAND on-sale read, in one statement
+/// as [`build_nfts_on_sale`] answers them: the winners of the stored offers
+/// at the bound clock (`land_listing::qualified_ctes_sql`), filtered,
+/// counted up to [`MAX_WINDOW`] + 1, sorted and paged; then the LAND
+/// source's rows for the page's keys alone, with the page's order columns.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "build_nfts_on_sale's inputs for the one LAND source"
+)]
+pub(super) fn build_land_listing_page(
+    f: &NftFilters,
+    land: LandNetwork,
+    first: i64,
+    skip: i64,
+    now_ms: i64,
+    since: Option<chrono::NaiveDateTime>,
+    last_sale: LastSale,
+) -> (String, sqlx::postgres::PgArguments) {
+    let mut b = Builder::new();
+    let mut wheres = Vec::new();
+    push_filters(&mut b, &land_listing_filters(f), &mut wheres);
+    let now_p = b.bind_time(
+        chrono::DateTime::from_timestamp_millis(now_ms)
+            .unwrap_or_default()
+            .naive_utc(),
+    );
+    let read_ms_p = b.bind_i64(now_ms);
+    let since_p = b.bind_opt_time(since);
+    let offers = super::land_listing::qualified_ctes_sql(land, &now_p, &read_ms_p, &since_p);
+    let sort = sort_sql(f.sort_by);
+    let cap = b.bind_i64(MAX_WINDOW + 1);
+    let lim = b.bind_i64(first);
+    let off = b.bind_i64(skip);
+    let sources = Sources {
+        land: true,
+        ..Default::default()
+    };
+    let (prefix, legs, _) = candidate_legs(
+        &mut b,
+        f,
+        sources,
+        Some(land),
+        now_ms,
+        since,
+        Candidates::ListedLand,
+        true,
+        last_sale,
+        SoldPart::Whole,
+    );
+    debug_assert!(prefix.is_empty() && legs.len() == 1);
+    let where_sql = if wheres.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", wheres.join(" AND "))
+    };
+    b.push(&format!(
+        "WITH {offers}, \
+         {LAND_LISTING_PAGE} AS MATERIALIZED (SELECT c.* FROM land_listing_qualified c {where_sql} {sort} LIMIT {lim} OFFSET {off}), \
+         {LAND_LISTING_KEYS} AS (SELECT p.contract_address AS token_address, p.token_id, p.distance_to_plaza, \
+                                        p.adjacent_to_road FROM {LAND_LISTING_PAGE} p), \
+         capped AS (SELECT count(*) AS n FROM (SELECT 1 FROM land_listing_qualified c {where_sql} LIMIT {cap}) x), \
+         listed AS ({}) \
+         SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL ( \
+           SELECT c.*, c.token_id::text AS token_text, c.issued_id::text AS issued_text, \
+                  c.item_blockchain_id::text AS item_text, c.legacy_price::text AS legacy_price_text \
+           FROM listed c {sort}) c ON true {sort}",
+        legs.join(" UNION ALL "),
+    ));
+    (b.sql, b.args)
+}
+
+/// The price histogram of a gated LAND read: the winners' order prices, one
+/// per token, as [`nft_prices_on`] reads them from `listed`.
+pub(super) fn build_land_listing_prices(
+    f: &NftFilters,
+    land: LandNetwork,
+    now_ms: i64,
+    since: Option<chrono::NaiveDateTime>,
+) -> (String, sqlx::postgres::PgArguments) {
+    let mut b = Builder::new();
+    let mut wheres = Vec::new();
+    push_filters(&mut b, &land_listing_filters(f), &mut wheres);
+    let now_p = b.bind_time(
+        chrono::DateTime::from_timestamp_millis(now_ms)
+            .unwrap_or_default()
+            .naive_utc(),
+    );
+    let read_ms_p = b.bind_i64(now_ms);
+    let since_p = b.bind_opt_time(since);
+    let offers = super::land_listing::qualified_ctes_sql(land, &now_p, &read_ms_p, &since_p);
+    b.push(&format!(
+        "WITH {offers} SELECT c.order_price::text AS price FROM land_listing_qualified c WHERE {}",
+        wheres.join(" AND ")
     ));
     (b.sql, b.args)
 }
@@ -2187,8 +2581,10 @@ pub fn build_nfts_total(
     } else {
         Candidates::ListedWhenFiltered
     };
-    // A sort on the order legs does not change the count.
-    let ctes = candidates_with(
+    // A sort on the order legs does not change the count. Push filters and
+    // the cap into each leg so semi-joins (e.g. multi-contract `ids`) seek
+    // each source's primary key instead of scanning above the `UNION ALL`.
+    let (prefix, legs, _) = candidate_legs(
         &mut b,
         f,
         sources,
@@ -2197,6 +2593,8 @@ pub fn build_nfts_total(
         since,
         from,
         filters_on_orders(f),
+        LastSale::default(),
+        SoldPart::Whole,
     );
     let cap = b.bind_i64(MAX_WINDOW + 1);
     let where_sql = if wheres.is_empty() {
@@ -2204,8 +2602,13 @@ pub fn build_nfts_total(
     } else {
         format!("WHERE {}", wheres.join(" AND "))
     };
+    let counted: Vec<String> = legs
+        .iter()
+        .map(|leg| format!("(SELECT 1 FROM ({leg}) c {where_sql} LIMIT {cap})"))
+        .collect();
     b.push(&format!(
-        "{ctes} SELECT count(*) FROM (SELECT 1 FROM listed c {where_sql} LIMIT {cap}) capped"
+        "WITH {prefix}listed AS ({}) SELECT count(*) FROM (SELECT 1 FROM listed c LIMIT {cap}) capped",
+        counted.join(" UNION ALL ")
     ));
     (b.sql, b.args)
 }
@@ -2343,17 +2746,21 @@ pub fn build_nfts_on_sale(
         .iter()
         .map(|leg| format!("(SELECT c.* FROM ({leg}) c {where_sql} {sort} LIMIT {window})"))
         .collect();
+    let counted_legs: Vec<String> = counted
+        .iter()
+        .map(|leg| format!("(SELECT 1 FROM ({leg}) c {where_sql} LIMIT {cap})"))
+        .collect();
     // The page's sort again outside the lateral: it orders at most `first`
     // rows.
     b.push(&format!(
         "WITH {prefix}listed AS ({}), counted AS ({}), \
-         capped AS (SELECT count(*) AS n FROM (SELECT 1 FROM counted c {where_sql} LIMIT {cap}) x) \
+         capped AS (SELECT count(*) AS n FROM (SELECT 1 FROM counted c LIMIT {cap}) x) \
          SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL ( \
            SELECT c.*, c.token_id::text AS token_text, c.issued_id::text AS issued_text, \
                   c.item_blockchain_id::text AS item_text, c.legacy_price::text AS legacy_price_text \
            FROM listed c {sort} LIMIT {lim} OFFSET {off}) c ON true {sort}",
         tops.join(" UNION ALL "),
-        counted.join(" UNION ALL "),
+        counted_legs.join(" UNION ALL "),
     ));
     (b.sql, b.args)
 }
@@ -2800,7 +3207,33 @@ pub(super) async fn list_page_at(
         _ => false,
     };
     let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
-    let (rows, total) = if on_sale_only(f) {
+    // The LAND page's recently listed, cheapest and newest reads, from the
+    // stored offers while the gate holds on this snapshot (`land_listing`).
+    let offers =
+        match land_listing_network(f, sources, land).filter(|_| land_listing_sorts(f.sort_by)) {
+            Some(net) => super::land_listing::gate(conn, net, land_listing_clock(now_ms))
+                .await
+                .map_err(index_read_error)?
+                .is_none()
+                .then_some(net),
+            None => None,
+        };
+    let (rows, total) = if let Some(net) = offers {
+        let (sql, args) = build_land_listing_page(f, net, first, skip, now_ms, since, last_sale);
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(index_read_error)?;
+        let total: i64 = rows
+            .first()
+            .map(|r| r.get("on_sale_capped_total"))
+            .unwrap_or_default();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r.get::<Option<String>, _>("contract_address").is_some())
+            .collect();
+        (rows, total)
+    } else if on_sale_only(f) {
         // Page and total in one statement, each row with the total; an
         // empty page is one row without a token. A small owner's Polygon
         // collection items are read from that owner's tokens.
@@ -2968,20 +3401,55 @@ pub(crate) async fn nft_prices_on(
     let sources = sources_for(&f);
     let land = state.land_network();
     let conn: &mut PgConnection = &mut read.conn;
+    let read_error = |e: sqlx::Error| {
+        if cancelled(&e) {
+            NFT_PRICES_TIMED_OUT.to_string()
+        } else {
+            e.to_string()
+        }
+    };
+    let now_ms = read.now.timestamp_millis();
+    if let Some(net) = land_listing_network(&f, sources, land)
+        && super::land_listing::gate(conn, net, land_listing_clock(now_ms))
+            .await
+            .map_err(read_error)?
+            .is_none()
+    {
+        // The stored offers' winners (`land_listing`), one price per token.
+        let since = super::trades::mirrored_since(&state.settings, read.now.naive_utc());
+        let (sql, args) = build_land_listing_prices(&f, net, now_ms, since);
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(read_error)?;
+        return Ok(consolidate(
+            rows.iter()
+                .filter_map(|r| r.get::<Option<String>, _>("price")),
+        ));
+    }
     let mut b = Builder::new();
-    let ctes = build_candidates(
+    let (prefix, legs, _) = candidate_legs(
         &mut b,
         &f,
         sources,
         land,
         read.now.timestamp_millis(),
         super::trades::mirrored_since(&state.settings, read.now.naive_utc()),
+        Candidates::ListedWhenFiltered,
+        needs_orders(&f),
+        LastSale::default(),
+        SoldPart::Whole,
     );
     let mut wheres = Vec::new();
     push_filters(&mut b, &f, &mut wheres);
+    let where_sql = format!("WHERE {}", wheres.join(" AND "));
+    let prices: Vec<String> = legs
+        .iter()
+        .map(|leg| format!("(SELECT c.order_price::text AS price FROM ({leg}) c {where_sql})"))
+        .collect();
     b.push(&format!(
-        "{ctes} SELECT c.order_price::text AS price FROM listed c WHERE {}",
-        wheres.join(" AND ")
+        "WITH {prefix}listed AS ({}) SELECT price FROM listed",
+        prices.join(" UNION ALL ")
     ));
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(b.sql), b.args)
         .fetch_all(&mut *conn)
@@ -5545,6 +6013,21 @@ mod tests {
                 );
             }
         };
+        // Names can arrive before rights. Equal names span registries, 2 and
+        // 10 tie numerically, empty sorts before letters, and missing metadata
+        // and an explicit NULL belong to the same unnamed tail.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}',1,'',1,0), ('{land}',2,'Hill',1,0), ('{land}',10,'Hill',1,0),
+                    ('{land}',3,NULL,1,0), ('{estate}',1,'Hill',1,0), ('{estate}',2,'A',1,0),
+                    ('{estate}',3,repeat('Z',2500),1,0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             SELECT addr,g,'A',1,0 FROM unnest(ARRAY['{land}','{estate}']) addr
+             CROSS JOIN generate_series(1000,1999) g;"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
         fold(None).await;
         publish(1000).await;
         let state = MarketplaceState::new(
@@ -5559,7 +6042,6 @@ mod tests {
                 ranked_land_counts(&mut conn, lands).await.unwrap()
             }
         };
-        type Keys = Vec<(String, String, i64)>;
         // The route's page and total (ranked when the rank is current), and
         // the same read without the rank.
         let both = |q: Vec<(&'static str, &'static str)>, first: i64, skip: i64| {
@@ -5568,6 +6050,10 @@ mod tests {
                 let f = parse_filters(&pairs(&q)).unwrap();
                 let sources = sources_for(&f);
                 let mut tx = pool.begin().await.unwrap();
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
                 let (rows, total) = list_page_at(
                     state,
                     &f,
@@ -5580,15 +6066,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                let got: Keys = rows
+                let got: Vec<_> = rows
                     .iter()
-                    .map(|r| {
-                        (
-                            r.nft.contract_address.clone(),
-                            r.nft.token_id.clone(),
-                            r.nft.created_at,
-                        )
-                    })
+                    .map(|r| serde_json::to_value(r).unwrap())
                     .collect();
                 let (page, args) = build_nfts_page(
                     &f,
@@ -5602,17 +6082,26 @@ mod tests {
                     LastSale::default(),
                     None,
                 );
-                let want: Keys = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
+                let legacy = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
                     .fetch_all(&mut *tx)
                     .await
-                    .unwrap()
+                    .unwrap();
+                let estates = legacy
+                    .iter()
+                    .filter(|r| r.get::<String, _>("category") == "estate")
+                    .map(|r| r.get("token_text"))
+                    .collect::<Vec<_>>();
+                let members = estate_parcels(&mut tx, &estates).await.unwrap();
+                let want: Vec<_> = legacy
                     .iter()
                     .map(|r| {
-                        (
-                            r.get("contract_address"),
-                            r.get("token_text"),
-                            r.get::<i64, _>("created_at") * 1000,
-                        )
+                        let result = row_to_result(
+                            r,
+                            &members,
+                            &state.settings.land_image_base_url,
+                            state.settings.catalogue(),
+                        );
+                        serde_json::to_value(result).unwrap()
                     })
                     .collect();
                 let (sql, args) = build_nfts_total(&f, sources, Some(lands), now, None);
@@ -5623,7 +6112,7 @@ mod tests {
                 ((got, total), (want, want_total.min(MAX_WINDOW)))
             }
         };
-        let shapes: [Vec<(&'static str, &'static str)>; 4] = [
+        let shapes: [Vec<(&'static str, &'static str)>; 7] = [
             vec![
                 ("isLand", "true"),
                 ("minEstateSize", "1"),
@@ -5632,6 +6121,17 @@ mod tests {
             vec![("isLand", "true")],
             vec![("category", "parcel")],
             vec![("category", "estate"), ("minEstateSize", "1")],
+            vec![
+                ("isLand", "true"),
+                ("minEstateSize", "1"),
+                ("sortBy", "name"),
+            ],
+            vec![("category", "parcel"), ("sortBy", "name")],
+            vec![
+                ("category", "estate"),
+                ("minEstateSize", "1"),
+                ("sortBy", "name"),
+            ],
         ];
         let windows = [(24, 0), (5, 3), (10, 20), (24, 40), (24, 100)];
         let compare = |label: &'static str| {
@@ -5661,6 +6161,93 @@ mod tests {
                     .unwrap();
             }
         };
+        // A metadata-only fold can rename and remove names without moving
+        // the rights cursor. Keep one unnamed parcel behind a dense prefix.
+        events(format!(
+            "INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             SELECT '{land}', g, 'Park', 5, 0 FROM generate_series(1,41) g
+             ON CONFLICT (token_address,token_id) DO UPDATE SET name=EXCLUDED.name;
+             UPDATE shop.land_data SET name='' WHERE token_address='{estate}' AND token_id=1;
+             DELETE FROM shop.land_data WHERE token_address='{estate}' AND token_id=3;"
+        ))
+        .await;
+        // A batch can insert several oversize names in reverse sort order.
+        // Ties on those names use the token id just like short names.
+        events(format!(
+            "UPDATE shop.land_data SET name = repeat('M',2100) ||
+                 CASE WHEN token_id IN (2,10) THEN 'a' ELSE (42-token_id)::text END
+             WHERE token_address='{land}' AND token_id <= 12;
+             UPDATE shop.land_data SET name = repeat('M',2100)||'a'
+             WHERE token_address='{estate}' AND token_id=1;"
+        ))
+        .await;
+        for q in [
+            vec![
+                ("isLand", "true"),
+                ("minEstateSize", "1"),
+                ("sortBy", "name"),
+            ],
+            vec![("category", "parcel"), ("sortBy", "name")],
+            vec![
+                ("category", "estate"),
+                ("minEstateSize", "1"),
+                ("sortBy", "name"),
+            ],
+        ] {
+            for skip in [0, 1, 2, 4, 8, 11, 12, 39, 40, 41, 42] {
+                let (got, want) = both(q.clone(), 2, skip).await;
+                assert_eq!(got, want, "renamed metadata: {q:?} skip={skip}");
+            }
+        }
+        let q = vec![("category", "parcel"), ("sortBy", "name")];
+        let (before, legacy_before) = both(q.clone(), 1, 0).await;
+        assert_eq!(before, legacy_before);
+        let mut reader = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_current_snapshot()")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        // This snapshot has not touched either relation. An online TRUNCATE
+        // could make its first access disagree with the old rank.
+        for statement in ["TRUNCATE shop.land_data", "TRUNCATE land_authz.token_right"] {
+            let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+            assert!(
+                error
+                    .as_database_error()
+                    .unwrap()
+                    .message()
+                    .contains("offline reset")
+            );
+        }
+        events("DELETE FROM shop.land_data".to_owned()).await;
+        let f = parse_filters(&pairs(&q)).unwrap();
+        let (snapshot, count) = list_page_at(
+            &state,
+            &f,
+            1,
+            0,
+            sources_for(&f),
+            &mut reader,
+            chrono::DateTime::from_timestamp_millis(now).unwrap(),
+            LastSale::default(),
+        )
+        .await
+        .unwrap();
+        let saved: Vec<_> = snapshot
+            .iter()
+            .map(|r| serde_json::to_value(r).unwrap())
+            .collect();
+        assert_eq!((saved, count), legacy_before);
+        reader.commit().await.unwrap();
+        let (after, legacy_after) = both(q, 1, 0).await;
+        assert_eq!(after, legacy_after);
+        assert_ne!(before.0[0]["nft"]["tokenId"], after.0[0]["nft"]["tokenId"]);
+        compare("metadata rewind").await;
+
         let sizes = || {
             let pool = pool.clone();
             async move {
@@ -5882,6 +6469,695 @@ mod tests {
         own.drop().await;
     }
 
+    async fn wait_for_land_writer(pool: &sqlx::PgPool, waiter: i32, blocker: i32) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let waits: bool = sqlx::query_scalar("SELECT $1 = ANY(pg_blocking_pids($2))")
+                    .bind(blocker)
+                    .bind(waiter)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                if waits {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expected writer lock");
+    }
+
+    /// Install the object-pass rank over populated sources, then let the
+    /// independent metadata writer race a rights write to the same token.
+    #[tokio::test]
+    async fn land_name_rank_seeds_and_retains_concurrent_source_changes() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landnameupgrade").await
+        else {
+            return;
+        };
+        let pool = &own.pool;
+        sqlx::raw_sql(
+            "DROP TRIGGER lock_right_name_rank ON land_authz.token_right;
+             DROP TRIGGER lock_metadata_name_rank ON shop.land_data;
+             DROP TRIGGER rank_right_for_name ON land_authz.token_right;
+             DROP TRIGGER clear_rights_for_name ON land_authz.token_right;
+             DROP TRIGGER rank_land_name ON shop.land_data;
+             DROP TRIGGER clear_land_names ON shop.land_data;
+             DROP TRIGGER order_inserted_long_names ON shop.land_data;
+             DROP TRIGGER order_updated_long_names ON shop.land_data;
+             DROP TRIGGER land_data_offline_truncate ON shop.land_data;
+             DROP TABLE land_authz.token_name_rank;",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        // Both old writers have uncommitted changes when the real migrator
+        // reads its stamp. Commit each only after it blocks trigger installation.
+        let mut old_rights = pool.begin().await.unwrap();
+        let rights_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *old_rights)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO land_authz.token_right(token_address,token_id,owner,estate_size,updated_block,updated_log)
+                     VALUES ('registry',1,'owner',2,1,0),('registry',3,'owner',NULL,1,0)")
+            .execute(&mut *old_rights).await.unwrap();
+        let mut old_names = pool.begin().await.unwrap();
+        let names_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *old_names)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO shop.land_data(token_address,token_id,name,updated_block,updated_log)
+                     VALUES ('registry',1,'Hill',1,0),('registry',2,'Prior',1,0)",
+        )
+        .execute(&mut *old_names)
+        .await
+        .unwrap();
+        let migration_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut session = migration_pool.acquire().await.unwrap();
+        sqlx::query("SET default_transaction_isolation = 'repeatable read'")
+            .execute(&mut *session)
+            .await
+            .unwrap();
+        let migration_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *session)
+            .await
+            .unwrap();
+        drop(session);
+        let migrate = tokio::spawn(async move {
+            crate::db::schema_migrate::migrate(
+                &migration_pool,
+                crate::db::SCHEMA_SQL,
+                crate::db::MIGRATIONS_SQL,
+            )
+            .await
+            .unwrap();
+            migration_pool.close().await;
+        });
+        for (writer_pid, writer) in [(rights_pid, old_rights), (names_pid, old_names)] {
+            wait_for_land_writer(pool, migration_pid, writer_pid).await;
+            writer.commit().await.unwrap();
+        }
+        migrate.await.unwrap();
+        let keys = || {
+            sqlx::query_as::<_, (i64, Option<String>, bool, bool)>(
+                "SELECT token_id::bigint,name,owned,nonempty FROM land_authz.token_name_rank ORDER BY token_id",
+            )
+            .fetch_all(pool)
+        };
+        assert_eq!(
+            keys().await.unwrap(),
+            vec![
+                (1, Some("Hill".into()), true, true),
+                (2, Some("Prior".into()), false, false),
+                (3, None, true, false)
+            ]
+        );
+
+        let mut rights = pool.begin().await.unwrap();
+        let rights_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *rights)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO land_authz.token_right(token_address,token_id,owner,updated_block,updated_log) VALUES ('registry',2,'owner',1,1)")
+            .execute(&mut *rights)
+            .await
+            .unwrap();
+        let mut names = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *names)
+            .await
+            .unwrap();
+        let rename = tokio::spawn(async move {
+            sqlx::query("UPDATE shop.land_data SET name='West' WHERE token_id=1")
+                .execute(&mut *names)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE shop.land_data SET name='' WHERE token_id=2")
+                .execute(&mut *names)
+                .await
+                .unwrap();
+            names.commit().await.unwrap();
+        });
+        wait_for_land_writer(pool, pid, rights_pid).await;
+        sqlx::query("UPDATE land_authz.token_right SET estate_size=0 WHERE token_id=1")
+            .execute(&mut *rights)
+            .await
+            .unwrap();
+        rights.commit().await.unwrap();
+        rename.await.unwrap();
+        assert_eq!(
+            keys().await.unwrap()[1],
+            (2, Some(String::new()), true, false)
+        );
+        sqlx::raw_sql("BEGIN; SET LOCAL land_authz.offline_reset=on; TRUNCATE land_authz.token_right; COMMIT;")
+            .execute(pool).await.unwrap();
+        assert_eq!(
+            keys().await.unwrap(),
+            vec![
+                (1, Some("West".into()), false, false),
+                (2, Some(String::new()), false, false)
+            ]
+        );
+        // A metadata-only token may gain ownership later. Its long name
+        // must already have the correct ordinal after overlapping renames.
+        let mut first = pool.begin().await.unwrap();
+        let first_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *first)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE shop.land_data SET name=repeat('M',2100)||'z' WHERE token_id=1")
+            .execute(&mut *first)
+            .await
+            .unwrap();
+        let mut second = pool.begin().await.unwrap();
+        let second_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *second)
+            .await
+            .unwrap();
+        let later = tokio::spawn(async move {
+            sqlx::query("UPDATE shop.land_data SET name=repeat('M',2100)||'a' WHERE token_id=2")
+                .execute(&mut *second)
+                .await
+                .unwrap();
+            second.commit().await.unwrap();
+        });
+        wait_for_land_writer(pool, second_pid, first_pid).await;
+        first.commit().await.unwrap();
+        later.await.unwrap();
+        let ordered: Vec<i64> = sqlx::query_scalar(
+            "SELECT token_id::bigint FROM land_authz.token_name_rank ORDER BY long_order,token_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(ordered, [2, 1]);
+        own.drop().await;
+    }
+
+    /// Names on empty estates or missing rights cannot consume a page's
+    /// candidate budget. Missing metadata is indexed in the same stream.
+    #[tokio::test]
+    async fn land_name_pages_seek_each_eligible_section() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landnameio").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let lands = crate::land_authz::LAND_MAINNET;
+        let (land, estate) = (lands.land_registry, lands.estate_registry);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right
+                (token_address, token_id, owner, estate_size, updated_block, updated_log)
+             SELECT addr, g, 'owner', CASE WHEN addr='{estate}' THEN (g%2)::int END, g,0
+             FROM unnest(ARRAY['{land}','{estate}']) addr
+             CROSS JOIN generate_series(1,90000) g WHERE addr='{land}' OR g<=6500;
+             INSERT INTO land_authz.estate_land (land_token_id,estate_token_id,updated_block,updated_log)
+             SELECT g,g,g,0 FROM generate_series(1,6499,2) g;
+             INSERT INTO shop.land_data (token_address,token_id,name,updated_block,updated_log)
+             SELECT token_address,token_id, CASE WHEN token_address='{estate}' AND estate_size=0
+                    THEN 'A' WHEN token_address='{estate}' OR token_id%16 IN (0,1) THEN repeat('M',2100)||token_id::text ELSE 'Hill' END, 1,0 FROM land_authz.token_right
+             WHERE token_address='{estate}' OR token_id%8=0 OR token_id%16=1 OR token_id<=240;
+             INSERT INTO shop.land_data (token_address,token_id,name,updated_block,updated_log)
+             SELECT '{land}', g,'A',1,0 FROM generate_series(100001,104000) g;"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        // Planned on statistics, as autovacuum keeps them on a live database.
+        sqlx::raw_sql(
+            "VACUUM ANALYZE land_authz.token_name_rank, land_authz.token_right, land_authz.estate_land, \
+             land_authz.authz_event, shop.land_data",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        for (shape, mut filters) in [
+            (
+                RankedLand::Land,
+                vec![("isLand", "true"), ("minEstateSize", "1")],
+            ),
+            (RankedLand::Parcels, vec![("category", "parcel")]),
+            (
+                RankedLand::Estates,
+                vec![("category", "estate"), ("minEstateSize", "1")],
+            ),
+        ] {
+            filters.push(("sortBy", "name"));
+            let f = parse_filters(&pairs(&filters)).unwrap();
+            assert_eq!(ranked_land_shape(&f), Some(shape));
+            let (page, args) = build_ranked_land_page(
+                &f,
+                shape,
+                lands,
+                24,
+                0,
+                1_700_000_000_000,
+                None,
+                LastSale::of(&[ChainNet::Ethereum]),
+            );
+            let plan: serde_json::Value = sqlx::query_scalar_with(
+                sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {page}")),
+                args,
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            // A top-N sort can still read every long name. Assert the work
+            // under the limits too, even if those pages are all cached.
+            let mut nodes = vec![&plan[0]["Plan"]];
+            while let Some(node) = nodes.pop() {
+                if node["Relation Name"] == "token_name_rank"
+                    || node["Index Name"]
+                        .as_str()
+                        .is_some_and(|i| i.starts_with("token_name_"))
+                {
+                    let scanned = node["Actual Rows"].as_f64().unwrap()
+                        + node["Rows Removed by Filter"].as_f64().unwrap_or_default();
+                    assert!(
+                        scanned <= 24.0,
+                        "{shape:?} scanned {scanned} rank rows per loop: {node}"
+                    );
+                }
+                if let Some(children) = node["Plans"].as_array() {
+                    nodes.extend(children);
+                }
+            }
+            let root = &plan[0]["Plan"];
+            let buffers = root["Shared Hit Blocks"].as_u64().unwrap()
+                + root["Shared Read Blocks"].as_u64().unwrap();
+            assert_eq!(root["Actual Rows"].as_f64(), Some(24.0));
+            eprintln!(
+                "{shape:?} name page: {buffers} shared buffers, {} ms",
+                plan[0]["Execution Time"]
+            );
+            assert!(buffers < 950, "{shape:?}: {buffers} buffers");
+        }
+        own.drop().await;
+    }
+
+    /// Every oversize name has an ordinal, the ordinals follow the names'
+    /// collation order, and equal names share one.
+    async fn assert_long_names_ordered(pool: &sqlx::PgPool, label: &str) {
+        let (unplaced, misordered, mismatched): (i64, i64, i64) = sqlx::query_as(
+            "WITH long AS (SELECT * FROM land_authz.token_name_rank WHERE octet_length(name) > 2000),
+                  pairs AS (SELECT long_order, name, lag(long_order) OVER w AS prev_order, lag(name) OVER w AS prev_name
+                            FROM long WHERE long_order IS NOT NULL
+                            WINDOW w AS (PARTITION BY token_address ORDER BY long_order, token_id))
+             SELECT (SELECT count(*) FROM long WHERE long_order IS NULL),
+                    (SELECT count(*) FROM pairs WHERE prev_order IS NOT NULL
+                       AND ((prev_order = long_order) <> (prev_name = name) OR (prev_order < long_order AND NOT prev_name < name))),
+                    (SELECT count(*) FROM (SELECT array_agg(token_id ORDER BY long_order, token_id) IS DISTINCT FROM
+                                                  array_agg(token_id ORDER BY name, token_id) AS differs
+                                           FROM long GROUP BY token_address) d WHERE differs)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!((unplaced, misordered, mismatched), (0, 0, 0), "{label}");
+    }
+
+    /// Oversize names stay in collation order through single placements,
+    /// ties, renames, removals, a gap that runs out and bulk statements.
+    /// Placing one name among thousands rewrites only its own ordinal.
+    #[tokio::test]
+    async fn oversize_land_names_are_placed_in_order() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landlongnames").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let run = |sql: String| async move {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(pool)
+                .await
+                .unwrap();
+        };
+        // More than 256 in one statement rank by name, ties included.
+        run("INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             SELECT 'L', g, repeat('M', 2100) || md5((g % 1500)::text), 1, 0 FROM generate_series(1, 2000) g"
+            .to_owned())
+        .await;
+        assert_long_names_ordered(pool, "bulk insert").await;
+        let ordinals = || async move {
+            sqlx::query_as::<_, (i64, Option<i64>)>(
+                "SELECT token_id::bigint, long_order FROM land_authz.token_name_rank ORDER BY token_id",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap()
+        };
+        for (id, suffix) in [
+            (5001, "0000"),
+            (5002, "zzzz"),
+            (5003, "8"),
+            (5004, "c4ca4238a0b923820dcc509a6f75849b"),
+        ] {
+            let before = ordinals().await;
+            run(format!(
+                "INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+                 VALUES ('L', {id}, repeat('M', 2100) || '{suffix}', 2, 0)"
+            ))
+            .await;
+            assert_long_names_ordered(pool, suffix).await;
+            let after = ordinals().await;
+            let moved = after.iter().filter(|row| !before.contains(row)).count();
+            assert_eq!(moved, 1, "placing {suffix} rewrote {moved} ordinals");
+        }
+        // Each name sorts before all the others: the first gap halves until
+        // it runs out and the registry respaces, keeping its order.
+        for i in 0..40 {
+            run(format!(
+                "INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+                 VALUES ('L', {}, repeat('A', 2100) || lpad('{}', 4, '0'), 3, 0)",
+                6000 + i,
+                1000 - i
+            ))
+            .await;
+        }
+        assert_long_names_ordered(pool, "front insertions").await;
+        // Renames, a shortened name, a removal and a multi-row update.
+        run(
+            "UPDATE shop.land_data SET name = repeat('M', 2100) || 'renamed' WHERE token_id = 17;
+             UPDATE shop.land_data SET name = 'short' WHERE token_id = 18;
+             DELETE FROM shop.land_data WHERE token_id = 19;
+             UPDATE shop.land_data SET name = repeat('Z', 2100) || md5(token_id::text)
+             WHERE token_id BETWEEN 100 AND 140"
+                .to_owned(),
+        )
+        .await;
+        assert_long_names_ordered(pool, "renames").await;
+        // A bulk update and one statement over two registries.
+        run("UPDATE shop.land_data SET name = repeat('B', 2100) || md5(token_id::text) WHERE token_id BETWEEN 200 AND 600;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             SELECT a, g, repeat('M', 2100) || md5((g % 7)::text), 4, 0
+             FROM unnest(ARRAY['L', 'E']) a CROSS JOIN generate_series(7001, 7010) g"
+            .to_owned())
+        .await;
+        assert_long_names_ordered(pool, "bulk update and two registries").await;
+        own.drop().await;
+    }
+
+    /// The tokens of the parcels' name page at `first`: ranked by the keys,
+    /// and as the legacy read pages them.
+    async fn parcel_name_pages(pool: &sqlx::PgPool, first: i64) -> (Vec<String>, Vec<String>) {
+        let lands = crate::land_authz::LAND_MAINNET;
+        let f = parse_filters(&pairs(&[("category", "parcel"), ("sortBy", "name")])).unwrap();
+        assert_eq!(ranked_land_shape(&f), Some(RankedLand::Parcels));
+        let now = 1_700_000_000_000;
+        let (page, args) = build_ranked_land_page(
+            &f,
+            RankedLand::Parcels,
+            lands,
+            first,
+            0,
+            now,
+            None,
+            LastSale::default(),
+        );
+        let ranked = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get("token_text"))
+            .collect();
+        let (page, args) = build_nfts_page(
+            &f,
+            sources_for(&f),
+            Some(lands),
+            first,
+            0,
+            now,
+            None,
+            true,
+            LastSale::default(),
+            None,
+        );
+        let legacy = sqlx::query_with(sqlx::AssertSqlSafe(page), args)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get("token_text"))
+            .collect();
+        (ranked, legacy)
+    }
+
+    /// One metadata upsert that renames a token (its UPDATE batch) and
+    /// names a token whose metadata was removed (its INSERT batch), as the
+    /// metadata fold writes: each batch places its names against ordinals
+    /// that still follow their names, so the two-row page is the legacy one.
+    #[tokio::test]
+    async fn a_mixed_name_upsert_pages_by_the_new_names() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landmixedupsert").await
+        else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, 'owner', 1, 0 FROM generate_series(1, 3) g;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log) VALUES
+               ('{land}', 1, repeat('M', 2100) || 'c', 1, 0), ('{land}', 2, repeat('M', 2100) || 'm', 1, 0),
+               ('{land}', 3, repeat('M', 2100) || 'z', 1, 0);
+             DELETE FROM shop.land_data WHERE token_id = 3;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log) VALUES
+               ('{land}', 2, repeat('M', 2100) || 'b', 2, 0), ('{land}', 3, repeat('M', 2100) || 'a', 2, 0)
+             ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name,
+                 updated_block = EXCLUDED.updated_block, updated_log = EXCLUDED.updated_log;"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_long_names_ordered(pool, "mixed upsert").await;
+        let (ranked, legacy) = parcel_name_pages(pool, 2).await;
+        assert_eq!(legacy, ["3", "2"]);
+        assert_eq!(ranked, legacy);
+        own.drop().await;
+    }
+
+    /// A database from before the name rank: its objects dropped, the
+    /// installation marker included.
+    async fn drop_land_name_rank(pool: &sqlx::PgPool) {
+        sqlx::raw_sql(
+            "DROP TRIGGER lock_right_name_rank ON land_authz.token_right;
+             DROP TRIGGER lock_metadata_name_rank ON shop.land_data;
+             DROP TRIGGER rank_right_for_name ON land_authz.token_right;
+             DROP TRIGGER clear_rights_for_name ON land_authz.token_right;
+             DROP TRIGGER rank_land_name ON shop.land_data;
+             DROP TRIGGER clear_land_names ON shop.land_data;
+             DROP TRIGGER order_inserted_long_names ON shop.land_data;
+             DROP TRIGGER order_updated_long_names ON shop.land_data;
+             DROP TRIGGER land_data_offline_truncate ON shop.land_data;
+             DROP TABLE land_authz.token_name_rank;
+             DROP TABLE land_authz.long_name_writer;",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// The real migrator, on its own connection, installs the rank.
+    async fn install_land_name_rank(pool: &sqlx::PgPool) {
+        let migration_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        crate::db::schema_migrate::migrate(
+            &migration_pool,
+            crate::db::SCHEMA_SQL,
+            crate::db::MIGRATIONS_SQL,
+        )
+        .await
+        .unwrap();
+        migration_pool.close().await;
+    }
+
+    /// A repeatable-read transaction whose snapshot is taken now, touching
+    /// neither source.
+    async fn pinned_snapshot(pool: &sqlx::PgPool) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_current_snapshot()")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx
+    }
+
+    /// `sql` on `conn` fails to serialize.
+    async fn refused_to_serialize(conn: &mut sqlx::PgConnection, sql: &str) {
+        let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(conn)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("40001"),
+            "{sql}: {refused}"
+        );
+    }
+
+    /// Writers whose snapshots predate the rank's installation delete a
+    /// token's metadata or its right: neither commits over rank rows it
+    /// cannot see. Their fresh retries leave the first page the legacy one.
+    #[tokio::test]
+    async fn old_snapshot_deletes_retry_after_the_rank_installs() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landolddeletes").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        drop_land_name_rank(pool).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, 'owner', 1, 0 FROM generate_series(1, 3) g;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log) VALUES
+               ('{land}', 1, 'Alpha', 1, 0), ('{land}', 2, 'Beta', 1, 0), ('{land}', 3, 'Gamma', 1, 0);"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut old_names = pinned_snapshot(pool).await;
+        let mut old_rights = pinned_snapshot(pool).await;
+        install_land_name_rank(pool).await;
+        let unname = "DELETE FROM shop.land_data WHERE token_id = 1";
+        let withdraw = "DELETE FROM land_authz.token_right WHERE token_id = 2";
+        refused_to_serialize(&mut old_names, unname).await;
+        old_names.rollback().await.unwrap();
+        refused_to_serialize(&mut old_rights, withdraw).await;
+        old_rights.rollback().await.unwrap();
+        for retry in [unname, withdraw] {
+            let mut tx = pinned_snapshot(pool).await;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(retry.to_owned()))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+            assert_eq!(ranked, legacy, "after {retry}");
+        }
+        let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+        assert_eq!(legacy, ["3"]);
+        assert_eq!(ranked, legacy);
+        own.drop().await;
+    }
+
+    /// One UPDATE moves two metadata keys holding the same oversize name,
+    /// 2 to 3 and then 1 to 2: the moved names are placed, the one landing
+    /// on an equal name included, and the one-row page is the legacy one.
+    #[tokio::test]
+    async fn a_metadata_key_move_places_the_moved_names() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landkeymove").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             SELECT '{land}', g, 'owner', 1, 0 FROM generate_series(1, 4) g;
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 2, repeat('A', 2101) || 'a', 1, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 1, repeat('A', 2101) || 'a', 1, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 4, repeat('A', 2101) || 'z', 1, 0);"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        // Heap order moves 2 first, so the key it frees takes 1.
+        let moved: Vec<i64> = sqlx::raw_sql(
+            "SET enable_indexscan = off; SET enable_bitmapscan = off;
+             UPDATE shop.land_data SET token_id = token_id + 1 WHERE token_id IN (1, 2) RETURNING token_id::bigint;
+             RESET enable_indexscan; RESET enable_bitmapscan;",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+        assert_eq!(moved, [3, 2]);
+        assert_long_names_ordered(pool, "key move").await;
+        let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+        assert_eq!(legacy, ["2"]);
+        assert_eq!(ranked, legacy);
+        own.drop().await;
+    }
+
+    /// A repeatable-read writer whose snapshot predates the rank's
+    /// installation cannot place an oversize name among ordinals it cannot
+    /// see: it fails to serialize, and its retry places the name in order.
+    #[tokio::test]
+    async fn an_oversize_writer_older_than_the_rank_retries() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("landlongretry").await else {
+            return;
+        };
+        let pool = &own.pool;
+        let land = crate::land_authz::LAND_MAINNET.land_registry;
+        drop_land_name_rank(pool).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             VALUES ('{land}', 1, 'owner', 1, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 1, repeat('M', 2100) || 'z', 1, 0);"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        // The old writer's snapshot, taken before the installation, touches
+        // neither source.
+        let mut old = pinned_snapshot(pool).await;
+        install_land_name_rank(pool).await;
+        let insert = format!(
+            "INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log)
+             VALUES ('{land}', 2, 'owner', 2, 0);
+             INSERT INTO shop.land_data (token_address, token_id, name, updated_block, updated_log)
+             VALUES ('{land}', 2, repeat('M', 2100) || 'a', 2, 0);"
+        );
+        let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(insert.clone()))
+            .execute(&mut *old)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("40001"),
+            "{refused}"
+        );
+        old.rollback().await.unwrap();
+        let mut retry = pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *retry)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(insert))
+            .execute(&mut *retry)
+            .await
+            .unwrap();
+        retry.commit().await.unwrap();
+        assert_long_names_ordered(pool, "retried writer").await;
+        let (ranked, legacy) = parcel_name_pages(pool, 1).await;
+        assert_eq!(legacy, ["2"]);
+        assert_eq!(ranked, legacy);
+        own.drop().await;
+    }
+
     /// The ranked LAND page reads its own keys: on 20,000 parcels and 400
     /// estates (half with a member), the first page of 24 and a page at
     /// 1,000 touch a bounded number of buffers (448 and 469 when written),
@@ -6002,4 +7278,247 @@ mod tests {
         assert!(gate <= 10, "the totals touch {gate} buffers");
         own.drop().await;
     }
+
+    #[test]
+    fn ids_filter_parses_canonically_and_emits_sargable_predicates() {
+        let max_u256 =
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+        let too_long = format!("0xabc-{}", "9".repeat(79));
+        let (contracts, tokens) = parse_nft_ids(&[
+            "0xAbC-0".into(),
+            "0xabc-0".into(),
+            format!("0xDeF-{max_u256}"),
+            "nohyphen".into(),
+            "-1".into(),
+            "0xabc-".into(),
+            "0xabc-00".into(),
+            "0xabc-01".into(),
+            "0xabc-+1".into(),
+            "0xabc-1.0".into(),
+            "0xabc-xyz".into(),
+            too_long,
+        ]);
+        assert_eq!(contracts, vec!["0xabc", "0xdef"]);
+        assert_eq!(tokens, vec!["0", max_u256]);
+
+        // All malformed ids emit FALSE with no numeric cast.
+        let bad = parse_filters(&pairs(&[("id", "bad"), ("id", "0xabc-01")])).unwrap();
+        let ((page, _), (total, _)) =
+            build_nfts_query(&bad, sources_for(&bad), None, 24, 0, 1, None);
+        for sql in [&page, &total] {
+            assert!(sql.contains("WHERE FALSE"), "{sql}");
+            assert!(!sql.contains("|| '-' ||"), "{sql}");
+            assert!(!sql.contains("unnest("), "{sql}");
+        }
+
+        // Single-contract ids emit SARGable ANY predicates without a pair semi-join.
+        let one_contract = parse_filters(&pairs(&[
+            ("id", "0xAbC-1"),
+            ("id", "0xabc-2"),
+            ("id", "0xabc-bad"),
+        ]))
+        .unwrap();
+        let ((page, _), (total, _)) = build_nfts_query(
+            &one_contract,
+            sources_for(&one_contract),
+            None,
+            24,
+            0,
+            1,
+            None,
+        );
+        for sql in [&page, &total] {
+            assert!(
+                sql.contains("c.contract_address = ANY($")
+                    && sql.contains("c.token_id = ANY($")
+                    && sql.contains("::text[]::numeric[])")
+                    && !sql.contains("|| '-' ||")
+                    && !sql.contains("unnest("),
+                "{sql}"
+            );
+        }
+
+        // Multi-contract, multi-token ids use exact-pair unnest pushed into
+        // every UNION ALL leg of page, total, and on_sale (no cartesian SAOP
+        // and no outer filter blocking pushdown across UNION ALL).
+        let multi = parse_filters(&pairs(&[
+            ("id", "0xaaa-1"),
+            ("id", "0xbbb-2"),
+            ("id", "0xAAA-1"),
+        ]))
+        .unwrap();
+        let ((page, _), (total, _)) = build_nfts_query(
+            &multi,
+            sources_for(&multi),
+            Some(LAND_MAINNET),
+            24,
+            0,
+            1,
+            None,
+        );
+        let multi_on_sale = parse_filters(&pairs(&[
+            ("isOnSale", "true"),
+            ("id", "0xaaa-1"),
+            ("id", "0xbbb-2"),
+        ]))
+        .unwrap();
+        let (on_sale_sql, _) = build_nfts_on_sale(
+            &multi_on_sale,
+            sources_for(&multi_on_sale),
+            Some(LAND_MAINNET),
+            24,
+            0,
+            1,
+            None,
+            LastSale::default(),
+            false,
+        );
+        const PAIR_UNNEST: &str =
+            "(c.contract_address, c.token_id) IN (SELECT k.c, k.t::numeric FROM unnest(";
+        for (sql, min_legs) in [(&page, 2), (&total, 2), (&on_sale_sql, 4)] {
+            assert!(
+                !sql.contains("c.contract_address = ANY($")
+                    && !sql.contains("c.token_id = ANY($")
+                    && sql.matches(PAIR_UNNEST).count() >= min_legs
+                    && !sql.contains("FROM listed c WHERE")
+                    && !sql.contains("FROM counted c WHERE")
+                    && !sql.contains("|| '-' ||"),
+                "{sql}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ids_filter_matches_exact_pairs_and_rejects_cross_pairs_and_malformed_ids() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("nftids").await else {
+            return;
+        };
+        let pool = own.pool.clone();
+        let c1 = "0x00000000000000000000000000000000000000c1";
+        let c2 = "0x00000000000000000000000000000000000000c2";
+        let owner = "0x00000000000000000000000000000000000000aa";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('matic', '{c1}', 137, 'C1', '{owner}', '{owner}', 'urn:decentraland:matic:collections-v2:{c1}', true, true, false, 1, 1, 1, now()), \
+                    ('matic', '{c2}', 137, 'C2', '{owner}', '{owner}', 'urn:decentraland:matic:collections-v2:{c2}', true, true, false, 1, 1, 1, now()); \
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, total_supply, max_supply, available, price, image, name, category, body_shapes, search_is_collection_approved, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('matic', '{c1}', 0, 137, 'wearable_v2', 'urn:decentraland:matic:collections-v2:{c1}:0', '{owner}', 'rare', 2, 10, 8, 5, 'i', 'Hat 1', 'hat', ARRAY['BaseMale'], true, 1, 1, 1, now()), \
+                    ('matic', '{c2}', 0, 137, 'wearable_v2', 'urn:decentraland:matic:collections-v2:{c2}:0', '{owner}', 'rare', 2, 10, 8, 5, 'i', 'Hat 2', 'hat', ARRAY['BaseMale'], true, 1, 1, 1, now()); \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             VALUES ('matic', '{c1}', 1, '{owner}', 0, 1, 1, 101, 1, 0, 101), \
+                    ('matic', '{c1}', 2, '{owner}', 0, 2, 2, 102, 2, 0, 102), \
+                    ('matic', '{c2}', 1, '{owner}', 0, 1, 3, 103, 3, 0, 103), \
+                    ('matic', '{c2}', 2, '{owner}', 0, 2, 4, 104, 4, 0, 104); \
+             INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) \
+             VALUES ('{LAND_REGISTRY_MAINNET}', 10, 1, 1, '{owner}', 1, 0), \
+                    ('{LAND_REGISTRY_MAINNET}', 20, 2, 2, '{owner}', 2, 0); \
+             INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log) \
+             VALUES ('{ESTATE_REGISTRY_MAINNET}', 10, '{owner}', 3, 0), \
+                    ('{ESTATE_REGISTRY_MAINNET}', 20, '{owner}', 4, 0); \
+             INSERT INTO land_authz.estate_land (land_token_id, estate_token_id, updated_block, updated_log) \
+             VALUES (10, 10, 3, 0), (20, 20, 4, 0);"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let query = |params: &[(&str, &str)], land: Option<LandNetwork>| {
+            let pool = pool.clone();
+            let f = parse_filters(&pairs(params)).unwrap();
+            async move {
+                let ((page_sql, page_args), (total_sql, total_args)) =
+                    build_nfts_query(&f, sources_for(&f), land, 24, 0, 1, None);
+                let rows = sqlx::query_with(sqlx::AssertSqlSafe(page_sql), page_args)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                let total: i64 =
+                    sqlx::query_scalar_with(sqlx::AssertSqlSafe(total_sql), total_args)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                let mut got: Vec<(String, String)> = rows
+                    .iter()
+                    .map(|r| (r.get("contract_address"), r.get("token_text")))
+                    .collect();
+                got.sort();
+                (got, total)
+            }
+        };
+
+        // Cross-pairs (c1, 2) and (c2, 1) are rejected.
+        assert_eq!(
+            query(
+                &[
+                    ("network", "MATIC"),
+                    ("id", &format!("{}-1", c1.to_uppercase())),
+                    ("id", &format!("{c2}-2")),
+                ],
+                None,
+            )
+            .await,
+            (
+                vec![
+                    (c1.to_string(), "1".to_string()),
+                    (c2.to_string(), "2".to_string()),
+                ],
+                2
+            )
+        );
+
+        // Malformed and non-canonical ids return empty without cast errors.
+        assert_eq!(
+            query(
+                &[
+                    ("network", "MATIC"),
+                    ("id", &format!("{c1}-01")),
+                    ("id", &format!("{c1}-notanumber")),
+                    ("id", "garbage"),
+                ],
+                None,
+            )
+            .await,
+            (vec![], 0)
+        );
+
+        // Valid ids alongside malformed ones match only the valid canonical pair.
+        assert_eq!(
+            query(
+                &[
+                    ("network", "MATIC"),
+                    ("id", &format!("{c1}-2")),
+                    ("id", &format!("{c1}-01")),
+                    ("id", &format!("{c2}-abc")),
+                ],
+                None,
+            )
+            .await,
+            (vec![(c1.to_string(), "2".to_string())], 1)
+        );
+
+        // LAND + Estate cross-pairs (LAND, 20) and (ESTATE, 10) are rejected.
+        let mut expected_land = vec![
+            (LAND_REGISTRY_MAINNET.to_string(), "10".to_string()),
+            (ESTATE_REGISTRY_MAINNET.to_string(), "20".to_string()),
+        ];
+        expected_land.sort();
+        assert_eq!(
+            query(
+                &[
+                    ("isLand", "true"),
+                    ("id", &format!("{LAND_REGISTRY_MAINNET}-10")),
+                    ("id", &format!("{ESTATE_REGISTRY_MAINNET}-20")),
+                ],
+                Some(LAND_MAINNET),
+            )
+            .await,
+            (expected_land, 2)
+        );
+
+        own.drop().await;
+    }
 }
+
+#[cfg(test)]
+#[path = "land_listing_tests.rs"]
+mod land_listing_tests;
