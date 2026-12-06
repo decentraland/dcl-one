@@ -1723,3 +1723,26 @@ A separate local database restart before each steady empty read gave 0.22 ms
 execution for counts and 0.21 ms for repair rows, with 3 and 3 shared reads
 respectively. The operating system retained its file cache. A first fill or chain
 switch still incurs a full replay.
+
+## Thirty-day creator standings
+
+On an isolated PostgreSQL 17.6 instance the Shop router returned the same 30 ordered rows in **71.8 ms** with the signal-row tally on a coverage miss and **18.3 ms** with published standings. Each request started with a fresh application state, after a checkpoint and eviction of the database’s relation buffers. PostgreSQL used direct data I/O. The fixture reproduced the prices and creator distribution of 1,519 signals, with 6,145 approved items and synthetic contract and sale positions on Polygon.
+
+The fallback also spent 15 buffers testing coverage. The two signal reads used 573 execution buffers in total and the roster used 251. The admitted standings page used two shared reads and the coverage check used eight hits and two reads. The unchanged admission and optional profile work is included in the router times. The Polygon build of both UTC windows took 21.1 ms on this fixture before the publisher counted the materialized input for its cap warning. A second publisher with the same inputs took 0.60 ms. The compact fixture selects a different signal plan from the larger read-only deployment sample, where signal and roster reads used 34,291 execution buffers.
+
+Three matched bulk transactions on private clones measured the source triggers separately. Median time for inserting 1,519 executions was 25.3 ms without the standings witnesses and 26.1 ms with them. For the 1,519 accompanying assets it was 43.5 and 48.1 ms. Withdrawing approval on 6,145 items took 151.8 and 143.4 ms. Median WAL was 199 bytes higher for executions and the catalogue update and equal for assets. These short timings include statement triggers and exclude the subsequent publisher.
+
+With the sale publication row locked on a local Polygon fixture of 50,306 executions, building both windows from the capped 50,000 signals took 240, 239 and 218 ms across three rolled-back trials. The current window had 62 contribution rows. Publishing again with identical inputs in the same transaction took 0.83, 0.90 and 0.65 ms. These timings include the publisher savepoint and exclude source-fold work and commit. The fixture used direct item IDs and warm local storage.
+
+A separate local PostgreSQL 17.6 fixture measured the additional time each source lock was held, from acknowledgement of lock acquisition through acknowledgement of `COMMIT`. The sales transaction locked the four `chain_cursor` rows for its network in fold order. The catalogue transaction took the projection’s exclusive advisory lock. Each then ran the actual two-window publisher. The interval includes the savepoint and commit round trips. It excludes waiting to acquire the lock and the source fold’s own work.
+
+| Network and held lock | Cold bootstrap | Warm bootstrap | Cold correction | Warm correction | Unchanged, cold / warm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ethereum sales cursors | 152.8 ms | 27.4 ms | 79.5 ms | 29.1 ms | 5.6 / 3.1 ms |
+| Ethereum catalogue advisory | 49.7 ms | 28.8 ms | 39.6 ms | 8.6 ms | 6.4 / 4.0 ms |
+| Polygon sales cursors | 337.0 ms | 367.7 ms | 256.6 ms | 220.5 ms | 1.9 / 1.2 ms |
+| Polygon catalogue advisory | 303.1 ms | 302.8 ms | 278.2 ms | 206.0 ms | 3.7 / 0.6 ms |
+
+Bootstrap started with empty standings. A correction changed one sale price or one item approval before publication. Each cold case followed a checkpoint and eviction of the database’s evictable shared buffers with direct data I/O enabled. Warm bootstrap and correction values are medians of three trials. Each remaining cell is one observation. The largest of the 40 intervals was 432.1 ms.
+
+The fixture matched the sampled source cardinalities with 759,476 executions, 732,489 assets, 12,572 items, 6,230 collections and 73,506 entries in the Issue index. The active window had 1,517 Polygon signals from 1,485 executions and two Ethereum signals from 16 candidates. The fixture used synthetic history and Issue records, with the captured creator and price distribution for the direct-ID input. Other NFT events were omitted. The local item primary key was 1.25 MiB versus 15.43 MiB in the sampled deployment. These are isolated writer timings on local storage. Production contention and storage latency can extend the lock interval.
