@@ -158,6 +158,7 @@ python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR 
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
+python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --content-dir "$STORAGE_CONTENT_DIR"
 python3 tooling/migration/migrate.py worlds-limits whitelist.json --max-size-mb 100
 python3 tooling/migration/migrate.py worlds-unban-quota-blocks --dry-run   # one-off, see the worlds MAPPING.md
 ```
@@ -216,6 +217,24 @@ or `STORAGE_ROOT_FOLDER`). `worlds-limits` seeds `worlds.world_limit_overrides` 
 the old worlds service's whitelist document. Both are described in
 `sources/worlds-content-server/MAPPING.md`.
 
+Every command that opens the node's content tree selects it the same way: the
+blob copies and their `--verify`, Camera's publication check, the check at the
+end of `run`, and the community thumbnail and event poster copies.
+`--content-dir DIR`, else the `STORAGE_CONTENT_DIR` variable, names the tree
+itself (`<dir>/<sha1 shard>/<cid>`), as the node reads that setting
+(`services/catalyst/docs/storage.md`). The directory must be absolute and
+already exist: the copy creates only shard directories inside it, and a
+missing directory stops the command instead of falling back to
+`STORAGE_ROOT_FOLDER` or creating it. Without either, the tree is
+`<root>/contents` under `--to` (`blobs`) or `--storage-root` (`run`), else
+`STORAGE_ROOT_FOLDER`, created when absent, as before. A root flag is refused
+alongside `--content-dir` or a set `STORAGE_CONTENT_DIR`, so the copy and the
+node cannot open different trees. Shards and keys are the same in both layouts.
+Neither layout checks what backs the directory (a mount, its durability or
+sharing between replicas); verify the mount before copying into it. Badge art
+keeps its own directory (`--to` or `BADGES_ASSETS_DIR`): `blobs badges` refuses
+`--content-dir` and an art directory that overlaps the content tree.
+
 Camera uses `blobs camera-reel-service --from-dir --object-metadata` against an
 offline source snapshot and original-object MIME JSONL inventory. It requires
 `CAMERA_REEL_IMPORT_API_URL` and the target's filename/MIME schema capabilities. It copies exact original/thumbnail bytes, refuses changed
@@ -241,7 +260,8 @@ Options of `run`:
 | `--statement-timeout DURATION` | Cancels a target statement after this long (default `30m`, `0s` never). The source extract stays open for the whole walk, so it runs with no statement, idle-in-transaction or transaction timeout, whatever the role or database sets. |
 | `--work-dir DIR` | Where batches, and a dry run's whole extracts, are staged (default: the system temp directory). |
 | `--skip-unconfigured` | Skips sources whose database variable is unset (with `all`). |
-| `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), required by runs of steps whose rows name blobs. |
+| `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), whose `contents` tree runs of steps whose rows name blobs check. |
+| `--content-dir DIR` | The node's content tree itself (default `STORAGE_CONTENT_DIR`), in place of `--storage-root`; an existing absolute directory. |
 
 A manifest that does not validate blocks only the runs that select it or run
 after it. `check` validates every manifest; with a source's variable set it compares

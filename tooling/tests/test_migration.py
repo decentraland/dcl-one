@@ -1039,6 +1039,166 @@ class EventPosters(unittest.TestCase):
             self.assertEqual(self.copy(key).status, 'invalid', key)
 
 
+class ContentTreeSelection(unittest.TestCase):
+    """Every blob copy, check and publication verification opens the tree the node does: the
+    `STORAGE_CONTENT_DIR` directory itself when set, else `<STORAGE_ROOT_FOLDER>/contents`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('STORAGE_CONTENT_DIR', 'STORAGE_ROOT_FOLDER', 'BADGES_ASSETS_DIR'):
+            os.environ.pop(name, None)
+        self.content = self.tmp / 'shared' / 'content'
+        self.content.mkdir(parents=True)
+        self.upstream = self.tmp / 'wcs'
+
+    def args(self, **kw):
+        return migrate.argparse.Namespace(**kw)
+
+    def copy(self, store, data):
+        cid = blobs.hash_bytes_v1(data)
+        put_upstream(self.upstream, cid, data)
+        self.assertEqual(blobs.copy_one(blobs.FolderSource(self.upstream), store, cid).status, 'copied')
+        return cid
+
+    def run_cli(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = migrate.main(list(argv))
+        return code, err.getvalue()
+
+    def test_when_a_content_dir_is_named_it_should_store_shards_directly_in_it_with_the_legacy_keys(self):
+        data = pattern(CHUNK + 10)
+        legacy = blobs.Store(self.tmp / 'node')
+        direct = migrate.content_store(self.args(content_dir=str(self.content)))
+        cid = self.copy(direct, data)
+        self.copy(legacy, data)
+        self.assertEqual((self.content / blobs.shard(cid) / cid).read_bytes(), data)
+        self.assertEqual(direct.path(cid).relative_to(direct.contents), legacy.path(cid).relative_to(legacy.contents))
+        self.assertFalse((self.content / 'contents').exists())
+        self.assertEqual(direct.intact(cid), len(data))
+
+    def test_when_storage_content_dir_is_set_it_should_win_over_the_storage_root_as_the_node_reads_them(self):
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'node')
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.content)
+        for args in (self.args(to=None), self.args(storage_root=None, content_dir=None)):
+            store = migrate.content_store(args)
+            self.assertEqual((store.contents, store.direct), (self.content, True))
+        self.assertEqual(migrate.content_store(self.args(content_dir=str(self.tmp))).contents, self.tmp)
+
+    def test_when_only_a_storage_root_is_named_it_should_keep_the_legacy_layout(self):
+        for args, root in ((self.args(to=str(self.tmp / 'a'), content_dir=None), 'a'),
+                           (self.args(storage_root=str(self.tmp / 'b'), content_dir=None), 'b')):
+            store = migrate.content_store(args)
+            self.assertEqual((store.contents, store.direct), (self.tmp / root / 'contents', False))
+            self.copy(store, root.encode())
+            self.assertTrue(store.contents.is_dir())
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'c')
+        self.assertEqual(migrate.content_store(self.args(to=None)).contents, self.tmp / 'c' / 'contents')
+        os.environ.pop('STORAGE_ROOT_FOLDER')
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_CONTENT_DIR or STORAGE_ROOT_FOLDER'):
+            migrate.content_store(self.args(to=None))
+
+    def test_when_the_content_dir_is_missing_or_relative_it_should_refuse_without_creating_or_falling_back(self):
+        missing = self.tmp / 'unmounted' / 'content'
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'node')
+        a_file = self.tmp / 'file'
+        a_file.write_bytes(b'')
+        for args in (self.args(content_dir=str(missing)), self.args(content_dir='shared/content'),
+                     self.args(content_dir=str(a_file))):
+            with self.subTest(args=args), self.assertRaisesRegex(migrate.MigrationError, '--content-dir'):
+                migrate.content_store(args)
+        os.environ['STORAGE_CONTENT_DIR'] = str(missing)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_CONTENT_DIR'):
+            migrate.content_store(self.args(to=None))
+        self.assertFalse(missing.parent.exists())
+        self.assertFalse((self.tmp / 'node').exists())
+        with self.assertRaises(ValueError):
+            blobs.Store(self.tmp, content_dir=self.content)
+        with self.assertRaises(ValueError):
+            blobs.Store()
+
+    def test_when_the_content_dir_vanishes_after_opening_it_should_fail_the_copy_instead_of_recreating_it(self):
+        store = blobs.Store(content_dir=self.content)
+        self.content.rmdir()
+        data = b'after unmount'
+        put_upstream(self.upstream, blobs.hash_bytes_v1(data), data)
+        with self.assertRaises(FileNotFoundError):
+            blobs.copy_one(blobs.FolderSource(self.upstream), store, blobs.hash_bytes_v1(data))
+        self.assertFalse(self.content.exists())
+
+    def test_when_a_root_flag_meets_a_content_dir_it_should_refuse_both(self):
+        for args, flag in ((self.args(to=str(self.tmp), content_dir=str(self.content)), '--to'),
+                           (self.args(storage_root=str(self.tmp), content_dir=str(self.content)), '--storage-root')):
+            with self.subTest(flag=flag), self.assertRaisesRegex(migrate.MigrationError, f'--content-dir or {flag}'):
+                migrate.content_store(args)
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.content)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_CONTENT_DIR names'):
+            migrate.content_store(self.args(to=str(self.tmp)))
+
+    def test_when_a_blobs_command_names_conflicting_trees_it_should_refuse_before_any_database(self):
+        missing = str(self.tmp / 'missing')
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for source in ('worlds-content-server', 'events', 'social-service-ea'):
+                with self.subTest(source=source):
+                    code, err = self.run_cli('blobs', source, '--to', str(self.tmp), '--content-dir', str(self.content))
+                    self.assertEqual((code, 'pass either --content-dir or --to' in err), (1, True), err)
+                    code, err = self.run_cli('blobs', source, '--content-dir', missing)
+                    self.assertEqual((code, 'does not exist' in err), (1, True), err)
+            code, err = self.run_cli('blobs', 'worlds-content-server', '--verify', '--content-dir', missing)
+            self.assertEqual((code, 'does not exist' in err), (1, True), err)
+        self.assertFalse(Path(missing).exists())
+
+    def test_when_badge_art_is_aimed_at_the_content_tree_it_should_refuse(self):
+        code, err = self.run_cli('blobs', 'badges', '--content-dir', str(self.content))
+        self.assertEqual(code, 1)
+        self.assertIn('never to --content-dir', err)
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.content)
+        for art in (self.content, self.content / 'badges', self.content.parent):
+            with self.subTest(art=art):
+                code, err = self.run_cli('blobs', 'badges', '--to', str(art))
+                self.assertEqual(code, 1)
+                self.assertIn('overlaps the node\'s content tree', err)
+        os.environ.pop('STORAGE_CONTENT_DIR')
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'node')
+        os.environ['BADGES_ASSETS_DIR'] = str(self.tmp / 'node' / 'contents' / 'art')
+        code, err = self.run_cli('blobs', 'badges')
+        self.assertIn('overlaps the node\'s content tree', err)
+        # Art beside the content tree is badge art's own directory: the copy goes ahead.
+        os.environ['BADGES_ASSETS_DIR'] = str(self.tmp / 'node' / 'badges')
+        with unittest.mock.patch.object(migrate, 'cmd_badge_art', return_value=0) as badge_art:
+            self.assertEqual(self.run_cli('blobs', 'badges'), (0, ''))
+        badge_art.assert_called_once()
+
+    def test_when_verifying_a_publication_it_should_open_the_same_tree_as_the_copy(self):
+        os.environ['CAMERA_REEL_IMPORT_API_URL'] = 'https://camera.example.test'
+        data = b'published'
+        inventory = self.tmp / 'inventory.csv'
+        for store in (blobs.Store(content_dir=self.content), blobs.Store(self.tmp / 'node')):
+            with self.subTest(direct=store.direct):
+                cid = self.copy(store, data)
+                inventory.write_text(f'{cid},{len(data)}\n')
+                done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication',
+                                       str(inventory), *store.verify_args()], capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{cid},{len(data)}'), done.stderr)
+                command = next(line for line in migrate.camera_publication(store, inventory) if 'FROM PROGRAM' in line)
+                self.assertIn(migrate.shlex.join(store.verify_args()), command)
+                store.path(cid).unlink()
+                done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication',
+                                       str(inventory), *store.verify_args()], capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(done.stdout, '')
+        self.assertEqual(blobs.Store(content_dir=self.content).verify_args(), ['--content-dir', str(self.content.resolve())])
+        self.assertEqual(blobs.Store(self.tmp / 'node').verify_args(), [str((self.tmp / 'node').resolve())])
+        done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication', str(inventory),
+                               '--content-dir', str(self.tmp / 'missing')], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((self.tmp / 'missing').exists())
+
+
 class MissingThreshold(unittest.TestCase):
     def setUp(self):
         self.args = migrate.parser().parse_args(['blobs', 'worlds-content-server'])
