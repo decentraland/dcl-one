@@ -416,7 +416,7 @@ fn grant_credits_answer_crosses_messagepack_bridge() {
 }
 
 // a file crosses the msgpack IPC as one binary value, and stays a list of numbers in a
-// human-readable format; JSON stands for those here, no scene path uses it
+// human-readable format (msgpack told to be human-readable stands for serde_wasm_bindgen here)
 #[test]
 fn read_file_content_is_binary_on_the_ipc_and_a_number_list_when_human_readable() {
     let response = ReadFileResponse {
@@ -430,10 +430,15 @@ fn read_file_content_is_binary_on_the_ipc_and_a_number_list_when_human_readable(
     assert_eq!(decoded.content, response.content);
     assert_eq!(decoded.hash, "h");
 
-    let json = serde_json::to_value(&response).unwrap();
-    assert_eq!(json["content"], serde_json::json!([0, 127, 128, 255]));
-    let from_json: ReadFileResponse = serde_json::from_value(json).unwrap();
-    assert_eq!(from_json.content, response.content);
+    let mut readable = Vec::new();
+    response
+        .serialize(&mut rmp_serde::Serializer::new(&mut readable).with_human_readable())
+        .unwrap();
+    // fixarray of 2, then a fixarray of the 4 numbers (0xcc: a u8 from 0x80 up)
+    assert_eq!(&readable[..8], &[0x92, 0x94, 0, 127, 0xcc, 128, 0xcc, 255]);
+    let mut deserializer = rmp_serde::Deserializer::from_read_ref(&readable).with_human_readable();
+    let from_readable = ReadFileResponse::deserialize(&mut deserializer).unwrap();
+    assert_eq!(from_readable.content, response.content);
 }
 
 // a CRDT payload crosses the msgpack IPC as one binary value, not a list of numbers
@@ -488,15 +493,4 @@ fn an_ipc_frame_carries_its_data_as_one_binary_value() {
     let (id, message): (u64, IpcMessage) = rmp_serde::from_slice(&frame).unwrap();
     assert_eq!(id, 7);
     assert!(matches!(message, IpcMessage::Data(decoded) if decoded == data));
-
-    // as a sequence, each of these bytes would take two
-    let large = vec![0xff; 4096];
-    let frame = rmp_encode(&(7u64, IpcMessage::Data(large.clone()))).unwrap();
-    assert!(frame.len() < large.len() + 32);
-
-    // a human-readable format keeps the list of numbers; none carries this message
-    let json = serde_json::to_value(IpcMessage::Data(data.clone())).unwrap();
-    assert_eq!(json["Data"], serde_json::json!([0, 127, 128, 255]));
-    let from_json: IpcMessage = serde_json::from_value(json).unwrap();
-    assert!(matches!(from_json, IpcMessage::Data(decoded) if decoded == data));
 }

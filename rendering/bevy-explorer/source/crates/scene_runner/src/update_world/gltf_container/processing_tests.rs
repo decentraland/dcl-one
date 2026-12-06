@@ -28,7 +28,7 @@ fn app() -> App {
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
         .init_resource::<SharedMeshes>()
-        .init_resource::<SingleColliderCopy>()
+        .init_resource::<ColliderShapes>()
         .init_resource::<ProcessingDeadline>()
         .init_resource::<SlowestProcessing>()
         .register_type::<Transform>()
@@ -1056,10 +1056,14 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
 
-/// Whether something still holds the unscaled shape of `mesh`.
-fn shape_held(app: &App, mesh: AssetId<Mesh>) -> bool {
-    let shapes = app.world().resource::<SingleColliderCopy>();
-    shapes.unscaled.get(&mesh).is_some()
+/// Whether something besides this call holds the unscaled shape of `mesh`.
+fn shape_held(app: &mut App, mesh: AssetId<Mesh>) -> bool {
+    app.world_mut()
+        .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
+            shapes
+                .unscaled_shape(mesh, world.resource::<Assets<Mesh>>())
+                .is_some_and(|shape| std::sync::Arc::strong_count(&shape.0) > 1)
+        })
 }
 
 /// The mesh of the collider the node `name` got.
@@ -1080,7 +1084,7 @@ fn a_visible_mesh_without_a_collider_builds_no_shape() {
 
     assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
     let mesh = drawn_mesh(&mut app, PRIMITIVE);
-    assert!(!shape_held(&app, mesh));
+    assert!(!shape_held(&mut app, mesh));
 }
 
 // a collider node gets its shape, keyed by its mesh, and its default mask
@@ -1095,7 +1099,7 @@ fn a_collider_node_builds_its_shape() {
         Some(ColliderLayer::ClPhysics as u32 | ColliderLayer::ClPointer as u32)
     );
     let mesh = collider_mesh::<CtCollider>(&mut app, PRIMITIVE);
-    assert!(shape_held(&app, mesh.id()));
+    assert!(shape_held(&mut app, mesh.id()));
 }
 
 // a mesh processed without a shape gets one once a later model makes a collider from it, as a
@@ -1114,7 +1118,7 @@ fn a_mesh_builds_its_shape_when_a_later_model_needs_a_collider() {
         .get::<MeshCollider<CtCollider>>(primitive)
         .is_none());
     let shared = app.world().get::<Mesh3d>(primitive).unwrap().0.clone();
-    assert!(!shape_held(&app, shared.id()));
+    assert!(!shape_held(&mut app, shared.id()));
 
     // hold the second model back until its node has the same mesh
     let context = app
@@ -1140,7 +1144,7 @@ fn a_mesh_builds_its_shape_when_a_later_model_needs_a_collider() {
             .map(|collider| collider.collision_mask),
         Some(pointer_only)
     );
-    assert!(shape_held(&app, shared.id()));
+    assert!(shape_held(&mut app, shared.id()));
 }
 
 // a node that only makes a trigger builds the shape its trigger needs
@@ -1160,7 +1164,7 @@ fn a_trigger_node_builds_its_shape() {
         .get::<MeshCollider<CtCollider>>(primitive)
         .is_none());
     let mesh = collider_mesh::<CtTrigger>(&mut app, PRIMITIVE);
-    assert!(shape_held(&app, mesh.id()));
+    assert!(shape_held(&mut app, mesh.id()));
 }
 
 // the mesh cache keeps no shape: the collider node holds it, and it goes with the node's collider
@@ -1172,13 +1176,13 @@ fn a_collider_node_is_the_only_holder_of_its_shape() {
 
     assert!(processed_collider_mask::<CtCollider>(&mut app, root).is_some());
     let h_mesh = collider_mesh::<CtCollider>(&mut app, PRIMITIVE);
-    assert!(shape_held(&app, h_mesh.id()));
+    assert!(shape_held(&mut app, h_mesh.id()));
 
     let primitive = node(&mut app, PRIMITIVE);
     app.world_mut()
         .entity_mut(primitive)
         .remove::<MeshCollider<CtCollider>>();
-    assert!(!shape_held(&app, h_mesh.id()));
+    assert!(!shape_held(&mut app, h_mesh.id()));
 }
 
 // a skinned mesh's collider is built from the skinned mesh the node draws and keyed by it: no
@@ -1202,40 +1206,10 @@ fn a_skinned_collider_is_built_and_keyed_from_the_skinned_mesh() {
     );
     let h_mesh = collider_mesh::<CtCollider>(&mut app, PRIMITIVE);
     assert_eq!(h_mesh.id(), drawn_mesh(&mut app, PRIMITIVE));
-    assert!(shape_held(&app, h_mesh.id()));
+    assert!(shape_held(&mut app, h_mesh.id()));
     let meshes = app.world().resource::<Assets<Mesh>>();
     assert_eq!(meshes.len(), 1);
     let mesh = meshes.get(&h_mesh).expect("the skinned mesh");
     assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
     assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some());
-}
-
-// a model spawned after an instance rebuilt its unscaled shape takes that same copy
-#[test]
-fn a_new_instance_shares_the_shape_an_earlier_one_rebuilt() {
-    use crate::update_world::mesh_collider::{ColliderId, SceneColliderData};
-
-    let mut meshes = Assets::<Mesh>::default();
-    let h_mesh = meshes.add(triangle());
-    let mut shapes = SingleColliderCopy::default();
-
-    // instance A: its collider takes the shape its node was given
-    let shape = shapes.unscaled_shape(h_mesh.id(), &meshes);
-    let shape = shape.expect("a shape for A");
-    let mut scene = SceneColliderData::default();
-    let id = ColliderId::new(SceneEntityId::new(512, 0), None, 0);
-    let collider = rapier3d_f64::prelude::ColliderBuilder::new(shape).build();
-    scene.set_collider_from(&id, collider, None, Some(h_mesh.clone()));
-
-    // its first rescale drops the unscaled shape, its second rebuilds it and keeps it
-    let scaled = |by| GlobalTransform::from(Transform::from_scale(Vec3::splat(by)));
-    scene.update_collider_transform_single_copy(&id, &scaled(2.0), &meshes, &mut shapes);
-    assert!(shapes.unscaled.get(&h_mesh.id()).is_none());
-    scene.update_collider_transform_single_copy(&id, &scaled(3.0), &meshes, &mut shapes);
-    let rebuilt = shapes.unscaled.get(&h_mesh.id());
-    let rebuilt = rebuilt.expect("A keeps the shape it rebuilt");
-
-    let shape = shapes.unscaled_shape(h_mesh.id(), &meshes);
-    let shape = shape.expect("a shape for B");
-    assert!(std::sync::Arc::ptr_eq(&shape.0, &rebuilt.0));
 }

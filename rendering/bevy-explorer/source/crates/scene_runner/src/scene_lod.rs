@@ -2320,7 +2320,7 @@ mod tests {
 
         use crate::{
             update_world::mesh_collider::{
-                update_colliders, CtCollider, MeshCollider, SingleColliderCopy,
+                update_colliders, ColliderShapes, CtCollider, MeshCollider,
             },
             ContainerEntity,
         };
@@ -2332,7 +2332,7 @@ mod tests {
             .init_asset::<GltfMesh>()
             .init_asset::<GltfNode>()
             .init_resource::<FrameCount>()
-            .init_resource::<SingleColliderCopy>()
+            .init_resource::<ColliderShapes>()
             .insert_resource(ipfs_resource())
             .add_systems(Update, update_colliders::<CtCollider>);
 

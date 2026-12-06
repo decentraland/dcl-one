@@ -545,12 +545,9 @@ pub mod crdt_bytes {
 }
 
 /// A byte buffer as one binary value in the engine's msgpack IPC, and as a sequence of numbers in
-/// a human-readable format: the web hands scenes the value through serde_wasm_bindgen, so they
-/// still get a list of numbers (the native scene host copies the bytes into a buffer, without
-/// serde). As a sequence on the IPC every byte is a msgpack integer: a file costs up to twice its
-/// size encoded and grows the buffer by doubling, so a large `readFile` briefly holds several
-/// times the file. The encoded reply crosses inside [`IpcMessage::Data`], a binary value too, so
-/// neither layer spends more than a byte on a byte.
+/// a human-readable format, which is how the web hands scenes the value (serde_wasm_bindgen; the
+/// native scene host copies the bytes into a buffer, without serde). As a msgpack sequence each
+/// byte from 0x80 up would take two.
 mod binary_bytes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
