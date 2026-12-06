@@ -4160,6 +4160,243 @@ async fn a_stored_malformed_token_id_does_not_break_the_bid_or_listing_reads() {
     }
 }
 
+#[tokio::test]
+async fn catalogue_id_pages_keep_the_filtered_rows_and_offer_order() {
+    use super::items::{CatalogItemsParams, ItemFilters, ServedItems, build_items_query};
+    use super::shop::ShopSortBy;
+
+    let Some(own) = super::tests::support::OwnDb::create("catalogue_id_pages").await else {
+        return;
+    };
+    let pool = &own.pool;
+    super::trade_events::tests::publish_cursors(pool).await;
+    let contract = contract_of(&tag(), 1);
+    for id in ["0", "1", "2", "3"] {
+        seed_item_row(pool, &contract, id, CREATOR).await;
+    }
+    sqlx::query(
+        "UPDATE shop.items SET search_is_collection_approved=true, created_at=item_id::bigint",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut offers = Vec::new();
+    for (id, amount) in [
+        ("1", "200000000000000000"),
+        ("1", "100000000000000000"),
+        ("2", "300000000000000000"),
+    ] {
+        let sent = Asset {
+            asset_type: 4,
+            contract: contract.clone(),
+            value: id.into(),
+        };
+        let received = Asset {
+            asset_type: 2,
+            contract: "0x7ad72b9f944ea9793cf4055d88f81138cc2c63a0".into(),
+            value: amount.into(),
+        };
+        offers.push(
+            insert_trade(pool, "public_item_order", CREATOR, sent, received)
+                .await
+                .0,
+        );
+    }
+    // Give the cheapest trade two equal-price payments with different
+    // beneficiaries. The lower beneficiary wins on both read paths.
+    sqlx::query(
+        "WITH payment AS (
+            INSERT INTO shop.trade_assets (trade_id, direction, asset_type, contract_address, beneficiary)
+            SELECT trade_id, direction, asset_type, contract_address, $2
+            FROM shop.trade_assets WHERE trade_id=$1::uuid AND direction='received' RETURNING id)
+         INSERT INTO shop.trade_assets_erc20 (asset_id, amount)
+         SELECT id, 100000000000000000 FROM payment",
+    )
+    .bind(&offers[1])
+    .bind(WALLET_B)
+    .execute(pool)
+    .await
+    .unwrap();
+    super::trade_listing::drain_all(pool).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shop.trade_listing_legs WHERE trade_id=$1::uuid",
+        )
+        .bind(&offers[1])
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
+    let ids = ["1", "01", "2", "2", "3", "0-extra"]
+        .map(|id| format!("{contract}-{id}"))
+        .to_vec();
+    let now = chrono::Utc::now().naive_utc();
+    let rows = async |filter: &ItemFilters, catalog: &CatalogItemsParams, count: bool| {
+        let (sql, args) = build_items_query(
+            filter,
+            &ServedItems::mainnets(),
+            Some("1"),
+            Some(catalog),
+            now,
+            None,
+            count,
+        );
+        sqlx::query_scalar_with::<_, Value, _>(
+            sqlx::AssertSqlSafe(format!("SELECT to_jsonb(result) FROM ({sql}) result")),
+            args,
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    for (sort, sale, min, search) in [
+        (ShopSortBy::Newest, None, None, None),
+        (ShopSortBy::Name, None, None, Some("fixture")),
+        (ShopSortBy::Cheapest, Some(true), Some(1.0), None),
+        (ShopSortBy::MostExpensive, Some(false), None, None),
+    ] {
+        let catalog = CatalogItemsParams {
+            sort_by: Some(sort),
+            min_price_credits: min,
+            ..Default::default()
+        };
+        let full = ItemFilters {
+            is_on_sale: sale,
+            search: search.map(str::to_owned),
+            ..Default::default()
+        };
+        let expected: Vec<_> = rows(&full, &catalog, false)
+            .await
+            .into_iter()
+            .filter(|r| {
+                let id = format!(
+                    "{}-{}",
+                    r["contract_address"].as_str().unwrap(),
+                    r["item_id"].as_str().unwrap()
+                );
+                ids.contains(&id)
+            })
+            .collect();
+        if sort == ShopSortBy::Newest {
+            assert_eq!(expected.len(), 3);
+            let cheapest = expected.last().unwrap();
+            assert_eq!(cheapest["trade_id"], offers[1]);
+            assert_eq!(cheapest["trade_beneficiary"], WALLET_B);
+            assert_eq!(cheapest["trade_price"], "100000000000000000");
+            assert_eq!(cheapest["price_credits"], 1);
+        }
+        let mut batch = ItemFilters {
+            ids: ids.clone(),
+            ..full
+        };
+        assert_eq!(
+            rows(&batch, &catalog, true).await[0]["count"],
+            expected.len()
+        );
+        for skip in 0..=expected.len() {
+            batch.skip = Some(i64::try_from(skip).unwrap());
+            batch.first = Some(1);
+            assert_eq!(
+                rows(&batch, &catalog, false).await,
+                expected[skip..].iter().take(1).cloned().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    let unpriced = ItemFilters {
+        ids: ids.clone(),
+        sort_by: Some(super::items::ItemSortBy::RecentlyListed),
+        ..Default::default()
+    };
+    let (sql, args) = build_items_query(
+        &unpriced,
+        &ServedItems::mainnets(),
+        None,
+        Some(&CatalogItemsParams::default()),
+        now,
+        None,
+        false,
+    );
+    assert_eq!(
+        sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let malformed = ItemFilters {
+        ids: vec![
+            format!("{contract}-01"),
+            format!("{contract}-1-extra"),
+            format!("{}-1", contract.to_uppercase()),
+            format!("{contract}-{}", "9".repeat(79)),
+        ],
+        ..Default::default()
+    };
+    assert!(
+        rows(&malformed, &CatalogItemsParams::default(), false)
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        rows(&malformed, &CatalogItemsParams::default(), true).await[0]["count"],
+        0
+    );
+
+    // Every stored numeric spelling that the wire ID can name is retained.
+    for (c, id) in [
+        ("fixture-dash", "-7"),
+        ("fixture-dash-", "7"),
+        ("fixture-dash", "NaN"),
+    ] {
+        seed_item_row(pool, c, id, CREATOR).await;
+    }
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved=true WHERE contract_address LIKE 'fixture-dash%'")
+        .execute(pool).await.unwrap();
+    let ambiguous = ItemFilters {
+        ids: vec!["fixture-dash--7".into(), "fixture-dash-NaN".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        rows(&ambiguous, &CatalogItemsParams::default(), true).await[0]["count"],
+        3
+    );
+
+    // Same contract and item on both served networks, with all sort keys tied.
+    sqlx::query(
+        "UPDATE shop.items SET network='ethereum',chain_id=1,urn=urn||'-ethereum'
+        WHERE item_id=3",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_item_row(pool, &contract, "3", CREATOR).await;
+    sqlx::query(
+        "UPDATE shop.items SET created_at=3,search_is_collection_approved=true WHERE item_id=3",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut tied = ItemFilters {
+        ids: vec![format!("{contract}-3")],
+        first: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        rows(&tied, &CatalogItemsParams::default(), false).await[0]["network"],
+        "ethereum"
+    );
+    tied.skip = Some(1);
+    assert_eq!(
+        rows(&tied, &CatalogItemsParams::default(), false).await[0]["network"],
+        "matic"
+    );
+    own.drop().await;
+}
+
 /// A read that names a contract reads only that contract's open trades; its
 /// rows are those of the read over every open trade, restricted to it.
 #[tokio::test]

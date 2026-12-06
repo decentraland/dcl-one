@@ -123,6 +123,7 @@ CREATE TABLE shop.trade_assets (
     beneficiary varchar(42),
     extra text,
     created_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3),
+    CONSTRAINT trade_assets_id_contract_key UNIQUE (id, contract_address),
     CONSTRAINT trade_assets_asset_type_known CHECK (asset_type IN (1, 2, 3, 4))
 );
 -- 1 and 2 (ERC20, USD-pegged MANA) carry a trade_assets_erc20 row, 3 (ERC721)
@@ -155,8 +156,26 @@ CREATE TABLE shop.trade_assets_erc20 (
 
 CREATE TABLE shop.trade_assets_item (
     asset_id uuid NOT NULL UNIQUE REFERENCES shop.trade_assets(id) ON DELETE CASCADE,
-    item_id text NOT NULL
+    item_id text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    CONSTRAINT trade_assets_item_parent_contract FOREIGN KEY (asset_id, contract_address)
+        REFERENCES shop.trade_assets (id, contract_address) ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+-- The primary-offer lookup starts at the same contract and item as the catalogue row.
+CREATE INDEX trade_assets_item_contract_item_idx ON shop.trade_assets_item (contract_address, item_id)
+    INCLUDE (asset_id) WHERE item_id ~ '^(0|[1-9][0-9]{0,77})$';
+
+CREATE FUNCTION shop.trade_item_parent_contract() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    SELECT a.contract_address INTO STRICT NEW.contract_address
+        FROM shop.trade_assets a WHERE a.id = NEW.asset_id FOR KEY SHARE;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trade_item_parent_contract BEFORE INSERT OR UPDATE OF asset_id ON shop.trade_assets_item
+    FOR EACH ROW EXECUTE FUNCTION shop.trade_item_parent_contract();
 
 CREATE TABLE shop.trades_mirror (
     id integer PRIMARY KEY CHECK (id = 1),
@@ -18791,6 +18810,14 @@ $$;
 CREATE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    -- The listing already reads the contract from the parent asset. Filling
+    -- its copy on the item detail leaves the projected leg unchanged.
+    IF TG_TABLE_NAME = 'trade_assets_item' THEN
+        IF NOT EXISTS (SELECT FROM old_rows o FULL JOIN new_rows n USING (asset_id)
+                       WHERE o.item_id IS DISTINCT FROM n.item_id) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
     IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
         INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
     ELSE

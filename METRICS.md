@@ -482,6 +482,29 @@ between.
 
 On a PostgreSQL 17.6 fixture, selecting 24 unfiltered items after joining their current listings took 585.44 s with 66,714,255 shared hits and 156,638 reads. The plan ran its per-item listing lookup 12,432 times. Selecting the ordered network, contract and numeric item IDs first reduced that to 24 lookups, 25.43 ms, 699 shared hits and 172 reads. The two queries returned the same 24 full rows in the same order. Both measurements used 16 MiB of session work memory. Sale filters, searches and sorting by listing time still use enrichment to choose the page.
 
+## Catalogue ID batches and primary offers
+
+Two batches of 34 approved IDs were replayed on an isolated PostgreSQL 18
+snapshot with 12,432 items and 18,262 raw item legs. Both queries used the
+captured trade cursor time and the same MANA/USD input of 1. The first batch
+took the newest items. The second took keys with eligible primary offers.
+
+| Batch | Original generic plan, buffers | Keyed generic plan, buffers | Keyed execution after database restart |
+| --- | ---: | ---: | ---: |
+| Newest, zero eligible offers | 1,685 | 581 | 0.47 ms |
+| All 34 with eligible offers | 11,357 | 2,178 | 3.18 ms |
+
+Buffers sum shared hits and reads. Each populated page made 34 lookups on the
+contract/item index. Its ERC-721 validity check ran 34 times, after finding
+matching primary legs. Each newest-page lookup missed and made zero ERC-721
+probes. Sorting the populated batch by credit price used 34 keyed lookups
+and 2,280 buffers, down from 10,527. A separate read of the active catalogue
+found 1,390 approved contract/item keys with raw legs, a 99th percentile of
+eight legs and a maximum of 15. Both full result sets and their order matched
+the original, including
+seven-row pages at offsets 0, 14 and 35. Restart timings used a separate local restore of the same snapshot with request
+IDs selected beforehand. On the populated batch the original took 39.66 ms. The operating system retained its file cache.
+
 ## Items routes' served rows (2026-12-05)
 
 **What changed:** the items routes' statements now check each row's chain and
