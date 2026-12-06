@@ -174,6 +174,9 @@ struct FakeChain {
     unavailable_http_header: Mutex<Option<u64>>,
     header_envelope: Mutex<Option<(u64, StatusCode, u64, Value)>>,
     first_header_hash: Mutex<HashMap<u64, String>>,
+    /// The first read of the header at a height answers this time (a node
+    /// on another branch), as `first_header_hash` answers its hash.
+    first_header_time: Mutex<HashMap<u64, i64>>,
     /// Refuse every `eth_getLogs` whose first topics include all of these
     /// (a union of two projections' topics), when there are any.
     refuse_topics: Mutex<Vec<String>>,
@@ -271,6 +274,7 @@ impl FakeChain {
             unavailable_http_header: Mutex::new(None),
             header_envelope: Mutex::new(None),
             first_header_hash: Mutex::new(HashMap::new()),
+            first_header_time: Mutex::new(HashMap::new()),
             refuse_topics: Mutex::new(Vec::new()),
             refused: AtomicUsize::new(0),
             refuse_from: Mutex::new(None),
@@ -576,7 +580,7 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
                 .cloned()
                 .unwrap_or_else(|| chain.hash_of(n.saturating_sub(1)));
             let answered = reply(
-                json!({ "number": format!("0x{n:x}"), "hash": chain.first_header_hash.lock().remove(&n).unwrap_or_else(||chain.hash_of(n)), "parentHash": parent, "timestamp": format!("0x{:x}", time_of(n)) }),
+                json!({ "number": format!("0x{n:x}"), "hash": chain.first_header_hash.lock().remove(&n).unwrap_or_else(||chain.hash_of(n)), "parentHash": parent, "timestamp": format!("0x{:x}", chain.first_header_time.lock().remove(&n).unwrap_or_else(|| time_of(n))) }),
             );
             let mut gating = chain.gate_after.lock();
             if let Some(g) = gating.as_mut()
@@ -11820,6 +11824,151 @@ mod supervisor {
         assert!(c2_events > 0, "the second shared walk read c2");
         alone.drop().await;
         together.drop().await;
+    }
+
+    /// A shared walk whose read of the checkpoint header answers another
+    /// branch's hash and time, while each member's fresh read answers the
+    /// stored hash, builds no filter from that time: every member ends that
+    /// pass in its opening, and the next shared walk reads the header again
+    /// and takes a collection created between the two times, with its Issue
+    /// in the block after the checkpoint, then publishes.
+    #[tokio::test]
+    async fn a_stray_checkpoint_read_builds_no_shared_filter() {
+        let Some(db) = ScratchDb::create().await else {
+            return;
+        };
+        let s = Deployments::mainnet(ChainNet::Matic).start;
+        let (c1, c2) = (
+            "0x00000000000000000000000000000000000000c1",
+            "0x00000000000000000000000000000000000000c2",
+        );
+        seed_collection(
+            &db.pool,
+            "matic",
+            c1,
+            s + 10,
+            "urn:decentraland:matic:collections-v2:0xc1",
+            "Pirates",
+        )
+        .await;
+        let chain = FakeChain::new(s + 500, vec![], 1_000_000, 100);
+        chain.finalized_lag.store(2, Ordering::SeqCst);
+        let url = serve(chain.clone()).await;
+        let settings = index_settings(100, 1_000_000);
+        let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+        let shared: Vec<(Arc<dyn ChainIndex>, Arc<chain_walk::Holdings>)> = vec![
+            (Arc::new(NftIndex::new(ChainNet::Matic)), Arc::default()),
+            (Arc::new(POLYGON_SALES), Arc::default()),
+        ];
+        assert!(
+            publish(&st, &url, &NftIndex::new(ChainNet::Matic))
+                .await
+                .published
+        );
+        assert!(publish(&st, &url, &POLYGON_SALES).await.published);
+        let at = chain_group::Checkpoint::of(
+            &chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let b = u64::try_from(at.block).unwrap();
+        *chain.head.lock() = s + 600;
+        let to = s + 598;
+        // The shared filters take the collections created by the time bound
+        // of the window's end from the checkpoint's time: c2 is created after
+        // the bound a stray time gives, and by the one the real time gives.
+        let stray_time = time_of(b) - 20;
+        let wrong = chain_walk::time_at_most(ChainNet::Matic, (b, stray_time), to);
+        let right = chain_walk::time_at_most(ChainNet::Matic, (b, time_of(b)), to);
+        let created = u64::try_from((right - time_of(0)) / 2).unwrap();
+        assert!(time_of(created) > wrong && time_of(created) <= right);
+        seed_collection(
+            &db.pool,
+            "matic",
+            c2,
+            created,
+            "urn:decentraland:matic:collections-v2:0xc2",
+            "Dances",
+        )
+        .await;
+        add_mint(&chain, c2, v2_token(0, 1), b + 1);
+        chain
+            .first_header_hash
+            .lock()
+            .insert(b, format!("0x{:064x}", u64::MAX - b));
+        chain.first_header_time.lock().insert(b, stray_time);
+        let walk = || async {
+            let members = shared
+                .iter()
+                .enumerate()
+                .map(|(slot, (index, holdings))| chain_group::Member {
+                    slot,
+                    index: index.clone(),
+                    holdings: holdings.clone(),
+                    lease: None,
+                    gate: None,
+                })
+                .collect();
+            chain_group::walk_together(
+                &db.pool,
+                &st.http,
+                &url,
+                &settings,
+                members,
+                &at,
+                Duration::from_secs(60),
+                &AtomicUsize::new(0),
+                None,
+                super::test_portal().as_deref(),
+            )
+            .await
+        };
+        let ends = walk().await;
+        assert_eq!(ends.len(), 2);
+        for (slot, end) in &ends {
+            assert!(
+                matches!(end, chain_group::MemberEnd::Ended(_)),
+                "member {slot} walked from the stray header"
+            );
+        }
+        for (slot, end) in walk().await {
+            let chain_group::MemberEnd::Walked {
+                mut out,
+                close: Some(since),
+                ..
+            } = end
+            else {
+                panic!("member {slot} did not reach the target");
+            };
+            let (index, holdings) = &shared[slot];
+            let owner = holdings
+                .owner(&db.pool, None, index.as_ref(), &settings)
+                .await
+                .unwrap();
+            let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+            chain_walk::close(
+                &db.pool,
+                &source,
+                index.as_ref(),
+                &settings,
+                &owner,
+                since,
+                &mut out,
+            )
+            .await
+            .unwrap();
+            assert!(out.published, "member {slot}: {out:?}");
+        }
+        let c2_events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM shop.nft_event WHERE contract_address = $1")
+                .bind(c2)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(c2_events > 0, "the shared walk read c2's Issue");
+        db.drop().await;
     }
 
     /// While nft fails, sales walks on and folds its bid with the seller

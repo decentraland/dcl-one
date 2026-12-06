@@ -2129,6 +2129,9 @@ pub(crate) async fn open(
     }
     if cur.last_block >= cur.start_block {
         let stored = cur.last_block_hash.as_deref().unwrap_or("");
+        let shared = at_checkpoint
+            .filter(|h| u64::try_from(cur.last_block).ok() == Some(h.number))
+            .is_some();
         let header =
             match at_checkpoint.filter(|h| u64::try_from(cur.last_block).ok() == Some(h.number)) {
                 Some(h) => h.clone(),
@@ -2154,6 +2157,13 @@ pub(crate) async fn open(
             out.requests += again.requests;
             if again.value.hash == stored {
                 tracing::warn!(indexer = name, network = net.db_name(), block = cur.last_block, stored, first = %header.hash, "marketplace index: one read of the cursor block answered another hash and the next the stored one; the publication stands");
+                if shared {
+                    // The shared walk read that header once for every member
+                    // and builds their filters from its time: this pass of
+                    // the member ends here, and the next one reads it again.
+                    out.elapsed_ms = casts::millis(started.elapsed());
+                    return Ok(Opening::Ended(out));
+                }
             }
             again.value
         };
