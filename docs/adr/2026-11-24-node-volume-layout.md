@@ -181,10 +181,13 @@ before switching rows, and bind the restricted tree on every replacement.
 
 Upload spools, Builder videos and peer snapshots hold local ownership locks
 through processing and publication. The gateway handoff uses a bounded database
-pin. Destination staging still needs ownership protection through publication;
-heartbeat freshness alone cannot protect a paused writer. Directory settings do
-not verify expected backing-volume identity. Complete destination-staging and
-capacity protection before enabling mounted-layout cleanup.
+pin. Destination staging holds a separate owner-file lock before its data name
+exists and through publication. Cleanup takes the same lock and preserves
+markerless legacy files. Stop old age-only sweepers before relying on this
+protocol. The target shared filesystem must preserve the ownership guarantee
+across client failures; local lock tests do not establish that property. Directory
+settings do not verify expected backing-volume identity. Complete backing
+verification and capacity protection before enabling mounted-layout cleanup.
 [Collector](../../services/catalyst/storage/src/gc.rs) ·
 [Staging sweep](../../services/catalyst/src/serve.rs) ·
 [Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)
@@ -213,7 +216,12 @@ capacity protection before enabling mounted-layout cleanup.
 4. Inventory completed bundle and imposter keys on existing pods and seed
    sources before eviction or replacement. Publish and verify those artifacts
    under the producer keys, recovering the realm from the seed or deployment
-   configuration before importing tiles. Reconcile conflicting bytes for a key. Switch
+   configuration before importing tiles. Reconcile conflicting bytes for a key.
+   Generated-file reads must leave corrupt bytes in place. A repair takes an
+   exclusive no-clobber claim before checking the occupied key and never replaces
+   healthy bytes. Never reclaim a repair claim by age: after a crashed holder,
+   stop every writer of the store, inspect the key and any retained corrupt copy,
+   then remove the claim before retrying repair. Switch
    fetch, seed and bake writers and route readers before retiring local copies.
    Drain or retry active local work. Transfer the latest Pulse journal with
    the writer stopped, before the old pod loses its temporary volume. For any
