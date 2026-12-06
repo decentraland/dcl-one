@@ -3422,3 +3422,252 @@ async fn a_warm_outfit_expires_with_the_freshness_of_its_networks() {
     assert!(body.to_string().contains(&hat), "{body}");
     db.drop().await;
 }
+
+/// `POST /v1/profiles/faces` with `body`, through the market router under
+/// both prefixes the binary mounts it at (`/shop-api`, `/marketplace-api`),
+/// with data writes off (the read is one of the open paths).
+async fn post_faces(state: &SharedState, body: &Value) -> (StatusCode, Value) {
+    assert!(
+        !state.settings.data_writes_enabled,
+        "the route answers while writes are off"
+    );
+    let mut answers = Vec::new();
+    for prefix in ["/shop-api", "/marketplace-api"] {
+        let app = Router::new().nest(prefix, super::market_router(state.clone()));
+        answers.push(post_json(app, &format!("{prefix}/v1/profiles/faces"), body).await);
+    }
+    let marketplace_api = answers.pop().unwrap();
+    let shop_api = answers.pop().unwrap();
+    assert_eq!(shop_api, marketplace_api, "both prefixes answer alike");
+    shop_api
+}
+
+/// `POST /lambdas/profiles` with `body`, as [`post_faces`] posts it.
+async fn post_lambdas_profiles(state: &SharedState, body: &Value) -> (StatusCode, Value) {
+    post_json(router(state.clone()), "/lambdas/profiles", body).await
+}
+
+async fn post_json(app: Router, path: &str, body: &Value) -> (StatusCode, Value) {
+    let resp = app
+        .oneshot(
+            Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// `/lambdas/profiles`' answer with every avatar's items left out, as the
+/// faces route answers it.
+fn without_items(mut profiles: Value) -> Value {
+    for profile in profiles.as_array_mut().unwrap() {
+        for avatar in profile["avatars"].as_array_mut().unwrap() {
+            avatar["avatar"]["wearables"] = json!([]);
+            avatar["avatar"]["emotes"] = json!([]);
+        }
+    }
+    profiles
+}
+
+/// A profile of `address` named `name`, wearing nothing on chain.
+async fn deploy_named_profile(pool: &PgPool, entity_id: &str, address: &str, name: &str) {
+    deploy(
+        pool,
+        entity_id,
+        "profile",
+        address,
+        json!({ "avatars": [{ "name": name, "hasClaimedName": true,
+            "avatar": { "bodyShape": "urn:decentraland:off-chain:base-avatars:BaseMale",
+                "wearables": ["urn:decentraland:off-chain:base-avatars:eyes_00"],
+                "snapshots": { "face256": "bafyface", "body": "bafybody" } } }] }),
+        &[],
+    )
+    .await;
+}
+
+const NAMED_ELSEWHERE: &str = "0xaaaa000000000000000000000000000000000003";
+
+/// The profile, inventory and outfits fixture with two more profiles: one
+/// whose NAME (`bob`) the owner holds on another contract than the
+/// registrar, and a curated default look; and the owner's NAME `alice` on the
+/// registrar.
+async fn faces_fixture() -> Option<OwnershipFixture> {
+    let fixture = ownership_fixture().await?;
+    let pool = &fixture.db.pool;
+    deploy_named_profile(pool, "bafybob", NAMED_ELSEWHERE, "bob").await;
+    deploy_named_profile(pool, "bafydefault", "default7", "default").await;
+    for (contract, token, owner, name) in [
+        (super::nft_index::DCL_REGISTRAR, 77i64, OWNER, "alice"),
+        (
+            "0x00000000000000000000000000000000000000e5",
+            78,
+            NAMED_ELSEWHERE,
+            "bob",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+             VALUES ('ethereum', $1, $2, $3, $4, 1, 1, 1, 0, 1)",
+        )
+        .bind(contract)
+        .bind(token)
+        .bind(owner)
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    Some(fixture)
+}
+
+/// The faces route answers what `/lambdas/profiles` answers, the items left
+/// out, on a node that reads NAMEs from the nft index and on one that asks
+/// the NAME authority beside the deployed items: the registrar's NAME is
+/// claimed, one held on another contract is not, a default look claims none,
+/// a missing pointer is left out, and the ids are answered in request order,
+/// each once. The body is checked as `/lambdas/profiles` checks it.
+#[tokio::test]
+async fn the_faces_route_answers_the_profiles_without_their_items() {
+    let Some(OwnershipFixture {
+        db, off, walking, ..
+    }) = faces_fixture().await
+    else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let missing = "0xaaaa0000000000000000000000000000000000ff";
+    let ids = json!({ "ids": [NAMED_ELSEWHERE, OWNER.to_uppercase().replace("0X", "0x"), "default7", missing, OWNER] });
+    for (node, state) in [("walking", &walking), ("off", &off)] {
+        let (status, profiles) = post_lambdas_profiles(state, &ids).await;
+        assert_eq!(status, StatusCode::OK, "{node}: {profiles}");
+        let (status, faces) = post_faces(state, &ids).await;
+        assert_eq!(status, StatusCode::OK, "{node}: {faces}");
+        assert_eq!(faces, without_items(profiles.clone()), "{node}");
+        let claimed: Vec<(&str, bool)> = faces
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let avatar = &p["avatars"][0];
+                (
+                    avatar["ethAddress"].as_str().unwrap_or("default"),
+                    avatar["hasClaimedName"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            claimed,
+            [(NAMED_ELSEWHERE, false), (OWNER, true), ("default", false)],
+            "{node}: {faces}"
+        );
+        if node == "walking" {
+            assert!(
+                profiles.to_string().contains(&format!("{COFFEE}:1")),
+                "the profile route keeps the owned hat: {profiles}"
+            );
+        }
+        assert!(
+            !faces.to_string().contains(COFFEE),
+            "{node}: no item: {faces}"
+        );
+    }
+    for body in [
+        json!({}),
+        json!({ "ids": [] }),
+        json!({ "ids": vec![OWNER; 1001] }),
+        json!({ "ids": [1] }),
+        json!(null),
+    ] {
+        assert_eq!(
+            post_faces(&walking, &body).await,
+            post_lambdas_profiles(&walking, &body).await,
+            "{body}"
+        );
+    }
+    db.drop().await;
+}
+
+/// The faces route reads Ethereum's publication only. Without it, it gives
+/// `/lambdas/profiles`' gate answer (`[]`); without Polygon's, the profile
+/// route still fails closed for a profile wearing a Polygon item, while the
+/// faces route answers the name and face.
+#[tokio::test]
+async fn the_faces_route_needs_the_ethereum_names_publication_only() {
+    let Some(OwnershipFixture { db, walking, .. }) = faces_fixture().await else {
+        return;
+    };
+    let ids = json!({ "ids": [OWNER] });
+    set_nft_cursor(&db.pool, "ethereum", None).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    walking.profile_cache.clear();
+    assert_eq!(
+        post_lambdas_profiles(&walking, &ids).await,
+        (StatusCode::OK, json!([]))
+    );
+    assert_eq!(
+        post_faces(&walking, &ids).await,
+        (StatusCode::OK, json!([]))
+    );
+
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", None).await;
+    walking.profile_cache.clear();
+    assert_eq!(
+        post_lambdas_profiles(&walking, &ids).await,
+        (StatusCode::OK, json!([]))
+    );
+    let (status, faces) = post_faces(&walking, &ids).await;
+    assert_eq!(status, StatusCode::OK, "{faces}");
+    assert_eq!(faces[0]["avatars"][0]["name"], "alice", "{faces}");
+    assert_eq!(faces[0]["avatars"][0]["hasClaimedName"], true, "{faces}");
+    db.drop().await;
+}
+
+/// Nothing is cached: an entity the denylist names is left out of the next
+/// call, and served again on the call after it is lifted.
+#[tokio::test]
+async fn the_faces_route_applies_the_current_denylist_on_every_call() {
+    let Some(OwnershipFixture { db, walking, .. }) = faces_fixture().await else {
+        return;
+    };
+    set_nft_cursor(&db.pool, "ethereum", Some(0)).await;
+    set_nft_cursor(&db.pool, "matic", Some(0)).await;
+    let denylist = Arc::new(crate::content::Denylist::default());
+    let listed = Arc::new(
+        MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            walking.settings.clone(),
+        )
+        .with_denylist(denylist.clone()),
+    );
+    let ids = json!({ "ids": [OWNER, NAMED_ELSEWHERE] });
+    let addresses = |faces: &Value| -> Vec<String> {
+        faces
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["avatars"][0]["ethAddress"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, faces) = post_faces(&listed, &ids).await;
+    assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
+    denylist.set_remote(
+        "https://registry.example/denylist",
+        ["bafyprofile".to_string()],
+    );
+    let (_, faces) = post_faces(&listed, &ids).await;
+    assert_eq!(addresses(&faces), [NAMED_ELSEWHERE], "{faces}");
+    denylist.set_remote("https://registry.example/denylist", Vec::<String>::new());
+    let (_, faces) = post_faces(&listed, &ids).await;
+    assert_eq!(addresses(&faces), [OWNER, NAMED_ELSEWHERE], "{faces}");
+    db.drop().await;
+}

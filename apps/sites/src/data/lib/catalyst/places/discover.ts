@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions, type DehydratedState } from "@tanstack/react-query";
 import { z } from "zod";
 import { REMOTE_FLAG, type RemoteFlag } from "@shop/discovery/lib/rolloutFlags";
+import { PROFILE_FACES_PATH } from "@web-core/catalyst/memberProfiles";
 
 import type { AuthIdentity } from "../../auth/types";
 import { profileFaceUrl } from "../../auth/profile-face-url";
@@ -191,10 +192,10 @@ const ProfilesEnvelope = z.array(
     .passthrough(),
 );
 
-/** One `POST /lambdas/profiles` for a batch of creators; an address without a profile is left out. */
+/** One `POST` of the node's profile faces for a batch of creators; an address without a profile is left out. */
 export async function fetchPlaceCreators(addresses: readonly string[], signal?: AbortSignal): Promise<Record<string, PlaceCreatorProfile>> {
   if (!addresses.length) return {};
-  const res = await fetch(`${catalystBase()}/lambdas/profiles`, {
+  const res = await fetch(`${catalystBase()}${PROFILE_FACES_PATH}`, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify({ ids: addresses }),
