@@ -7069,14 +7069,31 @@ filter takes in vain, and the address read at the finalized block is added
 beside it. Once every list is final up to the finalized block, a refresh
 costs the four `collectionsSize()` reads.
 
-Before ranking the factory's `ProxyCreated` logs, revalidation checks for
-an eligible finalized, unverified hint on the full-history cursor's network.
-A legacy hint lacks a read hash or height. A recorded hint has a hash and
-its read height must be at or below the cursor. The guard and the update
-use the same eligibility predicate and statement snapshot. The partial
-`collection_hint_pending_idx` on `(network, read_block)` covers both
-lookups. The missing-objects step of `catalyst schema migrate` installs
-this index on existing databases and preserves their hints.
+Revalidation checks the exact factory, ordinal and address of each pending
+finalized hint. `collection_hint_pending_proof_idx` contains only unverified final
+rows. A missing read hash or height sorts at negative infinity so the same
+index can find legacy rows when the full walk is absent. Otherwise a hint
+becomes eligible when the full walk covers its recorded height. A match also
+requires the creation to have happened by that height. The RPC fallback
+uses the same index to list uncovered heights, fetch the sampled hashes
+and demote the rows whose hashes changed. A matched legacy row
+takes its creation height so a rewind below that block can invalidate it.
+
+Migration 0120 retires the `(network, read_block)` index. The missing-objects
+step builds its replacement while holding a SHARE lock on the hint table
+until commit.
+
+`shop.collection_factory_slots` holds consecutive groups of 32 creations for
+each network and factory, ordered by block and log index. A group stores the
+addresses, the creation heights and its first log index. The proof reads the
+requested groups once per factory and applies each decision to the hint row
+version it examined. Installing the groups seeds them from the existing log
+in the transaction that installs their maintenance triggers. Inserts,
+deletes and changes to a creation rebuild from the group containing the
+first affected position through the end of that factory. Appends revisit at
+most the last group of existing creations. A source truncation clears the
+groups. Writers update `shop.collection_factory_revision` to serialize
+changes to each factory and to make a stale repeatable-read writer retry.
 
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,

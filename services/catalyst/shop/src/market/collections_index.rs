@@ -1410,6 +1410,47 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
     Ok(out)
 }
 
+// A legacy hint can take its creation height. A recorded read also needs
+// the full walk to cover its read height and the creation to precede it.
+// Batch the requested groups, then update through the same eligibility index.
+// The statement-local map names the exact heap row we judged. A concurrently
+// replaced hint is checked on a later pass.
+const DECIDE_FACTORY_HINTS: &str = "
+WITH walk AS MATERIALIZED (
+    SELECT last_block FROM shop.chain_cursor WHERE network=$1 AND indexer=$2 AND full_history LIMIT 1
+), pending AS MATERIALIZED (
+    SELECT h.ctid AS tid, h.factory, h.idx, h.address, h.read_hash, h.read_block
+    FROM shop.collection_hint h WHERE h.network=$1 AND h.finalized AND NOT h.verified
+      AND shop.collection_hint_proof_height(h.read_hash, h.read_block)
+          <= COALESCE((SELECT last_block::numeric FROM walk), '-Infinity'::numeric)
+), factories AS (
+    SELECT factory, array_agg((idx/32)::bigint) AS groups FROM pending
+    WHERE EXISTS (TABLE walk) GROUP BY factory
+), slots AS MATERIALIZED (
+    SELECT s.* FROM factories f CROSS JOIN LATERAL (
+        SELECT s.slot_group, s.addresses, s.blocks, s.factory FROM shop.collection_factory_slots s
+        WHERE s.network=$1 AND s.factory=f.factory AND s.slot_group=ANY(f.groups) OFFSET 0
+    ) s
+), proofs AS MATERIALIZED (
+    SELECT jsonb_object_agg(h.tid::text, s.blocks[h.idx%32+1]) AS by_tid
+    FROM pending h LEFT JOIN slots s ON s.factory=h.factory AND s.slot_group=h.idx/32
+        AND s.addresses[h.idx%32+1]=h.address
+        AND (h.read_hash IS NULL OR h.read_block IS NULL OR s.blocks[h.idx%32+1]<=h.read_block)
+), decided AS (
+    UPDATE shop.collection_hint h SET (verified, finalized, read_block, read_hash) = (
+        SELECT created IS NOT NULL, created IS NOT NULL,
+               CASE WHEN created IS NULL THEN NULL WHEN h.read_hash IS NULL OR h.read_block IS NULL
+                    THEN created ELSE h.read_block END,
+               CASE WHEN created IS NOT NULL THEN h.read_hash END
+        FROM (SELECT (p.by_tid->>h.ctid::text)::bigint AS created OFFSET 0) proof
+    ) FROM proofs p WHERE h.network=$1 AND h.finalized AND NOT h.verified
+      AND shop.collection_hint_proof_height(h.read_hash, h.read_block)
+          <= COALESCE((SELECT last_block::numeric FROM walk), '-Infinity'::numeric)
+      AND p.by_tid ? h.ctid::text
+    RETURNING h.finalized
+)
+SELECT count(*) FROM decided WHERE NOT finalized";
+
 /// Checks the final factory list rows against the chain. Each keeps the
 /// height and hash of the finalized block it was read at ([`at_block`]);
 /// until it is `verified`:
@@ -1449,25 +1490,22 @@ pub async fn revalidate_reads(
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
     let token = reads_token(pool, net).await?;
-    let walk: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT last_block, full_history FROM shop.chain_cursor WHERE indexer = $1 AND network = $2",
+    let walked: Option<i64> = sqlx::query_scalar(
+        "SELECT last_block FROM shop.chain_cursor WHERE indexer = $1 AND network = $2 AND full_history",
     )
     .bind(INDEXER_COLLECTIONS)
     .bind(net.db_name())
     .fetch_optional(pool)
     .await?;
-    let (walked, full) = walk.map_or((None, false), |(b, f)| (Some(b), f));
     // The heights the walk's log does not decide.
     let heights: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT read_block FROM shop.collection_hint \
          WHERE network = $1 AND finalized AND NOT verified \
-           AND read_hash IS NOT NULL AND read_block >= 0 \
-           AND NOT ($3 AND read_block <= $2) \
+           AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
          ORDER BY read_block",
     )
     .bind(net.db_name())
-    .bind(walked.unwrap_or(-1))
-    .bind(full && walked.is_some())
+    .bind(walked.unwrap_or(-1).max(-1))
     .fetch_all(pool)
     .await?;
     let through: Option<i64> =
@@ -1496,7 +1534,8 @@ pub async fn revalidate_reads(
         let hashes = block_hashes(rpc, &ask).await?;
         let stored: Vec<(i64, String)> = sqlx::query_as(
             "SELECT DISTINCT read_block, read_hash FROM shop.collection_hint \
-             WHERE network = $1 AND finalized AND NOT verified AND read_block = ANY($2) AND read_hash IS NOT NULL",
+             WHERE network = $1 AND finalized AND NOT verified \
+               AND shop.collection_hint_proof_height(read_hash, read_block) = ANY(($2::bigint[])::numeric[])",
         )
         .bind(net.db_name())
         .bind(&turn)
@@ -1522,114 +1561,18 @@ pub async fn revalidate_reads(
         );
         return Ok(0);
     }
-    macro_rules! demote {
-        () => {
-            "UPDATE shop.collection_hint h \
-             SET finalized = false, read_block = NULL, read_hash = NULL, verified = false "
-        };
-    }
-    macro_rules! legacy {
-        () => {
-            "(h.read_hash IS NULL OR h.read_block IS NULL)"
-        };
-    }
-    macro_rules! walked_through {
-        () => {
-            "h.read_hash IS NOT NULL AND h.read_block <= c.last_block"
-        };
-    }
-    // Both the pending-hint guard and the update use the same cursor snapshot.
-    macro_rules! pending {
-        ($read:expr) => {
-            concat!(
-                "h.network = $1 AND h.finalized AND NOT h.verified \
-                 AND c.indexer = $2 AND c.network = h.network AND c.full_history AND ",
-                $read
-            )
-        };
-    }
-    // A factory's list grows by one push per `createCollection`, right after
-    // the one `ProxyCreated` it emits, and nothing else writes it: slot i is
-    // the factory's i-th `ProxyCreated` in the walk's log. With CREATE2 an
-    // address may keep its identity on a branch that created it in another
-    // order, so the row's exact slot is checked, not the address alone.
-    // Keep the one-time guard above the whole window, including sort startup.
-    macro_rules! slots {
-        ($read:expr) => {
-            concat!(
-                "WITH slots AS MATERIALIZED (SELECT ranked.* FROM ( \
-                    SELECT e.account AS factory, e.contract_address AS address, e.block_number, \
-                           row_number() OVER (PARTITION BY e.account ORDER BY e.block_number, e.log_index) - 1 AS slot \
-                    FROM shop.collection_event e WHERE e.network = $1 AND e.kind = 'proxy_created' OFFSET 0 \
-                 ) ranked WHERE EXISTS (SELECT FROM shop.collection_hint h, shop.chain_cursor c WHERE ",
-                pending!($read),
-                ")) "
-            )
-        };
-    }
-    macro_rules! created {
-        () => {
-            "EXISTS (SELECT 1 FROM slots s \
-             WHERE s.factory = h.factory AND s.slot = h.idx AND s.address = h.address \
-               AND s.block_number <= h.read_block)"
-        };
-    }
-
-    // A row written before reads kept their block (an index already
-    // published) needs no read where the walk holds its slot: proven there,
-    // with the creation's block as its height, so a rewind below the
-    // creation undoes it.
-    sqlx::query(concat!(
-        slots!(legacy!()),
-        "UPDATE shop.collection_hint h SET verified = true, read_block = s.block_number \
-         FROM shop.chain_cursor c, slots s WHERE ",
-        pending!(legacy!()),
-        " AND s.factory = h.factory AND s.slot = h.idx AND s.address = h.address"
-    ))
-    .bind(net.db_name())
-    .bind(INDEXER_COLLECTIONS)
-    .execute(&mut *tx)
-    .await?;
-    let mut undone = sqlx::query(concat!(
-        demote!(),
-        "WHERE h.network = $1 AND h.finalized AND NOT h.verified AND ",
-        legacy!()
-    ))
-    .bind(net.db_name())
-    .execute(&mut *tx)
-    .await?
-    .rows_usize();
-    sqlx::query(concat!(
-        slots!(walked_through!()),
-        "UPDATE shop.collection_hint h SET verified = true ",
-        "FROM shop.chain_cursor c WHERE ",
-        pending!(walked_through!()),
-        " AND ",
-        created!()
-    ))
-    .bind(net.db_name())
-    .bind(INDEXER_COLLECTIONS)
-    .execute(&mut *tx)
-    .await?;
-    undone += sqlx::query(concat!(
-        slots!(walked_through!()),
-        demote!(),
-        "FROM shop.chain_cursor c WHERE ",
-        pending!(walked_through!()),
-        " AND NOT ",
-        created!()
-    ))
-    .bind(net.db_name())
-    .bind(INDEXER_COLLECTIONS)
-    .execute(&mut *tx)
-    .await?
-    .rows_usize();
+    let demoted: i64 = sqlx::query_scalar(DECIDE_FACTORY_HINTS)
+        .bind(net.db_name())
+        .bind(INDEXER_COLLECTIONS)
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut undone = usize::try_from(demoted)?;
     for (block, hash) in &left {
-        undone += sqlx::query(concat!(
-            demote!(),
-            "WHERE h.network = $1 AND h.finalized AND NOT h.verified \
-               AND h.read_block = $2 AND h.read_hash = $3"
-        ))
+        undone += sqlx::query(
+            "UPDATE shop.collection_hint h SET finalized = false, read_block = NULL, read_hash = NULL, verified = false \
+             WHERE h.network = $1 AND h.finalized AND NOT h.verified \
+               AND shop.collection_hint_proof_height(h.read_hash, h.read_block) = $2::bigint::numeric AND h.read_hash = $3",
+        )
         .bind(net.db_name())
         .bind(block)
         .bind(hash)
@@ -3252,6 +3195,9 @@ pub(super) async fn curation_settlement(
         },
     }))
 }
+
+#[cfg(test)]
+mod factory_slot_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4979,7 +4925,9 @@ mod tests {
             return;
         };
         sqlx::raw_sql(
-            "DROP INDEX shop.collection_hint_pending_idx;
+            "DROP INDEX shop.collection_hint_pending_proof_idx;
+             CREATE INDEX collection_hint_pending_idx ON shop.collection_hint(network, read_block) WHERE finalized AND NOT verified;
+             DELETE FROM meta.schema_steps WHERE step='0120_collection_hint_proof_index';
              INSERT INTO shop.collection_hint(network, factory, idx, address, finalized, verified)
              VALUES ('matic','f',0,'a',true,false), ('matic','f',1,'b',true,true)",
         )
@@ -4991,8 +4939,9 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        let index =
-            crate::db::schema_migrate::Object::Index("shop.collection_hint_pending_idx".into());
+        let index = crate::db::schema_migrate::Object::Index(
+            "shop.collection_hint_pending_proof_idx".into(),
+        );
         for should_create in [true, false] {
             let migration = crate::db::schema_migrate::migrate(
                 &pool,
@@ -5004,12 +4953,12 @@ mod tests {
             assert_eq!(migration.created.contains(&index), should_create);
             let (valid, keys, predicate): (bool, String, String) = sqlx::query_as(
                 "SELECT indisvalid, pg_get_indexdef(indexrelid), pg_get_expr(indpred, indrelid)
-                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_idx'::regclass",
+                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_proof_idx'::regclass AND to_regclass('shop.collection_hint_pending_idx') IS NULL",
             )
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert!(valid && keys.contains("(network, read_block)"));
+            assert!(valid && keys.contains("collection_hint_proof_height(read_hash, read_block)"));
             assert_eq!(predicate, "(finalized AND (NOT verified))");
             let after: Vec<Value> = sqlx::query_scalar(read_hints)
                 .fetch_all(&pool)
@@ -5220,6 +5169,17 @@ mod tests {
                 (elsewhere.to_string(), false, false, None)
             ]
         );
+        let mut tx = pool.begin().await.unwrap();
+        ix.rewind(&mut tx, 97_707_993).await.unwrap();
+        tx.commit().await.unwrap();
+        let after_rewind: (bool, bool, Option<i64>) = sqlx::query_as(
+            "SELECT finalized, verified, read_block FROM shop.collection_hint WHERE address = $1",
+        )
+        .bind(CREATED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(after_rewind, (false, false, None));
     }
 
     /// With CREATE2 an address keeps its identity on a branch that created
