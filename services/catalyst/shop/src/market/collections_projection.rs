@@ -204,6 +204,7 @@ pub async fn project_in(
     .bind(crate::market::casts::len_i32(out.waiting)?)
     .execute(&mut *conn)
     .await?;
+    super::creator_rail::publish(conn, net, super::creator_rail::Writer::Catalogue).await?;
     Ok(out)
 }
 
@@ -216,6 +217,39 @@ pub async fn project_in(
 /// the network again. It does nothing, and answers false, when the index does
 /// not own the network.
 pub async fn hand_back(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
+    // Deleting the network's catalogue rows claims the store-sale Issue
+    // fence without waiting (`shop.claim_store_sale_issue_fence`): a hand-back
+    // that meets another holder, or a serialization failure, runs its whole
+    // transaction again, a bounded number of times.
+    let mut attempt = 0;
+    loop {
+        match hand_back_once(pool, net).await {
+            Err(error) if attempt < HAND_BACK_RETRIES && fence_conflict(&error) => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
+                    .await;
+            }
+            out => return out,
+        }
+    }
+}
+
+/// The whole-transaction retries of [`hand_back`].
+const HAND_BACK_RETRIES: u32 = 5;
+
+/// A fence held by another writer (lock_not_available) or a serialization
+/// failure: the transaction may run again.
+fn fence_conflict(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.code())
+            .is_some_and(|code| code == "55P03" || code == "40001")
+    })
+}
+
+async fn hand_back_once(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     let mut tx = pool.begin().await?;
     lock(&mut tx, net, true).await?;
     // Only while the index owns it: a repeated hand-back (one whose commit
@@ -240,6 +274,7 @@ pub async fn hand_back(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
             .execute(&mut *tx)
             .await?;
     }
+    super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Catalogue).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -895,6 +930,97 @@ mod tests {
                 ("1".into(), "2".into(), "98".into())
             ]
         );
+    }
+
+    /// Whether `e`'s chain holds lock_not_available: a fence another writer
+    /// holds.
+    fn fence_held(e: &anyhow::Error) -> bool {
+        e.chain().any(|c| {
+            c.downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "55P03")
+        })
+    }
+
+    async fn matic_rows(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT contract_address::text FROM shop.collections WHERE network = 'matic' ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The publication's projection writes a catalogue row on matic/137,
+    /// which claims the store-sale Issue fence without waiting: while another
+    /// writer holds it the projection fails at once and writes nothing; the
+    /// next one, from the same block, projects.
+    #[tokio::test]
+    async fn a_projection_retries_past_a_held_store_fence() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        let ownership = || async {
+            sqlx::query_as::<_, (bool, Option<i64>)>(
+                "SELECT owned_at IS NOT NULL, projected_through FROM shop.collection_projection WHERE network = 'matic'",
+            )
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        let before = (ownership().await, matic_rows(&pool).await);
+        assert_eq!(before.1, vec![MIRRORED_ONLY.to_string()]);
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let err = project(&pool, &owner, NET, 97_895_000).await.unwrap_err();
+        assert!(fence_held(&err), "{err:#}");
+        assert_eq!((ownership().await, matic_rows(&pool).await), before);
+        held.commit().await.unwrap();
+        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        assert_eq!(marker(&pool).await, (true, Some(97_895_000)));
+        assert_eq!(matic_rows(&pool).await, vec![CREATED.to_string()]);
+    }
+
+    /// A hand-back deletes the network's catalogue rows, which claims the
+    /// store-sale Issue fence without waiting. Met by another holder, it runs
+    /// its whole transaction again: a holder that commits within its retries
+    /// lets it through; one that holds past them makes it fail, with the
+    /// rows and the ownership as they were.
+    #[tokio::test]
+    async fn a_hand_back_retries_past_a_held_store_fence() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let claim = || async {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            held
+        };
+        // Held past every retry: the hand-back fails and changes nothing.
+        let held = claim().await;
+        let err = hand_back(&pool, NET).await.unwrap_err();
+        assert!(fence_held(&err), "{err:#}");
+        assert_eq!(marker(&pool).await, (true, Some(97_895_000)));
+        assert_eq!(matic_rows(&pool).await, vec![CREATED.to_string()]);
+        held.commit().await.unwrap();
+        // Released while it retries: the hand-back goes through.
+        let held = claim().await;
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            held.commit().await.unwrap();
+        };
+        let (handed, ()) = tokio::join!(hand_back(&pool, NET), release);
+        assert!(handed.unwrap());
+        assert_eq!(marker(&pool).await, (false, None));
+        assert!(matic_rows(&pool).await.is_empty());
     }
 
     /// Once the index owns the network, a rebuild writes each item's

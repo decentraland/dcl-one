@@ -774,7 +774,7 @@ pub(super) fn land_owner_at_fold_sql(right: &str, folded_block: &str) -> String 
 }
 
 /// The LAND and Estate registries of both Ethereum chains, as a SQL list.
-fn land_registries_sql() -> String {
+pub(super) fn land_registries_sql() -> String {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
     format!(
         "('{}', '{}', '{}', '{}')",
@@ -787,7 +787,16 @@ fn land_registries_sql() -> String {
 
 /// The sent ERC-721 (`sent_contract`, token `token_num`) is proven by the
 /// LAND/Estate fold: its signer (`t.signer`) owns it at the published fold.
-fn land_backed_sql(now_p: &str, sent_contract: &str, token_num: &str, eth: i64) -> String {
+/// With `fresh`, that fold was published within the readiness window of
+/// `now_p`; without, the reader applies the window (the LAND listing
+/// projection's decision, `land_listing`).
+fn land_backed_sql(
+    now_p: &str,
+    sent_contract: &str,
+    token_num: &str,
+    eth: i64,
+    fresh: bool,
+) -> String {
     use super::chain_walk::{MAX_CLOCK_SKEW, READY_WINDOW};
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
     let land = if eth == 11_155_111 {
@@ -803,22 +812,30 @@ fn land_backed_sql(now_p: &str, sent_contract: &str, token_num: &str, eth: i64) 
               WHERE c.network = '{land_network}'
                 AND c.land_registry = '{land_registry}' AND c.estate_registry = '{estate_registry}'
                 AND {sent_contract} IN (c.land_registry, c.estate_registry)
-                AND c.full_replay_started AND c.folded_block IS NOT NULL
-                AND c.folded_at BETWEEN {now_p} - interval '{window} seconds'
-                                    AND {now_p} + interval '{skew} seconds'
+                AND c.full_replay_started AND c.folded_block IS NOT NULL{fresh}
                 AND n.owner = lower(t.signer) AND {land_owner_at_fold}
           )",
         land_owner_at_fold = land_owner_at_fold_sql("n", "c.folded_block"),
-        window = READY_WINDOW.num_seconds(),
-        skew = MAX_CLOCK_SKEW.num_seconds(),
+        fresh = if fresh {
+            format!(
+                "
+                AND c.folded_at BETWEEN {now_p} - interval '{window} seconds'
+                                    AND {now_p} + interval '{skew} seconds'",
+                window = READY_WINDOW.num_seconds(),
+                skew = MAX_CLOCK_SKEW.num_seconds(),
+            )
+        } else {
+            String::new()
+        },
         land_network = land.network,
         land_registry = land.land_registry,
         estate_registry = land.estate_registry,
     )
 }
 
-/// Ownership of the sent ERC-721 in the same snapshot as the trade verdict.
-fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> String {
+/// Ownership of the sent ERC-721 in the same snapshot as the trade verdict;
+/// `fresh` as in [`land_backed_sql`].
+fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64, fresh: bool) -> String {
     let nft_ready = crate::chain_index::catalogue::published_sql_on("c", now_p, eth, matic);
     format!(
         "(sent.asset_type = 3 AND {token_num} IS NOT NULL
@@ -835,7 +852,7 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
                 AND n.owner = lower(t.signer) AND {nft_owner_at_fold}
           ) END)",
         land_registries = land_registries_sql(),
-        land_backed = land_backed_sql(now_p, "sent.contract_address", token_num, eth),
+        land_backed = land_backed_sql(now_p, "sent.contract_address", token_num, eth, fresh),
         nft_owner_at_fold = nft_owner_at_fold_sql("n", "c"),
     )
 }
@@ -844,8 +861,8 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
 /// (`shop.trade_listing_legs`): the static clauses held when the row was
 /// built, and the NFT row is the leg's copy of `shop.nft` (present, owner,
 /// transferred block), read against the published fold on this snapshot with
-/// each network's tail read once.
-fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64) -> String {
+/// each network's tail read once; `fresh` as in [`land_backed_sql`].
+fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64, fresh: bool) -> String {
     let nft_ready = crate::chain_index::catalogue::published_sql_on("c", now_p, eth, matic);
     format!(
         "(CASE WHEN t.land_branch
@@ -856,7 +873,7 @@ fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64) -> String {
               WHERE c.indexer = 'nft' AND c.network = t.network_key AND {nft_ready}
                 AND t.nft_present AND t.nft_owner = lower(t.signer) AND {nft_owner_at_fold}
           ) END)",
-        land_backed = land_backed_sql(now_p, "t.contract_address_sent", "t.token_num", eth),
+        land_backed = land_backed_sql(now_p, "t.contract_address_sent", "t.token_num", eth, fresh),
         nft_owner_at_fold = nft_owner_at_fold_tail_sql("n", "c", TransferTail::Listing),
     )
 }
@@ -924,6 +941,47 @@ fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'stati
 /// trade `t` and its received asset `recv`.
 pub(super) type TradeReads<'a> = &'a dyn Fn(super::shop::ShopListingType) -> String;
 
+/// Item keys a read is restricted to, as three bound `text[]` parameters of
+/// one length: each key's network (`shop.items.network`), contract and
+/// canonical item ID (`0` or `[1-9][0-9]{0,77}`, as `numeric::text` spells
+/// it). `unified_trades` then holds no item order and no listing leg of
+/// another item. Its rows remain a superset of the keys' rows: a read that
+/// keeps only the keys' items answers the same.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ItemKeysSql<'a> {
+    pub networks: &'a str,
+    pub contracts: &'a str,
+    pub items: &'a str,
+}
+
+impl ItemKeysSql<'_> {
+    /// The sent assets of the keys' item orders, on any network (a
+    /// superset), through `trade_assets_item_contract_item_idx`, whose
+    /// partial predicate the regex repeats so that the planner can use it.
+    fn sent_item_assets(&self) -> String {
+        format!(
+            "SELECT ai.asset_id FROM unnest({c}::text[], {i}::text[]) k(contract_address, item_id) \
+             JOIN shop.trade_assets_item ai ON ai.contract_address = k.contract_address AND ai.item_id = k.item_id \
+             AND ai.item_id ~ '^(0|[1-9][0-9]{{0,77}})$'",
+            c = self.contracts,
+            i = self.items,
+        )
+    }
+
+    /// A listing leg (`l`) of one of the keys, through
+    /// `trade_listing_legs_read_item`.
+    fn legs_predicate(&self) -> String {
+        format!(
+            "(lower(l.network), l.contract_address_sent, l.item_id) IN (\
+             SELECT k.network, k.contract_address, k.item_id::numeric \
+             FROM unnest({n}::text[], {c}::text[], {i}::text[]) k(network, contract_address, item_id))",
+            n = self.networks,
+            c = self.contracts,
+            i = self.items,
+        )
+    }
+}
+
 /// The CTE of `unified_trades` holding the `trade_events` cursors its
 /// listable check reads (`trade_events::trade_cursors_sql`), read once per
 /// statement rather than once per trade.
@@ -933,6 +991,125 @@ pub(super) fn trade_cursors_cte_sql(now_p: &str) -> String {
     format!(
         "{TRADE_CURSORS} AS MATERIALIZED ({})",
         super::trade_events::trade_cursors_sql(now_p)
+    )
+}
+
+/// When `unified_trades` is decided.
+#[derive(Clone, Copy)]
+pub(super) enum TradeTime<'a> {
+    /// At the bound clock `now` (a timestamp) with the trades floor `since`
+    /// (`trades::mirrored_since`): every clause, as every read applies it.
+    Live { now: &'a str, since: &'a str },
+    /// The LAND listing projection's decision (`land_listing`): expiry at
+    /// `cutoff`, and neither `effective_since`, the trades floor nor the
+    /// LAND fold's freshness, which its reader applies. The listable check
+    /// runs on the build cursor ([`build_cursors_cte_sql`]). Each row also
+    /// carries its legs' ids, those inputs and its verdict's height.
+    Decision { cutoff: &'a str },
+}
+
+impl TradeTime<'_> {
+    /// The clock the fragments that keep one read: `now`, or `cutoff`
+    /// (where only the non-LAND branch reads it, which a decision's LAND
+    /// scope never reaches).
+    fn clock(&self) -> &str {
+        match self {
+            Self::Live { now, .. } => now,
+            Self::Decision { cutoff } => cutoff,
+        }
+    }
+
+    fn live(&self) -> bool {
+        matches!(self, Self::Live { .. })
+    }
+
+    /// The trade `t` is open: not expired and effective (live), or not
+    /// expired at the cutoff (a decision).
+    fn open_sql(&self) -> String {
+        match self {
+            Self::Live { now, .. } => {
+                format!("t.expires_at > {now} AND t.effective_since <= {now}")
+            }
+            Self::Decision { cutoff } => format!("t.expires_at > {cutoff}"),
+        }
+    }
+
+    /// The trades floor on `t`, or TRUE for a decision.
+    fn counted_sql(&self) -> String {
+        match self {
+            Self::Live { since, .. } => super::trades::counted_sql("t.", since),
+            Self::Decision { .. } => "TRUE".to_string(),
+        }
+    }
+
+    /// A decision's extra columns, after the live row's: the sent and
+    /// received legs' ids (`sent`, `recv`), the clock inputs and the
+    /// verdict's height.
+    fn decision_columns(&self, sent: &str, recv: &str) -> String {
+        if self.live() {
+            return String::new();
+        }
+        format!(
+            ", {sent} AS sent_asset_id, {recv} AS received_asset_id, t.effective_since, t.mirrored_from, t.mirrored_at, \
+             (SELECT s.folded_block FROM shop.trade_chain_state s WHERE s.trade_id = t.id) AS verdict_block"
+        )
+    }
+}
+
+/// The build cursor of a decision, in [`TRADE_CURSORS`]' place: the served
+/// Ethereum chain at every height, its log caught up. The listable check
+/// then keeps every verdict that is open, settled and from a watched venue
+/// on that chain, at any height from 0, and reads no tail; the reader
+/// compares the verdict's height with the published fold.
+fn build_cursors_cte_sql() -> String {
+    let (eth, _) = served_chains();
+    format!(
+        "{TRADE_CURSORS} AS MATERIALIZED (SELECT 'ethereum'::text AS network, {eth}::bigint AS chain_id, \
+         9223372036854775807::bigint AS folded_block, true AS caught_up)"
+    )
+}
+
+/// The decision rows of `unified_trades` for the LAND listing projection
+/// (`land_listing`), selling from `contracts_p` (a bound `text[]`) with
+/// expiry at `cutoff_p` ([`TradeTime::Decision`]). Always the listing legs'
+/// composition, whatever `trade_listing::reads_enabled` says: the current
+/// networks' legs less the journaled trades, those trades read live, and the
+/// networks whose legs are not current read live, as
+/// [`unified_trades_cte_for_listing`] composes them with the legs on.
+pub(super) fn unified_trades_decision_cte(cutoff_p: &str, contracts_p: &str) -> String {
+    let time = TradeTime::Decision { cutoff: cutoff_p };
+    let kind = Some(super::shop::ShopListingType::Secondary);
+    format!(
+        "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        gate = super::trade_listing::gate_ctes_sql(),
+        tail = listing_nft_tail_ctes_sql(),
+        cursors = build_cursors_cte_sql(),
+        legs = unified_trades_legs_sql(
+            time,
+            TradeScope {
+                contracts: Some(contracts_p),
+                items: None,
+            },
+            kind,
+            None
+        ),
+        dirty = unified_trades_live_sql(
+            time,
+            Some(contracts_p),
+            kind,
+            "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
+            "TRUE",
+            None,
+        ),
+        stale = unified_trades_live_sql(
+            time,
+            Some(contracts_p),
+            kind,
+            "shop.trades t",
+            "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
+             AND lower(t.network) IN (SELECT network FROM trade_listing_gate WHERE NOT use_table)",
+            None,
+        ),
     )
 }
 
@@ -954,14 +1131,36 @@ pub(super) fn unified_trades_cte_for_listing(
     listing_type: Option<super::shop::ShopListingType>,
     reads: Option<TradeReads>,
 ) -> String {
+    unified_trades_cte_for_items(now_p, since_p, contracts_p, None, listing_type, reads)
+}
+
+/// [`unified_trades_cte_for_listing`], with its item orders and listing
+/// legs restricted to `items` when given ([`ItemKeysSql`]). NFT orders read
+/// live keep the contract scope alone: an ERC-721 token's item comes from
+/// its ID, which no index lists.
+pub(super) fn unified_trades_cte_for_items(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    items: Option<ItemKeysSql<'_>>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
     let cursors = trade_cursors_cte_sql(now_p);
+    let time = TradeTime::Live {
+        now: now_p,
+        since: since_p,
+    };
+    let scope = TradeScope {
+        contracts: contracts_p,
+        items,
+    };
     if !super::trade_listing::reads_enabled() {
         return format!(
             "{cursors}, unified_trades AS ({})",
-            unified_trades_live_sql(
-                now_p,
-                since_p,
-                contracts_p,
+            unified_trades_live_scoped_sql(
+                time,
+                scope,
                 listing_type,
                 "shop.trades t",
                 "TRUE",
@@ -973,20 +1172,18 @@ pub(super) fn unified_trades_cte_for_listing(
     let tail = listing_nft_tail_ctes_sql();
     format!(
         "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
-        legs = unified_trades_legs_sql(now_p, since_p, contracts_p, listing_type, reads),
-        dirty = unified_trades_live_sql(
-            now_p,
-            since_p,
-            contracts_p,
+        legs = unified_trades_legs_sql(time, scope, listing_type, reads),
+        dirty = unified_trades_live_scoped_sql(
+            time,
+            scope,
             listing_type,
             "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
             "TRUE",
             reads,
         ),
-        stale = unified_trades_live_sql(
-            now_p,
-            since_p,
-            contracts_p,
+        stale = unified_trades_live_scoped_sql(
+            time,
+            scope,
             listing_type,
             "shop.trades t",
             "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
@@ -994,6 +1191,14 @@ pub(super) fn unified_trades_cte_for_listing(
             reads,
         ),
     )
+}
+
+/// What `unified_trades` sells from: the contracts of a bound `text[]`, and
+/// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
+#[derive(Clone, Copy, Default)]
+struct TradeScope<'a> {
+    contracts: Option<&'a str>,
+    items: Option<ItemKeysSql<'a>>,
 }
 
 /// The live rows of `unified_trades`: the trades `trades_from` names (it
@@ -1004,9 +1209,24 @@ pub(super) fn unified_trades_cte_for_listing(
 /// accept (`idx_trade_assets_received_usd`), not from every trade's
 /// received asset.
 pub(super) fn unified_trades_live_sql(
-    now_p: &str,
-    since_p: &str,
+    time: TradeTime<'_>,
     contracts_p: Option<&str>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<TradeReads>,
+) -> String {
+    let contracts = TradeScope {
+        contracts: contracts_p,
+        items: None,
+    };
+    unified_trades_live_scoped_sql(time, contracts, listing_type, trades_from, scope, reads)
+}
+
+/// [`unified_trades_live_sql`] over the trades of `sells`.
+fn unified_trades_live_scoped_sql(
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
     listing_type: Option<super::shop::ShopListingType>,
     trades_from: &str,
     scope: &str,
@@ -1014,7 +1234,7 @@ pub(super) fn unified_trades_live_sql(
 ) -> String {
     use super::shop::ShopListingType::{Primary, Secondary};
     let arm = |kind: Option<super::shop::ShopListingType>, reads: Option<&str>| {
-        unified_trades_live_kind_sql(now_p, since_p, contracts_p, kind, trades_from, scope, reads)
+        unified_trades_live_kind_sql(time, sells, kind, trades_from, scope, reads)
     };
     match (listing_type, reads) {
         (None, Some(reads)) => [Primary, Secondary]
@@ -1025,11 +1245,12 @@ pub(super) fn unified_trades_live_sql(
 }
 
 /// [`unified_trades_live_sql`]'s rows of the trade kinds `listing_type`
-/// reads that `reads` accepts.
+/// reads that `reads` accepts. An arm of item orders alone with item keys
+/// starts from the keys' sent assets ([`ItemKeysSql::sent_item_assets`]),
+/// not from every sent asset of their contracts.
 fn unified_trades_live_kind_sql(
-    now_p: &str,
-    since_p: &str,
-    contracts_p: Option<&str>,
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
     listing_type: Option<super::shop::ShopListingType>,
     trades_from: &str,
     scope: &str,
@@ -1038,9 +1259,17 @@ fn unified_trades_live_kind_sql(
     // Two price legs can share a materialized CTE. Filter the trade kind
     // before it verifies rows that neither leg can use.
     let trade_kind = trade_kind_sql(listing_type);
-    let of = contracts_p
+    let contracts = sells
+        .contracts
         .map(|p| format!(" AND sent.contract_address IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
+    let items = match (sells.items, listing_type) {
+        (Some(keys), Some(super::shop::ShopListingType::Primary)) => {
+            format!(" AND sent.id IN ({})", keys.sent_item_assets())
+        }
+        _ => String::new(),
+    };
+    let of = format!("{contracts}{items}");
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
     let item_num = uint_or_null("sent_item.item_id");
@@ -1052,7 +1281,7 @@ fn unified_trades_live_kind_sql(
                   recv.asset_type::int4 AS received_asset_type, \
                   recv.contract_address AS received_contract, \
                   recv_erc20.amount AS amount_received, \
-                  recv.beneficiary AS beneficiary \
+                  recv.beneficiary AS beneficiary{decision} \
            FROM {trades_from} \
            JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent'{of} \
            LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
@@ -1060,7 +1289,7 @@ fn unified_trades_live_kind_sql(
            JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
            WHERE {trade_kind} AND ({scope}) \
-             AND t.expires_at > {now_p} AND t.effective_since <= {now_p}{reads} \
+             AND {open}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
              AND {counted} \
@@ -1072,8 +1301,10 @@ fn unified_trades_live_kind_sql(
         served = served_chain_sql("t"),
         shift = ITEM_ID_SHIFT,
         listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
-        backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
-        counted = super::trades::counted_sql("t.", since_p),
+        backed = nft_trade_backed_sql(time.clock(), &token_num, eth, matic, time.live()),
+        counted = time.counted_sql(),
+        open = time.open_sql(),
+        decision = time.decision_columns("sent.id", "recv.id"),
         item_checks = item_order_checks_sql("sent.contract_address", &item_num),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
@@ -1081,11 +1312,11 @@ fn unified_trades_live_kind_sql(
 
 /// Part (A) of `unified_trades`: the listing legs of the networks whose legs
 /// are current, less the trades the journal names, through the same
-/// read-time fragments as the live rows.
+/// read-time fragments as the live rows. With item keys, each leg is one of
+/// the keys' items, of either kind ([`ItemKeysSql::legs_predicate`]).
 fn unified_trades_legs_sql(
-    now_p: &str,
-    since_p: &str,
-    contracts_p: Option<&str>,
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
     listing_type: Option<super::shop::ShopListingType>,
     reads: Option<TradeReads>,
 ) -> String {
@@ -1099,15 +1330,22 @@ fn unified_trades_legs_sql(
         )),
         (kind, reads) => kind.zip(reads).map(|(k, r)| r(k)),
     };
-    let of = contracts_p
+    let contracts = sells
+        .contracts
         .map(|p| format!(" AND l.contract_address_sent IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
+    let items = sells
+        .items
+        .map(|keys| format!(" AND {}", keys.legs_predicate()))
+        .unwrap_or_default();
+    let of = format!("{contracts}{items}");
     let (eth, matic) = served_chains();
     format!(
         "SELECT t.id, t.type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.trade_contract, \
                 t.contract_address_sent, t.item_id, t.token_id, t.received_asset_type, t.received_contract, \
-                t.amount_received, t.beneficiary \
-           FROM (SELECT l.trade_id AS id, l.type, l.signer, l.created_at, l.expires_at, l.effective_since, \
+                t.amount_received, t.beneficiary{decision} \
+           FROM (SELECT l.trade_id AS id, l.sent_asset_id, l.received_asset_id, l.type, l.signer, l.created_at, \
+                        l.expires_at, l.effective_since, \
                         l.network, l.network_key, l.chain_id, l.trade_contract AS contract, l.trade_contract, \
                         l.hashed_signature, l.mirrored_from, l.mirrored_at, l.contract_address_sent, l.item_id, \
                         l.item_num, l.token_num, l.token_id, l.received_asset_type, l.received_contract, \
@@ -1119,7 +1357,7 @@ fn unified_trades_legs_sql(
                                    WHERE d.network = l.network_key AND d.trade_id = l.trade_id){of}) t \
            CROSS JOIN LATERAL (SELECT t.received_asset_type AS asset_type, t.received_contract AS contract_address) recv \
            WHERE {trade_kind} \
-             AND t.expires_at > {now_p} AND t.effective_since <= {now_p}{reads} \
+             AND {open}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
              AND {counted} \
@@ -1128,8 +1366,10 @@ fn unified_trades_legs_sql(
              AND {item_checks}",
         served = served_chain_sql("t"),
         listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
-        backed = nft_leg_backed_sql(now_p, eth, matic),
-        counted = super::trades::counted_sql("t.", since_p),
+        backed = nft_leg_backed_sql(time.clock(), eth, matic, time.live()),
+        counted = time.counted_sql(),
+        open = time.open_sql(),
+        decision = time.decision_columns("t.sent_asset_id", "t.received_asset_id"),
         item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
         reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
     )
@@ -3930,6 +4170,7 @@ mod tests {
             "1::numeric",
             ChainNet::Ethereum.testnet_chain_id(),
             ChainNet::Matic.testnet_chain_id(),
+            true,
         );
         let query = format!(
             "SELECT {backed} FROM (SELECT 'ETHEREUM' AS network, $2::text AS signer, gen_random_uuid() AS id) t
@@ -3976,6 +4217,7 @@ mod tests {
             "1::numeric",
             ChainNet::Ethereum.testnet_chain_id(),
             ChainNet::Matic.testnet_chain_id(),
+            true,
         );
         let query = format!(
             "SELECT {backed} FROM (SELECT 'MATIC' AS network, $2::text AS signer, gen_random_uuid() AS id) t

@@ -553,8 +553,7 @@ fn requested_items_cte(b: &mut Builder, ids: &[String], served: &ServedItems) ->
 /// legs by the page item's key, then apply the live listing predicates.
 fn keyed_item_offers(now: &str, since: &str) -> String {
     let offers = super::catalog::unified_trades_live_sql(
-        now,
-        since,
+        super::catalog::TradeTime::Live { now, since },
         None,
         Some(super::shop::ShopListingType::Primary),
         "matching_assets k CROSS JOIN shop.trades t",

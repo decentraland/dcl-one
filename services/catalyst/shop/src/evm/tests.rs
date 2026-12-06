@@ -4910,6 +4910,8 @@ struct ScriptedChain {
     /// Hashes whose receipt reports a revert.
     reverted: Mutex<Vec<String>>,
     accepted: Mutex<Vec<Vec<u8>>>,
+    /// Every `eth_sendRawTransaction` request, whatever it was answered.
+    send_attempts: std::sync::atomic::AtomicU32,
     mint: Mutex<Option<(Address, Address)>>,
 }
 
@@ -4982,6 +4984,9 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                 )))
             }
             "eth_sendRawTransaction" => {
+                chain
+                    .send_attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if !ScriptedChain::take(&chain.pass_sends) && ScriptedChain::take(&chain.drop_sends)
                 {
                     return fail("upstream request timeout");
@@ -5706,6 +5711,60 @@ async fn a_known_look_between_two_dead_looks_releases_nothing() {
     let row = recorded_purchase(&pool, &key).await;
     assert_eq!((row.status.as_str(), row.tx_hash), ("sent", Some(recorded)));
     assert_eq!(dead_seen(&pool, &key).await, (true, None));
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A node that finds the recorded transaction queued behind a free nonce
+/// contradicts an earlier dead look, though the bytes stay back until the
+/// nonces below it are held: the look clears the dead look and sends
+/// nothing, so dead again ten minutes after the first look is a fresh first
+/// look, not a release.
+#[tokio::test]
+async fn a_known_look_behind_a_free_nonce_clears_a_dead_look_and_sends_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    // Another sender's transaction holds nonce 0, so the buy signs at 1.
+    chain.taken_nonces.store(1, SeqCst);
+    let (app, key, body, recorded) = recorded_unsent_name_buy(&pool, &chain, "queued").await;
+
+    // A backend where a finalized transaction holds nonce 1 notes a dead look.
+    chain.taken_nonces.store(2, SeqCst);
+    chain.finalized_taken_nonces.store(2, SeqCst);
+    let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504);
+    assert_eq!(dead_seen(&pool, &key).await, (true, None));
+    age_dead_look(&pool, &key, 11, None).await;
+
+    // Another backend has nonce 0 free and the recorded transaction queued at 1.
+    chain.taken_nonces.store(0, SeqCst);
+    chain.finalized_taken_nonces.store(0, SeqCst);
+    chain.known.lock().unwrap().push(recorded.clone());
+    let attempts = chain.send_attempts.load(SeqCst);
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    assert_eq!(
+        dead_seen(&pool, &key).await,
+        (false, None),
+        "the known look clears it"
+    );
+    assert_eq!(
+        chain.send_attempts.load(SeqCst),
+        attempts,
+        "nothing sent behind the free nonce"
+    );
+
+    chain.known.lock().unwrap().clear();
+    chain.taken_nonces.store(2, SeqCst);
+    chain.finalized_taken_nonces.store(2, SeqCst);
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "a fresh first look, not a release: {reply}");
+    let row = recorded_purchase(&pool, &key).await;
+    assert_eq!((row.status.as_str(), row.tx_hash), ("sent", Some(recorded)));
+    assert_eq!(dead_seen(&pool, &key).await, (true, None));
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts);
     delete_key(&pool, "broker_purchases", &key).await;
 }
 
