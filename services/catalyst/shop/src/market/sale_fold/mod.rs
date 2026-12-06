@@ -273,11 +273,15 @@ async fn inputs(
         backfill_pending = super::nft_index::BACKFILL_PENDING_SQL,
     )))
         .bind(net.db_name()).fetch_one(&mut *c).await?;
-    let undiscovered:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM shop.collections c JOIN shop.chain_cursor n ON n.network=c.network AND n.indexer='nft'
-         WHERE c.network=$1 AND c.created_at<=n.last_block_time AND NOT EXISTS
-           (SELECT FROM shop.nft_contract k WHERE k.network=c.network AND k.contract_address=c.contract_address))")
-        .bind(net.db_name()).fetch_one(&mut *c).await?;
+    // A collection created by the nft walk's last block time that the walk
+    // has no watch for: the set triggers keep exact at every commit
+    // (`shop.nft_watch_missing`). Its earliest creation time is the first
+    // entry of its (network, created_at) index, so the read is one probe
+    // whatever the set holds, not a probe of every collection for its watch.
+    let undiscovered: bool = sqlx::query_scalar(UNDISCOVERED_SQL)
+        .bind(net.db_name())
+        .fetch_one(&mut *c)
+        .await?;
     // A Bought line outside the current catalogue may name a late genuine
     // collection. Only a complete factory walk through that purchase can
     // distinguish it from an unrelated address.
@@ -1027,6 +1031,119 @@ pub(super) async fn pass(pool: &PgPool, rpc: &Rpc<'_>, net: ChainNet) -> anyhow:
             .increment(1);
     }
     Ok(())
+}
+
+/// Whether `$1` has a collection created by its nft walk's last block time
+/// that the walk has no watch for (`sale_fold::inputs`).
+const UNDISCOVERED_SQL: &str = "SELECT coalesce((SELECT min(m.created_at) FROM shop.nft_watch_missing m WHERE m.network = $1) \
+     <= (SELECT n.last_block_time FROM shop.chain_cursor n WHERE n.indexer = 'nft' AND n.network = $1), false)";
+
+#[cfg(test)]
+mod undiscovered_tests {
+    use sqlx::PgPool;
+
+    /// The anti-join the coverage check read before the set.
+    const ANTI_JOIN: &str = "SELECT EXISTS(SELECT FROM shop.collections c JOIN shop.chain_cursor n \
+             ON n.network = c.network AND n.indexer = 'nft' \
+         WHERE c.network = $1 AND c.created_at <= n.last_block_time AND NOT EXISTS \
+             (SELECT FROM shop.nft_contract k WHERE k.network = c.network AND k.contract_address = c.contract_address))";
+
+    async fn both(pool: &PgPool, step: &str) -> [bool; 2] {
+        let mut answers = [false; 2];
+        for (i, network) in ["matic", "ethereum"].into_iter().enumerate() {
+            let check: bool = sqlx::query_scalar(super::UNDISCOVERED_SQL)
+                .bind(network)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            let old: bool = sqlx::query_scalar(ANTI_JOIN)
+                .bind(network)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert_eq!(check, old, "{step}: {network}");
+            answers[i] = check;
+        }
+        answers
+    }
+
+    async fn run(pool: &PgPool, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn cursor(pool: &PgPool, network: &str, time: Option<i64>) {
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, full_history, last_block_time) \
+             VALUES ('nft', $1, 1, 1, true, $2) \
+             ON CONFLICT (indexer, network) DO UPDATE SET last_block_time = EXCLUDED.last_block_time",
+        )
+        .bind(network)
+        .bind(time)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn collection(network: &str, address: &str, created_at: i64) -> String {
+        format!(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, \
+                 is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+             VALUES ('{network}', '{address}', 1, 'c', '{address}', '{address}', 'urn:{address}', true, true, false, \
+                 {created_at}, 0, 0, timezone('UTC', now()))"
+        )
+    }
+
+    /// The check reads what the anti-join read, on both networks, around the
+    /// nft walk's time: an unwatched collection created at that time counts,
+    /// one created after it does not, a watched one never does, and neither
+    /// does any collection of a network whose walk has no time.
+    #[tokio::test]
+    async fn the_check_answers_as_the_anti_join() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let (a, b, e) = (
+            "0x00000000000000000000000000000000000000a1",
+            "0x00000000000000000000000000000000000000b1",
+            "0x00000000000000000000000000000000000000e1",
+        );
+        assert_eq!(both(&pool, "empty").await, [false, false]);
+        run(&pool, &collection("matic", a, 100)).await;
+        run(&pool, &collection("ethereum", e, 50)).await;
+        assert_eq!(both(&pool, "no walk").await, [false, false]);
+        cursor(&pool, "matic", None).await;
+        cursor(&pool, "ethereum", None).await;
+        assert_eq!(both(&pool, "a walk with no time").await, [false, false]);
+        cursor(&pool, "matic", Some(99)).await;
+        cursor(&pool, "ethereum", Some(49)).await;
+        assert_eq!(both(&pool, "created after the walk").await, [false, false]);
+        cursor(&pool, "matic", Some(100)).await;
+        assert_eq!(
+            both(&pool, "created at the walk's time").await,
+            [true, false]
+        );
+        cursor(&pool, "ethereum", Some(1_000)).await;
+        assert_eq!(both(&pool, "both networks").await, [true, true]);
+        run(
+            &pool,
+            &format!("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', '{a}', 1)"),
+        )
+        .await;
+        assert_eq!(both(&pool, "watched").await, [false, true]);
+        run(&pool, &collection("matic", b, 101)).await;
+        assert_eq!(both(&pool, "a later one").await, [false, true]);
+        cursor(&pool, "matic", Some(101)).await;
+        assert_eq!(both(&pool, "the walk reaches it").await, [true, true]);
+        run(
+            &pool,
+            &format!("DELETE FROM shop.collections WHERE contract_address IN ('{b}', '{e}')"),
+        )
+        .await;
+        assert_eq!(both(&pool, "deleted").await, [false, false]);
+    }
 }
 
 /// A published sales history written directly, for a test of what a reader

@@ -8161,6 +8161,61 @@ registered address when the requested window overlaps its recorded backfill.
 Newly discovered contracts enter through the existing backfill lane when
 they predate the live window.
 
+### Collections without an NFT watch
+
+`shop.nft_watch_missing` holds each `shop.collections` row with no
+`shop.nft_contract` row for its network and address, with its `created_at`.
+The sales fold does not publish a network while the set holds one of its
+collections created at or before the NFT cursor's `last_block_time`: the NFT
+walk has not discovered that collection, so sales of its tokens may be
+missing. The fold compares the network's earliest `created_at` in the set,
+the first entry of `nft_watch_missing_created_idx` (network, `created_at`),
+with that time: one probe whatever the set holds, instead of an anti-join
+over every collection.
+
+Statement triggers on both tables keep the set equal to that anti-join at
+every commit, whichever binary writes:
+
+- A collection insert or delete adds or removes its row. An update that
+  changes no network, address or `created_at` returns before taking
+  anything; one that does removes the old keys and adds the new ones that
+  have no watch.
+- A watch insert removes its collections and a watch delete adds them back.
+  An update that moves a watch to another network or address does both, for
+  the old key and the new. Updates of its backfill progress do nothing.
+
+Before it reconciles, each trigger takes the networks its statement touches,
+old and new, in `shop.nft_watch_fence`: `shop.take_nft_watch_fence` updates
+each distinct network's row once, in name order. Two writers on a network
+therefore meet on that row. Under READ COMMITTED the second waits, and its
+next statement sees the first's commit. Under REPEATABLE READ the second
+fails with a serialization failure (40001); the NFT window, the collections
+publication and the mirror page each fail their pass, and the next pass
+redoes the whole transaction. A fence row the writer's snapshot cannot see is
+also a serialization failure, never a skipped update. Every production writer
+of the two tables writes one network per transaction. A transaction that
+writes both networks must take both first, with one `shop.take_nft_watch_fence`
+call over both, so two such writers never wait on each other in opposite
+orders. Readers take nothing: the set and its sources are read in one
+snapshot.
+
+Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
+that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
+the rows instead. Truncating one during drained maintenance needs its triggers
+disabled and the set rebuilt afterwards from the anti-join:
+
+```sql
+DELETE FROM shop.nft_watch_missing;
+INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+SELECT c.network, c.contract_address, c.created_at FROM shop.collections c
+WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                  WHERE k.network = c.network AND k.contract_address = c.contract_address);
+```
+
+The schema object pass creates the tables, the function and the triggers,
+with no migration step. It seeds the fence rows and the set after both
+tables' triggers exist, so a write the seed waited for is already in the set.
+
 ### Mainnet catalogue cutover
 
 The mainnet mirror posture defaults to `matic,ethereum` with the

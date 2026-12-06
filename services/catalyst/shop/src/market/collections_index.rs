@@ -4973,6 +4973,117 @@ mod tests {
         assert!(key.contains("matic:index@97895000#"), "{key}");
     }
 
+    /// A publication at REPEATABLE READ whose projection writes a collection
+    /// while another writer holds Polygon's missing-watch fence (a watch
+    /// deleted, not committed) fails its close as a serialization failure and
+    /// keeps the standing publication; the next pass publishes, and the
+    /// missing-watch set stays the anti-join.
+    #[tokio::test]
+    async fn a_publish_at_repeatable_read_retries_past_the_watch_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let watched = "0x00000000000000000000000000000000000000e1";
+        sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 1)")
+            .bind(watched)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM shop.nft_contract WHERE contract_address = $1")
+            .bind(watched)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let repeatable = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("default_transaction_isolation", "repeatable read")]),
+            )
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let pass = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {});
+        let release = async {
+            let wait = async {
+                loop {
+                    let n: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if n > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+                .await
+                .expect("the publication waits on the fence");
+            held.commit().await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(pass, release);
+        let err = failed.unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "40001")),
+            "{err:#}"
+        );
+        assert_eq!(
+            standing(&pool).await,
+            (Some(97_700_000), 0, Some(97_700_000), 97_895_000),
+            "the standing publication is kept"
+        );
+        let out = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let (set, live): (Vec<String>, Vec<String>) = (
+            sqlx::query_scalar("SELECT contract_address::text FROM shop.nft_watch_missing ORDER BY 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            sqlx::query_scalar(
+                "SELECT c.contract_address::text FROM shop.collections c WHERE NOT EXISTS ( \
+                     SELECT 1 FROM shop.nft_contract k WHERE k.network = c.network AND k.contract_address = c.contract_address) \
+                 ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        );
+        assert_eq!(set, live);
+        assert!(set.contains(&CREATED.to_string()), "{set:?}");
+        repeatable.close().await;
+    }
+
     #[tokio::test]
     async fn pending_factory_hint_index_upgrades_without_changing_hints() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {

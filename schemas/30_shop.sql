@@ -702,6 +702,222 @@ CREATE TABLE shop.nft_contract (
     CONSTRAINT nft_contract_backfill_progress CHECK (backfilled_to_block IS NULL OR (backfill_from_block IS NOT NULL AND backfilled_to_block < walked_from_block))
 );
 
+-- The collections without an nft walk watch (`shop.nft_contract` row), with
+-- their creation time: the sales fold's coverage check, and the reads that
+-- admit a latest sale through it, ask whether any was created by the walk's
+-- last block time (`sale_fold::inputs`), reading this set instead of probing
+-- every collection. Statement triggers on both tables keep it exact at every
+-- commit, whichever binary writes, each first taking its networks' rows of
+-- `shop.nft_watch_fence`.
+CREATE TABLE shop.nft_watch_missing (
+    network text NOT NULL,
+    contract_address varchar(42) NOT NULL,
+    created_at bigint NOT NULL,
+    PRIMARY KEY (network, contract_address)
+);
+
+-- The coverage check: the network's earliest created_at, its first entry,
+-- against the walk's time.
+CREATE INDEX nft_watch_missing_created_idx ON shop.nft_watch_missing (network, created_at);
+
+-- One row per network, which every trigger keeping `shop.nft_watch_missing`
+-- updates before it reads either table or writes the set: one writer at a
+-- time per network, until it commits. A writer at READ COMMITTED waits for
+-- the previous one and its next statements see what that one committed; one
+-- at REPEATABLE READ or SERIALIZABLE whose snapshot is older than the row's
+-- last update fails with a serialization failure and its job retries the
+-- whole transaction. A row its snapshot cannot see (the snapshot predates
+-- these objects) is the same failure. Writers keep to one network per
+-- transaction; one that writes several takes their rows in network order
+-- before its first write (`take_nft_watch_fence` does, for one statement).
+CREATE TABLE shop.nft_watch_fence (
+    network text PRIMARY KEY,
+    generation bigint NOT NULL DEFAULT 0,
+    CONSTRAINT nft_watch_fence_network_known CHECK (network IN ('ethereum', 'matic'))
+);
+
+CREATE FUNCTION shop.take_nft_watch_fence(networks text[]) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+    net text;
+BEGIN
+    FOR net IN SELECT DISTINCT n FROM unnest(networks) AS n ORDER BY n LOOP
+        UPDATE shop.nft_watch_fence SET generation = generation + 1 WHERE network = net;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'the nft watch fence of % is not in this snapshot', net
+                USING ERRCODE = 'serialization_failure';
+        END IF;
+    END LOOP;
+END;
+$$;
+
+-- A collection inserted, deleted, or updated in its identity or creation
+-- time: the set follows. An update that changes neither takes nothing.
+CREATE FUNCTION shop.keep_nft_watch_missing_collections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM new_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM new_rows));
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT n.network, n.contract_address, n.created_at FROM new_rows n
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = n.network AND k.contract_address = n.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM old_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM old_rows));
+        DELETE FROM shop.nft_watch_missing m USING old_rows o
+        WHERE m.network = o.network AND m.contract_address = o.contract_address;
+    ELSE
+        -- The rows whose identity or creation time the statement changed:
+        -- the old values gone, the new ones come.
+        IF NOT EXISTS (
+            SELECT network, contract_address, created_at FROM old_rows
+            EXCEPT ALL SELECT network, contract_address, created_at FROM new_rows
+        ) AND NOT EXISTS (
+            SELECT network, contract_address, created_at FROM new_rows
+            EXCEPT ALL SELECT network, contract_address, created_at FROM old_rows
+        ) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(
+            SELECT network FROM (SELECT network, contract_address, created_at FROM old_rows
+                                 EXCEPT ALL SELECT network, contract_address, created_at FROM new_rows) g
+            UNION
+            SELECT network FROM (SELECT network, contract_address, created_at FROM new_rows
+                                 EXCEPT ALL SELECT network, contract_address, created_at FROM old_rows) c));
+        DELETE FROM shop.nft_watch_missing m
+        USING (SELECT network, contract_address, created_at FROM old_rows
+               EXCEPT ALL SELECT network, contract_address, created_at FROM new_rows) g
+        WHERE m.network = g.network AND m.contract_address = g.contract_address;
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT c.network, c.contract_address, c.created_at
+        FROM (SELECT network, contract_address, created_at FROM new_rows
+              EXCEPT ALL SELECT network, contract_address, created_at FROM old_rows) c
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = c.network AND k.contract_address = c.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+-- A watch inserted, deleted, or moved to another identity: the set follows.
+-- An update that keeps every identity (the walk's progress) takes nothing.
+CREATE FUNCTION shop.keep_nft_watch_missing_contracts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM new_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM new_rows));
+        DELETE FROM shop.nft_watch_missing m USING new_rows n
+        WHERE m.network = n.network AND m.contract_address = n.contract_address;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM old_rows) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(SELECT network FROM old_rows));
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT c.network, c.contract_address, c.created_at
+        FROM old_rows o JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = o.network AND k.contract_address = o.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    ELSE
+        -- Only identities moved matter: the old ones lost their watch, the
+        -- new ones gained one.
+        IF NOT EXISTS (
+            SELECT network, contract_address FROM old_rows
+            EXCEPT ALL SELECT network, contract_address FROM new_rows
+        ) AND NOT EXISTS (
+            SELECT network, contract_address FROM new_rows
+            EXCEPT ALL SELECT network, contract_address FROM old_rows
+        ) THEN
+            RETURN NULL;
+        END IF;
+        PERFORM shop.take_nft_watch_fence(ARRAY(
+            SELECT network FROM (SELECT network, contract_address FROM old_rows
+                                 EXCEPT ALL SELECT network, contract_address FROM new_rows) g
+            UNION
+            SELECT network FROM (SELECT network, contract_address FROM new_rows
+                                 EXCEPT ALL SELECT network, contract_address FROM old_rows) c));
+        DELETE FROM shop.nft_watch_missing m
+        USING (SELECT network, contract_address FROM new_rows
+               EXCEPT ALL SELECT network, contract_address FROM old_rows) c
+        WHERE m.network = c.network AND m.contract_address = c.contract_address;
+        INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+        SELECT c.network, c.contract_address, c.created_at
+        FROM (SELECT network, contract_address FROM old_rows
+              EXCEPT ALL SELECT network, contract_address FROM new_rows) g
+        JOIN shop.collections c ON c.network = g.network AND c.contract_address = g.contract_address
+        WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                          WHERE k.network = g.network AND k.contract_address = g.contract_address)
+        ON CONFLICT (network, contract_address) DO UPDATE SET created_at = EXCLUDED.created_at;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION shop.refuse_nft_watch_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'shop.% is not truncated online: delete its rows instead, or truncate it during drained maintenance with its triggers disabled and reseed shop.nft_watch_missing', TG_TABLE_NAME;
+END;
+$$;
+
+CREATE TRIGGER collections_nft_watch_insert
+AFTER INSERT ON shop.collections
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_collections();
+
+CREATE TRIGGER collections_nft_watch_update
+AFTER UPDATE ON shop.collections
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_collections();
+
+CREATE TRIGGER collections_nft_watch_delete
+AFTER DELETE ON shop.collections
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_collections();
+
+CREATE TRIGGER collections_refuse_truncate
+BEFORE TRUNCATE ON shop.collections
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_nft_watch_truncate();
+
+CREATE TRIGGER nft_contract_nft_watch_insert
+AFTER INSERT ON shop.nft_contract
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_contracts();
+
+CREATE TRIGGER nft_contract_nft_watch_update
+AFTER UPDATE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_contracts();
+
+CREATE TRIGGER nft_contract_nft_watch_delete
+AFTER DELETE ON shop.nft_contract
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION shop.keep_nft_watch_missing_contracts();
+
+CREATE TRIGGER nft_contract_refuse_truncate
+BEFORE TRUNCATE ON shop.nft_contract
+FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_nft_watch_truncate();
+
+-- An upgraded database fills both once, after the triggers, whose locks on
+-- the two tables hold back concurrent writers until the migration commits.
+INSERT INTO shop.nft_watch_fence (network) VALUES ('ethereum'), ('matic');
+INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+SELECT c.network, c.contract_address, c.created_at FROM shop.collections c
+WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                  WHERE k.network = c.network AND k.contract_address = c.contract_address);
+
 -- The nft log. `contract_address`/`token_id` name the asset (the emitter for
 -- a transfer, a v1 issue, a name and a LAND/Estate data event; the order's
 -- nftAddress for the three legacy order kinds, whose emitter is the
