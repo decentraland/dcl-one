@@ -271,10 +271,13 @@ CREATE INDEX token_name_long_writer_idx ON land_authz.token_name_rank (token_add
     WHERE octet_length(name) > 2000;
 
 -- Only an insertion or change of an oversize name needs a new ordinal.
--- A conflicting repeatable-read writer must retry with a fresh snapshot.
+-- Its one row is created with the rank, and every writer that places an
+-- oversize name updates it: a repeatable-read writer whose snapshot cannot
+-- see the current row, or a newer writer's update, retries with a fresh one.
 CREATE TABLE land_authz.long_name_writer (
     singleton boolean PRIMARY KEY CHECK (singleton)
 );
+INSERT INTO land_authz.long_name_writer (singleton) VALUES (true);
 
 -- Folds can visit the same keys in opposite orders. Acquire one lock
 -- before either source statement locks its first token. Readers never
@@ -325,7 +328,7 @@ $$;
 CREATE FUNCTION land_authz.rank_land_name() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'TRUNCATE' THEN
-        UPDATE land_authz.token_name_rank SET name = NULL WHERE name IS NOT NULL;
+        UPDATE land_authz.token_name_rank SET name = NULL, long_order = NULL WHERE name IS NOT NULL;
         DELETE FROM land_authz.token_name_rank WHERE NOT owned AND name IS NULL;
         RETURN NULL;
     END IF;
@@ -335,15 +338,19 @@ BEGIN
     END IF;
     IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND
         (OLD.token_address, OLD.token_id) <> (NEW.token_address, NEW.token_id)) THEN
-        UPDATE land_authz.token_name_rank SET name = NULL
+        UPDATE land_authz.token_name_rank SET name = NULL, long_order = NULL
         WHERE token_address = OLD.token_address AND token_id = OLD.token_id;
         DELETE FROM land_authz.token_name_rank WHERE token_address = OLD.token_address
             AND token_id = OLD.token_id AND NOT owned AND name IS NULL;
     END IF;
     IF TG_OP <> 'DELETE' THEN
+        -- A changed name loses its ordinal here, before either statement
+        -- batch of an upsert places names against the others' ordinals.
         INSERT INTO land_authz.token_name_rank (token_address, token_id, name)
         VALUES (NEW.token_address, NEW.token_id, NEW.name)
-        ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name;
+        ON CONFLICT (token_address, token_id) DO UPDATE SET name = EXCLUDED.name,
+            long_order = CASE WHEN land_authz.token_name_rank.name IS NOT DISTINCT FROM EXCLUDED.name
+                              THEN land_authz.token_name_rank.long_order END;
         IF NEW.name IS NULL THEN
             DELETE FROM land_authz.token_name_rank WHERE token_address = NEW.token_address
                 AND token_id = NEW.token_id AND NOT owned AND name IS NULL;
@@ -460,8 +467,11 @@ DECLARE
     id numeric;
     existing bigint;
 BEGIN
-    INSERT INTO land_authz.long_name_writer (singleton) VALUES (true)
-    ON CONFLICT (singleton) DO UPDATE SET singleton = EXCLUDED.singleton;
+    UPDATE land_authz.long_name_writer SET singleton = true WHERE singleton;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'the oversize LAND name order is newer than this transaction''s snapshot'
+            USING ERRCODE = 'serialization_failure', HINT = 'Retry the transaction.';
+    END IF;
     IF cardinality(ids) > 256 THEN
         SELECT count(*) INTO existing FROM land_authz.token_name_rank
         WHERE token_address = registry AND octet_length(name) > 2000;
