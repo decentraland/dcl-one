@@ -237,8 +237,8 @@ Explorer's wgpu (upstream `v24.0.5` plus the series in `rendering/bevy-explorer/
 
 The headless binary applies these at startup (`src/bin/headless.rs`); the server image sets
 none of them. The JS sidecar inherits the engine's environment. The settings marked
-`--orchestrated` spend CPU to hold less memory, which pays on a packed server node: a
-production server is always orchestrated, and a local run keeps the allocators' defaults.
+`--orchestrated` spend CPU to hold less memory, which pays on a packed server node: a production
+server is always orchestrated, and a local run keeps the allocators' default tuning.
 
 | Setting | What it is | Default | Applies to | Override |
 |---|---|---|---|---|
