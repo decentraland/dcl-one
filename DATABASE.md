@@ -4176,6 +4176,47 @@ index: drop it before retrying).
 `client_events_seq_idx` serves the cursor scan and
 `client_events_session_moves_idx` traveler's read-back of one session.
 
+Account clusters (`social/src/segment_webhooks/clusters.rs`) read the
+verified login rows (`logged-in`, `logged-in-cached`, about one per session
+start, far fewer than the moves): after a new login row is stored, one
+distinct-wallet read for its IP and one for its anonymous id, each stopped
+after four wallets, through `client_events_login_ip_idx (ip, address)` and
+`client_events_login_anonymous_idx (anonymous_id, address)`. The read is a
+skip scan (a recursive CTE): each step is one index seek to the first
+address past the previous wallet, so a wallet's repeated logins from one
+identifier cost one seek, and a read stopped after `n` wallets does at most
+`n + 1` seeks however long the history (an identifier with fewer wallets
+stops at its last). A plain `DISTINCT ... LIMIT` would walk every repeated
+login row before the next wallet; the regression test runs `EXPLAIN ANALYZE`
+on three wallets of 5,000 logins each plus a fourth and checks that at most
+one row is read a wallet. A login that
+joins an identifier shared by more than three wallets is counted
+(`explorer_account_cluster_logins_count`, by kind) and logged without the
+wallets. The operator's `GET /events-notifier/admin/clusters` (bearer
+`CATALYRST_SEGMENT_ADMIN_TOKEN`: an operator secret of at least 32 bytes,
+from the environment or `_FILE`, refused on argv; unset, every request is
+refused) reads a wallet's newest 500 logins through
+`client_events_login_address_idx (address, created_at)`, takes at most 20 of
+their identifiers and lists at most 50 wallets each. The three indexes are
+partial on login rows, so no other event maintains them; no table is added,
+the clusters live as long as the rows (the purge's retention) and a
+redelivered login neither adds a row nor counts again. A cluster is
+evidence, never a flag: its identifiers are the client's words and its
+wallets the owners of replayable chains, so anyone holding a player's chain
+can tie that wallet to an identifier of their choosing. The anonymous id is
+`context.launcher_anonymous_id`, or a Bevy event's `userId` (the
+installation's UUID, lower case) when the event reports no launcher id. An
+existing database gains the indexes from the object pass, one heap scan each
+inside the migrate transaction (the 2M-row builds above took under 0.4 s);
+to take them off the migrate window, build them first with `CREATE INDEX
+CONCURRENTLY` and the definitions of `schemas/40_social.sql`.
+
+`SEGMENT_DENIED_ANONYMOUS_IDS` is a validated in-memory operator set, at
+most 1,000 identifiers of 128 bytes each, empty by default. Its exact lookup
+runs before telemetry and checkpoint writes using the resolved launcher id
+or Bevy installation fallback (web uses `anonymousId`). It adds no database
+read or retained row; changing identifiers evades this advisory intake control.
+
 ## Onboarding checkpoints workload
 
 `POST /onboarding/checkpoint` and `GET /onboarding/pending-nudges?sequence=1..3`
@@ -4185,8 +4226,15 @@ keep the auth server's onboarding component (`decentraland/auth-server`
 `explore_api.onboarding_checkpoints` (`schemas/11_explore_api.sql`) over the
 explore pool, so every `apis` replica the gateway picks reads what any other
 wrote and a restart loses nothing. Writers: the auth server's checkpoint posts
-(1-7 per onboarding user) and the Segment `/forward` webhook's CP7 for a
-verified wallet (`social::segment_webhooks`), each a request. Reader: the
+(1-7 per onboarding user), the Segment `/forward` webhook's CP7 for a
+verified wallet and the Segment `/forward-onboarding-checkpoint` webhook's
+1-7 for the signer of a fresh body-bound wallet request
+(`social::segment_webhooks`), each a request. The independent route names the
+verified request signer as its wallet identifier; `/forward` CP7 names the login-chain
+owner. Neither uses the event's user, email or
+metadata, so it reaches only the user the auth server bound to that wallet
+and adds no row for a wallet without one; a redelivery meets the unique key
+and changes nothing. Reader: the
 mailer's poll of the nudge list. No production rate is measured; the expected
 order is one row per onboarding user and checkpoint reached, at most 7 per
 user, about 150 bytes plus the metadata (at most `MAX_METADATA_BYTES`, 4 KiB,
@@ -4242,6 +4290,13 @@ schema migrate` creates them on a stamped database (a step under
 `schemas/migrations/` may not create objects), with no rewrite of any
 existing table. Checkpoints the in-process store held before the upgrade are
 not carried over.
+The independent checkpoint route requires fresh wallet signed-fetch V6 and
+a signed `bodySha256` matching the exact request bytes. Segment HMAC and
+body login chains alone never authorize this write; the request signer,
+not any body identifier, selects the existing wallet-to-email binding.
+Storage errors return 500; no success is reported for a failed write.
+The separate `/forward` CP7 path retains its login-chain compatibility rule.
+
 
 ## Credits wallet flags workload
 

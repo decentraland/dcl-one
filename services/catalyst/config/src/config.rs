@@ -205,9 +205,10 @@ impl Config {
     /// bearers, service tokens, the console's session key): a short one is
     /// guessable or brute-forced offline, so startup refuses it. Bearers this
     /// node sends elsewhere keep their issuer's length.
-    pub const OPERATOR_SECRETS: [&'static str; 28] = [
+    pub const OPERATOR_SECRETS: [&'static str; 29] = [
         "SESSION_SECRET",
         "CATALYRST_CONTENT_ADMIN_TOKEN",
+        "CATALYRST_SEGMENT_ADMIN_TOKEN",
         "COMMUNITIES_ADMIN_TOKEN",
         "CATALYRST_SOCIAL_RPC_ADMIN_TOKEN",
         "CATALYRST_NOTIFICATIONS_ADMIN_TOKEN",
@@ -276,22 +277,48 @@ impl Config {
     /// never the value.
     pub fn refuse_argv_secrets(&mut self, matches: &clap::ArgMatches) -> anyhow::Result<()> {
         for (name, _) in self.secret_slots() {
-            let id = name.to_ascii_lowercase();
-            if matches.try_get_raw(&id).is_ok()
-                && matches.value_source(&id) == Some(clap::parser::ValueSource::CommandLine)
+            let Some((id, long)) = Self::secret_flag(name) else {
+                anyhow::bail!("{name} is a secret slot without a flag");
+            };
+            if matches.try_get_raw(id).is_ok()
+                && matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine)
             {
                 anyhow::bail!(
-                    "--{} was given on the command line: a secret must come from the {name} environment variable or {name}_FILE, never argv (it would be readable in /proc/<pid>/cmdline)",
-                    id.replace('_', "-")
+                    "--{long} was given on the command line: a secret must come from the {name} environment variable or {name}_FILE, never argv (it would be readable in /proc/<pid>/cmdline)"
                 );
             }
         }
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
+    /// The clap id and long flag of the argument read from `name`: a field
+    /// need not be named after its variable (`community_compliance_api_key`
+    /// reads `OPEN_AI_API_KEY`), so the argv guard never guesses the id.
+    fn secret_flag(name: &str) -> Option<&'static (String, String)> {
+        static FLAGS: std::sync::OnceLock<std::collections::BTreeMap<String, (String, String)>> =
+            std::sync::OnceLock::new();
+        FLAGS
+            .get_or_init(|| {
+                on_a_wide_stack(|| {
+                    <Config as clap::Args>::augment_args(clap::Command::new("catalyst"))
+                        .get_arguments()
+                        .filter_map(|a| {
+                            let env = a.get_env()?.to_str()?.to_string();
+                            Some((env, (a.get_id().to_string(), a.get_long()?.to_string())))
+                        })
+                        .collect()
+                })
+            })
+            .get(name)
+    }
+
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 97] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
+            (
+                "CATALYRST_SEGMENT_ADMIN_TOKEN",
+                &mut self.social.catalyrst_segment_admin_token,
+            ),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
             (
                 "CATALYRST_CONTENT_ADMIN_TOKEN",
@@ -1049,6 +1076,115 @@ mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+    }
+
+    /// The cluster inspection's bearer: read from `_FILE`, at least 32 bytes,
+    /// refused on argv, and no failure prints the value.
+    #[test]
+    fn the_segment_admin_token_is_a_length_checked_operator_secret() {
+        const NAME: &str = "CATALYRST_SEGMENT_ADMIN_TOKEN";
+        const CHILD: &str = "CATALYST_TEST_SEGMENT_ADMIN_FILE_CHILD";
+        let long = "segment-admin-fixture-0123456789abcdef";
+        let short = "segment-admin-fixture-short";
+        assert!(long.len() >= Config::MIN_OPERATOR_SECRET_BYTES);
+        assert!(short.len() < Config::MIN_OPERATOR_SECRET_BYTES);
+        if let Some(mode) = std::env::var_os(CHILD) {
+            let mut config = parse(&["catalyst", "--database-url", "postgres://x/y"]).unwrap();
+            let resolved = config.resolve_secret_files();
+            if mode == "long" {
+                resolved.unwrap();
+                assert_eq!(
+                    config.social.catalyrst_segment_admin_token.as_deref(),
+                    Some(long)
+                );
+            } else {
+                let error = resolved.unwrap_err().to_string();
+                assert!(
+                    error.contains(NAME) && error.contains("32 bytes") && !error.contains(short),
+                    "{error}"
+                );
+            }
+            return;
+        }
+        assert!(Config::is_operator_secret(NAME));
+        for (value, mode) in [(long, "long"), (short, "short")] {
+            let file = std::env::temp_dir().join(format!(
+                "catalyst-segment-admin-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::write(&file, format!("  {value}\n")).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "config::tests::the_segment_admin_token_is_a_length_checked_operator_secret",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(CHILD, mode)
+                .env(format!("{NAME}_FILE"), &file)
+                .output()
+                .unwrap();
+            std::fs::remove_file(file).unwrap();
+            assert!(
+                result.status.success(),
+                "{mode}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        }
+
+        let (mut config, matches) = Config::parse_with_matches_for_tests(&[
+            "catalyst",
+            "--database-url",
+            "postgres://x/y",
+            "--segment-admin-token",
+            long,
+        ])
+        .unwrap();
+        let error = config
+            .refuse_argv_secrets(&matches)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--segment-admin-token")
+                && error.contains(&format!("{NAME}_FILE"))
+                && !error.contains(long),
+            "{error}"
+        );
+    }
+
+    /// Each secret slot's own flag on argv is refused, naming the flag and
+    /// never the value, whatever the field behind the slot is named.
+    #[test]
+    fn every_secret_slot_is_refused_on_argv() {
+        const VALUE: &str = "argv-fixture-0123456789abcdef0123456789";
+        let (mut config, _) =
+            Config::parse_with_matches_for_tests(&["catalyst", "--database-url", "postgres://x/y"])
+                .unwrap();
+        let slots: Vec<&'static str> = config.secret_slots().into_iter().map(|(n, _)| n).collect();
+        for name in slots {
+            let (_, long) = Config::secret_flag(name).unwrap_or_else(|| panic!("{name}: no flag"));
+            let flag = format!("--{long}");
+            let (mut config, matches) = Config::parse_with_matches_for_tests(&[
+                "catalyst",
+                "--database-url",
+                "postgres://x/y",
+                &flag,
+                VALUE,
+            ])
+            .unwrap_or_else(|e| panic!("{flag}: {e}"));
+            let error = config
+                .refuse_argv_secrets(&matches)
+                .err()
+                .unwrap_or_else(|| panic!("{flag} ({name}) on argv was accepted"))
+                .to_string();
+            assert!(
+                error.contains(&flag)
+                    && error.contains(&format!("{name}_FILE"))
+                    && !error.contains(VALUE),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -38,12 +38,13 @@ consumers the notifier fed over SNS read it next.
   by `services/catalyst/social/src/segment_webhooks`, nested by `serve` behind
   the social writes guard (`services/catalyst/social/src/writes.rs`) and routed
   by the gateway as an absorbed service (`infra/gateway/routes.nix`). The
-  contract is the notifier's: `x-signature` is the hex HMAC-SHA1 of the body
+  delivery contract uses `x-signature`, the hex HMAC-SHA1 of the body
   under `SEGMENT_SIGNING_KEY` (`services/catalyst/shared/src/segment_signature.rs`),
   a refusal answers `{ok: false, error}` with the notifier's statuses and
   messages, and an accepted delivery answers `{ok: true}` (`validationPassed`
   on the web route). An unset key answers 503; the writes switch answers 503
-  with `Retry-After`.
+  with `Retry-After`. Independent onboarding writes instead require a fresh
+  body-bound wallet signature, as the checkpoint ADR specifies.
 - A forwarded event is one row of `social.client_events`
   (`schemas/40_social.sql`, `DATABASE.md`, "Segment webhook events workload")
   instead of an SNS message: append-only, keyed by Segment's `messageId` so a
@@ -65,8 +66,9 @@ consumers the notifier fed over SNS read it next.
   email is dropped (the onboarding state resolves the wallet to the email
   the auth server bound to it, so a client-chosen address reaches no
   nudge, and keeps no row for a wallet without one), and no metadata is kept.
-  `/forward-onboarding-checkpoint`, whose body names any user, answers as the
-  notifier did and records nothing. The onboarding state is the table
+  `/forward-onboarding-checkpoint` reads no user from its body: it records a
+  checkpoint only for the signer of a fresh request binding its exact body
+  ([ADR](2026-12-05-segment-account-clusters-and-checkpoints.md)). The onboarding state is the table
   `explore_api.onboarding_checkpoints`, kept `RETENTION_DAYS` per row, with
   at most `MAX_METADATA_BYTES` of metadata per checkpoint (DATABASE.md,
   "Onboarding checkpoints workload").
@@ -93,16 +95,18 @@ consumers the notifier fed over SNS read it next.
     histograms.
   - the OTP checkpoint is recorded by the chain owner, without metadata, and
     only once the chain verified (401 `Invalid AuthChain` otherwise);
-    `/forward-onboarding-checkpoint` records nothing; the notifier recorded
-    both by the identifier the body carried, before any check.
+    `/forward-onboarding-checkpoint` requires fresh body-bound wallet proof; the notifier recorded both by the identifier the body carried,
+    before any check.
 - The notifier's `POST /forward-blockchain` (a tip reported by its sender) is
   not this router's: the shop serves it under the same prefix
   (`services/catalyst/shop/src/market/tips.rs`), the claim checked against
   the node's own MANA transfer index instead of an RPC read.
-- The multi-accounting detector (`event-parser.ts:110-179`), its anonymous-id
-  denylist (`client-denylister.ts`) and its `/admin/anonids` routes are not
-  part of the node: their lists and limits are operator policy over
-  unsigned client input (`context.ip`, the anonymous id). The node keeps
+- The multi-accounting detector's anonymous-id denylist
+  is configured with `SEGMENT_DENIED_ANONYMOUS_IDS`; the `/admin/anonids`
+  routes are not served. These lists are operator policy over unsigned client input
+  (`context.ip`, the anonymous id). Account clusters are read from the stored
+  verified logins and shown to the operator, never flagged
+  ([ADR](2026-12-05-segment-account-clusters-and-checkpoints.md)). The node keeps
   two neutral mechanisms and the flag's effect. A trigger announces every
   stored `social.client_events` row on the `social.client_events` channel
   (the identity columns, never the metadata). The leased
@@ -125,8 +129,8 @@ consumers the notifier fed over SNS read it next.
   applied. A queue table under `GRANT INSERT` to one role, or a `SECURITY
   DEFINER` writer, would name the flag's writer and keep the flags raised
   while no listener is up: the next step if the database gains other roles.
-  No event is refused for its anonymous id, and `/forward-web` answers
-  `validationPassed: 1` for every stored identify.
+  Denied resolved identifiers write no telemetry or progress; web returns
+  `validationPassed: 0`, while explorer and checkpoint writes return 403.
 
 ## Consequences
 

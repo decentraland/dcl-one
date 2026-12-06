@@ -1,34 +1,76 @@
-//! `POST /forward-onboarding-checkpoint` (`forward-onboarding-checkpoint.ts`):
-//! `properties.checkpointId` read with JavaScript's `Number` must be 1..7,
-//! the notifier's answer; nothing is recorded. The notifier lifted the
-//! properties as the auth server's checkpoint body, but a Segment event
-//! names its user as it likes: the onboarding state takes a Segment
-//! checkpoint only from `/forward`, after the auth chain verified
-//! (`explorer`).
+//! Independent onboarding writes require a fresh wallet signed-fetch request.
+//! Its signed metadata binds the exact body with `bodySha256`. Segment's
+//! delivery HMAC and a login chain in the body never authorize progress.
+//! The verified signer selects the auth server's wallet-to-email binding;
+//! client-supplied users, wallets, emails and metadata are ignored.
 
+use crate::shared::signed_fetch::{
+    AUTH_METADATA_HEADER, ORIGINAL_PATH_HEADER, PayloadPolicy, SignedPath, require_signer_at,
+};
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use super::{SharedState, gate, refused, reply};
+use super::explorer::checkpoint;
+use super::{SharedState, refused, reply, text};
+use crate::explore::api::onboarding::CheckpointError;
 
 pub(super) async fn forward(
     State(state): State<SharedState>,
-    headers: HeaderMap,
+    original: OriginalUri,
+    mut headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = gate(&state, &headers, &body) {
-        return response;
+    // Only the external path and the route's own spelling are accepted aliases.
+    const ROUTE: &str = "/forward-onboarding-checkpoint";
+    if headers.get(ORIGINAL_PATH_HEADER).is_some_and(|value| {
+        value
+            .to_str()
+            .map_or(true, |path| path.split('?').next() != Some(ROUTE))
+    }) {
+        headers.remove(ORIGINAL_PATH_HEADER);
     }
-    let checkpoint_id = js_number(
-        serde_json::from_slice::<Value>(&body)
-            .ok()
-            .as_ref()
-            .and_then(|body| body.get("properties"))
-            .and_then(|properties| properties.get("checkpointId")),
-    );
+    let wallet = match require_signer_at(
+        &headers,
+        "post",
+        &SignedPath::at(&original.0, ROUTE),
+        PayloadPolicy::V6Only,
+        None,
+    )
+    .await
+    {
+        Ok(signer) => signer.as_str().to_string(),
+        Err(_) => return refused(StatusCode::UNAUTHORIZED, "Invalid signature"),
+    };
+    let metadata = headers
+        .get(AUTH_METADATA_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| serde_json::from_str::<Value>(value).ok());
+    let signed_hash = metadata
+        .as_ref()
+        .and_then(|value| value.get("bodySha256"))
+        .and_then(Value::as_str);
+    if !signed_hash
+        .is_some_and(|hash| hash.eq_ignore_ascii_case(&hex::encode(Sha256::digest(&body))))
+    {
+        return refused(StatusCode::UNAUTHORIZED, "Signed bodySha256 required");
+    }
+    let event = serde_json::from_slice::<Value>(&body).ok();
+    if event
+        .as_ref()
+        .and_then(|event| {
+            super::explorer::anonymous_id(event)
+                .or_else(|| super::identity(event, "anonymousId").map(str::to_string))
+        })
+        .is_some_and(|id| state.settings.denied_anonymous_ids.contains(&id))
+    {
+        return refused(StatusCode::FORBIDDEN, "Anonymous identifier denied");
+    }
+    let properties = event.as_ref().and_then(|body| body.get("properties"));
+    let checkpoint_id = js_number(properties.and_then(|properties| properties.get("checkpointId")));
     if checkpoint_id.is_nan() || !(1.0..=7.0).contains(&checkpoint_id) {
         tracing::warn!(
             checkpoint_id,
@@ -36,7 +78,27 @@ pub(super) async fn forward(
         );
         return refused(StatusCode::BAD_REQUEST, "Invalid checkpointId");
     }
-    reply(StatusCode::OK, json!({ "ok": true }))
+    let Some(id) = (1..=7_i32).find(|id| f64::from(*id) == checkpoint_id) else {
+        return refused(StatusCode::BAD_REQUEST, "Invalid checkpointId");
+    };
+    let Some(action) = properties
+        .and_then(|properties| text(properties, "action"))
+        .filter(|action| matches!(*action, "reached" | "completed"))
+    else {
+        return refused(StatusCode::BAD_REQUEST, "Invalid action");
+    };
+    match state
+        .onboarding
+        .record_checkpoint(checkpoint(&wallet, i64::from(id), action))
+        .await
+    {
+        Ok(()) => reply(StatusCode::OK, json!({ "ok": true })),
+        Err(CheckpointError::Invalid(error)) => refused(StatusCode::BAD_REQUEST, &error),
+        Err(error @ CheckpointError::Store(_)) => {
+            tracing::error!(%error, "Segment checkpoint: store failed");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        }
+    }
 }
 
 /// JavaScript's `Number(value)` for a JSON value (`undefined` and objects are `NaN`).

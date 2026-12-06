@@ -488,6 +488,16 @@ async fn assert_client_events_sequenced(pool: &PgPool, filenode_before: i64) {
         .await
         .unwrap();
     assert!(cursors && gaps && seq_idx && moves_idx && owned);
+    // The account-cluster indexes reach an existing table through the object pass.
+    let clusters: bool = sqlx::query_scalar(
+        "SELECT to_regclass('social.client_events_login_ip_idx') IS NOT NULL \
+            AND to_regclass('social.client_events_login_anonymous_idx') IS NOT NULL \
+            AND to_regclass('social.client_events_login_address_idx') IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(clusters);
 }
 
 #[tokio::test]

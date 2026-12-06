@@ -2,8 +2,9 @@
 //! `event-parser.ts:316-330,452-474,496-556`). Only an `identify` of the
 //! configured project is an event (`auth-identify`); with a wallet in
 //! `traits.ethAddress` it is stored and the answer carries
-//! `validationPassed: 1` (the notifier's context validation was the
-//! anonymous-id denylist, not applied here).
+//! `validationPassed: 1`. An identify whose `anonymousId` is listed in
+//! `SEGMENT_DENIED_ANONYMOUS_IDS` (the notifier's anonymous-id denylist, as
+//! an operator setting) is answered `validationPassed: 0` and stores nothing.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -35,6 +36,14 @@ pub(super) async fn forward(
         tracing::warn!(key = ?event.get("messageId"), "Segment web event: invalid event");
         return refused(StatusCode::BAD_REQUEST, "Invalid web event");
     };
+    if parsed
+        .row
+        .as_ref()
+        .and_then(|row| row.anonymous_id.as_ref())
+        .is_some_and(|id| state.settings.denied_anonymous_ids.contains(id))
+    {
+        return reply(StatusCode::OK, json!({ "ok": true, "validationPassed": 0 }));
+    }
     let validation_passed = parsed.row.is_some();
     if let Some(row) = &parsed.row {
         if is_eth_address(&row.address) {

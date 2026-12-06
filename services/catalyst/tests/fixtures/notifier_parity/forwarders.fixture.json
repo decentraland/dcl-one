@@ -385,7 +385,7 @@
     "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "effect": {"checkpoint": {"user": "user@example.com", "checkpoint": 2, "recorded": false}},
     "source": {
-      "kind": "source",
+      "kind": "accepted",
       "refs": ["forward-onboarding-checkpoint.ts:19-27", "forward-onboarding-checkpoint.spec.ts:64-79"]
     }
   },
@@ -396,7 +396,7 @@
     "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "effect": {"checkpoint": {"user": "user@example.com", "checkpoint": 2, "recorded": false}},
     "source": {
-      "kind": "source",
+      "kind": "accepted",
       "refs": ["forward-onboarding-checkpoint.ts:19-27", "forward-onboarding-checkpoint.spec.ts:64-79"]
     }
   },
@@ -406,23 +406,23 @@
       "path": "/forward-onboarding-checkpoint", "body": "$checkpoint",
       "patch": {"properties.checkpointId": "$delete"}
     },
-    "expected": {"status": 400, "body": {"ok": false, "error": "Invalid checkpointId"}},
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "source": {
-      "kind": "source",
+      "kind": "accepted",
       "refs": ["forward-onboarding-checkpoint.ts:29-35", "forward-onboarding-checkpoint.spec.ts:94-127"]
     }
   },
   {
     "id": "checkpoint.zero",
     "request": {"path": "/forward-onboarding-checkpoint", "body": "$checkpoint", "patch": {"properties.checkpointId": 0}},
-    "expected": {"status": 400, "body": {"ok": false, "error": "Invalid checkpointId"}},
-    "source": {"kind": "source", "refs": ["forward-onboarding-checkpoint.ts:29-35"]}
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
+    "source": {"kind": "accepted", "refs": ["forward-onboarding-checkpoint.ts:29-35"]}
   },
   {
     "id": "checkpoint.eight",
     "request": {"path": "/forward-onboarding-checkpoint", "body": "$checkpoint", "patch": {"properties.checkpointId": 8}},
-    "expected": {"status": 400, "body": {"ok": false, "error": "Invalid checkpointId"}},
-    "source": {"kind": "source", "refs": ["forward-onboarding-checkpoint.ts:29-35"]}
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
+    "source": {"kind": "accepted", "refs": ["forward-onboarding-checkpoint.ts:29-35"]}
   },
   {
     "id": "checkpoint.string_id",
@@ -430,11 +430,11 @@
       "path": "/forward-onboarding-checkpoint", "body": "$checkpoint",
       "patch": {"properties.checkpointId": "3"}
     },
-    "expected": {"status": 200, "body": {"ok": true}},
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "effect": {"checkpoint": {"user": "user@example.com", "checkpoint": 3, "recorded": false}},
     "source": {
       "kind": "accepted", "refs": ["forward-onboarding-checkpoint.ts:30"],
-      "note": "Number('3') is 3, the notifier's 200; the route records nothing (the body names any user)"
+      "note": "Independent progress requires a fresh body-bound wallet signature; Segment delivery HMAC authorizes no progress."
     }
   },
   {
@@ -446,12 +446,12 @@
         "properties.metadata": {"step": "profile"}
       }
     },
-    "expected": {"status": 200, "body": {"ok": true}},
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "effect": {"checkpoint": {"user": "user@example.com", "checkpoint": 2, "recorded": false}},
     "source": {
       "kind": "accepted",
       "refs": ["forward-onboarding-checkpoint.ts:44-56", "forward-onboarding-checkpoint.spec.ts:138-165"],
-      "note": "the notifier lifted the whole body (wallet and metadata included) as the auth server's checkpoint; dcl-one records nothing from this route"
+      "note": "Independent progress requires a fresh body-bound wallet signature; Segment delivery HMAC authorizes no progress."
     }
   },
   {
@@ -460,15 +460,15 @@
       "path": "/forward-onboarding-checkpoint",
       "body": {"event": "Onboarding Checkpoint", "properties": {"checkpointId": 2}}
     },
-    "expected": {"status": 200, "body": {"ok": true}},
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "effect": {"checkpoint": {"user": "user@example.com", "checkpoint": 2, "recorded": false}},
     "source": {
-      "kind": "source",
+      "kind": "accepted",
       "refs": [
         "forward-onboarding-checkpoint.ts:46-56", "forward-onboarding-checkpoint.spec.ts:167-195",
         "onboarding.rs validate_checkpoint"
       ],
-      "note": "200 at the ingress; the store refuses the body without userIdentifier (a warning)"
+      "note": "Independent progress requires a fresh body-bound wallet signature; Segment delivery HMAC authorizes no progress."
     }
   },
   {
@@ -483,11 +483,11 @@
         "identifierType": "email", "email": "user@example.com"
       }
     },
-    "expected": {"status": 200, "body": {"ok": true}},
+    "expected": {"status": 401, "body": {"ok": false, "error": "Invalid signature"}},
     "effect": {"checkpoint": {"user": "user@example.com", "checkpoint": 2, "completed": false}},
     "source": {
       "kind": "accepted", "refs": ["forward-onboarding-checkpoint.ts:44-56"],
-      "note": "the notifier completed the seeded checkpoint; dcl-one leaves it reached"
+      "note": "Independent progress requires a fresh body-bound wallet signature; Segment delivery HMAC authorizes no progress."
     }
   },
   {
