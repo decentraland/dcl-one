@@ -11,9 +11,8 @@
 //! - **The expiry sweep** ([`expiry_ctes`], run by the maintenance tick): a
 //!   credit the Shop reported submitting a transaction for that expired with
 //!   no use indexed, unless another credit of the same wallet went through in
-//!   that transaction. Only where the CreditUsed index bounds the sweep (it
-//!   expires a pledge once the index read past it): without one the sweep runs
-//!   on the clock alone and no use is ruled out, so none is queued. And a
+//!   that transaction. The sweep expires a pledge only once the CreditUsed
+//!   index has read past its expiry, so the index has looked for its use. And a
 //!   wallet with [`REPEATED_EXPIRY_ATTEMPTS`] expired purchases of one item
 //!   created within [`REPEATED_EXPIRY_WINDOW_SECS`] of the newest one this
 //!   sweep expired.
