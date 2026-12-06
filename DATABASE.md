@@ -3324,17 +3324,48 @@ social-service-ea import copies the lifetime counters and moves
 occurrences that end later; it imports no producer receipts. See "Community ranking"
 in `tooling/migration/sources/social-service-ea/MAPPING.md`.
 
-The existing leased event collector keeps a scalar source-key cursor and a
-recurrence ordinal window. It selects 100 event keys through the existing primary
-key before reading schedules, expanding at most 100 recurrence positions per
-event or probing receipts. One pass shares a three-second budget across at most
-1,024 pages and commits at most 100 new occurrences. Page receipts and lifetime
-counter changes commit before cursor advancement. Cancellation, SQL failure and
-process restart retain durable deduplication; cursor state is only local work
-progress. Full cyclic revisits reconsider backdated inserts, duration edits and
-appended recurrences. No end-time watermark hides these changes. A long catalogue
-or recurrence list can take multiple minute passes; these bounds do not establish
-ranking freshness in production.
+The leased event collector (`community-ranking-events`, every minute) reads what
+is due rather than the catalogue. Triggers on `explore.event`, `social.communities`
+and `social.community_ranking_events` append what changed to
+`social.community_ranking_dirty` in the writer's own transaction; writers read
+nothing derived. A truncate of a source, the journal or a derived table journals a
+rebuild. The collector is the journal's only consumer, serialized by an advisory
+lock, under pinned `DateStyle` and `TimeZone`:
+
+- The drain recomputes each journaled event's occurrences: deterministic dates into
+  `social.community_ranking_due` (keyed by community and occurrence, read by end
+  time), clock-relative dates (`now`, `today`, `tomorrow`, `yesterday`) into
+  `social.community_ranking_live`, one row per distinct value. An event's dates are
+  read in windows of ordinals that detoast `raw` once. A drain transaction takes up
+  to 200 journal entries; a 2 s statement timeout halves that number, which the job
+  keeps from pass to pass (each commit doubles it back), and a single entry that
+  still times out goes to the journal's tail with half its window (a community entry
+  becomes its events' entries), so one slow head never holds the rest. The drain's
+  3 s budget is checked between transactions, never by abandoning one midway, so no
+  orphaned statement keeps the advisory lock. A window 0 drops the event's queued
+  continuations of an earlier chain. A drain error is reported after the pass's
+  credit, which runs anyway.
+- The credit takes at most 100 occurrences a pass: up to 400 due pending rows, then
+  one page of at most 100 live keys after the pass's cursor, read by key before any
+  lock. Each candidate's community is locked with `SKIP LOCKED`, and each is
+  verified against the event as it is now: its current end and start decide whether
+  it is due, the order, and the receipt's time. A stale pending row cannot hold the
+  cap. The cursor moves past the last key the page examined, and past a held event's
+  last value, so a held community costs a page its keys and never a scan. A due live
+  key that loses the cap to earlier ones waits for the next cycle of the cursor,
+  as the 100-a-pass collector it replaced. Each credit inserts its receipt in a
+  savepoint under a 100 ms lock timeout; another writer's uncommitted receipt defers
+  that key for a pass. A credit removes the pending row of its key whichever input
+  named it. After the credits, the pass changes each credited community's counters
+  once, so a community's row gains one version a pass however many of its occurrences
+  the pass credits. A held xmin horizon keeps every version, so a version per credit
+  would grow the passes over one community's backlog toward the timeout. The receipt checks
+  probe the primary key once per key (`OFFSET 0` keeps them out of an anti-join,
+  which a session's generic plan could run over all of a community's receipts).
+
+Receipts and counter changes commit with the pass; a failed or cancelled pass
+retains durable deduplication, and the journal and the live cursor are the only
+work state. These bounds do not establish ranking freshness in production.
 
 `social.community_ranking_events` retains local producer receipts with primary key
 `(kind,event_key,community_id)`. One photo may contribute to several communities;
@@ -3343,9 +3374,11 @@ External decoded events preserve the upstream consumer's repeated increments,
 including its finally-acknowledge behavior on handler failure. The receipt relation
 does not turn that transport into an exactly-once consumer.
 
-Community deletion probes `community_voice_notifications.community_id` and
-`community_ranking_events.community_id` through their cascading foreign keys.
-Both have a leading community-id index. The raw notification key and the ranking
+Community deletion probes `community_voice_notifications.community_id`,
+`community_ranking_events.community_id`, `community_ranking_due.community_id` and
+`community_ranking_live.community_id` through their cascading foreign keys. Each
+has a leading community-id index, so a deleted community's pending and live rows
+go with it and never hold a slot of the credit's page. The raw notification key and the ranking
 receipt's `(kind,event_key,community_id)` key serve different access patterns.
 Synthetic warm measurements and insertion costs are recorded in `METRICS.md`;
 they are not production capacity measurements.
