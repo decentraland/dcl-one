@@ -277,6 +277,9 @@ pub fn creator_profiles(
     addresses: &HashSet<String>,
     denylist: &Denylist,
 ) -> HashMap<String, CreatorProfile> {
+    if addresses.is_empty() {
+        return HashMap::new();
+    }
     directory
         .as_array()
         .into_iter()
@@ -287,17 +290,180 @@ pub fn creator_profiles(
                 .is_some_and(|a| addresses.contains(a))
         })
         .filter_map(|e| CreatorEntry::deserialize(e).ok())
-        .filter(|c| c.entity_id.is_some())
-        .map(|c| {
-            let c = c.without_denylisted_profile(denylist);
-            let profile = CreatorProfile {
-                name: c.name.unwrap_or_default(),
-                face: c.face,
-                claimed: c.claimed,
-            };
-            (c.address, profile)
+        .filter_map(|c| {
+            let profile = inline_profile(
+                c.entity_id.as_deref()?,
+                denylist,
+                c.name.as_deref(),
+                || c.face,
+                c.claimed,
+            );
+            Some((c.address, profile))
         })
         .collect()
+}
+
+/// A denied profile stays present with empty display fields. Resolve its face
+/// only when it may be shown, including for rows reused from either cache.
+fn inline_profile(
+    entity: &str,
+    denylist: &Denylist,
+    name: Option<&str>,
+    face: impl FnOnce() -> Option<String>,
+    claimed: bool,
+) -> CreatorProfile {
+    if non_denylisted(entity, denylist) {
+        CreatorProfile {
+            name: name.unwrap_or_default().into(),
+            face: face(),
+            claimed,
+        }
+    } else {
+        CreatorProfile {
+            name: String::new(),
+            face: None,
+            claimed: false,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct RankedProfile {
+    address: String,
+    entity_id: String,
+    name: Option<String>,
+    face: Option<String>,
+    claimed: bool,
+}
+
+pub(super) struct RankedProfilePage {
+    rows: Vec<RankedProfile>,
+    stamp: catalogue::Stamp,
+}
+
+pub(super) type RankedProfilePages =
+    crate::shared::cache::TtlMap<(String, Vec<String>), Arc<RankedProfilePage>>;
+
+/// Profiles for the addresses already selected by the creators ranking.
+/// Concurrent reads of the same source and page share the raw rows. Apply the
+/// denylist on every response, even when the previous caller filled the page.
+pub(super) async fn ranked_profiles(
+    state: &SharedState,
+    sources: &str,
+    addresses: &[String],
+) -> Option<HashMap<String, CreatorProfile>> {
+    if addresses.is_empty() {
+        return Some(HashMap::new());
+    }
+    let key = directory_key(sources);
+    let from_directory = |directory: Arc<Value>| {
+        let wanted = addresses.iter().cloned().collect();
+        creator_profiles(&directory, &wanted, &state.denylist)
+    };
+    if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
+        return Some(from_directory(directory));
+    }
+    if state.readers.refresh_blocked(&key, DIRECTORY_RETRY_AFTER)
+        && let Some(directory) = state.readers.kept_within(&key, DIRECTORY_STALE_FOR)
+    {
+        return Some(from_directory(directory));
+    }
+
+    match seek_ranked_page(state, sources, addresses).await {
+        Ok(page) => {
+            page.stamp.note(state);
+            let mut profiles = HashMap::with_capacity(page.rows.len());
+            let mut entities = Vec::new();
+            for row in &page.rows {
+                let profile = inline_profile(
+                    &row.entity_id,
+                    &state.denylist,
+                    row.name.as_deref(),
+                    || {
+                        entities.push(row.entity_id.clone());
+                        face_url(state, &row.entity_id, row.face.as_deref())
+                    },
+                    row.claimed,
+                );
+                profiles.insert(row.address.clone(), profile);
+            }
+            state.warm_faces(entities);
+            return Some(profiles);
+        }
+        Err(error) => tracing::warn!(%error, "ranked creator profiles unavailable"),
+    }
+    state
+        .readers
+        .kept_within(&key, DIRECTORY_STALE_FOR)
+        .map(from_directory)
+}
+
+async fn seek_ranked_page(
+    state: &SharedState,
+    sources: &str,
+    addresses: &[String],
+) -> anyhow::Result<Arc<RankedProfilePage>> {
+    let deadline = tokio::time::Instant::now() + DIRECTORY_WAIT;
+    let key = (sources.to_owned(), addresses.to_vec());
+    let mut ready = state.readers.ranked_profile_ready.subscribe();
+    let cached = || state.readers.ranked_profiles.get_fresh(&key);
+    // Keep our place in the reader queue while other pages publish. If our
+    // own page appears, use it immediately even while another reader runs.
+    let wait_for_page = async {
+        loop {
+            if let Some(page) = cached() {
+                return page;
+            }
+            ready.changed().await.expect("the state owns the sender");
+        }
+    };
+    let reader = tokio::select! {
+        biased;
+        page = wait_for_page => return Ok(page),
+        () = tokio::time::sleep_until(deadline) => anyhow::bail!("profile seek deadline expired"),
+        reader = Arc::clone(&state.readers.ranked_profile_reader).lock_owned() => reader,
+    };
+    if let Some(page) = cached() {
+        return Ok(page);
+    }
+    let state = Arc::clone(state);
+    let task = tokio::spawn(async move {
+        let _reader = reader;
+        let mut connection = tokio::time::timeout_at(deadline, state.pool.acquire()).await??;
+        let exchange = async {
+            use sqlx::Connection;
+            let mut tx = connection
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .await?;
+            let (sources, stamp) = catalogue::profile_preflight(&state, &mut tx, deadline).await?;
+            anyhow::ensure!(sources == key.0, "catalogue sources changed");
+            catalogue::limit_statement_to(&mut tx, deadline).await?;
+            let rows = sqlx::query_as(include_str!("ranked_profiles.sql"))
+                .bind(&key.1)
+                .fetch_all(&mut *tx)
+                .await?;
+            let page = Arc::new(RankedProfilePage { rows, stamp });
+            tx.rollback().await?;
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "profile seek deadline expired"
+            );
+            Ok::<_, anyhow::Error>(page)
+        };
+        let page = match tokio::time::timeout_at(deadline, exchange).await {
+            Ok(Ok(page)) => page,
+            result => {
+                // A server-side timeout cannot end a stalled network reply.
+                // Discard the socket and free its pool slot without awaiting cleanup.
+                drop(connection.detach());
+                return result?;
+            }
+        };
+        state.readers.ranked_profiles.insert(key, Arc::clone(&page));
+        state.readers.ranked_profile_ready.send_replace(());
+        Ok::<_, anyhow::Error>(page)
+    });
+    tokio::time::timeout_at(deadline, task).await??
 }
 
 /// A creator the dropdown can offer.
@@ -874,6 +1040,9 @@ pub async fn get_search_suggest(
 }
 
 #[cfg(test)]
+mod ranked_profile_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1260,6 +1429,18 @@ mod tests {
                 .is_some_and(|f| f.ends_with(&format!("profile-images/entities/{entity}/face.png"))),
             "{entry:?}"
         );
+        let page_addresses = [creator.clone(), contract.clone()];
+        let page = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(&page_addresses[..])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].get::<String, _>("address"), entry.address);
+        assert_eq!(page[0].get::<Option<String>, _>("name"), entry.name);
+        assert_eq!(page[0].get::<bool, _>("claimed"), entry.claimed);
+        assert_eq!(page[0].get::<String, _>("entity_id"), entity);
+        assert_eq!(face_url(&state, &entity, page[0].get("face")), entry.face);
         let hits = rank_creators(&directory, "quackmas", 4);
         assert_eq!(
             hits.first().map(|h| h.address.as_str()),
@@ -1290,6 +1471,22 @@ mod tests {
                 face: None,
                 claimed: false
             }
+        );
+        sqlx::query(
+            "UPDATE shop.items SET search_is_collection_approved=false WHERE lower(creator)=$1",
+        )
+        .bind(&creator)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let withdrawn = sqlx::query(include_str!("ranked_profiles.sql"))
+            .bind(std::slice::from_ref(&creator))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(
+            withdrawn.is_empty(),
+            "a withdrawn creator has no directory profile"
         );
         state.denylist.set_remote(listed, Vec::<String>::new());
         sqlx::query("DELETE FROM shop.nft WHERE contract_address = $1")
