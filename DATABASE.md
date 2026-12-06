@@ -10690,7 +10690,8 @@ A cursor move or the passage of time writes no row.
 - Exact Account reads log their reason and elapsed time.
 
 **Constraints and resets.**
-- Source writers normally leave constraints deferred. Maintenance that sets constraints immediate must first drain competing writers.
+- **Install.** The schema pass installs the capture and TRUNCATE-guard triggers on about 30 existing source tables in its one transaction. Writers to those tables queue until it commits, and one that touches several of them can deadlock with it. Deploy with the indexer scaled down, or in a quiet window. The triggers capture nothing until the first build.
+- **One commit phase per transaction.** Source writers normally leave constraints deferred, so each transaction runs one commit phase and takes its identities in one global order. A transaction that sets constraints immediate runs a phase per statement, and a later phase would take collection locks after the earlier phase's fence rows. Maintenance that sets constraints immediate must therefore first drain competing writers.
 - Online TRUNCATE of a source or of these tables is refused. For a physical reset:
   1. drain readers and writers;
   2. in one transaction, set `capturing`, `built` and `serving` to false;
