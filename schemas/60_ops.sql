@@ -927,6 +927,26 @@ CREATE INDEX abgen_conversion_verify_idx ON ops.abgen_conversion USING btree (ne
 -- The failed-rows count (count(*) WHERE status = 'failed').
 CREATE INDEX abgen_conversion_failed_idx ON ops.abgen_conversion USING btree (entity_id)
     WHERE status = 'failed';
+
+-- Handoff pins (`storage::gc::pins`): a blob a request handed to a reader
+-- that opens it later, the gateway following an `X-Accel-Redirect`, stays on
+-- disk until `expires_at`. One row per (namespace, cid), written under the
+-- store's shared lock after the file was found stored, and only ever pushed
+-- later (GREATEST); every unlink check under the exclusive lock reads the live
+-- rows of its keys (`= ANY`, primary key) and keeps them. The database clock
+-- supplies the time, as in `rate_limit_buckets`, so every replica and the
+-- collector share it. The sweep deletes expired rows in batches through the
+-- index. No FK: `cid` names a file, not a row. Logged, so a crash or a
+-- failover keeps the pins a collector on the recovered primary must honor.
+CREATE TABLE ops.blob_handoff_pins (
+    namespace text NOT NULL,
+    cid text NOT NULL,
+    expires_at timestamp without time zone NOT NULL,
+    CONSTRAINT blob_handoff_pins_pkey PRIMARY KEY (namespace, cid),
+    CONSTRAINT blob_handoff_pins_namespace_check CHECK (length(namespace) BETWEEN 1 AND 64),
+    CONSTRAINT blob_handoff_pins_cid_check CHECK (length(cid) BETWEEN 1 AND 128)
+);
+CREATE INDEX blob_handoff_pins_expires_at_idx ON ops.blob_handoff_pins (expires_at);
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.

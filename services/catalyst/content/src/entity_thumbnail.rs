@@ -34,7 +34,7 @@ use super::file_type::Window;
 use super::formatters::{
     ParsedRange, check_not_modified, content_file_headers, parse_range_header,
 };
-use super::get_content::{content_type, set_content_type, x_accel_redirect_path};
+use super::get_content::{content_type, hand_off, set_content_type, x_accel_redirect_path};
 use super::query_params::{parse_query_string, qs_get_string};
 use super::read_through::active_entity_docs;
 use super::{ContentState, SharedState};
@@ -255,8 +255,10 @@ async fn serve_content_blob(
                 &mut base_headers,
                 content_type(state, hash, &mut window).await?,
             );
+            // Without a handoff pin the open descriptor serves the body below.
             if let Some(accel) =
                 x_accel_redirect_path(state.settings.storage_x_accel_base.as_deref(), hash)
+                && hand_off(state, hash).await
             {
                 base_headers.retain(|(n, _)| *n != "Content-Length");
                 let mut response = (StatusCode::OK, Body::empty()).into_response();
@@ -900,6 +902,61 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.to_string(), message);
         }
+    }
+
+    /// Behind the gateway the blob is handed over under a handoff pin; without one (no database
+    /// here) the open descriptor serves the whole body, after the sniff read its head.
+    #[tokio::test]
+    async fn a_blob_is_redirected_only_under_a_handoff_pin() {
+        use crate::tests::support::TestNode;
+        let mut settings = crate::Settings::for_tests();
+        settings.storage_x_accel_base = Some("/__protected_storage".into());
+        let mut blob = vec![3u8; 4096];
+        blob[..6].copy_from_slice(b"GIF89a");
+        let blob = Bytes::from(blob);
+        let key = dcl_auth::hash_bytes_v1(&blob);
+        let serve = async |node: &TestNode| {
+            let resp = serve_content_blob(
+                &node.state,
+                &node.state.storage.check(&key).await.unwrap().unwrap(),
+                &Method::GET,
+                &HeaderMap::new(),
+                "missing",
+            )
+            .await
+            .unwrap();
+            let accel = resp
+                .headers()
+                .get("x-accel-redirect")
+                .map(|v| v.to_str().unwrap().to_string());
+            assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/gif");
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (accel, body)
+        };
+
+        let node = TestNode::without_db_settings("blob-accel-nopin", settings.clone()).await;
+        node.store(&key, blob.clone()).await;
+        assert_eq!(serve(&node).await, (None, blob.clone()));
+
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let node = TestNode::with_pool_settings("blob-accel-pin", pool, settings).await;
+        node.store(&key, blob.clone()).await;
+        let (accel, body) = serve(&node).await;
+        assert!(accel.is_some_and(|path| path.ends_with(&key)));
+        assert!(body.is_empty());
+        let pinned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ops.blob_handoff_pins \
+             WHERE namespace = 'content' AND cid = $1 AND expires_at > timezone('UTC', now()))",
+        )
+        .bind(&key)
+        .fetch_one(&node.state.pool)
+        .await
+        .unwrap();
+        assert!(pinned);
     }
 
     #[tokio::test]

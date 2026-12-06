@@ -727,6 +727,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     spawn_staging_sweep(&jobs, storage.clone());
     spawn_rate_limit_sweep(&jobs, pool.clone());
+    spawn_handoff_pin_sweep(&jobs, pool.clone());
     // Expired partial uploads (content::partial_deployments) are reclaimed
     // only where they can be made: a node taking local writes.
     if config.writes.content_writes() {
@@ -1703,6 +1704,28 @@ fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
                 } else {
                     fleet_limit::SWEEP_INTERVAL
                 })
+            }
+        },
+    );
+}
+
+/// Expired handoff pins of the blob routes, deleted by one process; a full batch runs again
+/// at once, up to `MAX_BATCHES` a pass.
+fn spawn_handoff_pin_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
+    use storage::gc::handoff;
+    const MAX_BATCHES: usize = 20;
+    jobs.spawn_periodic_leased(
+        handoff::SWEEP_JOB,
+        jobs::PeriodicCfg::every(handoff::SWEEP_INTERVAL),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move {
+                for _ in 0..MAX_BATCHES {
+                    if handoff::sweep(&pool).await? < handoff::SWEEP_BATCH.unsigned_abs() {
+                        break;
+                    }
+                }
+                Ok(())
             }
         },
     );

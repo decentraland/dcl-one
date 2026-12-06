@@ -22,7 +22,9 @@
 //! deleting. A writer reclaiming the blobs it staged ([`scan_scenes`], then
 //! [`unlink_orphans_on`]) and content's eviction of a refused read-through
 //! copy run the same reference check, for the tree of the handle they pass
-//! ([`Pins`]), under the same lock, without the age floor.
+//! ([`Pins`]), under the same lock, without the age floor. Every one of these checks also keeps
+//! the keys a reader holds a live handoff pin on ([`handoff`]), and fails, unlinking nothing,
+//! when the pins cannot be read.
 //!
 //! `catalog_is_complete` (the test below) walks the schema: every column
 //! whose name says hash, cid, entity id, thumbnail or image must be listed
@@ -37,6 +39,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::{Namespace, Storage, StorageError};
+
+pub mod handoff;
 
 pub const MIN_ORPHAN_AGE: Duration = Duration::from_secs(3600);
 
@@ -303,6 +307,11 @@ async fn require_sources(
 
 /// Columns whose names look like store keys but are not, with the reason.
 pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
+    (
+        "ops.blob_handoff_pins.cid",
+        "a handoff pin, not a reference: every unlink check reads the live pins itself \
+         (handoff::pinned_among) and the collector takes the file once the pin expires",
+    ),
     (
         "builder.items.thumbnail",
         "the file name of an item's thumbnail, a key of its contents: \
@@ -835,35 +844,46 @@ async fn any_reference(pool: &PgPool) -> Result<bool, GcError> {
 /// The keys among `keys` whose copy in `pins.storage`'s tree some domain names: that tree's
 /// catalog, one `= ANY` probe per source (index-served on the large tables), and for the
 /// content tree the fixed references and the world scenes' and pending uploads' content lists,
-/// retired ones included until evicted. Every path that unlinks by reference runs this check
-/// for the tree it unlinks from.
+/// retired ones included until evicted, and the keys a live handoff pin holds in that tree
+/// ([`handoff::pinned_among`]). Every path that unlinks by reference runs this check for the
+/// tree it unlinks from.
 pub async fn referenced_among_on(
     conn: &mut sqlx::PgConnection,
     pins: Pins<'_>,
     keys: &[String],
 ) -> Result<HashSet<String>, GcError> {
-    references_among(conn, pins, keys, true).await
+    let mut found = references_among(conn, pins, keys, true).await?;
+    found.extend(handoff::pinned_among(conn, &[pins.storage.namespace()], keys).await?);
+    Ok(found)
 }
 
 /// The keys among `keys` any tree's rows name, without the fixed references: every source of
-/// both catalogs, as before the trees had catalogs of their own. A key named for one tree is
-/// kept for both, so only an unlink from the content tree may use it, and an unlink that knows
-/// its tree reads [`referenced_rows_among_in`].
+/// both catalogs, as before the trees had catalogs of their own, and every live handoff pin of a
+/// collectable tree. A key named for one tree is kept for both, so only an unlink from the
+/// content tree may use it, and an unlink that knows its tree reads [`referenced_rows_among_in`].
 pub async fn referenced_rows_among_on(
     conn: &mut sqlx::PgConnection,
     keys: &[String],
 ) -> Result<HashSet<String>, GcError> {
-    rows_among(conn, EVERY_TREE, keys, true, ALL_ROWS).await
+    let mut found = rows_among(conn, EVERY_TREE, keys, true, ALL_ROWS).await?;
+    let trees: Vec<Namespace> = Namespace::ALL
+        .into_iter()
+        .filter(|n| n.collectable())
+        .collect();
+    found.extend(handoff::pinned_among(conn, &trees, keys).await?);
+    Ok(found)
 }
 
-/// [`referenced_rows_among_on`] for `namespace`'s tree alone: its catalog's rows, without the
-/// fixed references.
+/// [`referenced_rows_among_on`] for `namespace`'s tree alone: its catalog's rows and its live
+/// handoff pins, without the fixed references.
 pub async fn referenced_rows_among_in(
     conn: &mut sqlx::PgConnection,
     namespace: Namespace,
     keys: &[String],
 ) -> Result<HashSet<String>, GcError> {
-    rows_among(conn, catalog(namespace)?, keys, true, ALL_ROWS).await
+    let mut found = rows_among(conn, catalog(namespace)?, keys, true, ALL_ROWS).await?;
+    found.extend(handoff::pinned_among(conn, &[namespace], keys).await?);
+    Ok(found)
 }
 
 /// The oldest transaction a scan started now might not see: rows it misses were written at or after it.
@@ -875,7 +895,8 @@ async fn scene_fence(pool: &PgPool) -> Result<i64, GcError> {
     )
 }
 
-/// [`referenced_among_on`], reading only scene and pending-upload rows written at or after `fence`.
+/// [`referenced_among_on`], reading only scene and pending-upload rows written at or after `fence`;
+/// handoff pins are read whole.
 async fn referenced_since(
     conn: &mut sqlx::PgConnection,
     pins: Pins<'_>,
@@ -893,6 +914,7 @@ async fn referenced_since(
     let fixed = fixed_references(conn, pins).await?;
     let mut found = rows_among(conn, catalog, keys, true, (current - fence).max(0)).await?;
     found.extend(keys.iter().filter(|k| fixed.contains(*k)).cloned());
+    found.extend(handoff::pinned_among(conn, &[pins.storage.namespace()], keys).await?);
     Ok(found)
 }
 
@@ -907,7 +929,8 @@ pub async fn referenced_among(
 }
 
 /// The keys among `keys` published content names: [`referenced_among`] without the pending
-/// partial uploads, which charge for content only they keep.
+/// partial uploads, which charge for content only they keep, and without handoff pins, which
+/// keep a file without publishing it.
 pub async fn published_among(
     pool: &PgPool,
     pins: Pins<'_>,

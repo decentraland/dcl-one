@@ -92,6 +92,31 @@ pub(crate) fn x_accel_redirect_path(base: Option<&str>, hash: &str) -> Option<St
     Some(format!("{base}/{shard}/{hash}"))
 }
 
+/// Whether `key`'s path may be handed to the gateway: a handoff pin keeps the file stored for at
+/// least [`HANDOFF_WINDOW`](crate::storage::gc::handoff::HANDOFF_WINDOW) after this call
+/// ([`HandoffPins::pin`](crate::storage::gc::handoff::HandoffPins::pin)), longer than nginx takes
+/// to open an `X-Accel-Redirect` target. `false` when the file is gone by the pin's re-check or
+/// no pin could be taken in time: the caller then serves the descriptor it holds, which an
+/// unlink does not affect.
+pub(crate) async fn hand_off(state: &ContentState, key: &str) -> bool {
+    let reason = match state
+        .handoff_pins
+        .pin(&state.pool, &state.storage, key)
+        .await
+    {
+        Ok(true) => return true,
+        Ok(false) => "gone",
+        Err(error) => {
+            tracing::debug!(key, %error, "no handoff pin; serving the open file");
+            "unavailable"
+        }
+    };
+    crate::metrics::HANDOFF_FALLBACKS
+        .handle([reason])
+        .increment(1);
+    false
+}
+
 fn missing(hash: &str) -> AppError {
     AppError::not_found(format!("No content found with hash {hash}"))
 }
@@ -331,7 +356,7 @@ async fn serve(
 
     // Upstream sniffs for HEAD as for GET: the headers are the same. The
     // worlds mount sniffs every HEAD, as WCS does.
-    let head = if sniff || (method == Method::HEAD && mount.always_sniff) {
+    let mut head = if sniff || (method == Method::HEAD && mount.always_sniff) {
         let (mime, head) = if mount.always_sniff {
             worlds_content_type(&state, &key, &mut opened, total, false).await?
         } else {
@@ -357,17 +382,21 @@ async fn serve(
     }
 
     if let Some(accel) = accel {
-        base_headers.retain(|(n, _)| *n != "Content-Length");
-        let mut response = (StatusCode::OK, Body::empty()).into_response();
-        apply_headers(&mut response, &base_headers);
-        apply_headers(
-            &mut response,
-            &[
-                ("X-Accel-Redirect", accel),
-                ("Content-Length", "0".to_string()),
-            ],
-        );
-        return Ok(response);
+        if hand_off(&state, &key).await {
+            base_headers.retain(|(n, _)| *n != "Content-Length");
+            let mut response = (StatusCode::OK, Body::empty()).into_response();
+            apply_headers(&mut response, &base_headers);
+            apply_headers(
+                &mut response,
+                &[
+                    ("X-Accel-Redirect", accel),
+                    ("Content-Length", "0".to_string()),
+                ],
+            );
+            return Ok(response);
+        }
+        // The sniff left the reader where it stopped and kept no head.
+        head = None;
     }
 
     // After a failed sniff the reader may be anywhere: replay the body from its start.
@@ -1048,11 +1077,34 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
-    #[tokio::test]
-    async fn x_accel_base_hands_the_body_to_nginx() {
+    fn accel_settings() -> crate::Settings {
         let mut settings = crate::Settings::for_tests();
         settings.storage_x_accel_base = Some("/__protected_storage".into());
-        let node = TestNode::without_db_settings("content-accel", settings).await;
+        settings
+    }
+
+    /// A node behind the gateway over a database of its own, or `None` without
+    /// CATALYST_TEST_DATABASE_URL.
+    async fn accel_node(tag: &str) -> Option<TestNode> {
+        let pool = crate::db::scratch::isolated_pool(4).await?;
+        Some(TestNode::with_pool_settings(tag, pool, accel_settings()).await)
+    }
+
+    async fn pin_expiry(node: &TestNode, key: &str) -> Option<chrono::NaiveDateTime> {
+        sqlx::query_scalar(
+            "SELECT expires_at FROM ops.blob_handoff_pins WHERE namespace = 'content' AND cid = $1",
+        )
+        .bind(key)
+        .fetch_optional(&node.state.pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn x_accel_base_hands_the_body_to_nginx() {
+        let Some(node) = accel_node("content-accel").await else {
+            return;
+        };
         node.store(TEST_CID, Bytes::from_static(b"payload")).await;
         let resp = get(&node, Method::GET, None, None).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1068,10 +1120,95 @@ mod tests {
             .await
             .unwrap();
         assert!(body.is_empty());
+        assert!(
+            pin_expiry(&node, TEST_CID).await.is_some(),
+            "the redirect is answered under a handoff pin"
+        );
     }
 
-    /// XML, after a BOM or in UTF-16 too, is `application/octet-stream` on GET, HEAD and a range
-    /// that holds the declaration: these routes share the node's origin.
+    /// The pin taken for a redirect keeps the file from the collector until the gateway has had
+    /// its window to open it, and a HEAD or a range, which hand nothing over, take none.
+    #[tokio::test]
+    async fn a_redirected_file_outlives_a_collection_until_its_pin_expires() {
+        let Some(node) = accel_node("content-accel-gc").await else {
+            return;
+        };
+        let blob = Bytes::from(format!("handoff {}", uuid::Uuid::new_v4()));
+        let key = dcl_auth::hash_bytes_v1(&blob);
+        node.store(&key, blob.clone()).await;
+        let options = crate::storage::gc::GcOptions {
+            dry_run: false,
+            min_age: std::time::Duration::ZERO,
+            allow_empty_reference_set: true,
+        };
+
+        for method in [Method::HEAD, Method::GET] {
+            let range = (method == Method::GET).then_some("bytes=0-1");
+            let resp = get_hash(&node, &key, method, None, range).await.unwrap();
+            assert!(header(&resp, "x-accel-redirect").is_none());
+        }
+        assert!(pin_expiry(&node, &key).await.is_none(), "nothing was handed over");
+
+        let resp = get_hash(&node, &key, Method::GET, None, None).await.unwrap();
+        assert!(header(&resp, "x-accel-redirect").is_some());
+        let report = crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
+            .await
+            .unwrap();
+        assert_eq!(report.removed, 0, "{report:?}");
+        // The gateway opens the path it was handed after the collection.
+        let opened = node.state.storage.open(&key).await.unwrap().expect("still stored");
+        assert_eq!(opened.size, blob.len() as u64);
+        drop(opened);
+
+        sqlx::query(
+            "UPDATE ops.blob_handoff_pins SET expires_at = timezone('UTC', now()) - interval '1 second' \
+             WHERE cid = $1",
+        )
+        .bind(&key)
+        .execute(&node.state.pool)
+        .await
+        .unwrap();
+        let report = crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
+            .await
+            .unwrap();
+        assert_eq!(report.removed, 1, "an expired pin keeps nothing: {report:?}");
+    }
+
+    /// Without a database the redirect would hand over a path nothing protects: the open
+    /// descriptor serves the body instead, and the fallback is counted.
+    #[tokio::test]
+    async fn without_a_pin_the_open_file_serves_the_body() {
+        let node = TestNode::without_db_settings("content-accel-nopin", accel_settings()).await;
+        let recorder = crate::series::test_support::recorder();
+        let _metrics = dcl_metrics::set_default_local_recorder(&recorder);
+        node.store(TEST_CID, Bytes::from_static(b"payload")).await;
+        let resp = get(&node, Method::GET, None, None).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(header(&resp, "x-accel-redirect").is_none());
+        assert_eq!(body_of(resp).await, Bytes::from_static(b"payload"));
+
+        // A sniffed GET read the file's head before the pin failed: the body starts over.
+        let mut gif = vec![7u8; 5000];
+        gif[..6].copy_from_slice(b"GIF89a");
+        let gif = Bytes::from(gif);
+        let key = dcl_auth::hash_bytes_v1(&gif);
+        node.store(&key, gif.clone()).await;
+        let resp = get_hash(&node, &key, Method::GET, Some(""), None)
+            .await
+            .unwrap();
+        assert!(header(&resp, "x-accel-redirect").is_none());
+        assert_eq!(header(&resp, "content-type").unwrap(), "image/gif");
+        assert_eq!(body_of(resp).await, gif);
+        assert_eq!(
+            crate::series::test_support::sample(
+                &recorder.handle().render(),
+                "content_handoff_pin_fallbacks_total",
+                &[("reason", "unavailable")]
+            ),
+            Some(2.0)
+        );
+    }
+
     #[tokio::test]
     async fn include_mime_type_serves_xml_as_octet_stream() {
         let utf16 = |bom: [u8; 2], big_endian: bool| {
@@ -1209,9 +1346,9 @@ mod tests {
     /// whether the type is sniffed or kept.
     #[tokio::test]
     async fn x_accel_base_serves_the_sniffed_type() {
-        let mut settings = crate::Settings::for_tests();
-        settings.storage_x_accel_base = Some("/__protected_storage".into());
-        let node = TestNode::without_db_settings("content-accel-mime", settings).await;
+        let Some(node) = accel_node("content-accel-mime").await else {
+            return;
+        };
         let mut bytes = vec![0u8; 5000];
         bytes[..6].copy_from_slice(b"GIF89a");
         node.store(TEST_CID, Bytes::from(bytes)).await;
