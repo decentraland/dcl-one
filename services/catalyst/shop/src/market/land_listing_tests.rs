@@ -13,6 +13,7 @@ use sqlx::{PgConnection, PgPool};
 use super::*;
 use crate::land_authz::{LAND_MAINNET, Settings as LandSettings};
 use crate::market::land_listing::{self, AfterStaging, Refreshed};
+use crate::market::land_map::{self, LandTrade};
 use crate::market::nfts::parse_filters;
 use crate::market::tests::support::OwnDb;
 use crate::market::trade_listing;
@@ -1750,6 +1751,7 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
         .bind(cutoff)
         .bind(cutoff.and_utc().timestamp_millis())
         .bind(vec![LAND.to_string(), ESTATE.to_string()])
+        .bind(MANA)
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -1776,5 +1778,528 @@ async fn the_offers_read_a_bounded_number_of_buffers() {
         "the histogram touches {histogram} buffers"
     );
     fx.compare("1,000 offers").await;
+    fx.drop().await;
+}
+
+// The explorer map's trades on the offers (`land_map`): on a snapshot the
+// gate passes they are the live read's rows, and the trades' marks name the
+// rows the map reads (equal marks, equal rows) on either path.
+
+/// A map trade row: (id, contract, token, signer, price, created ms).
+type MapRow = (String, String, String, String, String, i64);
+
+fn map_rows(trades: Vec<LandTrade>) -> Vec<MapRow> {
+    let mut rows: Vec<MapRow> = trades
+        .into_iter()
+        .map(|t| {
+            (
+                t.id,
+                t.contract_address,
+                t.token_id,
+                t.signer,
+                t.price,
+                t.created_at_ms,
+            )
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn utc(ms: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp_millis(ms).unwrap()
+}
+
+/// One observation of the map's trades on a fresh snapshot: the path read
+/// (`None`: the offers), the rows read, today's live rows, and the marks.
+#[derive(Debug)]
+struct MapSeen {
+    path: Option<String>,
+    rows: Vec<MapRow>,
+    live: Vec<MapRow>,
+    marks: String,
+}
+
+/// Every observation's rows by its marks: a marks value seen twice names
+/// equal rows, whatever happened between.
+#[derive(Default)]
+struct MarksBook {
+    rows: std::collections::HashMap<String, Vec<MapRow>>,
+    offers: usize,
+    live: usize,
+}
+
+impl MarksBook {
+    fn check(&mut self, label: &str, seen: &MapSeen) {
+        assert_eq!(
+            seen.rows, seen.live,
+            "{label}: the map reads the live read's rows (path {:?})",
+            seen.path
+        );
+        assert_eq!(
+            seen.marks.starts_with("L."),
+            seen.path.is_none(),
+            "{label}: the marks name the path ({})",
+            seen.marks
+        );
+        if seen.path.is_none() {
+            self.offers += 1;
+        } else {
+            self.live += 1;
+        }
+        match self.rows.get(&seen.marks) {
+            Some(rows) => assert_eq!(
+                rows, &seen.rows,
+                "{label}: marks {} named other rows before",
+                seen.marks
+            ),
+            None => {
+                self.rows.insert(seen.marks.clone(), seen.rows.clone());
+            }
+        }
+    }
+}
+
+impl Fixture {
+    async fn map_seen(&self, at: i64, since: Option<NaiveDateTime>) -> MapSeen {
+        let mut tx = self.snapshot().await;
+        let (path, rows) = land_map::for_tests::trades(&mut tx, utc(at), since).await;
+        let live = land_map::for_tests::live_trades(&mut tx, utc(at), since).await;
+        let marks = land_map::for_tests::trade_marks(&mut tx, utc(at), since).await;
+        MapSeen {
+            path,
+            rows: map_rows(rows),
+            live: map_rows(live),
+            marks,
+        }
+    }
+
+    /// Moves the Ethereum trade-events cursor's published block to `block`.
+    async fn trade_cursor(&self, block: i64) {
+        self.sql(&format!(
+            "UPDATE shop.chain_cursor SET folded_block = {block}, fold_through = greatest(fold_through, {block}), \
+                 last_block = greatest(last_block, {block}) \
+             WHERE indexer = 'trade_events' AND network = 'ethereum'"
+        ))
+        .await;
+    }
+}
+
+/// A xorshift walk, seeded, so a failure replays.
+struct Walk(u64);
+
+impl Walk {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> i64 {
+        i64::try_from(self.next() % n).unwrap()
+    }
+}
+
+/// Random writes to the LAND trades and their sources, each refreshed or
+/// not: new listings (tied creation times, two legs, a stranger's,
+/// expiring or effective within the observed window), a received leg moved
+/// between MANA and another token or USD-pegged MANA, sales and
+/// cancellations, mirrored copies under a floor, verdicts past the
+/// trade-events cursor and the cursor moved back and forth, and LAND
+/// transfers. After each, at three clocks and floors: the map's rows equal
+/// the live read's, on the offers whenever the gate passes, and equal marks
+/// always named equal rows.
+#[tokio::test]
+async fn the_map_reads_the_offers_as_the_live_read_through_random_writes() {
+    let Some(mut fx) = Fixture::new("landlistingmapwalk", 8).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    let mut walk = Walk(0x5eed_3a7c_91d2_4e6f);
+    let mut book = MarksBook::default();
+    let mut legs: Vec<(i64, usize)> = Vec::new();
+    let mut next = 1;
+    let accounts = [A, B, C];
+    for step in 0..120 {
+        let label = format!("step {step}");
+        match walk.below(10) {
+            0..=3 => {
+                let n = next;
+                next += 1;
+                let (contract, token) = if walk.below(4) == 0 {
+                    (ESTATE, (1 + walk.below(2)).to_string())
+                } else {
+                    (LAND, (1 + walk.below(8)).to_string())
+                };
+                let signer = accounts[usize::try_from(walk.below(3)).unwrap()];
+                let amounts: Vec<i64> = (0..=walk.below(2)).map(|_| 1 + walk.below(200)).collect();
+                let age = [10_000, 20_000, 30_000][usize::try_from(walk.below(3)).unwrap()];
+                let expires = if walk.below(3) == 0 {
+                    (1 + walk.below(25)) * MINUTE
+                } else {
+                    day
+                };
+                let effective = if walk.below(4) == 0 {
+                    (1 + walk.below(25)) * MINUTE
+                } else {
+                    -day
+                };
+                fx.trade(
+                    n, signer, contract, &token, &amounts, age, expires, effective,
+                )
+                .await;
+                for i in 0..amounts.len() {
+                    legs.push((n, i));
+                }
+            }
+            4 | 5 if !legs.is_empty() => {
+                let (n, i) = legs[usize::try_from(walk.below(legs.len() as u64)).unwrap()];
+                let set = if walk.below(2) == 0 {
+                    format!(
+                        "contract_address = CASE WHEN contract_address = '{MANA}' THEN '{ELSEWHERE}' ELSE '{MANA}' END"
+                    )
+                } else {
+                    "asset_type = 3 - asset_type".to_string()
+                };
+                fx.sql(&format!(
+                    "UPDATE shop.trade_assets SET {set} WHERE id = md5('r{n}-{i}')::uuid"
+                ))
+                .await;
+            }
+            6 if next > 1 => {
+                let n = 1 + walk.below(u64::try_from(next - 1).unwrap());
+                let status = ["sold", "cancelled", "open"][usize::try_from(walk.below(3)).unwrap()];
+                fx.sql(&format!(
+                    "UPDATE shop.trade_chain_state SET status = '{status}' WHERE trade_id = {}",
+                    trade_id(n)
+                ))
+                .await;
+            }
+            7 if next > 1 => {
+                let n = 1 + walk.below(u64::try_from(next - 1).unwrap());
+                fx.sql(&format!(
+                    "UPDATE shop.trades SET mirrored_from = 'upstream', mirrored_at = '{}' WHERE id = {}",
+                    clock(fx.now - walk.below(30) * MINUTE),
+                    trade_id(n)
+                ))
+                .await;
+            }
+            8 => {
+                if next > 1 && walk.below(2) == 0 {
+                    let n = 1 + walk.below(u64::try_from(next - 1).unwrap());
+                    fx.sql(&format!(
+                        "UPDATE shop.trade_chain_state SET folded_block = {} WHERE trade_id = {}",
+                        [5, 12][usize::try_from(walk.below(2)).unwrap()],
+                        trade_id(n)
+                    ))
+                    .await;
+                } else {
+                    fx.trade_cursor([4, 10, 12][usize::try_from(walk.below(3)).unwrap()])
+                        .await;
+                }
+            }
+            _ => {
+                let token = 1 + walk.below(8);
+                let to = accounts[usize::try_from(walk.below(3)).unwrap()];
+                fx.land_event(&format!(
+                    "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+                     VALUES ({{block}}, 0, 1600001000 + {{block}}, '{LAND}', 'transfer', {token}, '{to}')"
+                ))
+                .await;
+                fx.fold_and_publish().await;
+            }
+        }
+        match walk.below(10) {
+            0..=6 => {
+                fx.settle().await;
+            }
+            7 => {
+                trade_listing::drain(&fx.pool, ChainNet::Ethereum)
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let later = fx.now + walk.below(25) * MINUTE + walk.below(60_000);
+        let floor = Some(clock(fx.now - walk.below(30) * MINUTE));
+        for (at, since) in [(fx.now, None), (later, None), (later, floor)] {
+            let seen = fx.map_seen(at, since).await;
+            book.check(&format!("{label} at {at} since {since:?}"), &seen);
+        }
+    }
+    assert!(
+        book.offers > 150 && book.live > 30,
+        "both paths walked: {} on the offers, {} live",
+        book.offers,
+        book.live
+    );
+    fx.drop().await;
+}
+
+/// A received leg moved from MANA to another ERC-20 with the same id and
+/// amount, then both journals drained and the refresh published before the
+/// next poll: the offer's `map_mana` changes, so the generation moves and the
+/// marks with it; and back. The same for USD-pegged MANA.
+#[tokio::test]
+async fn an_eligibility_flip_moves_the_map_marks_with_no_poll_between() {
+    let Some(fx) = Fixture::new("landlistingmapflip", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.trade(2, A, LAND, "3", &[300], 20_000, day, -day).await;
+    fx.settle().await;
+    let mut book = MarksBook::default();
+    let first = fx.map_seen(fx.now, None).await;
+    assert_eq!(first.path, None);
+    assert_eq!(first.rows.len(), 2);
+    book.check("first", &first);
+    let mut marks = vec![first.marks.clone()];
+    for (edit, undo) in [
+        (
+            format!("contract_address = '{ELSEWHERE}'"),
+            format!("contract_address = '{MANA}'"),
+        ),
+        ("asset_type = 2".to_string(), "asset_type = 1".to_string()),
+    ] {
+        for (set, rows) in [(edit, 1), (undo, 2)] {
+            fx.sql(&format!(
+                "UPDATE shop.trade_assets SET {set} WHERE id = md5('r1-0')::uuid"
+            ))
+            .await;
+            assert!(
+                matches!(fx.settle().await, Refreshed::Built { .. }),
+                "{set}: published"
+            );
+            let seen = fx.map_seen(fx.now, None).await;
+            assert_eq!(seen.path, None, "{set}");
+            assert_eq!(seen.rows.len(), rows, "{set}");
+            assert!(!marks.contains(&seen.marks), "{set}: the marks moved");
+            book.check(&set, &seen);
+            marks.push(seen.marks);
+        }
+    }
+    fx.drop().await;
+}
+
+/// An older version publishing during a rollout (rows without `map_mana`,
+/// its version on the state) sends the map live; this version's refresh
+/// rebuilds and the map returns to the offers at a new generation; the
+/// older one publishing again sends it live again.
+#[tokio::test]
+async fn an_older_writer_sends_the_map_live_until_this_version_publishes() {
+    let Some(fx) = Fixture::new("landlistingmapolder", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.trade(2, A, ESTATE, "1", &[500], 20_000, day, -day).await;
+    fx.settle().await;
+    let mut book = MarksBook::default();
+    let mut marks = Vec::new();
+    for round in 0..2 {
+        let ours = fx.map_seen(fx.now, None).await;
+        assert_eq!(ours.path, None, "round {round}: on the offers");
+        assert!(
+            !marks.contains(&ours.marks),
+            "round {round}: a new generation"
+        );
+        book.check(&format!("round {round}: ours"), &ours);
+        marks.push(ours.marks);
+        fx.sql(&format!(
+            "UPDATE shop.land_listing SET map_mana = NULL; \
+             UPDATE shop.land_listing_state SET version = {}, generation = nextval('shop.land_listing_generation')",
+            land_listing::VERSION - 1
+        ))
+        .await;
+        let older = fx.map_seen(fx.now, None).await;
+        assert_eq!(older.path.as_deref(), Some("state"), "round {round}: live");
+        book.check(&format!("round {round}: older"), &older);
+        assert!(matches!(
+            fx.refresh().await,
+            Refreshed::Built {
+                reason: "state",
+                ..
+            }
+        ));
+    }
+    let last = fx.map_seen(fx.now, None).await;
+    assert_eq!(last.path, None);
+    assert!(!marks.contains(&last.marks));
+    book.check("last", &last);
+    fx.drop().await;
+}
+
+/// The clock and the floor change the map's rows only by crossing an
+/// expiry, an effective time or a mirrored copy's time, and the marks move
+/// at that very instant: not before, not after.
+#[tokio::test]
+async fn the_map_marks_move_at_the_instant_the_clock_or_floor_changes_the_rows() {
+    let Some(fx) = Fixture::new("landlistingmapclock", 6).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, 5 * MINUTE, -day)
+        .await;
+    fx.trade(2, A, LAND, "3", &[300], 20_000, day, 3 * MINUTE)
+        .await;
+    fx.trade(3, A, LAND, "5", &[500], 30_000, day, -day).await;
+    let mirrored = fx.now - 7 * MINUTE;
+    fx.sql(&format!(
+        "UPDATE shop.trades SET mirrored_from = 'upstream', mirrored_at = '{}' WHERE id = {}",
+        clock(mirrored),
+        trade_id(3)
+    ))
+    .await;
+    fx.settle().await;
+    let mut book = MarksBook::default();
+    let expiry = fx.now + 5 * MINUTE;
+    let effective = fx.now + 3 * MINUTE;
+    let floor = |ms: i64| Some(clock(ms));
+    for (what, points) in [
+        (
+            "expiry",
+            vec![
+                (expiry - 2, None),
+                (expiry - 1, None),
+                (expiry, None),
+                (expiry + 1, None),
+            ],
+        ),
+        (
+            "effective",
+            vec![
+                (effective - 2, None),
+                (effective - 1, None),
+                (effective, None),
+                (effective + 1, None),
+            ],
+        ),
+        (
+            "floor",
+            vec![
+                (fx.now, floor(mirrored - 1)),
+                (fx.now, floor(mirrored)),
+                (fx.now, floor(mirrored + 1)),
+                (fx.now, floor(mirrored + 2)),
+            ],
+        ),
+    ] {
+        let mut seen = Vec::new();
+        for (at, since) in points {
+            let s = fx.map_seen(at, since).await;
+            assert_eq!(s.path, None, "{what}");
+            book.check(what, &s);
+            seen.push(s);
+        }
+        for pair in seen.windows(2) {
+            assert_eq!(
+                pair[0].rows == pair[1].rows,
+                pair[0].marks == pair[1].marks,
+                "{what}: the marks move exactly when the rows do"
+            );
+        }
+        assert!(
+            seen.windows(2).any(|p| p[0].rows != p[1].rows),
+            "{what}: the rows changed somewhere"
+        );
+    }
+    fx.drop().await;
+}
+
+/// The trade-events cursor moved back past an offer's verdict hides it, and
+/// forward past a later verdict shows it: the marks move each time.
+#[tokio::test]
+async fn the_trade_events_cursor_moves_the_map_marks_both_ways() {
+    let Some(fx) = Fixture::new("landlistingmapcursor", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.trade(2, A, LAND, "3", &[300], 20_000, day, -day).await;
+    fx.sql(&format!(
+        "UPDATE shop.trade_chain_state SET folded_block = 12 WHERE trade_id = {}",
+        trade_id(2)
+    ))
+    .await;
+    fx.settle().await;
+    let mut book = MarksBook::default();
+    let mut previous: Option<MapSeen> = None;
+    for (block, rows) in [(10, 1), (4, 0), (12, 2), (10, 1)] {
+        fx.trade_cursor(block).await;
+        let seen = fx.map_seen(fx.now, None).await;
+        assert_eq!(seen.path, None, "cursor at {block}");
+        assert_eq!(seen.rows.len(), rows, "cursor at {block}");
+        if let Some(p) = &previous {
+            assert_ne!(p.marks, seen.marks, "cursor at {block}");
+        }
+        book.check(&format!("cursor at {block}"), &seen);
+        previous = Some(seen);
+    }
+    fx.drop().await;
+}
+
+/// The offers and their state removed and rebuilt (a new state row, a new
+/// base generation) move the marks; meanwhile the map reads live.
+#[tokio::test]
+async fn a_rebuilt_state_moves_the_map_marks() {
+    let Some(fx) = Fixture::new("landlistingmaprebuild", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.settle().await;
+    let mut book = MarksBook::default();
+    let before = fx.map_seen(fx.now, None).await;
+    assert_eq!(before.path, None);
+    book.check("before", &before);
+    fx.sql("DELETE FROM shop.land_listing; DELETE FROM shop.land_listing_state")
+        .await;
+    let gone = fx.map_seen(fx.now, None).await;
+    assert_eq!(gone.path.as_deref(), Some("state"));
+    book.check("removed", &gone);
+    assert!(matches!(
+        fx.refresh().await,
+        Refreshed::Built {
+            reason: "state",
+            ..
+        }
+    ));
+    let after = fx.map_seen(fx.now, None).await;
+    assert_eq!(after.path, None);
+    assert_eq!(after.rows, before.rows);
+    assert_ne!(after.marks, before.marks, "a new base generation");
+    book.check("rebuilt", &after);
+    fx.drop().await;
+}
+
+/// The map's offers read and each of its marks' probes use the partial
+/// indexes of the eligible offers, so neither examines an ineligible offer.
+#[tokio::test]
+async fn the_map_reads_and_marks_by_the_eligible_offers_indexes() {
+    let Some(fx) = Fixture::new("landlistingmapplans", 4).await else {
+        return;
+    };
+    let day = 24 * 60 * MINUTE;
+    fx.trade(1, A, LAND, "1", &[100], 10_000, day, -day).await;
+    fx.settle().await;
+    let mut tx = fx.snapshot().await;
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let (read, marks) =
+        land_map::for_tests::plans(&mut tx, utc(fx.now), Some(clock(fx.now - day))).await;
+    assert!(read.contains("land_listing_map_"), "{read}");
+    for index in [
+        "land_listing_map_expires_idx",
+        "land_listing_map_effective_idx",
+        "land_listing_map_mirrored_idx",
+        "land_listing_map_verdict_idx",
+    ] {
+        assert!(marks.contains(index), "{index}: {marks}");
+    }
+    drop(tx);
     fx.drop().await;
 }
