@@ -4,8 +4,6 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::pulse::hardening::SCENE_LISTENER_REALM_BUDGET_COST;
-
 use crate::protocol::pulse::decentraland::pulse::{
     ParcelRect, SceneListenerAoi, SceneListenerGrant,
 };
@@ -76,6 +74,12 @@ fn intersect(a: &ParcelRect, b: &ParcelRect) -> Option<ParcelRect> {
 }
 
 impl ListenerScope {
+    /// Parcels the grant names. Its rects are on the map and never overlap, so this is at most
+    /// the map's parcels; it is what bounds a granted listener in place of the parcel budget.
+    pub fn parcels(&self) -> i64 {
+        self.rects.iter().map(area).fold(0, i64::saturating_add)
+    }
+
     /// Granted parcels inside `r`; the grant's rects never overlap, so this is exact.
     fn covered(&self, r: &ParcelRect) -> i64 {
         self.rects
@@ -86,7 +90,7 @@ impl ListenerScope {
     }
 
     /// Granted parcels `aoi` covers, a parcel counted once per rect holding it: what clipping
-    /// it costs.
+    /// it costs. Disjoint rects never cover more than [`Self::parcels`].
     pub fn overlap(&self, aoi: &[SceneListenerAoi]) -> i64 {
         aoi.iter()
             .filter(|realm_aoi| realm_aoi.realm == self.realm)
@@ -188,7 +192,6 @@ pub fn verify(
     session: &str,
     now_ms: i64,
     encoder: &ParcelEncoder,
-    max_parcels: usize,
 ) -> Result<ListenerScope, GrantError> {
     if grant.payload.len() > MAX_GRANT_PAYLOAD_BYTES || !grant.signature.starts_with("0x") {
         return Err(GrantError::Malformed);
@@ -198,7 +201,7 @@ pub fn verify(
     if !signers.contains(&recovered.to_ascii_lowercase()) {
         return Err(GrantError::Signer);
     }
-    let parsed = parse(&grant.payload, encoder, max_parcels).ok_or(GrantError::Malformed)?;
+    let parsed = parse(&grant.payload, encoder).ok_or(GrantError::Malformed)?;
     let expires_at_ms = parsed.scope.expires_at_ms;
     if now_ms > expires_at_ms.saturating_add(GRANT_SKEW_MS)
         || expires_at_ms > now_ms.saturating_add(GRANT_MAX_LIFETIME_MS + GRANT_SKEW_MS)
@@ -216,7 +219,7 @@ struct Parsed {
     session: String,
 }
 
-fn parse(payload: &str, encoder: &ParcelEncoder, max_parcels: usize) -> Option<Parsed> {
+fn parse(payload: &str, encoder: &ParcelEncoder) -> Option<Parsed> {
     let mut lines = payload.split('\n');
     if lines.next()? != HEADER {
         return None;
@@ -245,7 +248,7 @@ fn parse(payload: &str, encoder: &ParcelEncoder, max_parcels: usize) -> Option<P
     let expires_at_ms = chrono::DateTime::parse_from_rfc3339(&expiration)
         .ok()?
         .timestamp_millis();
-    let rects = parse_rects(&rects, encoder, max_parcels)?;
+    let rects = parse_rects(&rects, encoder)?;
     Some(Parsed {
         scope: ListenerScope {
             realm,
@@ -256,12 +259,10 @@ fn parse(payload: &str, encoder: &ParcelEncoder, max_parcels: usize) -> Option<P
     })
 }
 
-/// `x1,y1,x2,y2;…`: valid inclusive rects, strictly ascending by `(x1, y1)`, non-overlapping,
-/// and priced as the handshake prices them: their area plus one realm within `max_parcels`.
-fn parse_rects(line: &str, encoder: &ParcelEncoder, max_parcels: usize) -> Option<Vec<ParcelRect>> {
-    let budget = crate::casts::len_i64(max_parcels)
-        - crate::casts::len_i64(SCENE_LISTENER_REALM_BUDGET_COST);
-    let mut total = 0i64;
+/// `x1,y1,x2,y2;…`: valid inclusive rects on the map, strictly ascending by `(x1, y1)` and
+/// non-overlapping. Their area is not priced against the parcel budget: the signer decides it,
+/// and the map bounds it.
+fn parse_rects(line: &str, encoder: &ParcelEncoder) -> Option<Vec<ParcelRect>> {
     let mut rects: Vec<ParcelRect> = Vec::new();
     for item in line.split(';') {
         let mut n = item.split(',').map(|v| v.parse::<i32>().ok());
@@ -279,10 +280,6 @@ fn parse_rects(line: &str, encoder: &ParcelEncoder, max_parcels: usize) -> Optio
                 .last()
                 .is_some_and(|p| (p.min_x, p.min_z) >= (r.min_x, r.min_z))
         {
-            return None;
-        }
-        total += area(&r);
-        if total > budget {
             return None;
         }
         if rects.iter().any(|p| intersect(p, &r).is_some()) {
@@ -321,7 +318,7 @@ mod tests {
             .join(";");
         ListenerScope {
             realm: "r".into(),
-            rects: parse_rects(&line, &encoder, 4096).unwrap(),
+            rects: parse_rects(&line, &encoder).unwrap(),
             expires_at_ms: 0,
         }
     }
@@ -334,34 +331,41 @@ mod tests {
     }
 
     #[test]
-    fn rects_must_be_sorted_disjoint_valid_and_within_the_budget() {
+    fn rects_must_be_sorted_disjoint_and_on_the_map() {
         let encoder = ParcelEncoder::new(Default::default());
-        let realm = SCENE_LISTENER_REALM_BUDGET_COST;
-        assert!(parse_rects("0,0,1,1;2,0,2,0", &encoder, 5 + realm).is_some());
+        assert!(parse_rects("0,0,1,1;2,0,2,0", &encoder).is_some());
         assert!(
-            parse_rects("0,0,1,1;2,0,2,0", &encoder, 4 + realm).is_none(),
-            "over budget once the realm is priced"
-        );
-        assert!(
-            parse_rects("2,0,2,0;0,0,1,1", &encoder, 10).is_none(),
+            parse_rects("2,0,2,0;0,0,1,1", &encoder).is_none(),
             "unsorted"
         );
         assert!(
-            parse_rects("0,0,1,1;1,0,2,0", &encoder, 10).is_none(),
+            parse_rects("0,0,1,1;1,0,2,0", &encoder).is_none(),
             "overlap"
         );
+        assert!(parse_rects("0,0,1,1;0,0,1,1", &encoder).is_none(), "repeat");
+        assert!(parse_rects("1,1,0,0", &encoder).is_none(), "inverted");
+        assert!(parse_rects("0,0,1", &encoder).is_none(), "short");
+        assert!(parse_rects("0,0,1,1,2", &encoder).is_none(), "long");
+        assert!(parse_rects("", &encoder).is_none(), "empty");
+        assert!(parse_rects("0,0,9999,0", &encoder).is_none(), "off the map");
         assert!(
-            parse_rects("0,0,1,1;0,0,1,1", &encoder, 10).is_none(),
-            "repeat"
+            parse_rects("-152,-152,165,161", &encoder).is_none(),
+            "one row past the map"
         );
-        assert!(parse_rects("1,1,0,0", &encoder, 10).is_none(), "inverted");
-        assert!(parse_rects("0,0,1", &encoder, 10).is_none(), "short");
-        assert!(parse_rects("0,0,1,1,2", &encoder, 10).is_none(), "long");
-        assert!(parse_rects("", &encoder, 10).is_none(), "empty");
-        assert!(
-            parse_rects("0,0,9999,0", &encoder, 100_000).is_none(),
-            "off the map"
-        );
+    }
+
+    #[test]
+    fn a_grant_names_at_most_the_map() {
+        let encoder = ParcelEncoder::new(Default::default());
+        let rects = parse_rects("-152,-152,165,160", &encoder).unwrap();
+        let whole = ListenerScope {
+            realm: "r".into(),
+            rects,
+            expires_at_ms: 0,
+        };
+        assert_eq!(whole.parcels(), i64::from(encoder.max_index_exclusive()));
+        assert_eq!(whole.parcels(), 99_534);
+        assert_eq!(scope(vec![rect(0, 0, 99, 99)]).parcels(), 10_000);
     }
 
     #[test]
