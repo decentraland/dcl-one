@@ -1147,16 +1147,28 @@ mod tests {
             let resp = get_hash(&node, &key, method, None, range).await.unwrap();
             assert!(header(&resp, "x-accel-redirect").is_none());
         }
-        assert!(pin_expiry(&node, &key).await.is_none(), "nothing was handed over");
+        assert!(
+            pin_expiry(&node, &key).await.is_none(),
+            "nothing was handed over"
+        );
 
-        let resp = get_hash(&node, &key, Method::GET, None, None).await.unwrap();
-        assert!(header(&resp, "x-accel-redirect").is_some());
-        let report = crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
+        let resp = get_hash(&node, &key, Method::GET, None, None)
             .await
             .unwrap();
+        assert!(header(&resp, "x-accel-redirect").is_some());
+        let report =
+            crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
+                .await
+                .unwrap();
         assert_eq!(report.removed, 0, "{report:?}");
         // The gateway opens the path it was handed after the collection.
-        let opened = node.state.storage.open(&key).await.unwrap().expect("still stored");
+        let opened = node
+            .state
+            .storage
+            .open(&key)
+            .await
+            .unwrap()
+            .expect("still stored");
         assert_eq!(opened.size, blob.len() as u64);
         drop(opened);
 
@@ -1168,10 +1180,14 @@ mod tests {
         .execute(&node.state.pool)
         .await
         .unwrap();
-        let report = crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
-            .await
-            .unwrap();
-        assert_eq!(report.removed, 1, "an expired pin keeps nothing: {report:?}");
+        let report =
+            crate::storage::gc::collect(&node.state.pool, &node.state.storage, &[], options)
+                .await
+                .unwrap();
+        assert_eq!(
+            report.removed, 1,
+            "an expired pin keeps nothing: {report:?}"
+        );
     }
 
     /// Without a database the redirect would hand over a path nothing protects: the open

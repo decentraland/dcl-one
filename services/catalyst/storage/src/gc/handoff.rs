@@ -247,24 +247,44 @@ mod tests {
         assert!(pins.pin(&pool, &storage, &key).await.unwrap());
         let keys = vec![key.clone()];
         let tree = Pins::new(&storage, &[]);
-        assert!(referenced_among(&pool, tree, &keys).await.unwrap().contains(&key));
+        assert!(
+            referenced_among(&pool, tree, &keys)
+                .await
+                .unwrap()
+                .contains(&key)
+        );
         let mut conn = pool.acquire().await.unwrap();
-        assert!(referenced_rows_among_on(&mut conn, &keys).await.unwrap().contains(&key));
+        assert!(
+            referenced_rows_among_on(&mut conn, &keys)
+                .await
+                .unwrap()
+                .contains(&key)
+        );
         let content = referenced_rows_among_in(&mut conn, Namespace::Content, &keys).await;
         assert!(content.unwrap().contains(&key));
         let private = referenced_rows_among_in(&mut conn, Namespace::ItemFiles, &keys).await;
         assert!(private.unwrap().is_empty(), "a pin holds its own tree only");
         drop(conn);
-        assert!(published_among(&pool, tree, &keys).await.unwrap().is_empty());
+        assert!(
+            published_among(&pool, tree, &keys)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!((report.candidates, report.removed), (1, 0), "{report:?}");
         let scan = scan_scenes(&pool, &keys).await.unwrap();
         let mut lock = lock_store_exclusive(&pool).await.unwrap();
-        let failed = unlink_orphans_on(&mut lock, tree, &keys, &scan).await.unwrap();
+        let failed = unlink_orphans_on(&mut lock, tree, &keys, &scan)
+            .await
+            .unwrap();
         lock.commit().await.unwrap();
         assert!(failed.is_empty());
-        assert!(storage.exist(&key).await.unwrap(), "a staged-blob reclaim keeps it");
+        assert!(
+            storage.exist(&key).await.unwrap(),
+            "a staged-blob reclaim keeps it"
+        );
 
         expire(&pool, &key).await;
         assert_eq!(sweep(&pool).await.unwrap(), 1);
@@ -286,14 +306,20 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 0, "{report:?}");
-        assert!(storage.open(&key).await.unwrap().is_some(), "the gateway opens it");
+        assert!(
+            storage.open(&key).await.unwrap().is_some(),
+            "the gateway opens it"
+        );
 
         // Past twice the window the row has expired by the database clock.
         tokio::time::sleep(Duration::from_millis(700)).await;
         let report = collect(&pool, &storage, &[], COLLECT_NOW).await.unwrap();
         assert_eq!(report.removed, 1, "{report:?}");
         assert!(storage.open(&key).await.unwrap().is_none());
-        assert!(!pins.pin(&pool, &storage, &key).await.unwrap(), "nothing to pin");
+        assert!(
+            !pins.pin(&pool, &storage, &key).await.unwrap(),
+            "nothing to pin"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -317,13 +343,21 @@ mod tests {
         assert!(referenced.unwrap().is_empty());
         storage.delete_strict(&key).await.unwrap();
         batch.commit().await.unwrap();
-        assert!(!pinning.await.unwrap().unwrap(), "the re-check finds it gone");
+        assert!(
+            !pinning.await.unwrap().unwrap(),
+            "the re-check finds it gone"
+        );
         assert_eq!(rows(&pool, &key).await, 0);
 
         let body = Bytes::from(format!("again {}", uuid::Uuid::new_v4()));
         let other = dcl_auth::hash_bytes_v1(&body);
         storage.store(&other, body).await.unwrap();
-        assert!(HandoffPins::default().pin(&pool, &storage, &other).await.unwrap());
+        assert!(
+            HandoffPins::default()
+                .pin(&pool, &storage, &other)
+                .await
+                .unwrap()
+        );
         let mut batch = lock_store_exclusive(&pool).await.unwrap();
         let others = vec![other.clone()];
         let referenced = referenced_rows_among_in(&mut batch, Namespace::Content, &others).await;
@@ -355,9 +389,18 @@ mod tests {
             .await
             .unwrap();
         assert!(pins.pin(&pool, &storage, &key).await.unwrap());
-        assert_eq!(rows(&pool, &key).await, 0, "the held pin answered from memory");
+        assert_eq!(
+            rows(&pool, &key).await,
+            0,
+            "the held pin answered from memory"
+        );
         // Another process holds no pin of its own and writes the row.
-        assert!(HandoffPins::default().pin(&pool, &storage, &key).await.unwrap());
+        assert!(
+            HandoffPins::default()
+                .pin(&pool, &storage, &key)
+                .await
+                .unwrap()
+        );
         assert_eq!(rows(&pool, &key).await, 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -378,7 +421,12 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
         assert!(referenced_rows_among_on(&mut conn, &keys).await.is_err());
         drop(conn);
-        assert!(HandoffPins::default().pin(&pool, &storage, &key).await.is_err());
+        assert!(
+            HandoffPins::default()
+                .pin(&pool, &storage, &key)
+                .await
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

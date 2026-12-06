@@ -580,6 +580,59 @@ account. The rows are disposable; a database crash, a failover or a restore
 empties the table and re-opens each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
 
+## Blob handoff pins workload
+
+A blob route behind the gateway (`GET /contents/{hash}`, the worlds mount and the
+item thumbnail and image routes) answers a whole-file GET with an
+`X-Accel-Redirect` and no body; nginx opens the path once it reads that answer.
+`ops.blob_handoff_pins` keeps the file stored meanwhile
+(`storage/src/gc/handoff.rs`):
+
+- **The pin.** Before answering with the redirect, the route takes the store's
+  shared advisory lock (`lock_store_shared_within`), re-checks that the file is
+  stored, and upserts `(namespace, cid)` with `expires_at` = database clock + 120
+  s, never moving an expiry earlier (`GREATEST`), in one transaction. The whole
+  pin, pool wait included, has 1 s. A process remembers the pins it took and
+  writes again only when its pin covers less than the 60 s handoff window, so a
+  blob served often costs one write per process per minute. A HEAD or a ranged
+  GET hands nothing over and pins nothing.
+- **The fallback.** A pin not taken in time (no connection, an unlink batch
+  holding the exclusive lock, a database fault, a database without the table)
+  or a file gone by the re-check makes the route stream the descriptor it
+  already holds, as a node without the gateway does, and counts
+  `content_handoff_pin_fallbacks_total{reason}` (`unavailable`, `gone`).
+- **The unlinks.** Every reference check an unlink runs under the exclusive lock
+  (`referenced_among_on`, `referenced_rows_among_on`, `referenced_rows_among_in`
+  and the collector's and staged-blob reclaim's locked re-check) also reads the
+  live pins of its keys: `namespace = ANY($1) AND cid = ANY($2) AND expires_at >
+  now()`, served by the primary key. The lock orders a pin and an unlink: either
+  the pin's re-check finds the file gone, or the unlink sees the committed pin.
+  A pinned file an unlink skips stays for the collector, which takes it once the
+  pin has expired and no row names it. If the table is missing, every check
+  fails, so nothing is unlinked. The charge for published content
+  (`published_among`) does not read pins.
+- **The sweep.** The leased `storage-handoff-pin-sweep` job deletes expired rows
+  every 10 minutes, up to 20 batches of 5,000 a pass, skipping rows a pin holds
+  locked and re-checking the expiry on the locked row. The table holds about the
+  distinct blobs redirected in the last 12 minutes (the 2 minutes a row lives and
+  the sweep interval).
+- **The promise is bounded.** The file stays at least 60 s after the pin. nginx
+  opens a redirect target as soon as it reads the response headers and keeps the
+  descriptor for the transfer, so the window covers a stalled gateway or
+  connection, not a slow client. A gateway that opens the path later may find it
+  gone and answers 404, as before pins existed; the client's retry reaches the
+  route, which checks again.
+
+Measured on PostgreSQL 18 with 200,000 rows, half of them expired: the unlink
+check for 2,000 keys reads the primary key in 16 ms (963 of them live);
+one pin upsert takes 0.12 ms; one sweep batch of 5,000 takes 47 ms (a hash semi
+join over the table; the inner select reads `blob_handoff_pins_expires_at_idx`).
+The rows are logged, so a crash or a failover keeps the pins the collector on the
+recovered primary must honor. There is no foreign key: `cid` names a file, not a
+row. The table arrives through the additive object pass, with no step and no
+reset; an older binary neither writes nor reads it, so a rolling deploy unlinks
+without pins until every replica runs the new one.
+
 ## Remote content deny lists
 
 `content.denylist_remote_source` (`source`, `fetched_at`) and
