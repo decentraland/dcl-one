@@ -287,8 +287,8 @@ mod tests {
         assert!(!grant.payload.ends_with('\n'));
     }
 
-    /// Pulse's verifier (`comms::pulse::listener_grant::{verify, parse, parse_rects}` at #2797,
-    /// commit 88206d3c3f), copied here until it is on main: the payload limit, the signer, the
+    /// A copy of Pulse's verifier (`comms::pulse::listener_grant::{verify, parse, parse_rects}`),
+    /// kept in step with it: the payload limit, the signer, the
     /// seven lines in order, the realm compared exactly, a lowercase session, rects strictly
     /// ascending and non-overlapping (their area is not priced), and an expiration within the
     /// lifetime plus skew. It leaves out the map bounds of Pulse's `ParcelEncoder`. Answers

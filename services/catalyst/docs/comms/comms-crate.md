@@ -814,8 +814,7 @@ with two replicas and the right to create pods in the scenes namespace only.
   realm dropped from the allow-list or added to the deny list has its pods stopped on the next
   pass. `MULTIPLAYER_MAX_SCENE_PARCELS` is the largest scene hosted, in parcels (default 4096).
   Pulse bounds a pod's listener by its grant, not by `PULSE_SCENE_LISTENER_MAX_PARCELS`, so the
-  two are set independently; a pod's parcels annotation lists every parcel, under Kubernetes'
-  256 KiB cap on a pod's annotations. A scene with a parcel off Pulse's map (x −152 to 165,
+  two are set independently. A scene with a parcel off Pulse's map (x −152 to 165,
   y −152 to 160) or a grant over 1536 bytes is not hosted either.
 - It serves only the credentials endpoint, `/metrics` and `/health/*`: the legacy `/debug/*`
   routes are not carried over, and local preview is not hosted. `/health/ready` fails once no
