@@ -692,7 +692,11 @@ async fn open(
     deadline: Option<tokio::time::Instant>,
 ) -> Result<CatalogueRead, Refusal> {
     let failed = |e: sqlx::Error| {
-        tracing::error!(error = %e, "catalogue snapshot read failed");
+        if deadline.is_some() {
+            tracing::warn!(error = %e, "ranked creator profile snapshot unavailable");
+        } else {
+            tracing::error!(error = %e, "catalogue snapshot read failed");
+        }
         Refusal {
             refused: None,
             may_fall_back_to_graph: false,

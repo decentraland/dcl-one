@@ -2199,6 +2199,44 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         assert_eq!(cache, "no-cache", "{uri}");
     }
     selling.denylist.set_remote(listed, Vec::<String>::new());
+    // The other home rails can already be building the full directory when the
+    // creators rail arrives on a cold node. It can still seek its ranked page.
+    selling.readers.clear();
+    let hold = selling
+        .readers
+        .begin_refresh(&directory, Duration::ZERO)
+        .unwrap();
+    let creators_uri = "/v3/catalog/creators?days=7";
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body)["name"], "Creatorname");
+    assert_eq!(cache, "no-cache");
+    selling
+        .denylist
+        .set_remote(listed, [profile_entity.clone()]);
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(
+        creator_profile(&body),
+        json!({ "name": "", "face": null, "claimed": false })
+    );
+    assert_eq!(cache, "no-cache");
+    selling.denylist.set_remote(listed, Vec::<String>::new());
+    selling.readers.end_refresh(&directory, hold, true);
+
+    // Block only profile lookup. The ranking still answers, and the same page
+    // can include profiles again as soon as the database releases the lock.
+    selling.readers.clear();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body), Value::Null);
+    assert_eq!(cache, "public,max-age=60,s-maxage=60");
+    lock.rollback().await.unwrap();
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body)["name"], "Creatorname");
+    assert_eq!(cache, "no-cache");
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(CREATOR)
         .execute(&pool)
@@ -2209,8 +2247,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         .execute(&pool)
         .await
         .unwrap();
-    // A feed whose directory is refreshing answers without profiles.
-    // Listing pages must still be revalidated.
+    // The successful ranked seek also revalidates when no active pointer exists.
     // A claim still live from the feeds above could not release this hold either: its release
     // acts only on its own claim.
     selling.readers.clear();
@@ -2231,12 +2268,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
                 .all(|r| r.get("creatorProfile").is_none() && r.get("profile").is_none()),
             "{uri}: {body}"
         );
-        let expected = if uri.contains("/catalog/trending") {
-            "no-cache"
-        } else {
-            "public,max-age=60,s-maxage=60"
-        };
-        assert_eq!(cache, expected, "{uri}");
+        assert_eq!(cache, "no-cache", "{uri}");
     }
     selling.readers.end_refresh(&directory, hold, true);
 

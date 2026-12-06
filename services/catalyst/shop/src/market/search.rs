@@ -290,90 +290,161 @@ pub fn creator_profiles(
                 .is_some_and(|a| addresses.contains(a))
         })
         .filter_map(|e| CreatorEntry::deserialize(e).ok())
-        .filter(|c| c.entity_id.is_some())
-        .map(|c| {
-            let c = c.without_denylisted_profile(denylist);
-            let profile = CreatorProfile {
-                name: c.name.unwrap_or_default(),
-                face: c.face,
-                claimed: c.claimed,
-            };
-            (c.address, profile)
+        .filter_map(|c| {
+            let profile = inline_profile(
+                c.entity_id.as_deref()?,
+                denylist,
+                c.name.as_deref(),
+                || c.face,
+                c.claimed,
+            );
+            Some((c.address, profile))
         })
         .collect()
 }
 
+/// A denied profile stays present with empty display fields. Resolve its face
+/// only when it may be shown, including for rows reused from either cache.
+fn inline_profile(
+    entity: &str,
+    denylist: &Denylist,
+    name: Option<&str>,
+    face: impl FnOnce() -> Option<String>,
+    claimed: bool,
+) -> CreatorProfile {
+    if non_denylisted(entity, denylist) {
+        CreatorProfile {
+            name: name.unwrap_or_default().into(),
+            face: face(),
+            claimed,
+        }
+    } else {
+        CreatorProfile {
+            name: String::new(),
+            face: None,
+            claimed: false,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct RankedProfile {
+    address: String,
+    entity_id: String,
+    name: Option<String>,
+    face: Option<String>,
+    claimed: bool,
+}
+
+pub(super) struct RankedProfilePage {
+    rows: Vec<RankedProfile>,
+    stamp: catalogue::Stamp,
+}
+
+pub(super) type RankedProfilePages =
+    crate::shared::cache::TtlMap<(String, Vec<String>), Arc<RankedProfilePage>>;
+
 /// Profiles for the addresses already selected by the creators ranking.
-/// A cold rail only needs a profile and its exact NAME claim per address.
+/// Concurrent reads of the same source and page share the raw rows. Apply the
+/// denylist on every response, even when the previous caller filled the page.
 pub(super) async fn ranked_profiles(
     state: &SharedState,
     sources: &str,
     addresses: &[String],
 ) -> Option<HashMap<String, CreatorProfile>> {
+    if addresses.is_empty() {
+        return Some(HashMap::new());
+    }
     let key = directory_key(sources);
-    if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
+    let from_directory = |directory: Arc<Value>| {
         let wanted = addresses.iter().cloned().collect();
-        return Some(creator_profiles(&directory, &wanted, &state.denylist));
-    }
-    let deadline = tokio::time::Instant::now() + DIRECTORY_WAIT;
-    let read = async {
-        if state.readers.refresh_blocked(&key, DIRECTORY_RETRY_AFTER) {
-            return None;
-        }
-        if addresses.is_empty() {
-            return Some(HashMap::new());
-        }
-        let seek_key = "ranked-creator-profiles";
-        let id = state
-            .readers
-            .begin_refresh(seek_key, DIRECTORY_RETRY_AFTER)?;
-        let mut claim = RefreshClaim::new(Arc::clone(state), seek_key.into(), id);
-        let mut read = catalogue::profile_preflight(state, deadline).await.ok()?;
-        if read.sources() != sources {
-            // A handover is a healthy read. The new source can seek immediately.
-            claim.succeeded();
-            return None;
-        }
-        catalogue::limit_statement_to(&mut read.tx, deadline)
-            .await
-            .ok()?;
-        let rows = sqlx::query(include_str!("ranked_profiles.sql"))
-            .bind(addresses)
-            .fetch_all(&mut *read.tx)
-            .await
-            .ok()?;
-        let mut profiles = HashMap::with_capacity(rows.len());
-        let mut entities = Vec::with_capacity(rows.len());
-        for row in rows {
-            let entity: String = row.get("entity_id");
-            let visible = non_denylisted(&entity, &state.denylist);
-            let name: Option<String> = row.get("name");
-            let face: Option<String> = row.get("face");
-            profiles.insert(
-                row.get("address"),
-                CreatorProfile {
-                    name: name.filter(|_| visible).unwrap_or_default(),
-                    face: visible
-                        .then(|| face_url(state, &entity, face.as_deref()))
-                        .flatten(),
-                    claimed: visible && row.get("claimed"),
-                },
-            );
-            if visible {
-                entities.push(entity);
-            }
-        }
-        claim.succeeded();
-        read.note(state);
-        state.warm_faces(entities);
-        Some(profiles)
+        creator_profiles(&directory, &wanted, &state.denylist)
     };
-    if let Ok(Some(profiles)) = tokio::time::timeout_at(deadline, read).await {
-        return Some(profiles);
+    if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
+        return Some(from_directory(directory));
     }
-    let directory = state.readers.kept_within(&key, DIRECTORY_STALE_FOR)?;
-    let wanted = addresses.iter().cloned().collect();
-    Some(creator_profiles(&directory, &wanted, &state.denylist))
+    if state.readers.refresh_blocked(&key, DIRECTORY_RETRY_AFTER)
+        && let Some(directory) = state.readers.kept_within(&key, DIRECTORY_STALE_FOR)
+    {
+        return Some(from_directory(directory));
+    }
+
+    match seek_ranked_page(state, sources, addresses).await {
+        Ok(page) => {
+            page.stamp.note(state);
+            let mut profiles = HashMap::with_capacity(page.rows.len());
+            let mut entities = Vec::new();
+            for row in &page.rows {
+                let profile = inline_profile(
+                    &row.entity_id,
+                    &state.denylist,
+                    row.name.as_deref(),
+                    || {
+                        entities.push(row.entity_id.clone());
+                        face_url(state, &row.entity_id, row.face.as_deref())
+                    },
+                    row.claimed,
+                );
+                profiles.insert(row.address.clone(), profile);
+            }
+            state.warm_faces(entities);
+            return Some(profiles);
+        }
+        Err(error) => tracing::warn!(%error, "ranked creator profiles unavailable"),
+    }
+    state
+        .readers
+        .kept_within(&key, DIRECTORY_STALE_FOR)
+        .map(from_directory)
+}
+
+async fn seek_ranked_page(
+    state: &SharedState,
+    sources: &str,
+    addresses: &[String],
+) -> anyhow::Result<Arc<RankedProfilePage>> {
+    let deadline = tokio::time::Instant::now() + DIRECTORY_WAIT;
+    let key = (sources.to_owned(), addresses.to_vec());
+    if let Some(page) = state.readers.ranked_profiles.get_fresh(&key) {
+        return Ok(page);
+    }
+    // Waiting belongs to the request. Only the permit holder may leave a
+    // read running after a disconnect. Recheck the page under the permit.
+    let reader = tokio::time::timeout_at(
+        deadline,
+        Arc::clone(&state.readers.ranked_profile_reader).lock_owned(),
+    )
+    .await?;
+    if let Some(page) = state.readers.ranked_profiles.get_fresh(&key) {
+        return Ok(page);
+    }
+    let state = Arc::clone(state);
+    let task = tokio::spawn(async move {
+        let _reader = reader;
+        let mut read =
+            tokio::time::timeout_at(deadline, catalogue::profile_preflight(&state, deadline))
+                .await?
+                .map_err(|r| anyhow::anyhow!("profile preflight returned {}", r.status()))?;
+        anyhow::ensure!(read.sources() == key.0, "catalogue sources changed");
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "profile seek deadline expired"
+        );
+        // PostgreSQL bounds the SELECT itself. Keep the permit until the
+        // backend replies, even if the HTTP deadline expires first.
+        catalogue::limit_statement_to(&mut read.tx, deadline).await?;
+        let rows = sqlx::query_as(include_str!("ranked_profiles.sql"))
+            .bind(&key.1)
+            .fetch_all(&mut *read.tx)
+            .await?;
+        let page = Arc::new(RankedProfilePage {
+            rows,
+            stamp: read.stamp(),
+        });
+        state.readers.ranked_profiles.insert(key, Arc::clone(&page));
+        Ok::<_, anyhow::Error>(page)
+    });
+    tokio::time::timeout_at(deadline, task).await??
 }
 
 /// A creator the dropdown can offer.
@@ -966,6 +1037,17 @@ mod tests {
         }
     }
 
+    async fn admit_mirror_profiles(pool: &sqlx::PgPool) {
+        sqlx::query(
+            "INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
+            SELECT m,n,'test',timezone('UTC',now()) FROM unnest(ARRAY['collections','items']) m
+            CROSS JOIN unnest(ARRAY['ethereum','matic']) n",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn ranked_profiles_releases_a_blocked_preflight_connection() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -973,6 +1055,7 @@ mod tests {
         };
         let state =
             crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        admit_mirror_profiles(&pool).await;
         let mut lock = pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE shop.collection_projection IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *lock)
@@ -992,6 +1075,11 @@ mod tests {
         .expect("seek released its backend")
         .unwrap();
         lock.rollback().await.unwrap();
+        assert_eq!(
+            ranked_profiles(&state, "mirror", &["missing".to_string()]).await,
+            Some(HashMap::new()),
+            "the same page can seek immediately after its deadline"
+        );
     }
 
     #[tokio::test]
@@ -1001,14 +1089,7 @@ mod tests {
         };
         let state =
             crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        sqlx::query(
-            "INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
-            SELECT m,n,'test',timezone('UTC',now()) FROM unnest(ARRAY['collections','items']) m
-            CROSS JOIN unnest(ARRAY['ethereum','matic']) n",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        admit_mirror_profiles(&pool).await;
         let addresses = ["missing".to_string()];
         assert!(
             ranked_profiles(&state, "index:ethereum|index:matic", &addresses)
@@ -1019,6 +1100,78 @@ mod tests {
             ranked_profiles(&state, "mirror", &addresses).await,
             Some(HashMap::new())
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_ranked_profiles_share_one_admitted_read() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let state =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        admit_mirror_profiles(&pool).await;
+        let held = pool.acquire().await.unwrap();
+        let ids = ["missing".to_string()];
+        let leader = ranked_profiles(&state, "mirror", &ids);
+        let follower = ranked_profiles(&state, "mirror", &ids);
+        tokio::pin!(leader, follower);
+        assert!(futures::poll!(&mut leader).is_pending());
+        assert!(futures::poll!(&mut follower).is_pending());
+        drop(held);
+        assert_eq!(leader.await, Some(HashMap::new()));
+
+        // Occupy the only connection. The overlapping caller can finish only
+        // from the leader's result. It cannot run another preflight.
+        let _held = pool.acquire().await.unwrap();
+        assert_eq!(follower.await, Some(HashMap::new()));
+    }
+
+    #[tokio::test]
+    async fn ranked_profiles_keep_the_reader_when_the_first_caller_disconnects() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        admit_mirror_profiles(&pool).await;
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+
+        let caller_state = Arc::clone(&state);
+        let first = tokio::spawn(async move {
+            ranked_profiles(&caller_state, "mirror", &["missing".into()]).await
+        });
+        tokio::time::timeout(DIRECTORY_WAIT, async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                 AND database = (SELECT oid FROM pg_database WHERE datname=current_database())
+                 AND relation = 'content.active_pointers'::regclass)",
+            )
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the first caller reached the locked SELECT");
+
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert!(
+            state.readers.ranked_profile_reader.try_lock().is_err(),
+            "the database still has the first read"
+        );
+        let ids = ["missing".into()];
+        let follower = ranked_profiles(&state, "mirror", &ids);
+        tokio::pin!(follower);
+        assert!(futures::poll!(&mut follower).is_pending());
+        lock.rollback().await.unwrap();
+        assert_eq!(follower.await, Some(HashMap::new()));
     }
 
     /// A feed never waits long on the creator directory. With none read yet and that read held up

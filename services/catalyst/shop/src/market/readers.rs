@@ -110,6 +110,10 @@ pub struct Caches {
     m5: TtlMap<String, Arc<Value>>,
     m10: TtlMap<String, Arc<Value>>,
     m15: TtlMap<String, Arc<Value>>,
+    /// Briefly shares a completed ranked profile page with overlapping callers.
+    pub(super) ranked_profiles: super::search::RankedProfilePages,
+    /// At most one ranked profile SQL read per node, including distinct pages.
+    pub(super) ranked_profile_reader: Arc<tokio::sync::Mutex<()>>,
     /// The keys a background read is refreshing, or whose last refresh failed
     /// ([`Caches::begin_refresh`]).
     refreshing: parking_lot::Mutex<HashMap<String, Refresh>>,
@@ -163,6 +167,8 @@ impl Default for Caches {
             m5: TtlMap::bounded(Ttl::M5.duration(), MAX_ENTRIES),
             m10: TtlMap::bounded(Ttl::M10.duration(), MAX_ENTRIES),
             m15: TtlMap::bounded(Ttl::M15.duration(), MAX_ENTRIES),
+            ranked_profile_reader: Arc::default(),
+            ranked_profiles: TtlMap::bounded(Duration::from_secs(2), 64),
             refreshing: parking_lot::Mutex::default(),
             next_claim: AtomicU64::new(0),
             kept: parking_lot::Mutex::default(),
@@ -282,6 +288,7 @@ impl Caches {
         for m in [&self.s30, &self.s60, &self.m5, &self.m10, &self.m15] {
             m.clear();
         }
+        self.ranked_profiles.clear();
         self.refreshing.lock().clear();
         self.kept.lock().clear();
     }
