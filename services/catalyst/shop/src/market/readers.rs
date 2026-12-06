@@ -231,14 +231,6 @@ impl Caches {
             .map(|held| Arc::clone(&held.value))
     }
 
-    /// Whether a caller should serve the kept value while a refresh runs or backs off.
-    pub(super) fn refresh_blocked(&self, key: &str, backoff: Duration) -> bool {
-        self.refreshing
-            .lock()
-            .get(key)
-            .is_some_and(|r| r.blocks(backoff))
-    }
-
     /// Claims `key`'s background refresh: the claim for the one caller that is to run it and
     /// release it with [`Caches::end_refresh`]. None while another runs, nor within `backoff` of a
     /// failed one, so a failing source is retried at most once per `backoff`.

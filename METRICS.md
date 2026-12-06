@@ -1987,3 +1987,29 @@ The fixture matched the sampled source cardinalities with 759,476 executions, 73
 - The rounds run on the day's signal and availability: `first=12`, 24 and 50 each take one round, of 48, 96 and 200 keys.
 - The new statement's Query Identifier is -8185572014223130786.
 - Unchanged: the signal's sales read, at 7,185 buffers for 396 rows.
+
+## Creator directory and the feeds' creator profiles (2026-12-06)
+
+The creator directory (`search::CREATOR_DIRECTORY_SQL`) on the development deployment (PostgreSQL 18.6), read-only.
+
+**Before, from `pg_stat_statements`.** Three refreshes of 1,610 rows on 2026-12-06:
+
+| Buffers | Reads | Time |
+| ---: | ---: | ---: |
+| 683,475 | 101,735 | 35.2 s |
+| 686,808 | 86,263 | 19.5 s |
+| 682,557 | 103,332 | 36.7 s |
+
+A refresh ran after each process start, and again whenever a feed, the trending rail or a search found the 15-minute memo stale.
+
+**Where it goes.** On the first 100 creators by address, the statement read 55,215 buffers (19,499 of them reads) in 4.36 s:
+- 29,052 for the claimed-name probe;
+- 24,610 for the NAMEs list;
+- about 1,200 for the profiles;
+- about 490 for the item counts.
+
+Both NAME probes bitmap-scanned every NFT the creator holds; the sample's top holders hold 5,138, 3,445 and 2,299. The table holds 44,808 NAMEs, 7,432 of them held by creators. That is what `nft_named_owner_idx` indexes.
+
+**The feeds' page seek** (`ranked_profiles.sql`), measured for 48 creators: 658 buffers (162 reads), 18 profiles.
+
+**After.** The directory's two NAME probes read `nft_named_owner_idx` index-only (asserted in the plan test). The feeds and the trending rail start no directory read. The deployment's figures follow the deploy.

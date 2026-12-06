@@ -8285,14 +8285,35 @@ ownership.
 A memo over catalogue rows is filed under what its read saw: each mirror's
 pass on each network it may take rows from, configured or not (the oldest
 alone would not move when a newer network's pass does), and each owned
-network's publication and projection generation. The creator directory is a
-display aggregate that keeps its stated staleness (15 minutes, kept up to an hour), so it is filed
-under which source serves each network: an ownership change files it anew.
+network's publication and projection generation.
 
-The top-creators rail enriches up to 60 ranked addresses. With no usable
+**The creator directory** (`search::CREATOR_DIRECTORY_SQL`) is a display
+aggregate for creator search and suggest. It keeps its stated staleness (15
+minutes, kept up to an hour), so it is filed under which source serves each
+network: an ownership change files it anew.
+- **What it reads.** Every approved creator, with its catalogue counts, its
+  active profile and its NAMEs. On the development deployment that is about
+  1,600 creators.
+- **The NAME probes.** Each creator has two: its NAMEs in mint order, and
+  whether one is spelled exactly as the profile name was deployed. Both read
+  `nft_named_owner_idx` index-only. That index holds only the NAMEs (a few tens
+  of thousands of `shop.nft` rows), not every NFT a creator holds.
+- **The index build.** The index is listed in
+  `schema_migrate::CONCURRENT_INDEXES`. Its write cost is one entry per NAME
+  row. `minted_block` is indexed through `INCLUDE`, but the nft fold's upsert
+  writes the value a row already holds, so its updates stay HOT.
+
+No feed reads the directory. The grouped unified feeds and the trending rail
+name their rows' creators with the top-creators rail's seek
+(`ranked_profiles.sql`), for the page's creators only and on the page's own
+snapshot. That costs about 14 buffers per creator. A creator with no active
+profile gets none, and its card asks `/lambdas/profiles`. The content denylist
+applies to every response.
+
+The top-creators rail enriches up to 60 ranked addresses. With no fresh
 directory it seeks active profile pointers, approved items through
 `items_creator_lower_idx`, and the profile NAME through `nft_ens_label_idx`.
-A full-directory refresh can run alongside this seek. Waiting for the node's
+Waiting for the node's
 single profile reader, catalogue admission, profile SQL and transaction
 cleanup share a 500 ms budget. Callers waiting for the same page can use it
 as soon as it is ready. A node keeps successful raw rows for two seconds
