@@ -135,11 +135,22 @@ fn orders_sql() -> String {
 }
 
 /// The orders of the registries `$1` written past the position (`$2`
-/// block, `$3` log): one range of `nft_order_position_idx` per registry.
+/// block, `$3` log), up to block `$4`, the newest order's in the same
+/// snapshot: one range of `nft_order_position_idx` per registry.
+///
+/// No order of the snapshot is past the newest, so the closed range
+/// selects the same rows as the open one; it is there for the planner,
+/// which estimates the range from `updated_block`'s statistics over every
+/// network. Polygon's block numbers run higher than Ethereum's, so an open
+/// range past an Ethereum block looks like most of the table, and the
+/// planner takes the primary key instead and filters every order of the
+/// registries. A range between two Ethereum blocks is estimated as the few
+/// rows it holds.
 fn orders_since_sql() -> String {
     format!(
         "SELECT {ORDER_COLUMNS} FROM unnest($1::text[]) a(addr) \
-         JOIN shop.nft_order o ON {} AND (o.updated_block, o.updated_log) > ($2::bigint, $3::int)",
+         JOIN shop.nft_order o ON {} AND o.updated_block BETWEEN $2::bigint AND $4::bigint \
+           AND (o.updated_block, o.updated_log) > ($2::bigint, $3::int)",
         orders_filter("o", "= a.addr")
     )
 }
@@ -161,12 +172,15 @@ fn data_sql() -> String {
 }
 
 /// The names of the registries `$1` written past the position (`$2`
-/// block, `$3` log): one range of `land_data_position_idx` per registry,
-/// and a log probe for each name found.
+/// block, `$3` log), up to block `$4`, the newest name's in the same
+/// snapshot: one range of `land_data_position_idx` per registry, and a log
+/// probe for each name found. The range is closed as in
+/// [`orders_since_sql`].
 fn data_since_sql() -> String {
     format!(
         "SELECT {DATA_COLUMNS} FROM unnest($1::text[]) a(addr) \
-         JOIN shop.land_data d ON {} AND (d.updated_block, d.updated_log) > ($2::bigint, $3::int) \
+         JOIN shop.land_data d ON {} AND d.updated_block BETWEEN $2::bigint AND $4::bigint \
+           AND (d.updated_block, d.updated_log) > ($2::bigint, $3::int) \
          {DATA_EVENT_JOIN}",
         data_filter("d", "= a.addr")
     )
@@ -492,11 +506,26 @@ pub async fn land_market_since(
             generation,
         });
     };
-    // With no held row, every row is past it.
-    let past = |p: Option<(i64, i32)>| Some(p.unwrap_or((-1, -1)));
+    // The rows past the held position up to the newest one. With no held
+    // row, every row is past it; with no row now, there is none to read (a
+    // row leaves only with a raised count, which reads whole above).
+    let since = |held: Option<(i64, i32)>, newest: Option<(i64, i32)>| {
+        newest.map(|(newest, _)| Since {
+            held: held.unwrap_or((-1, -1)),
+            newest,
+        })
+    };
+    let orders = match since(held.orders, generation.orders) {
+        Some(since) => read_orders(conn, &contracts, Some(since)).await?,
+        None => Vec::new(),
+    };
+    let data = match since(held.data, generation.data) {
+        Some(since) => read_data(conn, &contracts, Some(since)).await?,
+        None => Vec::new(),
+    };
     let rows = LandMarket {
-        orders: read_orders(conn, &contracts, past(held.orders)).await?,
-        data: read_data(conn, &contracts, past(held.data)).await?,
+        orders,
+        data,
         trades: read_trades(state, conn, chain_id, &contracts, now).await?,
         rentals: read_rentals(conn, chain_id, &contracts, now).await?,
     };
@@ -627,13 +656,22 @@ async fn read(
     })
 }
 
+/// A continued read's range of positions (`(updated_block,
+/// updated_log)`): past `held`, up to block `newest`, the newest row's in
+/// the read's snapshot.
+#[derive(Debug, Clone, Copy)]
+struct Since {
+    held: (i64, i32),
+    newest: i64,
+}
+
 /// The orders of `contracts` on `conn`: every one, or with `since` only
-/// those written past that position (`(updated_block, updated_log)`), one
-/// range of `nft_order_position_idx` per registry.
+/// those written in that range, one range of `nft_order_position_idx` per
+/// registry ([`orders_since_sql`]).
 async fn read_orders(
     conn: &mut PgConnection,
     contracts: &[String],
-    since: Option<(i64, i32)>,
+    since: Option<Since>,
 ) -> Result<Vec<LandOrder>, LandMarketError> {
     let rows = match since {
         None => {
@@ -642,11 +680,15 @@ async fn read_orders(
                 .fetch_all(&mut *conn)
                 .await?
         }
-        Some((block, log)) => {
+        Some(Since {
+            held: (block, log),
+            newest,
+        }) => {
             sqlx::query(sqlx::AssertSqlSafe(orders_since_sql()))
                 .bind(contracts)
                 .bind(block)
                 .bind(log)
+                .bind(newest)
                 .fetch_all(&mut *conn)
                 .await?
         }
@@ -670,7 +712,7 @@ async fn read_orders(
 async fn read_data(
     conn: &mut PgConnection,
     contracts: &[String],
-    since: Option<(i64, i32)>,
+    since: Option<Since>,
 ) -> Result<Vec<LandData>, LandMarketError> {
     let rows = match since {
         None => {
@@ -679,11 +721,15 @@ async fn read_data(
                 .fetch_all(&mut *conn)
                 .await?
         }
-        Some((block, log)) => {
+        Some(Since {
+            held: (block, log),
+            newest,
+        }) => {
             sqlx::query(sqlx::AssertSqlSafe(data_since_sql()))
                 .bind(contracts)
                 .bind(block)
                 .bind(log)
+                .bind(newest)
                 .fetch_all(&mut *conn)
                 .await?
         }
