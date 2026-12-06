@@ -214,10 +214,10 @@ fn parse_args() -> Args {
 }
 
 /// A server reroutes its scenes' requests to the hardcoded storage hosts to its storage service,
-/// which must therefore be an origin.
+/// which must therefore be an origin unless it is one of those hosts.
 fn check_storage_route() {
     let storage = common::base_domain::service(common::base_domain::Service::Storage);
-    if let Some(why) = common::storage_route::non_origin(&storage) {
+    if let Some(why) = common::storage_route::refuses_to_start(&storage) {
         usage_error(format!("--storage: {why}"));
     }
     let hosts = "storage.decentraland.{org,zone}";

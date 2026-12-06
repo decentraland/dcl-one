@@ -1733,3 +1733,47 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
         "https://realm/about:1:2"
     );
 }
+
+fn runtime_context(server: bool, storage_service: Option<&str>) -> CrdtContext {
+    let context = RendererSceneContext::new(
+        SceneId::DUMMY,
+        "hash".to_owned(),
+        "storage_root".to_owned(),
+        false,
+        0,
+        "title".to_owned(),
+        IVec2::ZERO,
+        HashSet::from_iter([IVec2::ZERO]),
+        vec![],
+        Default::default(),
+        vec![],
+        Entity::PLACEHOLDER,
+        0.0,
+        false,
+        "sdk_version",
+        false,
+        false,
+    );
+    scene_runtime_context(
+        &context,
+        false,
+        false,
+        server,
+        storage_service.map(str::to_owned),
+        false,
+    )
+}
+
+#[test]
+fn a_server_hands_its_storage_service_to_the_scene_runtime() {
+    let context = runtime_context(true, Some("https://storage.example"));
+    assert!(context.is_server);
+    assert_eq!(
+        context.storage_service.as_deref(),
+        Some("https://storage.example")
+    );
+
+    let context = runtime_context(false, None);
+    assert!(!context.is_server);
+    assert_eq!(context.storage_service, None);
+}

@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 
-use common::rpc::{RpcCall, RpcResultSender};
+use common::{
+    rpc::{RpcCall, RpcResultSender},
+    storage_route::{route_with, Route},
+};
 use dcl_types::{RpcCalls, SceneResourceCounters};
 use deno_core::{
     anyhow::anyhow,
@@ -408,6 +411,17 @@ fn op_ws_create(
 fn create(state: &mut OpState, url: &str, protocols: &str) -> Result<ResourceId, AnyError> {
     let allow_private = super::fetch::allow_private_network(state);
     let target = parse_target(url, protocols, allow_private)?;
+    let (storage, server) = super::fetch::storage_route_inputs(state);
+    match route_with(
+        storage.as_deref(),
+        server,
+        &deno_core::url::Url::parse(url)?,
+    ) {
+        Route::Unchanged => {}
+        Route::Refused(why) => bail!("storage request refused: {why}"),
+        // the route rewrites only https
+        Route::Rewritten(_) => bail!("storage request refused: a WebSocket is not rerouted"),
+    }
     let net = state.try_borrow::<WsNet>().cloned().unwrap_or_default();
     let slot = take_slot(state)?;
 

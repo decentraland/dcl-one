@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use fetch_response_body_resource::FetchResponseBodyResource;
 use request_budget::SceneRequestBudget;
 
-use common::storage_route::{is_storage_request_with, route_with, Route};
+use common::storage_route::{route_scene_request, SceneRequest};
 use dcl_types::{interface::crdt_context::CrdtContext, RpcCalls, SceneResourceCounters};
 
 /// The cancel handle `op_fetch` returns alongside the request.
@@ -73,7 +73,7 @@ struct FetchRequestResource {
     url: String,
     /// What the scene asked for, reported back as the response URL.
     requested_url: String,
-    /// The request goes to the world-storage service.
+    /// It counts as a storage request (`common::storage_route::route_scene_request`).
     is_storage: bool,
     range_request: bool,
 }
@@ -101,42 +101,25 @@ pub fn op_fetch(
     debug!("op_fetch");
     // TODO scene permissions
 
-    let (is_server, storage_service) = {
-        let context = state.borrow::<CrdtContext>();
-        (context.is_server, context.storage_service.clone())
-    };
+    let (storage_service, is_server) = storage_route_inputs(state);
     // the engine signs the same final URL (restricted_actions `validate_signed_fetch`), and
     // everything below (permission, address checks, the request) reads only this one
     let requested_url = url;
-    let parsed = deno_core::url::Url::parse(&requested_url).ok();
-    let route = parsed.as_ref().map_or(Route::Unchanged, |parsed| {
-        route_with(storage_service.as_deref(), is_server, parsed)
-    });
-    let (url, refused) = match route {
-        Route::Unchanged => (requested_url.clone(), None),
-        Route::Rewritten(target) => (target.to_string(), None),
-        Route::Refused(why) => (requested_url.clone(), Some(why)),
+    let routed = match deno_core::url::Url::parse(&requested_url) {
+        Ok(parsed) => route_scene_request(storage_service.as_deref(), is_server, &parsed),
+        Err(_) => Ok(SceneRequest {
+            rewritten: None,
+            storage: false,
+        }),
     };
-    let rerouting = is_server
-        && !matches!(
-            storage_service.as_deref().map(common::storage_route::parse),
-            Some(Ok(None))
-        );
-    let is_storage = if refused.is_some() {
-        false
-    } else if rerouting {
-        deno_core::url::Url::parse(&url).is_ok_and(|url| {
-            is_storage_request_with(storage_service.as_deref().unwrap_or_default(), true, &url)
-        })
-    } else {
-        parsed
-            .and_then(|u| {
-                u.host_str().map(|h| {
-                    h.strip_prefix("storage.decentraland.")
-                        .is_some_and(|tld| !tld.contains('.'))
-                })
-            })
-            .unwrap_or(false)
+    // a refused request counts as a failed storage request
+    let (url, is_storage, refused) = match routed {
+        Ok(SceneRequest { rewritten, storage }) => (
+            rewritten.map_or_else(|| requested_url.clone(), String::from),
+            storage,
+            None,
+        ),
+        Err(why) => (requested_url.clone(), true, Some(why)),
     };
 
     {
@@ -159,6 +142,9 @@ pub fn op_fetch(
         (true, None, None) => return Err(type_error("missing fetch body").into()),
     };
     if let Some(why) = refused {
+        let counters = state.borrow_mut::<SceneResourceCounters>();
+        counters.fetch_failed += 1;
+        counters.storage_failed += 1;
         return Err(type_error(format!("storage request refused: {why}")).into());
     }
 
@@ -503,6 +489,12 @@ impl deno_core::Resource for ClientResource {}
 /// connections follow the scene's private-network allowance (see [`PublicOnlyResolver`]);
 /// on the server, redirects are disabled too.
 struct SceneHttpClient(reqwest::Client);
+
+/// The scene's storage service and server flag, which the storage route reads.
+pub(super) fn storage_route_inputs(state: &OpState) -> (Option<String>, bool) {
+    let context = state.borrow::<CrdtContext>();
+    (context.storage_service.clone(), context.is_server)
+}
 
 pub(super) fn allow_private_network(state: &OpState) -> bool {
     // The renderer gives this sender only to its bundled HUD or an operator-selected

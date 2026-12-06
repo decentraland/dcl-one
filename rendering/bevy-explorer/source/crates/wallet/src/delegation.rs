@@ -16,8 +16,6 @@ use serde::Deserialize;
 
 use crate::Wallet;
 
-pub use common::storage_route::STORAGE_HOSTS;
-
 #[derive(Deserialize)]
 struct DelegationEnvelope {
     v: u32,
@@ -476,15 +474,6 @@ impl CreditsDelegations {
     }
 }
 
-/// True when a signed fetch to `uri` must be signed with a storage delegation: https at the
-/// resolved storage service's host and port, and the hardcoded world-storage hosts unless a server
-/// reroutes them ([`common::storage_route::is_storage_request`]). An http storage service is never
-/// signed for: the claim must never go out in cleartext.
-pub fn is_storage_request(uri: &http::Uri) -> bool {
-    reqwest::Url::parse(&uri.to_string())
-        .is_ok_and(|url| common::storage_route::is_storage_request(&url))
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -542,45 +531,6 @@ mod test {
         };
         assert!(delegations.get("bafkreitest").is_some());
         assert!(delegations.get("bafkreiother").is_none());
-    }
-
-    #[test]
-    fn storage_host_matching() {
-        assert!(is_storage_request(
-            &"https://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"http://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"https://storage.decentraland.org.evil.com/values"
-                .parse()
-                .unwrap()
-        ));
-    }
-
-    // NOTE: latches the process-wide storage override — the only test in this crate that may.
-    #[test]
-    fn storage_override_matching() {
-        common::base_domain::set_services([(
-            common::base_domain::Service::Storage,
-            "https://storage.example:8443/",
-        )])
-        .unwrap();
-        assert!(is_storage_request(
-            &"https://storage.example:8443/values/x".parse().unwrap()
-        ));
-        // outside a server the known hosts stay signed for alongside an override
-        assert!(is_storage_request(
-            &"https://storage.decentraland.org/values/x".parse().unwrap()
-        ));
-        // port is part of the origin (default 443 when implicit), and https is not negotiable
-        assert!(!is_storage_request(
-            &"https://storage.example/values/x".parse().unwrap()
-        ));
-        assert!(!is_storage_request(
-            &"http://storage.example:8443/values/x".parse().unwrap()
-        ));
     }
 
     // throwaway key 1, whose address is 0x7e5f…5bdf

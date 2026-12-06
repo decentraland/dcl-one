@@ -274,8 +274,11 @@ pub struct SceneResourceCounters {
     pub fetch_completed: u64,
     pub fetch_failed: u64,
     pub fetch_bytes_down: u64,
-    /// Fetches whose URL host is the world-storage service (`storage.decentraland.*`).
-    /// Counted in addition to the generic `fetch_*` counters.
+    /// Fetches to the world-storage service (`common::storage_route::route_scene_request`): on a
+    /// native server whose storage service is not a hardcoded storage host, those to its storage
+    /// service and those to the hardcoded hosts it refuses (also counted in `storage_failed` and
+    /// `fetch_failed`); elsewhere those to a `storage.decentraland.*` host. Counted in addition
+    /// to the generic `fetch_*` counters.
     pub storage_requests: u64,
     pub storage_completed: u64,
     pub storage_failed: u64,
