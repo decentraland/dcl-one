@@ -7069,6 +7069,15 @@ filter takes in vain, and the address read at the finalized block is added
 beside it. Once every list is final up to the finalized block, a refresh
 costs the four `collectionsSize()` reads.
 
+Before ranking the factory's `ProxyCreated` logs, revalidation checks for
+an eligible finalized, unverified hint on the full-history cursor's network.
+A legacy hint lacks a read hash or height. A recorded hint has a hash and
+its read height must be at or below the cursor. The guard and the update
+use the same eligibility predicate and statement snapshot. The partial
+`collection_hint_pending_idx` on `(network, read_block)` covers both
+lookups. The missing-objects step of `catalyst schema migrate` installs
+this index on existing databases and preserves their hints.
+
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,
 and the provisional ones get what is left. While those final indexes are
