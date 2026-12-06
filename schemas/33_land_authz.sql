@@ -256,6 +256,50 @@ CREATE TRIGGER remember_folded_block_hash
 BEFORE UPDATE OF folded_block ON land_authz.index_cursor
 FOR EACH ROW EXECUTE FUNCTION land_authz.remember_folded_block_hash();
 
+-- A TRUNCATE is not MVCC-safe: a read whose snapshot predates it sees the
+-- folded rights vanish while the cursor still publishes them, and the next
+-- fold folds only past the cursor, so it never restores them. A TRUNCATE of
+-- the folded rights is therefore an offline reset only: refused unless the
+-- session sets `land_authz.offline_reset = on`, with the readers and the
+-- LAND index writer stopped. A permitted reset unpublishes every cursor
+-- (`folded_block` NULL: the next fold rebuilds every right from the log,
+-- then publishes) and raises `rewrites`, as a replay does, so a reader keyed
+-- on the cursor (the rank, the Shop's LAND on-sale offers) reads as before
+-- until the rebuilt rights are published. A pass that folded before the
+-- reset publishes nothing: its publication requires the `rewrites` it read
+-- with its fold's lower bound. Restart the writer, and reopen reads once the
+-- cursor is published again.
+CREATE FUNCTION land_authz.refuse_online_truncate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('land_authz.offline_reset', true) IS DISTINCT FROM 'on' THEN
+        RAISE EXCEPTION 'TRUNCATE of %.% is an offline reset: stop the readers and the LAND index writer and set land_authz.offline_reset = on; then restart the writer and reopen reads once the cursor is published again', TG_TABLE_SCHEMA, TG_TABLE_NAME;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION land_authz.unpublish_reset_rights() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE land_authz.index_cursor SET folded_block = NULL, rewrites = rewrites + 1;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER token_right_offline_truncate BEFORE TRUNCATE ON land_authz.token_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.refuse_online_truncate();
+CREATE TRIGGER token_right_reset AFTER TRUNCATE ON land_authz.token_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.unpublish_reset_rights();
+CREATE TRIGGER estate_land_offline_truncate BEFORE TRUNCATE ON land_authz.estate_land
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.refuse_online_truncate();
+CREATE TRIGGER estate_land_reset AFTER TRUNCATE ON land_authz.estate_land
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.unpublish_reset_rights();
+CREATE TRIGGER account_right_offline_truncate BEFORE TRUNCATE ON land_authz.account_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.refuse_online_truncate();
+CREATE TRIGGER account_right_reset AFTER TRUNCATE ON land_authz.account_right
+FOR EACH STATEMENT EXECUTE FUNCTION land_authz.unpublish_reset_rights();
+
 -- Bounded scene-footprint probes use token_right_xy_idx and authz_event_ownership_idx.
 -- The source deployment must have passed signed-entity validation (including its
 -- 15-minute future bound). Subtracting that allowance prevents a pre-transfer

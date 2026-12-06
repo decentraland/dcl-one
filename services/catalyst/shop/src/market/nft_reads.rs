@@ -1372,6 +1372,10 @@ enum Candidates<'a> {
     /// The LAND keys of the named CTE, ranked and paged already
     /// ([`build_ranked_land_page`]).
     RankedLand(&'a str),
+    /// The LAND keys of [`LAND_LISTING_KEYS`], paged already from the
+    /// stored offers, whose order columns come from [`LAND_LISTING_PAGE`]
+    /// rather than the live order legs ([`build_land_listing_page`]).
+    ListedLand,
     /// Unfiltered capped count. Read the cheaper NAME source first.
     UnfilteredTotal,
 }
@@ -1416,6 +1420,7 @@ fn candidate_legs(
             Candidates::Every
             | Candidates::NewestLand(_)
             | Candidates::RankedLand(_)
+            | Candidates::ListedLand
             | Candidates::UnfilteredTotal => false,
             Candidates::ListedWhenFiltered => on_sale_only(f),
             Candidates::Listed => true,
@@ -1471,6 +1476,7 @@ fn candidate_legs(
         let rights = match from {
             Candidates::NewestLand(window) => LandRights::Newest(window),
             Candidates::RankedLand(keys) => LandRights::Keys(keys),
+            Candidates::ListedLand => LandRights::Keys(LAND_LISTING_KEYS),
             _ => LandRights::All,
         };
         parts.push((
@@ -1488,11 +1494,37 @@ fn candidate_legs(
         ));
     }
     let now_ms_p = b.bind_i64(now_ms);
-    let legacy = format!(
-        "LEFT JOIN LATERAL (SELECT o.* FROM shop.nft_order o WHERE o.network = b.network AND o.contract_address = b.contract_address \
-                           AND o.token_id = b.token_id AND o.status = 'open' AND o.expires_at > {now_ms_p} AND o.seller = b.owner) lo ON true"
-    );
-    let (prefix, columns, v3, restrict) = if orders {
+    let projected = from == Candidates::ListedLand;
+    let legacy = if projected {
+        // The page's own order columns, as [`land_listing::qualified_ctes_sql`]
+        // decided them on this snapshot.
+        format!(
+            "LEFT JOIN LATERAL (SELECT p.order_id, p.order_marketplace AS marketplace_address, p.legacy_price AS price, \
+                                       p.legacy_expires_at AS expires_at, p.legacy_created_at AS created_at, \
+                                       p.legacy_updated_at AS updated_at \
+                                FROM {LAND_LISTING_PAGE} p WHERE p.contract_address = b.contract_address \
+                                  AND p.token_id = b.token_id AND p.order_id IS NOT NULL) lo ON true"
+        )
+    } else {
+        format!(
+            "LEFT JOIN LATERAL (SELECT o.* FROM shop.nft_order o WHERE o.network = b.network AND o.contract_address = b.contract_address \
+                               AND o.token_id = b.token_id AND o.status = 'open' AND o.expires_at > {now_ms_p} AND o.seller = b.owner) lo ON true"
+        )
+    };
+    let (prefix, columns, v3, restrict) = if orders && projected {
+        (
+            String::new(),
+            "v3.amount_received AS v3_price, v3.created_at AS v3_created_at, \
+             COALESCE(lo.price, v3.amount_received) AS order_price, \
+             COALESCE(lo.created_at * 1000, (EXTRACT(EPOCH FROM v3.created_at) * 1000)::bigint) AS order_created_at",
+            format!(
+                " LEFT JOIN LATERAL (SELECT p.v3_price AS amount_received, p.v3_created_at AS created_at \
+                FROM {LAND_LISTING_PAGE} p WHERE p.contract_address = b.contract_address AND p.token_id = b.token_id \
+                AND p.v3_price IS NOT NULL) v3 ON true"
+            ),
+            false,
+        )
+    } else if orders {
         let now_p = b.bind_time(
             chrono::DateTime::from_timestamp_millis(now_ms)
                 .unwrap_or_default()
@@ -2171,6 +2203,240 @@ pub(super) fn build_ranked_land_page(
     (b.sql, b.args)
 }
 
+/// The page of a gated LAND on-sale read ([`land_listing_shape`]), its
+/// keys sorted and paged from the stored offers' winners before any detail
+/// attaches.
+const LAND_LISTING_PAGE: &str = "land_listing_page";
+
+/// [`LAND_LISTING_PAGE`]'s keys, as the LAND source reads keys.
+const LAND_LISTING_KEYS: &str = "land_listing_keys";
+
+/// The LAND on-sale reads the stored offers answer (`land_listing`): on
+/// sale, no owner or filter but a minimum estate size of at most one, which
+/// the reader's `estate_size > 0` already implies. The sort is the caller's
+/// to check: the page answers `recently_listed`, the price histogram any.
+/// Every field is named, so a new filter cannot pass unnoticed.
+pub(super) fn land_listing_shape(f: &NftFilters) -> Option<RankedLand> {
+    let NftFilters {
+        first: _,
+        skip: _,
+        sort_by: _,
+        category,
+        owner,
+        tenant,
+        is_on_sale,
+        is_on_rent,
+        search,
+        is_land,
+        is_wearable_head,
+        is_wearable_accessory,
+        is_wearable_smart,
+        wearable_category,
+        wearable_genders,
+        emote_category,
+        emote_genders,
+        emote_play_mode,
+        contract_addresses,
+        creator,
+        token_id,
+        item_rarities,
+        item_id,
+        network,
+        rental_status,
+        adjacent_to_road,
+        min_distance_to_plaza,
+        max_distance_to_plaza,
+        min_estate_size,
+        max_estate_size,
+        min_price,
+        max_price,
+        emote_has_geometry,
+        emote_has_sound,
+        emote_outcome_type,
+        rental_days,
+        ids,
+        unclaimed_land,
+        // Narrows items only: the live LAND source's rows carry no outcome
+        // type, so it passes every one ([`land_listing_filters`]).
+        include_social_emotes: _,
+    } = f;
+    let on_sale = *is_on_sale == Some(true)
+        && owner.is_none()
+        && tenant.is_none()
+        && !is_on_rent
+        && search.as_deref().is_none_or(|s| s.trim().is_empty())
+        && !is_wearable_head
+        && !is_wearable_accessory
+        && !is_wearable_smart
+        && wearable_category.is_none()
+        && wearable_genders.is_empty()
+        && emote_category.is_none()
+        && emote_genders.is_empty()
+        && emote_play_mode.is_empty()
+        && contract_addresses.is_empty()
+        && creator.is_empty()
+        && token_id.is_none()
+        && item_rarities.is_empty()
+        && item_id.is_none()
+        && network.is_none()
+        && rental_status.is_empty()
+        && !adjacent_to_road
+        && min_distance_to_plaza.is_none()
+        && max_distance_to_plaza.is_none()
+        && min_estate_size.is_none_or(|m| m <= 1.0)
+        && max_estate_size.is_none()
+        && min_price.is_none()
+        && max_price.is_none()
+        && !emote_has_geometry
+        && !emote_has_sound
+        && emote_outcome_type.is_none()
+        && rental_days.is_empty()
+        && ids.is_empty()
+        && unclaimed_land.is_empty();
+    if !on_sale {
+        return None;
+    }
+    match (is_land, category) {
+        (true, None) => Some(RankedLand::Land),
+        (false, Some(NftCategory::Parcel)) => Some(RankedLand::Parcels),
+        (false, Some(NftCategory::Estate)) => Some(RankedLand::Estates),
+        _ => None,
+    }
+}
+
+/// `f` as the stored offers' reads filter it: without `includeSocialEmotes`.
+/// That filter (`c.emote_outcome_type IS NULL`) narrows items only, and the
+/// live LAND source's rows carry no outcome type, so it passes every LAND
+/// row; the stored offers' rows have no such column to test.
+fn land_listing_filters(f: &NftFilters) -> NftFilters {
+    NftFilters {
+        include_social_emotes: None,
+        ..f.clone()
+    }
+}
+
+/// The LAND network whose stored offers a read of `f` over `sources` may
+/// take ([`land_listing_shape`] over the LAND source alone), before the
+/// gate (`land_listing::gate`); `None` reads as before.
+fn land_listing_network(
+    f: &NftFilters,
+    sources: Sources,
+    land: Option<LandNetwork>,
+) -> Option<LandNetwork> {
+    land_listing_shape(f)?;
+    (sources
+        == Sources {
+            land: true,
+            ..Default::default()
+        })
+    .then_some(land)
+    .flatten()
+}
+
+/// The request clock `now_ms` as the gate and the offers' clauses compare
+/// it: the timestamp the page binds.
+fn land_listing_clock(now_ms: i64) -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap_or_default()
+        .naive_utc()
+}
+
+/// The page and capped total of a gated LAND on-sale read, in one statement
+/// as [`build_nfts_on_sale`] answers them: the winners of the stored offers
+/// at the bound clock (`land_listing::qualified_ctes_sql`), filtered,
+/// counted up to [`MAX_WINDOW`] + 1, sorted and paged; then the LAND
+/// source's rows for the page's keys alone, with the page's order columns.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "build_nfts_on_sale's inputs for the one LAND source"
+)]
+pub(super) fn build_land_listing_page(
+    f: &NftFilters,
+    land: LandNetwork,
+    first: i64,
+    skip: i64,
+    now_ms: i64,
+    since: Option<chrono::NaiveDateTime>,
+    last_sale: LastSale,
+) -> (String, sqlx::postgres::PgArguments) {
+    let mut b = Builder::new();
+    let mut wheres = Vec::new();
+    push_filters(&mut b, &land_listing_filters(f), &mut wheres);
+    let now_p = b.bind_time(
+        chrono::DateTime::from_timestamp_millis(now_ms)
+            .unwrap_or_default()
+            .naive_utc(),
+    );
+    let read_ms_p = b.bind_i64(now_ms);
+    let since_p = b.bind_opt_time(since);
+    let offers = super::land_listing::qualified_ctes_sql(land, &now_p, &read_ms_p, &since_p);
+    let sort = sort_sql(f.sort_by);
+    let cap = b.bind_i64(MAX_WINDOW + 1);
+    let lim = b.bind_i64(first);
+    let off = b.bind_i64(skip);
+    let sources = Sources {
+        land: true,
+        ..Default::default()
+    };
+    let (prefix, legs, _) = candidate_legs(
+        &mut b,
+        f,
+        sources,
+        Some(land),
+        now_ms,
+        since,
+        Candidates::ListedLand,
+        true,
+        last_sale,
+        SoldPart::Whole,
+    );
+    debug_assert!(prefix.is_empty() && legs.len() == 1);
+    let where_sql = if wheres.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", wheres.join(" AND "))
+    };
+    b.push(&format!(
+        "WITH {offers}, \
+         {LAND_LISTING_PAGE} AS MATERIALIZED (SELECT c.* FROM land_listing_qualified c {where_sql} {sort} LIMIT {lim} OFFSET {off}), \
+         {LAND_LISTING_KEYS} AS (SELECT p.contract_address AS token_address, p.token_id FROM {LAND_LISTING_PAGE} p), \
+         capped AS (SELECT count(*) AS n FROM (SELECT 1 FROM land_listing_qualified c {where_sql} LIMIT {cap}) x), \
+         listed AS ({}) \
+         SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL ( \
+           SELECT c.*, c.token_id::text AS token_text, c.issued_id::text AS issued_text, \
+                  c.item_blockchain_id::text AS item_text, c.legacy_price::text AS legacy_price_text \
+           FROM listed c {sort}) c ON true {sort}",
+        legs.join(" UNION ALL "),
+    ));
+    (b.sql, b.args)
+}
+
+/// The price histogram of a gated LAND read: the winners' order prices, one
+/// per token, as [`nft_prices_on`] reads them from `listed`.
+pub(super) fn build_land_listing_prices(
+    f: &NftFilters,
+    land: LandNetwork,
+    now_ms: i64,
+    since: Option<chrono::NaiveDateTime>,
+) -> (String, sqlx::postgres::PgArguments) {
+    let mut b = Builder::new();
+    let mut wheres = Vec::new();
+    push_filters(&mut b, &land_listing_filters(f), &mut wheres);
+    let now_p = b.bind_time(
+        chrono::DateTime::from_timestamp_millis(now_ms)
+            .unwrap_or_default()
+            .naive_utc(),
+    );
+    let read_ms_p = b.bind_i64(now_ms);
+    let since_p = b.bind_opt_time(since);
+    let offers = super::land_listing::qualified_ctes_sql(land, &now_p, &read_ms_p, &since_p);
+    b.push(&format!(
+        "WITH {offers} SELECT c.order_price::text AS price FROM land_listing_qualified c WHERE {}",
+        wheres.join(" AND ")
+    ));
+    (b.sql, b.args)
+}
+
 /// The capped total of [`build_nfts_query`]: [`MAX_WINDOW`] + 1 at most.
 pub fn build_nfts_total(
     f: &NftFilters,
@@ -2800,7 +3066,34 @@ pub(super) async fn list_page_at(
         _ => false,
     };
     let since = super::trades::mirrored_since(&state.settings, now.naive_utc());
-    let (rows, total) = if on_sale_only(f) {
+    // The LAND page's recently listed reads, from the stored offers while
+    // the gate holds on this snapshot (`land_listing`).
+    let offers = match land_listing_network(f, sources, land)
+        .filter(|_| f.sort_by == Some(NftSortBy::RecentlyListed))
+    {
+        Some(net) => super::land_listing::gate(conn, net, land_listing_clock(now_ms))
+            .await
+            .map_err(index_read_error)?
+            .is_none()
+            .then_some(net),
+        None => None,
+    };
+    let (rows, total) = if let Some(net) = offers {
+        let (sql, args) = build_land_listing_page(f, net, first, skip, now_ms, since, last_sale);
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(index_read_error)?;
+        let total: i64 = rows
+            .first()
+            .map(|r| r.get("on_sale_capped_total"))
+            .unwrap_or_default();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| r.get::<Option<String>, _>("contract_address").is_some())
+            .collect();
+        (rows, total)
+    } else if on_sale_only(f) {
         // Page and total in one statement, each row with the total; an
         // empty page is one row without a token. A small owner's Polygon
         // collection items are read from that owner's tokens.
@@ -2968,6 +3261,32 @@ pub(crate) async fn nft_prices_on(
     let sources = sources_for(&f);
     let land = state.land_network();
     let conn: &mut PgConnection = &mut read.conn;
+    let read_error = |e: sqlx::Error| {
+        if cancelled(&e) {
+            NFT_PRICES_TIMED_OUT.to_string()
+        } else {
+            e.to_string()
+        }
+    };
+    let now_ms = read.now.timestamp_millis();
+    if let Some(net) = land_listing_network(&f, sources, land)
+        && super::land_listing::gate(conn, net, land_listing_clock(now_ms))
+            .await
+            .map_err(read_error)?
+            .is_none()
+    {
+        // The stored offers' winners (`land_listing`), one price per token.
+        let since = super::trades::mirrored_since(&state.settings, read.now.naive_utc());
+        let (sql, args) = build_land_listing_prices(&f, net, now_ms, since);
+        let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(read_error)?;
+        return Ok(consolidate(
+            rows.iter()
+                .filter_map(|r| r.get::<Option<String>, _>("price")),
+        ));
+    }
     let mut b = Builder::new();
     let ctes = build_candidates(
         &mut b,
@@ -6003,3 +6322,7 @@ mod tests {
         own.drop().await;
     }
 }
+
+#[cfg(test)]
+#[path = "land_listing_tests.rs"]
+mod land_listing_tests;

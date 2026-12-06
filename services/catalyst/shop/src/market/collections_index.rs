@@ -4973,6 +4973,409 @@ mod tests {
         assert!(key.contains("matic:index@97895000#"), "{key}");
     }
 
+    /// `Chain`, read through an endpoint whose nodes disagree: every finalized
+    /// read after the first answers `behind` blocks lower, the head reads
+    /// `ahead` blocks past the chain's, and the header at `other_at` answers
+    /// another hash on its first `other_reads` reads.
+    struct Skewed<'a> {
+        chain: &'a Chain,
+        behind: u64,
+        ahead: u64,
+        other_at: Option<u64>,
+        other_reads: usize,
+        finalized_reads: std::sync::atomic::AtomicUsize,
+        header_reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl<'a> Skewed<'a> {
+        fn new(chain: &'a Chain) -> Self {
+            Self {
+                chain,
+                behind: 0,
+                ahead: 0,
+                other_at: None,
+                other_reads: 0,
+                finalized_reads: Default::default(),
+                header_reads: Default::default(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LogSource for Skewed<'_> {
+        async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
+            self.chain.chain_id().await
+        }
+        async fn head(&self) -> Result<Read<u64>, RpcError> {
+            let head = self.chain.head().await?;
+            Ok(Read {
+                value: head.value + self.ahead,
+                requests: head.requests,
+            })
+        }
+        async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
+            let first = self
+                .finalized_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0;
+            let number = if first {
+                self.chain.finalized
+            } else {
+                self.chain.finalized - self.behind
+            };
+            Ok(Read {
+                value: header(number),
+                requests: 1,
+            })
+        }
+        async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
+            if self.other_at == Some(number)
+                && self
+                    .header_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    < self.other_reads
+            {
+                return Ok(Read {
+                    value: BlockHeader {
+                        hash: format!("0x{:064x}", u64::MAX - number),
+                        ..header(number)
+                    },
+                    requests: 1,
+                });
+            }
+            self.chain.header(number).await
+        }
+        async fn window(
+            &self,
+            from: u64,
+            to: u64,
+            groups: &[LogGroup],
+            chunk: &mut usize,
+        ) -> Result<Window, RpcError> {
+            self.chain.window(from, to, groups, chunk).await
+        }
+        async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
+            self.chain.block_times(logs).await
+        }
+    }
+
+    /// A walk with its whole history, published at 97,700,000, short of the
+    /// collection the fixture creates (no gate runs here).
+    async fn published_walk(
+        pool: &PgPool,
+        ix: &CollectionsIndex,
+        settings: &chain_walk::IndexSettings,
+        owner: &Owner,
+    ) {
+        let below = header(97_000_000).hash;
+        hint_read(pool, 0, OLDER, 97_000_000, &below).await;
+        for (finalized, publishes) in [(97_600_000, false), (97_700_000, true)] {
+            if publishes {
+                whole_history(pool).await;
+            }
+            let chain = Chain {
+                logs: fixture(),
+                finalized,
+            };
+            let out = chain_walk::run_pass(pool, &chain, ix, settings, owner, None, &|_| {})
+                .await
+                .unwrap();
+            assert_eq!(out.published, publishes, "{out:?}");
+        }
+    }
+
+    /// The cursor's published fold, its last block and whether it diverged.
+    async fn publication(pool: &PgPool) -> (Option<i64>, i64, bool) {
+        sqlx::query_as(
+            "SELECT folded_block, last_block, diverged_at IS NOT NULL FROM shop.chain_cursor \
+             WHERE indexer = 'collections' AND network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The close publishes against the higher of the pass's safe head and its
+    /// read after the fold: a node behind answering that read (Polygon's
+    /// finalized block never goes back) withdraws nothing. A head too far
+    /// past the fold still withdraws the publication.
+    #[tokio::test]
+    async fn a_lower_safe_head_after_the_fold_withdraws_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let settings = walk_settings();
+        let ix = CollectionsIndex::new();
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_walk(&pool, &ix, &settings, &owner).await;
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_702_000,
+        };
+        let behind = Skewed {
+            behind: 30,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &behind, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (Some(97_702_000), 97_702_000, false)
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_704_000,
+        };
+        let far = Skewed {
+            ahead: 200,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &far, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (None, 97_704_000, false),
+            "264 blocks behind the head: withdrawn"
+        );
+    }
+
+    /// One read of the cursor block on another hash withdraws nothing when a
+    /// fresh read answers the stored one; two in a row withdraw the
+    /// publication and recover, as a reorg past the confirmation depth does.
+    #[tokio::test]
+    async fn one_read_of_another_hash_at_the_cursor_withdraws_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let settings = walk_settings();
+        let ix = CollectionsIndex::new();
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_walk(&pool, &ix, &settings, &owner).await;
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_702_000,
+        };
+        let once = Skewed {
+            other_at: Some(97_700_000),
+            other_reads: 1,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &once, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (Some(97_702_000), 97_702_000, false)
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_704_000,
+        };
+        let twice = Skewed {
+            other_at: Some(97_702_000),
+            other_reads: 2,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &twice, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        let (folded, last, _) = publication(&pool).await;
+        assert_eq!(folded, None, "withdrawn");
+        assert!(last < 97_702_000, "recovered below the cursor: {last}");
+    }
+
+    /// A publication at REPEATABLE READ whose projection writes a collection
+    /// while another writer holds Polygon's missing-watch fence (a watch
+    /// deleted, not committed) fails its close as a serialization failure and
+    /// keeps the standing publication; the next pass publishes, and the
+    /// missing-watch set stays the anti-join.
+    #[tokio::test]
+    async fn a_publish_at_repeatable_read_retries_past_the_watch_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let watched = "0x00000000000000000000000000000000000000e1";
+        sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 1)")
+            .bind(watched)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM shop.nft_contract WHERE contract_address = $1")
+            .bind(watched)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let repeatable = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("default_transaction_isolation", "repeatable read")]),
+            )
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let pass = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {});
+        let release = async {
+            let wait = async {
+                loop {
+                    let n: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if n > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+                .await
+                .expect("the publication waits on the fence");
+            held.commit().await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(pass, release);
+        let err = failed.unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "40001")),
+            "{err:#}"
+        );
+        assert_eq!(
+            standing(&pool).await,
+            (Some(97_700_000), 0, Some(97_700_000), 97_895_000),
+            "the standing publication is kept"
+        );
+        let out = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let (set, live): (Vec<String>, Vec<String>) = (
+            sqlx::query_scalar("SELECT contract_address::text FROM shop.nft_watch_missing ORDER BY 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            sqlx::query_scalar(
+                "SELECT c.contract_address::text FROM shop.collections c WHERE NOT EXISTS ( \
+                     SELECT 1 FROM shop.nft_contract k WHERE k.network = c.network AND k.contract_address = c.contract_address) \
+                 ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        );
+        assert_eq!(set, live);
+        assert!(set.contains(&CREATED.to_string()), "{set:?}");
+        repeatable.close().await;
+    }
+
+    /// A pass whose window writes a factory creation, or whose publication
+    /// writes the catalogue row it projects, while another writer holds the
+    /// store-sale Issue fence (`shop.claim_store_sale_issue_fence`) fails at
+    /// once (lock_not_available) and keeps the standing publication; the next
+    /// pass, from the same block, publishes.
+    #[tokio::test]
+    async fn a_pass_retries_past_a_held_store_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let before = standing(&pool).await;
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let err = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "55P03")),
+            "{err:#}"
+        );
+        let failed = standing(&pool).await;
+        assert_eq!(
+            (failed.0, failed.1, failed.2),
+            (before.0, before.1, before.2),
+            "the standing publication is kept"
+        );
+        assert_eq!(projected_name(&pool, CREATED).await, None);
+        held.commit().await.unwrap();
+        let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let generation: i64 =
+            sqlx::query_scalar("SELECT generation FROM shop.store_sale_issue_fence")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            generation >= 2,
+            "the held claim and the retry's: {generation}"
+        );
+    }
+
     #[tokio::test]
     async fn pending_factory_hint_index_upgrades_without_changing_hints() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {

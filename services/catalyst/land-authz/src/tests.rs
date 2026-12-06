@@ -248,6 +248,77 @@ async fn estate_data_rows(pool: &PgPool) -> Vec<(String, Option<String>)> {
     .unwrap()
 }
 
+/// A rights reset between a pass's fold and its publication is not
+/// published over. The pass read `rewrites` with its fold's lower bound and
+/// the reset raised it, so the publication refuses and the cursor stays
+/// unpublished; the next pass folds every right from the log and publishes.
+#[tokio::test]
+async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let s = START;
+    let chain = FakeChain::new(
+        s + 50,
+        vec![
+            transfer(s + 10, 0, LAND, ZERO_ADDR, ALICE, TOKEN_37_55),
+            transfer(s + 11, 0, ESTATE, ZERO_ADDR, ALICE, "500"),
+        ],
+        1_000,
+        1_000_000,
+    );
+    let url = serve(chain.clone()).await;
+    let state = state_over(
+        db.pool.clone(),
+        Settings {
+            rpc_url: Some(url),
+            index_enabled: true,
+            ..Settings::for_tests()
+        },
+    );
+    let (_jobs, ctx) = job_ctx().await;
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published, "{out:?}");
+    let rights = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM land_authz.token_right WHERE owner IS NOT NULL",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(rights().await, 2);
+
+    // The next pass: its first eth_blockNumber is answered, the one after
+    // its fold is held while the rights are reset offline.
+    *chain.block_number_hold.lock() = Some(1);
+    let (out, ()) = tokio::join!(indexer::run_pass(&state, &ctx), async {
+        chain.block_number_held.notified().await;
+        sqlx::raw_sql(
+            "BEGIN; SET LOCAL land_authz.offline_reset = on; TRUNCATE land_authz.token_right; COMMIT;",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        chain.block_number_release.notify_one();
+    });
+    let out = out.unwrap();
+    assert!(out.folded.is_some(), "{out:?}");
+    assert!(!out.published, "a fold chosen before the reset: {out:?}");
+    let folded: Option<i64> =
+        sqlx::query_scalar("SELECT folded_block FROM land_authz.index_cursor")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(folded, None, "the cursor stays unpublished");
+    assert_eq!(rights().await, 0);
+
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published, "{out:?}");
+    assert_eq!(rights().await, 2, "the rebuild restored every right");
+    db.drop().await;
+}
+
 /// The indexer keeps the Estate registry's version-0 data documents (and
 /// not the LAND registry's, which share the `Update` topic, nor one that
 /// does not parse); a minted estate holding no LAND answers its latest
@@ -1151,12 +1222,34 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
         (tokens, accounts, estates)
     };
     let after_incremental = snapshot(db.pool.clone()).await;
-    sqlx::query(
-        "TRUNCATE land_authz.token_right, land_authz.account_right, land_authz.estate_land",
+    // Online, the folded rights cannot be truncated: a reader's older
+    // snapshot would lose them under a published cursor.
+    let refused = sqlx::query("TRUNCATE land_authz.token_right")
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("offline reset"), "{refused}");
+    let published: (i64, Option<i64>) =
+        sqlx::query_as("SELECT rewrites, folded_block FROM land_authz.index_cursor")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    // Offline, the reset unpublishes the cursor and raises its rewrites; the
+    // rebuild fold restores the same rights.
+    sqlx::raw_sql(
+        "BEGIN; SET LOCAL land_authz.offline_reset = on; \
+         TRUNCATE land_authz.token_right, land_authz.account_right, land_authz.estate_land; COMMIT;",
     )
     .execute(&db.pool)
     .await
     .unwrap();
+    let reset: (i64, Option<i64>) =
+        sqlx::query_as("SELECT rewrites, folded_block FROM land_authz.index_cursor")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(reset.0 > published.0, "a reset raises rewrites");
+    assert_eq!(reset.1, None, "a reset unpublishes the cursor");
     fold(&db.pool, &settings, None).await.unwrap();
     assert_eq!(snapshot(db.pool.clone()).await, after_incremental);
     db.drop().await;
@@ -1921,6 +2014,11 @@ struct FakeChain {
     reorg_on_header: Mutex<Option<(u64, u64, Vec<Log>)>>,
     header_started: tokio::sync::Notify,
     header_release: tokio::sync::Notify,
+    /// `eth_blockNumber` calls to answer before one is held: that call
+    /// notifies `block_number_held`, then waits for `block_number_release`.
+    block_number_hold: Mutex<Option<usize>>,
+    block_number_held: tokio::sync::Notify,
+    block_number_release: tokio::sync::Notify,
 }
 
 impl FakeChain {
@@ -1947,6 +2045,9 @@ impl FakeChain {
             reorg_on_header: Mutex::new(None),
             header_started: tokio::sync::Notify::new(),
             header_release: tokio::sync::Notify::new(),
+            block_number_hold: Mutex::new(None),
+            block_number_held: tokio::sync::Notify::new(),
+            block_number_release: tokio::sync::Notify::new(),
         })
     }
 
@@ -2053,6 +2154,24 @@ async fn rpc(
         }
 
         Some("eth_blockNumber") => {
+            let hold = {
+                let mut left = chain.block_number_hold.lock();
+                match *left {
+                    Some(0) => {
+                        *left = None;
+                        true
+                    }
+                    Some(n) => {
+                        *left = Some(n - 1);
+                        false
+                    }
+                    None => false,
+                }
+            };
+            if hold {
+                chain.block_number_held.notify_one();
+                chain.block_number_release.notified().await;
+            }
             let head = chain
                 .head
                 .fetch_add(chain.head_step.load(Ordering::SeqCst), Ordering::SeqCst);

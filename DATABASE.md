@@ -6487,7 +6487,12 @@ committed window, one delete of the points past the checkpoint it extends,
 one upsert and one delete below the newest 64; a few hundred rows in all,
 read only once a reorg is seen.
 
-A pass checks the cursor block's hash first. When it differs, or when a
+A pass checks the cursor block's hash first, reading it again when the first
+read answers another hash: one read on another hash may be an endpoint
+answering from another node. A shared walk reads that header once for every
+member and builds their address filters from its time, so a member whose
+fresh read answers the stored hash ends that pass in its opening, and the
+next shared walk reads the header again. When both differ, or when a
 window's predecessor or a lane's bracket stands still on another branch
 than the stored hash, the publication is withdrawn at once, in a fenced
 transaction of its own on that exact checkpoint, and `diverged_at` is set;
@@ -6877,6 +6882,11 @@ which the journal-depth metric below shows. Per network, each on its own:
    entries to trades with the same statement.
 4. Each later statement sees a snapshot no older than the batch's. An entry
    committed after it stays visible for readers and for the next drain.
+   On Ethereum, the same transaction copies what it consumed into the LAND
+   on-sale offers' journal (below, "The LAND on-sale offers"): the trades the
+   batch names and its leg ids, or one `rebuild` for a rebuild of any kind.
+   Predicate version 2 is the first that copies; the offers' readers require
+   it. Their own job refreshes those offers; the drain never waits on it.
 5. A failure rolls the drain back, the consumed entries included. A
    committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
    failed `ANALYZE` is logged and leaves the rebuild counted.
@@ -7112,10 +7122,11 @@ publishes, and by the gate before each attempt:
   none), over a range of the events' primary key, so its cost follows the
   blocks walked since that publication, not the number of collections ever
   walked (METRICS.md, "Collections creation read before the publication").
-  The range's own predicate names no `kind`, so no partial index fits it,
-  and every plan takes the primary key, the generic one included;
-- at most 500 collections per attempt, ten JSON-RPC batches of 100 calls
-  for each 200 collections;
+  The range's own predicate names no `kind`, so no partial index fits it;
+  the measured generic and custom plans both take the primary key;
+- at most 500 collections per read, ten JSON-RPC batches of 100 calls for
+  each 200 collections. The gate's read and the pass's each have that
+  limit, so one attempt can read up to 1,000;
 - at the walk's own cursor block, named by the hash the walk stored for it
   (EIP-1898 `{"blockHash", "requireCanonical": true}`), recorded in
   `read_block` and `read_hash`.
@@ -8161,6 +8172,188 @@ registered address when the requested window overlaps its recorded backfill.
 Newly discovered contracts enter through the existing backfill lane when
 they predate the live window.
 
+### Collections without an NFT watch
+
+`shop.nft_watch_missing` holds each `shop.collections` row with no
+`shop.nft_contract` row for its network and address, with its `created_at`.
+The sales fold does not publish a network while the set holds one of its
+collections created at or before the NFT cursor's `last_block_time`: the NFT
+walk has not discovered that collection, so sales of its tokens may be
+missing. The fold compares the network's earliest `created_at` in the set,
+the first entry of `nft_watch_missing_created_idx` (network, `created_at`),
+with that time: one probe whatever the set holds, instead of an anti-join
+over every collection.
+
+Statement triggers on both tables keep the set equal to that anti-join at
+every commit, whichever binary writes:
+
+- A collection insert or delete adds or removes its row. An update that
+  changes no network, address or `created_at` returns before taking
+  anything; one that does removes the old keys and adds the new ones that
+  have no watch.
+- A watch insert removes its collections and a watch delete adds them back.
+  An update that moves a watch to another network or address does both, for
+  the old key and the new. Updates of its backfill progress do nothing.
+
+Before it reconciles, each trigger takes the networks its statement touches,
+old and new, in `shop.nft_watch_fence`: `shop.take_nft_watch_fence` updates
+each distinct network's row once, in name order. Two writers on a network
+therefore meet on that row. Under READ COMMITTED the second waits, and its
+next statement sees the first's commit. Under REPEATABLE READ the second
+fails with a serialization failure (40001); the NFT window, the collections
+publication and the mirror page each fail their pass, and the next pass
+redoes the whole transaction. A fence row the writer's snapshot cannot see is
+also a serialization failure, never a skipped update. Every production writer
+of the two tables writes one network per transaction. A transaction that
+writes both networks must take both first, with one `shop.take_nft_watch_fence`
+call over both, so two such writers never wait on each other in opposite
+orders. Readers take nothing: the set and its sources are read in one
+snapshot.
+
+Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
+that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
+the rows instead. Truncating one during drained maintenance needs its triggers
+disabled and the set rebuilt afterwards from the anti-join:
+
+```sql
+DELETE FROM shop.nft_watch_missing;
+INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+SELECT c.network, c.contract_address, c.created_at FROM shop.collections c
+WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                  WHERE k.network = c.network AND k.contract_address = c.contract_address);
+```
+
+The schema object pass creates the tables, the function and the triggers,
+with no migration step. It seeds the fence rows and the set after both
+tables' triggers exist, so a write the seed waited for is already in the set.
+
+### Sales admission state
+
+Every read that admits a published sale (`sale_fold::inputs`, through the
+sales snapshot, `published` and the latest-sale networks) checks two things
+whose sources grow without bound. Statement triggers keep each answer exact
+at every commit, whichever binary writes, so the read probes a few rows:
+
+- **Late collections.** These are watches with a `backfill_from_block`. The
+  read needs their count, whether any key's current backfill differs from the
+  one the publication covered (`shop.sale_covered_collection`), and whether
+  any is still owed a backfill or a refold.
+  - `shop.sale_backfill_state` holds each network's count.
+  - `shop.sale_backfill_change` holds the keys whose current and covered
+    backfills differ (NULL when either row is missing).
+  - The partial index `nft_contract_backfill_owed_idx` answers the owed
+    probe. Its predicate is `nft_index::BACKFILL_PENDING_SQL` over the late
+    collections, and the read writes the same text.
+  - A network without its state row withholds.
+  - The sales pass reads the count, the owed flag, the earliest changed block
+    and the changed keys (`address/current/covered`, in address order) in one
+    statement, so its bare pooled connection reads them in one snapshot.
+- **Polygon store coverage.** An unchecked store line (no Issue log, not
+  checked) whose issuer is listed by then owes an Issue repair. Listed means a
+  catalogue row on matic/137 created at or before the line's time, or a
+  factory creation at or before its block.
+  - `shop.store_sale_issue_owed` holds each issuer that owes one, with its
+    lowest owed block. The read probes the first entry of
+    `store_sale_issue_owed_first_idx` at or below the cutoff.
+  - The unchecked lines above the factory proof are the two ends of
+    `store_sale_unmatched` in that range.
+
+The triggers:
+
+- **`shop.nft_contract`.** Only rows whose network, address or backfill
+  changed count. A backfill's progress or a refold takes nothing.
+- **`shop.sale_covered_collection`.** Every change recomputes its keys.
+- **`shop.store_sale_line`.** Only statements touching a line unchecked
+  before or after count. Lines with their Issue take nothing.
+- **`shop.collections`.** Only rows on matic/137 whose network, address,
+  chain or creation time changed count.
+- **`shop.collection_event`.** Only matic `proxy_created` rows count.
+
+Each trigger recomputes the affected keys or issuers from the tables as they
+stand. An issuer's recomputation scans its unchecked lines in block order up
+to the first owed one (`store_sale_unmatched_contract`). The writer's work is
+bounded by those lines, and it may read all of them when the issuer keeps a
+listing but no line qualifies. Only an issuer with neither a catalogue row nor
+a creation is skipped without a scan.
+
+**Fences.** Before reading another table, each trigger claims a fence:
+- the backfill triggers claim the network's row of `shop.nft_watch_fence`,
+  through `shop.claim_nft_watch_fence`;
+- the store triggers claim the one row of `shop.store_sale_issue_fence`.
+
+A claim never waits. It takes the row with `FOR NO KEY UPDATE NOWAIT`, so a
+writer that does not already hold it fails at once with lock_not_available
+(55P03). The message says the fence is held by another writer.
+The error also names the fence's table. `chain_walk::admission_fence_held`
+recognises it by code, table and message, and these log it at info and try
+again at their next interval, without counting a failure:
+- the chain index supervisor, for a pass alone or a shared walk's member;
+- the sales pass's spare-budget Issue repair, which still counts its requests
+  and keeps the estate repair's reserved budget;
+- the sales accounting job;
+- the mirror.
+
+Each claim also bumps the row's generation. A backfill claim further requires
+the networks' rows of `shop.sale_backfill_state` in the writer's snapshot
+(`shop.claim_sale_backfill_state`). The watch fence existed before this
+state, so a REPEATABLE READ snapshot taken before the state was seeded would
+otherwise maintain the change set without the seeded rows. Such a writer
+fails with a serialization failure instead, and retries in a new snapshot. A waiting claim would close cycles with
+lock orders already in the tree:
+- the sale pass locks the collections, nft, sales and trade_events cursors;
+- the nft and sales walks lock their cursor first;
+- the collections walk's windows lock theirs last.
+
+A row the writer's snapshot cannot see, or one updated after its REPEATABLE
+READ snapshot, is a serialization failure (40001). The missing-watch triggers above
+still take the watch fence by waiting, so a watch insert whose statement
+already holds the row never fails on the claim that follows. The collections
+hand-back, a manual operation, retries its whole transaction on 55P03 or
+40001 a bounded number of times.
+
+**TRUNCATE.** None of `shop.sale_covered_collection`, `shop.store_sale_line`
+or `shop.collection_event` is truncated online. TRUNCATE is not MVCC-safe: a
+snapshot taken before it sees the source empty while the kept state is still
+the old one. A BEFORE TRUNCATE trigger on each refuses it, so delete the rows
+instead. A truncation during drained maintenance needs these triggers
+disabled, then the state rebuilt in one transaction with the writers still
+stopped. The transaction keeps the fence rows:
+
+```sql
+BEGIN;
+-- Rebuilds the sales admission state from its sources, keeping the fences.
+DELETE FROM shop.sale_backfill_state;
+DELETE FROM shop.sale_backfill_change;
+DELETE FROM shop.store_sale_issue_owed;
+INSERT INTO shop.store_sale_issue_fence (network) VALUES ('matic') ON CONFLICT (network) DO NOTHING;
+INSERT INTO shop.sale_backfill_state (network, late_collections)
+SELECT n, (SELECT count(*) FROM shop.nft_contract k WHERE k.network = n AND k.backfill_from_block IS NOT NULL)
+FROM unnest(ARRAY['ethereum', 'matic']) AS n;
+INSERT INTO shop.sale_backfill_change (network, contract_address)
+SELECT coalesce(k.network, s.network), coalesce(k.contract_address, s.contract_address)
+FROM (SELECT network, contract_address, backfill_from_block FROM shop.nft_contract WHERE backfill_from_block IS NOT NULL) k
+FULL JOIN shop.sale_covered_collection s ON s.network = k.network AND s.contract_address = k.contract_address
+WHERE k.backfill_from_block IS DISTINCT FROM s.backfill_from_block;
+INSERT INTO shop.store_sale_issue_owed (contract_address, first_block)
+SELECT a.addr, f.first_block
+FROM (SELECT DISTINCT contract_address AS addr FROM shop.store_sale_line
+      WHERE issue_log IS NULL AND NOT issue_checked) a
+CROSS JOIN LATERAL (
+    SELECT min(l.block_number) AS first_block FROM shop.store_sale_line l
+    WHERE l.contract_address = a.addr AND l.issue_log IS NULL AND NOT l.issue_checked
+      AND (EXISTS (SELECT FROM shop.collections c WHERE c.network = 'matic' AND c.chain_id = 137
+                   AND c.contract_address = l.contract_address AND c.created_at <= l.block_time)
+           OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
+                      AND e.contract_address = l.contract_address AND e.block_number <= l.block_number))) f
+WHERE f.first_block IS NOT NULL;
+COMMIT;
+```
+
+The schema object pass creates the tables, the indexes, the functions and
+the triggers, with no migration step. It seeds the state, the fence row and
+the owed issuers after the triggers exist, so a write the seed waited for is
+already in them.
+
 ### Mainnet catalogue cutover
 
 The mainnet mirror posture defaults to `matic,ethereum` with the
@@ -8469,6 +8662,16 @@ transactions have ended.
    ```
 
    The ownership guard makes a retry safe after the mirror recovers.
+
+   Deleting a Polygon catalogue row claims the sales admission's store fence
+   without waiting (see "Sales admission state"). If a writer still running
+   holds it, the transaction fails with lock_not_available (55P03), or with a
+   serialization failure (40001). Run it again from `BEGIN`, a few times, a
+   second or so apart. Before restarting the writers, check that the
+   ownership is cleared:
+   `SELECT owned_at IS NULL FROM shop.collection_projection WHERE network = 'matic'`.
+   The `hand_back` helper (`collections_projection::hand_back`) does the same,
+   with five retries.
 
 3. Restart the writers with the updated settings. The mirror's first
    complete collections pass admits the NFT and sales address loads again.
@@ -8817,8 +9020,9 @@ builds it from its own indexes.
     `rewrites` count and the newest folded LAND/Estate rights event and
     estate data document, each a backward scan of its primary key from the
     published block. `land_authz.index_cursor.rewrites` is raised in the
-    statement of a reorg rewind, a replay rewind and the legacy block-time
-    repair (which can run while the index is published); between two
+    statement of a reorg rewind, a replay rewind, the legacy block-time
+    repair (which can run while the index is published) and an offline
+    reset of the folded rights ("LAND rights reset"); between two
     raises both logs only grow past the published block and the rights are
     their fold, so a rewind that refolds to the same positions with other
     facts still moves the marks. An event past the published block leaves these rights marks unchanged.
@@ -10239,7 +10443,11 @@ commits in between is never half-seen:
   pass afterwards; the pass that finishes the backfill folds and publishes
   again. A fold that owes nothing leaves the marker to the pass, which sets
   it, or clears it when the pass is held short of the head or past the
-  publish lag, in a later statement after it reads the chain head again:
+  publish lag, in a later statement after it reads the chain head again.
+  The safe head it compares with is the higher of that read and the one the
+  pass walked toward: a safe head never goes back, so a lower read is an
+  endpoint answering from a node behind. Every clearing is logged with its
+  reason:
   until then, and until the next pass folds when that read fails, the new
   fold's rows are read under the previous marker and its `folded_at`. They
   are later transfers of the same complete walk. Profiles need complete
@@ -10918,6 +11126,93 @@ attempted network's publication check. Both counters use `network` and
 For the catalog label this also counts a withheld book leg on an
 ordinary page that can still serve item metadata.
 
+### LAND rights reset
+
+A `TRUNCATE` of the folded rights (`land_authz.token_right`, `estate_land`, `account_right`) is not MVCC-safe. A read whose snapshot predates it sees the rights vanish while the cursor still publishes them. The next fold folds only past the cursor, so it never restores them.
+
+- **Online:** refused (`land_authz.refuse_online_truncate`).
+- **Offline:** the reset unpublishes every cursor (`folded_block` NULL) and raises `rewrites`, as a replay does (`land_authz.unpublish_reset_rights`). The next fold rebuilds every right from the log and then publishes. Until then, readers keyed on the cursor read as before: the rank, the map's LAND marks and the Shop's LAND on-sale offers.
+- **A pass caught mid-way publishes nothing.** An index pass reads the cursor's `folded_block` (its fold's lower bound) and `rewrites` in one statement, and its publication requires that same `rewrites` (`indexer::mark_folded_unrewritten`). A pass that folded before a reset, or before a rewind, leaves the cursor as the rewrite left it, and the next pass folds from what it then reads.
+
+The procedure:
+1. Stop the readers and the LAND index writer, including a pass still between its fold and its publication.
+2. In one session, `SET land_authz.offline_reset = on`, then `TRUNCATE` the rights.
+3. Restart the writer.
+4. Reopen reads once the cursor is published again (`folded_block` not NULL).
+
+### The LAND on-sale offers: the LAND page's recently listed reads
+
+The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
+
+**What is stored** (`shop.land_listing`, published with `shop.land_listing_state`):
+- `legacy`: the owner's open `nft_order` of an owned LAND or Estate token, one per token.
+- `v3`: one row per candidate (trade, sent leg, received leg) of an open NFT trade the owner signed. Keyed by both legs' ids, so two payment legs of one trade stay two offers.
+- Each row also holds the token's category, its estate size, the clock inputs (expiry, `effective_since`, `mirrored_from`, `mirrored_at`), the verdict's height (`verdict_block`) and the trade's chain.
+- The state names the decision's version, the LAND registries and served Ethereum chain, the LAND cursor's `rewrites` and published `folded_block` (`land_stamp`), and `cutoff`: offers expired at or before it were left out. `refreshed_at` is the last pass of that version's refresh, idle or not.
+- `generation`, from the sequence `shop.land_listing_generation`, so it never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row. `shop.land_listing_removed` holds each token that lost a row (removed or rewritten) with the latest generation that did. So the rows past L and the removed tokens past L, both indexed, are every token touched since generation L. That's a superset of the tokens whose offers differ: an offer changed and restored before the latest generation is still there. Recomputing each returned token is sound. A consumer that read before `base_generation` reads the whole set.
+
+**The decision.** The open-trade builder in decision mode (`catalog::unified_trades_decision_cte`), always over the listing legs' composition (legs, journaled trades live, stale networks live):
+- expiry at `cutoff`, the refresh's clock less 10 minutes;
+- no `effective_since`, trades floor, LAND fold freshness or trade-events publication: the reader applies them. The listable check runs on a build cursor for the served chain at every height, so every open, settled verdict from a watched venue is kept, with its height;
+- the static clauses, the cancellation, signer = LAND owner and no transfer past the LAND fold, as the live read applies them.
+
+**What owes a refresh** (`shop.land_listing_dirty`):
+- statement triggers on `shop.trade_chain_state` (each Ethereum row's trade, old or new; one `rebuild` past 10,000 rows), `shop.trade_cancellations` (any row: `rebuild`) and `shop.nft_order` (an `order` entry when either side of a row is an Ethereum LAND or Estate order);
+- the listing-legs drain's Ethereum pass, in its own transaction: every trade its batch names and every leg id it consumed, unfiltered, or one `rebuild` whenever it rebuilds the legs;
+- an offline `TRUNCATE` of those three tables (`rebuild`). Online, it is refused (`shop.refuse_online_truncate`).
+
+The LAND inputs (`land_authz.token_right`, `land_authz.estate_land`) owe nothing here. Every change to them moves the LAND cursor, and the gate's LAND clauses read the cursor: a fold publishes a newer event, and a rewind or replay raises `rewrites`. A `TRUNCATE` of the folded rights is an offline reset in `land_authz` (above, "LAND rights reset"), which unpublishes the cursor and raises `rewrites`. The offers then read live and are cleared, until the fold has rebuilt the rights and published them.
+
+Whether an entry changes the offers is decided only by the refresh and by readers, each on its own snapshot. A trade matters when a stored offer came from it or it sells a LAND or Estate token now. A leg matters through the stored offers' leg ids, its current trade or the legs projected earlier. `order` and `rebuild` always matter.
+
+**The refresh** is the fleet-wide leased job `land-listing-refresh`, every second, apart from the legs drain. A held lock or a slow staging delays only the offers, never either network's drain; the drain's copy stays in the drain's transaction. A failed pass rolls back and is counted (`catalyst_shop_land_listing_refresh_failures_total`), and the job retries after 1 s, doubling while passes keep failing up to every 10 s; readers read live meanwhile. Each pass runs in its own READ COMMITTED transaction, holding `shop.land_listing:ethereum`'s lock from consuming the journal to publishing:
+1. It consumes the journal with one `DELETE … RETURNING`. It then stands down, rolling back, while a newer version owns the offers: either the Ethereum legs are a newer predicate version drained within 10 minutes (the legs drain's own rule), or the state is a newer decision version refreshed within 10 minutes. The successor's entries and state stay as they are. A pass with nothing owed records itself in `refreshed_at`.
+2. It rebuilds when an entry matters, the state is another version's or history's, or a LAND event past `land_stamp` is now published. A LAND event not yet published waits for its publication; readers read live meanwhile.
+3. It stages the candidates and the stamps in one statement (`land_listing_next`: one metadata row even with no candidate), each candidate with the generation of the published row it equals in every column, if any.
+4. It publishes from the staged rows in ordered statements. When every published row equals a candidate and every candidate a row, no row is written and the generation stays. Otherwise it takes a new generation: rows no candidate equals are deleted and their tokens upserted into `shop.land_listing_removed`, then candidates no row equals are inserted. The state takes the generation, `cutoff` and stamps. With no published LAND cursor of these registries, the offers and the state are deleted, and readers read live.
+
+A failure rolls everything back, the consumed entries included.
+
+**When a read takes the offers.** On its own snapshot (the LAND snapshot for `/v1/nfts`, the prices read for `/v1/prices`), after the route's own readiness checks, the first failing clause sends the read live:
+
+| Clause | Holds when |
+| --- | --- |
+| `state` | the state is this version's, for the reader's registries and served chain |
+| `land_cursor` | the LAND cursor's `rewrites` is the build's and its `folded_block` is at or past `land_stamp` |
+| `land_events` | no LAND event lies past `land_stamp` |
+| `trade_events` | the Ethereum trade-event log is caught up on its cursor |
+| `legs_state` | the listing legs are this predicate version's (`trade_listing_state`, version 2) for the served chain |
+| `land_journal` | no visible entry of `land_listing_dirty` matters, at most 256 resolved |
+| `legs_journal` | no visible Ethereum entry of `trade_listing_dirty` matters, at most 256 resolved |
+| `clock` | the request's clock is at or after `cutoff` |
+
+`catalyst_shop_land_listing_reads_total{path}` counts reads by path (`offers`, or the clause). `catalyst_shop_land_listing_refreshes_total{reason}` counts the refreshes that built (by reason), cleared or stood down. `catalyst_shop_land_listing_copied_total{kind}` counts the drain's copies.
+
+**The read.** The offers that have not expired, are effective and pass the trades floor, whose verdict the trade-events cursor publishes on their chain while it is ready, with the LAND fold fresh. Then each token's winner, as the live read takes it: the legacy order's price and time first, the v3 winner by `created_at DESC`, trade id, amount, beneficiary. The page sorts and pages those winners, counts them up to the cap, and attaches the LAND source's details to the page's keys alone. The price histogram reads the winners' prices.
+
+**The shapes**, on sale with no owner or other filter, a minimum estate size of at most one:
+
+| Shape | `/v1/nfts` (`recently_listed`) | `/v1/prices` |
+| --- | --- | --- |
+| `isLand` / `category=land` | page and capped total | prices |
+| `category=parcel` | page and capped total | prices |
+| `category=estate` | page and capped total | prices |
+
+**Measured** on 1,000 offers, 500 by trade and 500 by legacy order (`the_offers_read_a_bounded_number_of_buffers`):
+
+| Read | Buffers |
+| --- | ---: |
+| the gate | 14 (64 right after consuming 1,000 trades' entries, before autovacuum) |
+| the first page of 24 and its total | 403 |
+| a page at 500 | 400 |
+| the price histogram | 64 |
+| today's page on the same fixture | 3,085,978 |
+| the refresh's staging statement (the index job, not a request) | 23,131 |
+
+`the_offers_read_like_the_live_read` compares every shape's page, total and histogram with today's SQL from a fresh build and after a new listing, expiry, an effective time passing, a cancellation, a sold verdict, legacy orders, a removed payment leg, a LAND transfer, an emptied estate, the trades floor and stale cursors, with a rebuild during each stale cursor.
+
+**Migration.** New objects only, in the object pass: the sequence, the four tables, the trigger functions and the triggers. The legs' predicate version moves to 2, so each network's legs rebuild once after deploy. Until the first refresh after deploy, readers read live.
+
 ### Fold-written projections and their publication
 
 `shop.projection_write` holds, per cursor (`indexer`, `network`) and
@@ -11448,6 +11743,18 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Thirty-day Shop creator standings
+
+The Shop home asks for 30 creators across both mainnet networks. Each creator needs five sales in the window and ten approved items across the two catalogues. Revenue counts sales attributable to an item even when that item is unapproved. The approved-item roster counts collections by network and contract.
+
+On an existing stamped database the schema object pass installs four standings tables, their indexes and functions, 20 source triggers on the sale executions, sale assets, items, collections and NFT events, and the contribution trigger. The exact tally serves the rail until the sale and catalogue publishers have both run for each network. The optional build runs in a savepoint. A build error rolls back its derived changes, warns and clears the affected window when the attestation row is available. The source transaction can still commit. Its markers and witnesses reject older attestations on subsequent reads.
+
+The sale fold and collections projection publish their network's contribution in the same transaction as their source marker. Each attests its own height and generation. The network keeps today’s and tomorrow’s UTC windows in `shop.creator_rail_part`. An additive trigger combines their full-width revenue, sales, item and collection counts in `shop.creator_rail_standing`. Its partial index orders eligible creators by displayed revenue and creator ID. Reading 30 winners seeks that index with a limit of 30.
+
+Both writers use the native signal query. It caps each network before discarding sales without an attributable creator. The publisher counts that same materialized input and logs the network, window start and cap when the count reaches 50,000. Tomorrow’s window is a prefix of that same capped sequence. Attribution follows the latest eligible Issue at or before the sale’s position. Each valid u128 price contributes to an exact numeric sum. Only ordering and display clamp the sum to u128. A changed network replaces its contributions and removes withdrawn rows. Sales-only updates can reuse the previous approved roster. An advance over empty blocks can advance the proof without rebuilding either window.
+
+A relevant change to sale executions or assets, catalogue items, collection URNs, or historical Issues changes a transactional witness. The witness table uses at most 128 slots per network. Sales, items, collections and NFT writers use separate slot ranges. Each source statement marks its affected networks in network order, including multi-row updates and network moves. Writers whose backend IDs select the same slot in the same range serialize there. A transaction that modifies several source tables still follows its own statement order. The request first admits the catalogue, trades and both sale publications. On the same snapshot it checks all four markers, the exact UTC start, and the witnesses. Missing or obsolete coverage uses the existing tally. A repair also changes the native 30-day fallback memo key. If the coverage or page query fails, its savepoint rolls back and the request runs the tally on the admitted snapshot without memoizing it. Mirror and subgraph readers keep their existing admission and tally. Profile lookup happens after ranking and the sales freshness deadline is checked before the response.
 
 ## Scene reward programs and receipts
 

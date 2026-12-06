@@ -785,9 +785,15 @@ pub async fn run_tick(
             Mirror::Collections => collections::run_pass(state, ctx, network, url).await,
             Mirror::Items => items::run_pass(state, ctx, network, url).await,
         };
-        if let Err(e) = result {
-            tracing::warn!(mirror = mirror.name(), network = network.db_name(), error = %e, "mirror pass failed");
-            failures.push(format!("{}: {e}", network.db_name()));
+        match result {
+            Err(e) if super::chain_walk::admission_fence_held(&e) => {
+                tracing::info!(mirror = mirror.name(), network = network.db_name(), error = %format!("{e:#}"), "the mirror met a held sales admission fence; the next pass retries");
+            }
+            Err(e) => {
+                tracing::warn!(mirror = mirror.name(), network = network.db_name(), error = %e, "mirror pass failed");
+                failures.push(format!("{}: {e}", network.db_name()));
+            }
+            Ok(_) => {}
         }
         if ctx.is_cancelled() {
             break;
