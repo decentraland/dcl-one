@@ -19,6 +19,7 @@ pub mod packs;
 pub mod prices;
 pub mod publication;
 pub mod reports;
+pub mod scene_rewards;
 pub mod stripe;
 pub mod studio_operators;
 pub mod studios;

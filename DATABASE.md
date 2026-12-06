@@ -11389,3 +11389,34 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Scene reward programs and receipts
+
+`credits.scene_reward_programs` and `credits.scene_reward_receipts` hold what
+ops approved for a studio's scene to pay players and every reward paid
+(`shop::credits::scene_rewards`). Both arrive through the additive object pass.
+
+- Workload: programs are a handful per studio, written by operators a few
+  times a day. Receipts grow by one row per reward paid, bounded by each
+  program's ceiling and caps (estimate: thousands per program per day at
+  most, unmeasured). A grant reads one program and one receipt by primary
+  key, the active scene at the pin (`worlds.world_scenes` by its world key and
+  parcel), the studio's balance from `studio_budget_entries_studio_idx`, and
+  three receipt counts over `(program_id, reward_day, recipient)` and
+  `(program_id, recipient)`.
+- Invariants: a reward is paid at most once per (program, outcome,
+  recipient), enforced by the receipt's primary key; its credit is one
+  `credits.ledger` row (unique `ledger_id`) and one `grant` entry of the
+  studio's budget, all written in one transaction with the program's
+  `issued_cents`, which never passes `ceiling_cents` (`CHECK`). A grant takes
+  the studio row, then the program row, then the wallet row, so concurrent
+  grants of one studio serialize and a budget is never overdrawn. A Genesis
+  City approval is all set or all null and only on a `main` program.
+- Omitted relationship constraint: the receipt's `scene_id` and `deployer`
+  are the observation of `worlds.world_scenes` at payment time, kept as
+  facts without a foreign key, since the scene is retired by a later publish.
+  Neither table is ever deleted from.
+- Operator creates and changes record the authenticated actor and program
+  snapshot in `ops.admin_audit` in the same transaction. Audit failure rolls
+  back the configuration write.
+- Not imported: the TS import does not read or write these tables.

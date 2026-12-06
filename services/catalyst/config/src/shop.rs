@@ -796,6 +796,11 @@ pub struct ShopConfig {
     )]
     pub credits_studio_grant_max_cents: Option<i64>,
 
+    /// Scene reward programs pay new rewards to the players a scene's
+    /// authoritative server names; receipts already paid are answered either way.
+    #[arg(long, env = "CREDITS_SCENE_REWARDS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_scene_rewards_enabled: bool,
+
     /// Attach the CreditUsed index (credits.usages, over RPC_ENDPOINT_POLYGON
     /// and CREDITS_MANAGER_CONTRACT); POST /credits/authorize mints only while it is ready.
     #[arg(long, env = "CREDITS_USAGE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
