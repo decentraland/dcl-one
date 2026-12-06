@@ -7069,6 +7069,15 @@ filter takes in vain, and the address read at the finalized block is added
 beside it. Once every list is final up to the finalized block, a refresh
 costs the four `collectionsSize()` reads.
 
+Before ranking the factory's `ProxyCreated` logs, revalidation checks for
+an eligible finalized, unverified hint on the full-history cursor's network.
+A legacy hint lacks a read hash or height. A recorded hint has a hash and
+its read height must be at or below the cursor. The guard and the update
+use the same eligibility predicate and statement snapshot. The partial
+`collection_hint_pending_idx` on `(network, read_block)` covers both
+lookups. The missing-objects step of `catalyst schema migrate` installs
+this index on existing databases and preserves their hints.
+
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,
 and the provisional ones get what is left. While those final indexes are
@@ -7477,16 +7486,36 @@ correctly indexed view of the same Polygon deployment.
   refresh, so its commit waits for none.
 
   The Builder's queue reads per-collection readiness, not these counts.
-- **Workload.** Two statements read the candidates' whole history:
-  `rowless_candidates` (the owed rows) and `repair_counts` (the counts). Both
-  run the shared candidates rule: every pre-start `set_approved` event, and a
-  window over every `add_item` and `rescue_item` event, by item.
-  - **Where they run.** `rowless_candidates` runs once per gate attempt that
-    has work; the negatives check reuses its rows. `repair_counts` runs in
-    the status summary's job, every thirty seconds (cut at ten), and once at
-    startup on an owner without a subgraph. It runs on a
-    `/v1/indexes` read only on a node with no summary yet (shared for thirty
-    seconds, cut at two).
+- **Repair reads.** The status job publishes the unsettled candidate positions
+  for its chain's rescue-start block into `shop.curation_repair_debt`. Each
+  position carries its collection and reason (rowless, unresolved or unchecked).
+  Counts filter these positions by the caller's height. Repair pages fetch the
+  original event fields for the oldest rowless positions up to their limit.
+  - **Writes and rewinds.** Event and receipt statement triggers mark the
+    affected Polygon collections in `shop.curation_repair_dirty` or the receipt
+    positions in `shop.curation_repair_dirty_receipt` in the same transaction.
+    Readers resolve receipt positions to their current collection in their
+    own snapshot. Settlement therefore needs only its receipt lock. A change
+    to an earlier add or rescue can change the eligibility
+    of a later rescue. The job replaces the debt of the whole marked collection
+    using the item history in chain order. Each source transaction inserts its
+    own mark per changed key. The publisher consumes the marks visible in its
+    snapshot, and a concurrent writer can commit a mark for the same key
+    throughout publication. Receipt retry bookkeeping leaves the marks alone.
+  - **Coverage.** Each read combines the published positions for clean collections
+    with live replay for marked collections on its snapshot. The first fill, a
+    different rescue-start block, or truncation of either source requires full
+    replay until publication. Truncating a source also truncates the publication
+    marker so older snapshots observe the same visibility for both. Repair
+    reads and status publication take shared relation locks on the sources
+    before opening the marker. Ordinary event and receipt writes can proceed.
+    The schema object pass installs the tables,
+    functions and triggers on existing databases. The first status refresh fills
+    all heights from existing history.
+  - **Callers.** The collections gate reads rowless positions up to finality.
+    The status summary job reads counts every thirty seconds, and a node without
+    that summary can count on a status request. A Polygon owner without a
+    subgraph reads counts at startup.
   - **The idle check.** Every gate attempt first reads the repair's row
     alone. If an attempt found nothing to do less than a minute ago
     (`debt_checked_at`), this one reads nothing else. Otherwise it checks
@@ -7504,9 +7533,9 @@ correctly indexed view of the same Polygon deployment.
     unread or read before it was owed, so a new scan is pinned and the pages
     are read again. Any debt, whatever stored it,
     therefore shows up within a minute. The steady state costs one debt
-    check a minute (100 to 160 ms), a residual of disputes included, apart
+    check a minute, a residual of disputes included, apart
     from the daily re-scan.
-  - **Measured cost.** On mainnet's volume, synthetic (about 3 million
+  - **Full replay cost.** On mainnet's volume, synthetic (about 3 million
     `issue` events, 150,000 other events, 48,000 `add_item`, 17,800
     `rescue_item` and 7,400 `set_approved`), each statement takes 100 to
     160 ms. They read about 66,000 rows through
@@ -7516,11 +7545,11 @@ correctly indexed view of the same Polygon deployment.
     through the rule measured the same: the planner already drops the
     columns the counts don't read. So the rule keeps one shape for every
     reader.
-  - **No new index.** A partial index on `(network, contract_address,
+  - **Whole-history index experiment.** A partial index on `(network, contract_address,
     item_id, block_number, log_index) WHERE kind IN ('add_item',
     'rescue_item')` measured no gain: 100 to 110 ms with it, because the
     window's sort dominates.
-  - **Row counts.** The repair's own tables hold at most one row per
+  - **Row counts.** The attestation tables hold at most one row per
     candidate (about 25,000 on mainnet), and the staging at most one per
     curation (about 15,000). They are cleared at each new pin, which writes
     the coverage, one row per candidate, in its own transaction.
@@ -8104,6 +8133,19 @@ network's publication and projection generation. The creator directory is a
 display aggregate that keeps its stated staleness (15 minutes, kept up to an hour), so it is filed
 under which source serves each network: an ownership change files it anew.
 
+The top-creators rail enriches up to 60 ranked addresses. With no usable
+directory it seeks active profile pointers, approved items through
+`items_creator_lower_idx`, and the profile NAME through `nft_ens_label_idx`.
+A full-directory refresh can run alongside this seek. Waiting for the node's
+single profile reader, catalogue admission, profile SQL and transaction
+cleanup share a 500 ms budget. Callers waiting for the same page can use it
+as soon as it is ready. A node keeps successful raw rows for two seconds
+across up to 64 source-and-page keys and checks the denylist for each response.
+A stalled database exchange discards its connection and allows an immediate
+retry. For a 30-address page with 28 profiles, the owner-driven query used
+65,285 shared buffers in 2,753 ms. The label seek with the approval check
+used 875 buffers in 115 ms on first measurement and 848 in 6.8 ms on repeat.
+
 The NFT and Polygon sales walks take their collection addresses from the
 chain-bound rows in `shop.collections`. On a network the index owns, the
 walks require an existing projection height, a cursor bound to the expected
@@ -8118,6 +8160,61 @@ catalogue omits them. Historical source comparisons also include a
 registered address when the requested window overlaps its recorded backfill.
 Newly discovered contracts enter through the existing backfill lane when
 they predate the live window.
+
+### Collections without an NFT watch
+
+`shop.nft_watch_missing` holds each `shop.collections` row with no
+`shop.nft_contract` row for its network and address, with its `created_at`.
+The sales fold does not publish a network while the set holds one of its
+collections created at or before the NFT cursor's `last_block_time`: the NFT
+walk has not discovered that collection, so sales of its tokens may be
+missing. The fold compares the network's earliest `created_at` in the set,
+the first entry of `nft_watch_missing_created_idx` (network, `created_at`),
+with that time: one probe whatever the set holds, instead of an anti-join
+over every collection.
+
+Statement triggers on both tables keep the set equal to that anti-join at
+every commit, whichever binary writes:
+
+- A collection insert or delete adds or removes its row. An update that
+  changes no network, address or `created_at` returns before taking
+  anything; one that does removes the old keys and adds the new ones that
+  have no watch.
+- A watch insert removes its collections and a watch delete adds them back.
+  An update that moves a watch to another network or address does both, for
+  the old key and the new. Updates of its backfill progress do nothing.
+
+Before it reconciles, each trigger takes the networks its statement touches,
+old and new, in `shop.nft_watch_fence`: `shop.take_nft_watch_fence` updates
+each distinct network's row once, in name order. Two writers on a network
+therefore meet on that row. Under READ COMMITTED the second waits, and its
+next statement sees the first's commit. Under REPEATABLE READ the second
+fails with a serialization failure (40001); the NFT window, the collections
+publication and the mirror page each fail their pass, and the next pass
+redoes the whole transaction. A fence row the writer's snapshot cannot see is
+also a serialization failure, never a skipped update. Every production writer
+of the two tables writes one network per transaction. A transaction that
+writes both networks must take both first, with one `shop.take_nft_watch_fence`
+call over both, so two such writers never wait on each other in opposite
+orders. Readers take nothing: the set and its sources are read in one
+snapshot.
+
+Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
+that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
+the rows instead. Truncating one during drained maintenance needs its triggers
+disabled and the set rebuilt afterwards from the anti-join:
+
+```sql
+DELETE FROM shop.nft_watch_missing;
+INSERT INTO shop.nft_watch_missing (network, contract_address, created_at)
+SELECT c.network, c.contract_address, c.created_at FROM shop.collections c
+WHERE NOT EXISTS (SELECT 1 FROM shop.nft_contract k
+                  WHERE k.network = c.network AND k.contract_address = c.contract_address);
+```
+
+The schema object pass creates the tables, the function and the triggers,
+with no migration step. It seeds the fence rows and the set after both
+tables' triggers exist, so a write the seed waited for is already in the set.
 
 ### Mainnet catalogue cutover
 
@@ -8914,7 +9011,13 @@ builds it from its own indexes.
   while the nft cursor's counters are the held ones: the orders and names
   written past the held positions, one range per registry of
   `nft_order_position_idx` and `land_data_position_idx`, each the token's
-  current row, written over the held one. The newest positions themselves
+  current row, written over the held one. Each range is closed at the
+  newest block read in the same snapshot, which selects no fewer rows but
+  lets the planner estimate it: `updated_block`'s statistics cover every
+  network, and Polygon's block numbers run higher than Ethereum's, so an
+  open range past an Ethereum block looks like most of `shop.nft_order`
+  and the planner filters every order of the registries by primary key
+  instead. The newest positions themselves
   are one backward seek per registry of the same indexes. A row changes
   only with a newer position or a raised counter, as the marks above rely
   on (with their one edge, an estate repair's refold after a crash), and an order's expiry is the build's to apply, so no order is read
@@ -11440,3 +11543,15 @@ one. Ordinary request paths use the attached pool. Separate standalone Storage
 instances without an attached authority retain their explicitly supplied local
 source sets; root `serve` always attaches authority. Referral eligibility reads
 Explore's local-over-mirror deny decision directly through Explore's owner query.
+
+## Thirty-day Shop creator standings
+
+The Shop home asks for 30 creators across both mainnet networks. Each creator needs five sales in the window and ten approved items across the two catalogues. Revenue counts sales attributable to an item even when that item is unapproved. The approved-item roster counts collections by network and contract.
+
+On an existing stamped database the schema object pass installs four standings tables, their indexes and functions, 20 source triggers on the sale executions, sale assets, items, collections and NFT events, and the contribution trigger. The exact tally serves the rail until the sale and catalogue publishers have both run for each network. The optional build runs in a savepoint. A build error rolls back its derived changes, warns and clears the affected window when the attestation row is available. The source transaction can still commit. Its markers and witnesses reject older attestations on subsequent reads.
+
+The sale fold and collections projection publish their network's contribution in the same transaction as their source marker. Each attests its own height and generation. The network keeps today’s and tomorrow’s UTC windows in `shop.creator_rail_part`. An additive trigger combines their full-width revenue, sales, item and collection counts in `shop.creator_rail_standing`. Its partial index orders eligible creators by displayed revenue and creator ID. Reading 30 winners seeks that index with a limit of 30.
+
+Both writers use the native signal query. It caps each network before discarding sales without an attributable creator. The publisher counts that same materialized input and logs the network, window start and cap when the count reaches 50,000. Tomorrow’s window is a prefix of that same capped sequence. Attribution follows the latest eligible Issue at or before the sale’s position. Each valid u128 price contributes to an exact numeric sum. Only ordering and display clamp the sum to u128. A changed network replaces its contributions and removes withdrawn rows. Sales-only updates can reuse the previous approved roster. An advance over empty blocks can advance the proof without rebuilding either window.
+
+A relevant change to sale executions or assets, catalogue items, collection URNs, or historical Issues changes a transactional witness. The witness table uses at most 128 slots per network. Sales, items, collections and NFT writers use separate slot ranges. Each source statement marks its affected networks in network order, including multi-row updates and network moves. Writers whose backend IDs select the same slot in the same range serialize there. A transaction that modifies several source tables still follows its own statement order. The request first admits the catalogue, trades and both sale publications. On the same snapshot it checks all four markers, the exact UTC start, and the witnesses. Missing or obsolete coverage uses the existing tally. A repair also changes the native 30-day fallback memo key. If the coverage or page query fails, its savepoint rolls back and the request runs the tally on the admitted snapshot without memoizing it. Mirror and subgraph readers keep their existing admission and tally. Profile lookup happens after ranking and the sales freshness deadline is checked before the response.

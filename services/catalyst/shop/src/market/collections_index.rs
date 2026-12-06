@@ -1528,13 +1528,24 @@ pub async fn revalidate_reads(
              SET finalized = false, read_block = NULL, read_hash = NULL, verified = false "
         };
     }
-    // The walk's log, against the cursor as it stands in the same statement.
+    macro_rules! legacy {
+        () => {
+            "(h.read_hash IS NULL OR h.read_block IS NULL)"
+        };
+    }
     macro_rules! walked_through {
         () => {
-            "FROM shop.chain_cursor c \
-             WHERE h.network = $1 AND h.finalized AND NOT h.verified AND h.read_hash IS NOT NULL \
-               AND c.indexer = $2 AND c.network = h.network AND c.full_history \
-               AND h.read_block <= c.last_block "
+            "h.read_hash IS NOT NULL AND h.read_block <= c.last_block"
+        };
+    }
+    // Both the pending-hint guard and the update use the same cursor snapshot.
+    macro_rules! pending {
+        ($read:expr) => {
+            concat!(
+                "h.network = $1 AND h.finalized AND NOT h.verified \
+                 AND c.indexer = $2 AND c.network = h.network AND c.full_history AND ",
+                $read
+            )
         };
     }
     // A factory's list grows by one push per `createCollection`, right after
@@ -1542,14 +1553,18 @@ pub async fn revalidate_reads(
     // the factory's i-th `ProxyCreated` in the walk's log. With CREATE2 an
     // address may keep its identity on a branch that created it in another
     // order, so the row's exact slot is checked, not the address alone.
-    // Every factory's slots, ranked once for the statement.
+    // Keep the one-time guard above the whole window, including sort startup.
     macro_rules! slots {
-        () => {
-            "WITH slots AS MATERIALIZED ( \
-                 SELECT e.account AS factory, e.contract_address AS address, e.block_number, \
-                        row_number() OVER (PARTITION BY e.account ORDER BY e.block_number, e.log_index) - 1 AS slot \
-                 FROM shop.collection_event e WHERE e.network = $1 AND e.kind = 'proxy_created' \
-             ) "
+        ($read:expr) => {
+            concat!(
+                "WITH slots AS MATERIALIZED (SELECT ranked.* FROM ( \
+                    SELECT e.account AS factory, e.contract_address AS address, e.block_number, \
+                           row_number() OVER (PARTITION BY e.account ORDER BY e.block_number, e.log_index) - 1 AS slot \
+                    FROM shop.collection_event e WHERE e.network = $1 AND e.kind = 'proxy_created' OFFSET 0 \
+                 ) ranked WHERE EXISTS (SELECT FROM shop.collection_hint h, shop.chain_cursor c WHERE ",
+                pending!($read),
+                ")) "
+            )
         };
     }
     macro_rules! created {
@@ -1559,18 +1574,17 @@ pub async fn revalidate_reads(
                AND s.block_number <= h.read_block)"
         };
     }
+
     // A row written before reads kept their block (an index already
     // published) needs no read where the walk holds its slot: proven there,
     // with the creation's block as its height, so a rewind below the
     // creation undoes it.
     sqlx::query(concat!(
-        slots!(),
+        slots!(legacy!()),
         "UPDATE shop.collection_hint h SET verified = true, read_block = s.block_number \
-         FROM shop.chain_cursor c, slots s \
-         WHERE h.network = $1 AND h.finalized AND NOT h.verified \
-           AND (h.read_hash IS NULL OR h.read_block IS NULL) \
-           AND c.indexer = $2 AND c.network = h.network AND c.full_history \
-           AND s.factory = h.factory AND s.slot = h.idx AND s.address = h.address"
+         FROM shop.chain_cursor c, slots s WHERE ",
+        pending!(legacy!()),
+        " AND s.factory = h.factory AND s.slot = h.idx AND s.address = h.address"
     ))
     .bind(net.db_name())
     .bind(INDEXER_COLLECTIONS)
@@ -1578,18 +1592,19 @@ pub async fn revalidate_reads(
     .await?;
     let mut undone = sqlx::query(concat!(
         demote!(),
-        "WHERE h.network = $1 AND h.finalized AND NOT h.verified \
-           AND (h.read_hash IS NULL OR h.read_block IS NULL)"
+        "WHERE h.network = $1 AND h.finalized AND NOT h.verified AND ",
+        legacy!()
     ))
     .bind(net.db_name())
     .execute(&mut *tx)
     .await?
     .rows_usize();
     sqlx::query(concat!(
-        slots!(),
+        slots!(walked_through!()),
         "UPDATE shop.collection_hint h SET verified = true ",
-        walked_through!(),
-        "AND ",
+        "FROM shop.chain_cursor c WHERE ",
+        pending!(walked_through!()),
+        " AND ",
         created!()
     ))
     .bind(net.db_name())
@@ -1597,10 +1612,11 @@ pub async fn revalidate_reads(
     .execute(&mut *tx)
     .await?;
     undone += sqlx::query(concat!(
-        slots!(),
+        slots!(walked_through!()),
         demote!(),
-        walked_through!(),
-        "AND NOT ",
+        "FROM shop.chain_cursor c WHERE ",
+        pending!(walked_through!()),
+        " AND NOT ",
         created!()
     ))
     .bind(net.db_name())
@@ -4955,6 +4971,244 @@ mod tests {
             .await
             .expect("the new publication serves");
         assert!(key.contains("matic:index@97895000#"), "{key}");
+    }
+
+    /// A publication at REPEATABLE READ whose projection writes a collection
+    /// while another writer holds Polygon's missing-watch fence (a watch
+    /// deleted, not committed) fails its close as a serialization failure and
+    /// keeps the standing publication; the next pass publishes, and the
+    /// missing-watch set stays the anti-join.
+    #[tokio::test]
+    async fn a_publish_at_repeatable_read_retries_past_the_watch_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let watched = "0x00000000000000000000000000000000000000e1";
+        sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 1)")
+            .bind(watched)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM shop.nft_contract WHERE contract_address = $1")
+            .bind(watched)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let repeatable = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("default_transaction_isolation", "repeatable read")]),
+            )
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let pass = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {});
+        let release = async {
+            let wait = async {
+                loop {
+                    let n: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if n > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+                .await
+                .expect("the publication waits on the fence");
+            held.commit().await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(pass, release);
+        let err = failed.unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "40001")),
+            "{err:#}"
+        );
+        assert_eq!(
+            standing(&pool).await,
+            (Some(97_700_000), 0, Some(97_700_000), 97_895_000),
+            "the standing publication is kept"
+        );
+        let out = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let (set, live): (Vec<String>, Vec<String>) = (
+            sqlx::query_scalar("SELECT contract_address::text FROM shop.nft_watch_missing ORDER BY 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            sqlx::query_scalar(
+                "SELECT c.contract_address::text FROM shop.collections c WHERE NOT EXISTS ( \
+                     SELECT 1 FROM shop.nft_contract k WHERE k.network = c.network AND k.contract_address = c.contract_address) \
+                 ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        );
+        assert_eq!(set, live);
+        assert!(set.contains(&CREATED.to_string()), "{set:?}");
+        repeatable.close().await;
+    }
+
+    #[tokio::test]
+    async fn pending_factory_hint_index_upgrades_without_changing_hints() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "DROP INDEX shop.collection_hint_pending_idx;
+             INSERT INTO shop.collection_hint(network, factory, idx, address, finalized, verified)
+             VALUES ('matic','f',0,'a',true,false), ('matic','f',1,'b',true,true)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let read_hints = "SELECT to_jsonb(h) FROM shop.collection_hint h ORDER BY network, address";
+        let before: Vec<Value> = sqlx::query_scalar(read_hints)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let index =
+            crate::db::schema_migrate::Object::Index("shop.collection_hint_pending_idx".into());
+        for should_create in [true, false] {
+            let migration = crate::db::schema_migrate::migrate(
+                &pool,
+                crate::db::SCHEMA_SQL,
+                crate::db::MIGRATIONS_SQL,
+            )
+            .await
+            .unwrap();
+            assert_eq!(migration.created.contains(&index), should_create);
+            let (valid, keys, predicate): (bool, String, String) = sqlx::query_as(
+                "SELECT indisvalid, pg_get_indexdef(indexrelid), pg_get_expr(indpred, indrelid)
+                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_idx'::regclass",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(valid && keys.contains("(network, read_block)"));
+            assert_eq!(predicate, "(finalized AND (NOT verified))");
+            let after: Vec<Value> = sqlx::query_scalar(read_hints)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(before, after);
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_factory_hint_proofs_match_the_ranked_log() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
+             VALUES ('matic',10,1,1,'proxy_created','f','a'), ('matic',20,1,1,'proxy_created','f','b'),
+                    ('matic',20,2,1,'proxy_created','f','c'), ('matic',40,1,1,'proxy_created','f','d'),
+                    ('matic',50,1,1,'proxy_created','f','e'), ('matic',10,2,1,'proxy_created','g','other')",
+        ).execute(&pool).await.unwrap();
+        let url = fake_rpc(Arc::default(), Batches::Upto(100), Arc::default()).await;
+        let http = crate::http::Outbound::for_tests();
+        let rpc = Rpc::at(&http, &url);
+        assert_eq!(revalidate_reads(&pool, &rpc, 0).await.unwrap(), 0);
+        for full in [None, Some(false), Some(true)] {
+            if let Some(full) = full {
+                sqlx::query("INSERT INTO shop.chain_cursor(indexer, network, start_block, last_block, full_history)
+                             VALUES ('collections','matic',0,100,$1) ON CONFLICT (indexer,network)
+                             DO UPDATE SET full_history=EXCLUDED.full_history")
+                    .bind(full).execute(&pool).await.unwrap();
+            }
+            sqlx::raw_sql(
+                "DELETE FROM shop.collection_hint;
+                 INSERT INTO shop.collection_hint(network,factory,idx,address,finalized,verified,read_block,read_hash)
+                 VALUES ('matic','f',0,'a',true,false,NULL,NULL), ('matic','f',1,'b',true,false,20,'seen'),
+                        ('matic','f',2,'c',true,false,19,'early'), ('matic','f',3,'d',true,false,40,NULL),
+                        ('matic','f',4,'e',true,false,NULL,'kept'), ('matic','g',0,'wrong',true,false,30,'seen'),
+                        ('matic','f',5,'later',true,false,101,'future'), ('matic','f',6,'missing',true,false,NULL,NULL),
+                        ('matic','f',7,'provisional',false,false,NULL,NULL), ('matic','f',8,'verified',true,true,15,'seen'),
+                        ('ethereum','f',0,'a',true,false,NULL,NULL)",
+            ).execute(&pool).await.unwrap();
+            let mut reference = pool.begin().await.unwrap();
+            // Rank the whole log without a pending-hint guard, as the original proof did.
+            sqlx::raw_sql(
+                "CREATE TEMP TABLE expected ON COMMIT DROP AS
+                 WITH slots AS (
+                     SELECT network, account AS factory, contract_address AS address, block_number,
+                            row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index)-1 AS idx
+                     FROM shop.collection_event WHERE kind='proxy_created'),
+                 proofs AS (
+                     SELECT h.*, h.read_hash IS NULL OR h.read_block IS NULL AS legacy,
+                            c.last_block AS walked, s.block_number AS created
+                     FROM shop.collection_hint h
+                     LEFT JOIN shop.chain_cursor c ON c.network=h.network AND c.indexer='collections' AND c.full_history
+                     LEFT JOIN slots s ON (s.network,s.factory,s.address,s.idx)=(h.network,h.factory,h.address,h.idx)),
+                 decisions AS (
+                     SELECT *, network='matic' AND finalized AND NOT verified
+                                  AND (legacy OR COALESCE(read_block<=walked,false)) AS pending,
+                            walked IS NOT NULL AND created IS NOT NULL AND (legacy OR created<=read_block) AS proven
+                     FROM proofs)
+                 SELECT network, factory, idx, address, CASE WHEN pending THEN proven ELSE finalized END AS finalized,
+                        CASE WHEN pending AND NOT proven THEN NULL WHEN pending AND legacy THEN created ELSE read_block END AS read_block,
+                        CASE WHEN pending AND NOT proven THEN NULL ELSE read_hash END AS read_hash,
+                        CASE WHEN pending THEN proven ELSE verified END AS verified
+                 FROM decisions",
+            ).execute(&mut *reference).await.unwrap();
+            let demoted: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM expected e JOIN shop.collection_hint h USING(network,address)
+                                                   WHERE h.finalized AND NOT e.finalized",
+            )
+            .fetch_one(&mut *reference)
+            .await
+            .unwrap();
+            assert_eq!(
+                revalidate_reads(&pool, &rpc, 0).await.unwrap(),
+                usize::try_from(demoted).unwrap()
+            );
+            let differences: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM ((TABLE expected EXCEPT ALL TABLE shop.collection_hint)
+                          UNION ALL (TABLE shop.collection_hint EXCEPT ALL TABLE expected)) diff",
+            )
+            .fetch_one(&mut *reference)
+            .await
+            .unwrap();
+            assert_eq!(differences, 0);
+            reference.commit().await.unwrap();
+            assert_eq!(revalidate_reads(&pool, &rpc, 0).await.unwrap(), 0);
+        }
     }
 
     /// A list row at or below the cursor of a walk with its full history is

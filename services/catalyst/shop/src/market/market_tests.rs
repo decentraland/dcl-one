@@ -2152,6 +2152,44 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         assert_eq!(cache, "no-cache", "{uri}");
     }
     selling.denylist.set_remote(listed, Vec::<String>::new());
+    // The other home rails can already be building the full directory when the
+    // creators rail arrives on a cold node. It can still seek its ranked page.
+    selling.readers.clear();
+    let hold = selling
+        .readers
+        .begin_refresh(&directory, Duration::ZERO)
+        .unwrap();
+    let creators_uri = "/v3/catalog/creators?days=7";
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body)["name"], "Creatorname");
+    assert_eq!(cache, "no-cache");
+    selling
+        .denylist
+        .set_remote(listed, [profile_entity.clone()]);
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(
+        creator_profile(&body),
+        json!({ "name": "", "face": null, "claimed": false })
+    );
+    assert_eq!(cache, "no-cache");
+    selling.denylist.set_remote(listed, Vec::<String>::new());
+    selling.readers.end_refresh(&directory, hold, true);
+
+    // Block only profile lookup. The ranking still answers, and the same page
+    // can include profiles again as soon as the database releases the lock.
+    selling.readers.clear();
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body), Value::Null);
+    assert_eq!(cache, "public,max-age=60,s-maxage=60");
+    lock.rollback().await.unwrap();
+    let (body, cache) = get_cached(app(), creators_uri).await;
+    assert_eq!(creator_profile(&body)["name"], "Creatorname");
+    assert_eq!(cache, "no-cache");
     sqlx::query("DELETE FROM content.active_pointers WHERE pointer = $1")
         .bind(CREATOR)
         .execute(&pool)
@@ -2162,8 +2200,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         .execute(&pool)
         .await
         .unwrap();
-    // A feed whose directory is refreshing answers without profiles.
-    // Listing pages must still be revalidated.
+    // The successful ranked seek also revalidates when no active pointer exists.
     // A claim still live from the feeds above could not release this hold either: its release
     // acts only on its own claim.
     selling.readers.clear();
@@ -2184,12 +2221,7 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
                 .all(|r| r.get("creatorProfile").is_none() && r.get("profile").is_none()),
             "{uri}: {body}"
         );
-        let expected = if uri.contains("/catalog/trending") {
-            "no-cache"
-        } else {
-            "public,max-age=60,s-maxage=60"
-        };
-        assert_eq!(cache, expected, "{uri}");
+        assert_eq!(cache, "no-cache", "{uri}");
     }
     selling.readers.end_refresh(&directory, hold, true);
 
@@ -9573,6 +9605,550 @@ async fn ranked_creators_market(
         .unwrap();
     creators.reverse();
     Some((pool, state, creators))
+}
+
+/// Compare the native home rail to the original signal-row tally, including a
+/// catalogue publication that removes the leader without changing a sale.
+#[tokio::test]
+async fn creators_ranking_matches_signal_rows_after_a_catalogue_only_change() {
+    let up = FakeGraph::new();
+    let Some((pool, state, creators)) = ranked_creators_market(&up).await else {
+        return;
+    };
+    let (leader, contract) = &creators[0];
+    // All five sales are of item 0. Only its ten unsold siblings count
+    // towards the catalogue floor. Approval does not filter the sales.
+    seed_item_row(&pool, contract, "10", leader).await;
+    sqlx::query("UPDATE shop.items SET search_is_collection_approved=(item_id <> 0) WHERE network='matic' AND contract_address=$1")
+        .bind(contract)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for withdraw in [false, true] {
+        if withdraw {
+            let mut tx = pool.begin().await.unwrap();
+            let changed = sqlx::query("UPDATE shop.items SET search_is_collection_approved=false WHERE network='matic' AND contract_address=$1 AND item_id=1")
+                .bind(contract).execute(&mut *tx).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            sqlx::query("UPDATE shop.collection_projection SET generation=generation+1 WHERE network='matic'")
+                .execute(&mut *tx).await.unwrap();
+            super::creator_rail::publish(
+                &mut tx,
+                super::chain_walk::ChainNet::Matic,
+                super::creator_rail::Writer::Catalogue,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        if !withdraw {
+            // Start the two writers on both networks together. All four must
+            // attest their own publication before the route can use the page.
+            let both = |net| {
+                [
+                    (net, super::creator_rail::Writer::Sales),
+                    (net, super::creator_rail::Writer::Catalogue),
+                ]
+            };
+            futures::future::try_join_all(
+                super::chain_walk::ChainNet::ALL
+                    .into_iter()
+                    .flat_map(both)
+                    .map(|(net, writer)| {
+                        let pool = &pool;
+                        async move {
+                            let mut tx = pool.begin().await?;
+                            super::creator_rail::publish(&mut tx, net, writer).await?;
+                            tx.commit().await
+                        }
+                    }),
+            )
+            .await
+            .unwrap();
+        }
+        let from = super::items::midnight_days_ago(30);
+        let mut read = super::items::priced_preflight(&state, None).await.unwrap();
+        let published = super::trending_sales::published(&state, &mut read.tx)
+            .await
+            .unwrap();
+        let signals = published.sales_since(&mut read.tx, from).await.unwrap();
+        let expected = super::shop::top_creators(
+            &state,
+            &mut Some(read),
+            Some(30),
+            Some(30),
+            from,
+            super::shop::CreatorSales::Fetched(&signals),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(expected.len(), 30);
+        assert_eq!(expected.iter().any(|row| row.id == *leader), !withdraw);
+        if withdraw {
+            assert_eq!(expected[29].id, creators[30].0);
+        } else {
+            assert_eq!(expected[0].id, *leader);
+            assert_eq!((expected[0].sales, expected[0].items), (5, 10));
+        }
+        let before = creators_window_reads();
+        let (status, body) = get(
+            market_router(state.clone()),
+            "/v3/catalog/creators?first=30&days=30",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            creators_window_reads(),
+            before,
+            "the admitted standings served the page"
+        );
+        assert_eq!(body["data"], serde_json::to_value(expected).unwrap());
+    }
+    drop(state);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn creator_rail_tracks_rotation_bootstrap_midnight_and_handback() {
+    use super::chain_walk::ChainNet;
+    use super::creator_rail::{self, Writer};
+    let Some((pool, state, creators)) = ranked_creators_market(&FakeGraph::new()).await else {
+        return;
+    };
+    let from = super::items::midnight_days_ago(30);
+    async fn covered(pool: &PgPool, from: i64) -> bool {
+        creator_rail::coverage(&mut pool.acquire().await.unwrap(), from)
+            .await
+            .unwrap()
+            .0
+    }
+    assert!(!covered(&pool, from).await);
+    // One leader sale is exactly at tomorrow's cutoff, and drops out then.
+    sqlx::query("UPDATE shop.sale_execution SET block_time=$1 WHERE network='matic' AND block_number=2 AND log_index=300")
+        .bind(from+86400).execute(&pool).await.unwrap();
+    for net in ChainNet::ALL {
+        for writer in [Writer::Sales, Writer::Catalogue] {
+            let mut tx = pool.begin().await.unwrap();
+            creator_rail::publish(&mut tx, net, writer).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+    for (start, expected) in [(from, &creators[0].0), (from + 86400, &creators[1].0)] {
+        assert!(covered(&pool, start).await);
+        assert_eq!(
+            &creator_rail::page(&mut pool.acquire().await.unwrap(), start, 1)
+                .await
+                .unwrap()[0]
+                .id,
+            expected
+        );
+    }
+    assert!(!covered(&pool, from + 2 * 86400).await);
+    // Reuse yesterday's approved roster during rollover, then independently
+    // rebuild it from items and compare both complete network contributions.
+    {
+        let mut tx = pool.begin().await.unwrap();
+        let tomorrow = from + 86400;
+        let rows = "SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY window_start,creator),'[]')
+            FROM shop.creator_rail_part p WHERE network='matic' AND window_start >= $1";
+        let mut results = Vec::<Value>::new();
+        for previous in [Some(from), None] {
+            creator_rail::build_parts(&mut tx, ChainNet::Matic, 100, tomorrow, 50_000, previous)
+                .await
+                .unwrap();
+            results.push(
+                sqlx::query_scalar(rows)
+                    .bind(tomorrow)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert!(!results[0].as_array().unwrap().is_empty());
+        assert_eq!(results[0], results[1]);
+        tx.rollback().await.unwrap();
+    }
+
+    // The Rust tally parses the price's text as u128. A numerically equal
+    // decimal representation still changes the contribution to zero.
+    let before: String = sqlx::query_scalar("SELECT volume::text FROM shop.creator_rail_part WHERE network='matic' AND window_start=$1 AND creator=$2")
+        .bind(from).bind(&creators[0].0).fetch_one(&pool).await.unwrap();
+    let amount: String = sqlx::query_scalar("UPDATE shop.sale_asset SET price=price*1.0 WHERE network='matic' AND block_number=2 AND log_index=300 RETURNING trunc(price)::text")
+        .fetch_one(&pool).await.unwrap();
+    assert!(!covered(&pool, from).await);
+    for (correction, expected) in [
+        (
+            false,
+            before.parse::<u128>().unwrap() - amount.parse::<u128>().unwrap(),
+        ),
+        (true, before.parse::<u128>().unwrap()),
+    ] {
+        if correction {
+            sqlx::query("UPDATE shop.sale_asset SET price=trunc(price) WHERE network='matic' AND block_number=2 AND log_index=300")
+                .execute(&pool).await.unwrap();
+        }
+        let (status, body) = get(
+            market_router(state.clone()),
+            "/v3/catalog/creators?first=60&days=30",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let leader = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == creators[0].0)
+            .unwrap();
+        assert_eq!(
+            leader["volumeWei"],
+            expected.to_string(),
+            "fallback memo observes the correction"
+        );
+    }
+    sqlx::query("UPDATE shop.sale_asset SET price=price*1.0 WHERE network='matic' AND block_number=2 AND log_index=300")
+        .execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let after: String=sqlx::query_scalar("SELECT volume::text FROM shop.creator_rail_part WHERE network='matic' AND window_start=$1 AND creator=$2")
+        .bind(from).bind(&creators[0].0).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        before.parse::<u128>().unwrap() - amount.parse::<u128>().unwrap(),
+        after.parse::<u128>().unwrap()
+    );
+    // Simulate an older writer rotating a marker, then the native publisher certifying it.
+    sqlx::query(
+        "UPDATE shop.sale_publication SET generation=gen_random_uuid() WHERE network='matic'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!covered(&pool, from).await);
+    let mut tx = pool.begin().await.unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(covered(&pool, from).await);
+    sqlx::query("TRUNCATE shop.sale_asset")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!covered(&pool, from).await);
+    let mut tx = pool.begin().await.unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Ethereum, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(covered(&pool, from).await);
+    assert!(
+        creator_rail::page(&mut pool.acquire().await.unwrap(), from, 30)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        super::collections_projection::hand_back(&pool, ChainNet::Matic)
+            .await
+            .unwrap()
+    );
+    assert!(!covered(&pool, from).await);
+    drop(state);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn creator_rail_failure_preserves_source_markers_and_exact_http_tally() {
+    use super::{
+        chain_walk::ChainNet,
+        creator_rail::{self, Writer},
+    };
+    let Some((pool, state, creators)) = ranked_creators_market(&FakeGraph::new()).await else {
+        return;
+    };
+    let from = super::items::midnight_days_ago(30);
+    let uri = "/v3/catalog/creators?first=30&days=30";
+    let (status, reference) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK);
+    let publish = async |net, writer| {
+        let mut tx = pool.begin().await.unwrap();
+        creator_rail::publish(&mut tx, net, writer).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    for net in ChainNet::ALL {
+        publish(net, Writer::Sales).await;
+        publish(net, Writer::Catalogue).await;
+    }
+    let covered = async || {
+        creator_rail::coverage(&mut pool.acquire().await.unwrap(), from)
+            .await
+            .unwrap()
+            .0
+    };
+    assert!(covered().await);
+
+    // Every repair must invalidate the route on its own, before another
+    // publication. These rows do not belong to a creator in the ranked page.
+    for (net, change) in [
+        (ChainNet::Ethereum, "INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,amount,detail)
+            VALUES ('ethereum',2,901,1,'issue_v1','repair','repair',1,1,'one')"),
+        (ChainNet::Ethereum, "UPDATE shop.nft_event SET detail='two' WHERE network='ethereum' AND log_index=901"),
+        (ChainNet::Matic, "UPDATE shop.collections SET urn=urn||':repair' WHERE network='matic'"),
+    ] {
+        assert!(sqlx::query(change).execute(&pool).await.unwrap().rows_affected()>0);
+        assert!(!covered().await);
+        let before = creators_window_reads();
+        let (status, fallback) = get(market_router(state.clone()), uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fallback, reference);
+        assert!(creators_window_reads()>before);
+        publish(net, Writer::Catalogue).await;
+        assert!(covered().await);
+    }
+
+    // A competing writer can also hold the attestation itself. The timed-out
+    // build and its invalidation must let the primary marker advance anyway.
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT network FROM shop.creator_rail_publication WHERE network='matic' FOR UPDATE",
+    )
+    .fetch_one(&mut *blocker)
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='100ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let changed: uuid::Uuid = sqlx::query_scalar(
+        "UPDATE shop.sale_publication SET generation=gen_random_uuid()
+        WHERE network='matic' RETURNING generation",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!covered().await);
+    assert_eq!(
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT generation FROM shop.sale_publication WHERE network='matic'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        changed
+    );
+    blocker.rollback().await.unwrap();
+    publish(ChainNet::Matic, Writer::Sales).await;
+    assert!(covered().await);
+
+    // Reject the final attestation after the build has already updated parts.
+    sqlx::raw_sql("CREATE FUNCTION shop.reject_test_attestation() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'injected derived write failure'; END $$;
+        CREATE TRIGGER reject_test_attestation BEFORE UPDATE ON shop.creator_rail_publication
+        FOR EACH ROW WHEN (NEW.window_start IS NOT NULL) EXECUTE FUNCTION shop.reject_test_attestation()")
+        .execute(&pool).await.unwrap();
+    let part = "SELECT volume::text FROM shop.creator_rail_part WHERE network='matic' AND window_start=$1 AND creator=$2";
+    let before_part: String = sqlx::query_scalar(part)
+        .bind(from)
+        .bind(&creators[0].0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE shop.sale_asset SET price=1 WHERE network='matic' AND block_number=2 AND log_index=300")
+        .execute(&mut *tx).await.unwrap();
+    let rotated: uuid::Uuid = sqlx::query_scalar(
+        "UPDATE shop.sale_publication SET generation=gen_random_uuid()
+        WHERE network='matic' RETURNING generation",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Sales)
+        .await
+        .unwrap();
+    let advanced: i64 = sqlx::query_scalar(
+        "UPDATE shop.collection_projection SET generation=generation+1
+        WHERE network='matic' RETURNING generation",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    creator_rail::publish(&mut tx, ChainNet::Matic, Writer::Catalogue)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let markers: (uuid::Uuid, i64, Option<i64>) = sqlx::query_as(
+        "SELECT s.generation,k.generation,p.window_start
+        FROM shop.sale_publication s JOIN shop.collection_projection k USING(network)
+        JOIN shop.creator_rail_publication p USING(network) WHERE s.network='matic'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(markers, (rotated, advanced, None));
+    let after_part: String = sqlx::query_scalar(part)
+        .bind(from)
+        .bind(&creators[0].0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(after_part, before_part);
+    let (status, corrected) = get(market_router(state.clone()), uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(corrected["data"], reference["data"]);
+
+    // The failed coverage SELECT poisons only its savepoint. There is no
+    // trusted witness key, so each request tallies again on its admitted read.
+    sqlx::query("ALTER TABLE shop.creator_rail_publication RENAME TO inaccessible_test_rail")
+        .execute(&pool)
+        .await
+        .unwrap();
+    publish(ChainNet::Matic, Writer::Sales).await;
+    for _ in 0..2 {
+        let before = creators_window_reads();
+        let (status, fallback) = get(market_router(state.clone()), uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fallback, corrected);
+        assert!(creators_window_reads() > before);
+    }
+}
+
+#[tokio::test]
+async fn creator_rail_bulk_witnesses_mark_networks_in_order_and_skip_unrelated_updates() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let mut c = pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE observed_mark(seq bigserial, network text);
+        CREATE FUNCTION pg_temp.observe_mark() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN INSERT INTO observed_mark(network) VALUES (NEW.network); RETURN NULL; END $$;
+        CREATE TRIGGER observe_test_mark AFTER INSERT OR UPDATE ON shop.creator_rail_change
+            FOR EACH ROW EXECUTE FUNCTION pg_temp.observe_mark()",
+    )
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let observe = async |c: &mut sqlx::PgConnection, statement: &'static str| {
+        sqlx::query("DELETE FROM observed_mark")
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        sqlx::raw_sql(statement).execute(&mut *c).await.unwrap();
+        sqlx::query_scalar::<_, String>("SELECT network FROM observed_mark ORDER BY seq")
+            .fetch_all(c)
+            .await
+            .unwrap()
+    };
+    let both = ["ethereum", "matic"];
+    let rows = "INSERT INTO shop.nft_event(network,block_number,log_index,block_time,kind,emitter,contract_address,token_id,amount,detail)
+            VALUES ('matic',2,901,1,'issue_v1','repair','repair',1,1,'one'),
+                   ('ethereum',2,901,1,'issue_v1','repair','repair',1,1,'one')";
+    assert_eq!(observe(&mut c, rows).await, both);
+    assert_eq!(
+        observe(&mut c, "UPDATE shop.nft_event SET detail='two'").await,
+        both
+    );
+    assert!(
+        observe(&mut c, "UPDATE shop.nft_event SET block_time=3")
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        observe(
+            &mut c,
+            "UPDATE shop.nft_event SET kind='transfer' WHERE network='matic'"
+        )
+        .await,
+        ["matic"]
+    );
+    assert_eq!(
+        observe(&mut c, "DELETE FROM shop.nft_event").await,
+        ["ethereum"]
+    );
+}
+
+#[tokio::test]
+async fn creator_rail_catalogue_and_sales_witness_ranges_do_not_collide() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let mut catalogue = pool.begin().await.unwrap();
+    let slot: i32 = sqlx::query_scalar("SELECT pg_backend_pid()%32")
+        .fetch_one(&mut *catalogue)
+        .await
+        .unwrap();
+    let mut sales = pool.begin().await.unwrap();
+    // Model a sales backend with the same PID modulo 32. Keep its witness
+    // locked while the catalogue writer holds its own transaction open.
+    sqlx::query("INSERT INTO shop.creator_rail_change(network,slot,changed)
+        VALUES ('ethereum',$1,pg_current_xact_id()) ON CONFLICT(network,slot) DO UPDATE SET changed=excluded.changed")
+        .bind(slot).execute(&mut *sales).await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='500ms'")
+        .execute(&mut *catalogue)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO shop.collections(network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,minters,created_at,updated_at,reviewed_at,mirrored_at)
+        VALUES ('ethereum','c',1,'c','a','a','urn:c',true,true,false,'{}',1,1,1,now())")
+        .execute(&mut *catalogue).await.unwrap();
+    let marked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM shop.creator_rail_change
+        WHERE network='ethereum' AND slot=$1 AND changed=pg_current_xact_id())",
+    )
+    .bind(64 + slot)
+    .fetch_one(&mut *catalogue)
+    .await
+    .unwrap();
+    assert!(marked);
+    catalogue.commit().await.unwrap();
+    sales.commit().await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn creator_rail_combines_networks_before_floors_and_clamps_only_the_display_sum() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    sqlx::raw_sql("INSERT INTO shop.creator_rail_part(network,window_start,creator,volume,sales,items,collections)
+        VALUES('ethereum',0,'c',340282366920938463463374607431768211455,2,5,1),('matic',0,'c',10,3,5,1)").execute(&pool).await.unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    let page = super::creator_rail::page(&mut c, 0, 30).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(
+        (page[0].sales, page[0].items, page[0].collections),
+        (5, 10, 2)
+    );
+    assert_eq!(page[0].volume_wei, u128::MAX.to_string());
+    sqlx::query("UPDATE shop.creator_rail_part SET volume=1 WHERE network='ethereum'")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    assert_eq!(
+        super::creator_rail::page(&mut c, 0, 30).await.unwrap()[0].volume_wei,
+        "11"
+    );
+    sqlx::query("DELETE FROM shop.creator_rail_part WHERE network='matic'")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    assert!(
+        super::creator_rail::page(&mut c, 0, 30)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// The creators ranking's window reads on this test's thread.

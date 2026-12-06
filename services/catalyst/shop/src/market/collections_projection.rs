@@ -204,6 +204,7 @@ pub async fn project_in(
     .bind(crate::market::casts::len_i32(out.waiting)?)
     .execute(&mut *conn)
     .await?;
+    super::creator_rail::publish(conn, net, super::creator_rail::Writer::Catalogue).await?;
     Ok(out)
 }
 
@@ -240,6 +241,7 @@ pub async fn hand_back(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
             .execute(&mut *tx)
             .await?;
     }
+    super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Catalogue).await?;
     tx.commit().await?;
     Ok(true)
 }
