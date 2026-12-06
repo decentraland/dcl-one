@@ -61,6 +61,7 @@
 pub use crate::chain_index::graph;
 pub use crate::chain_index::source::{Source, unavailable};
 
+pub mod account_listing;
 pub mod accounts;
 pub mod activity;
 pub mod activity_transfers;

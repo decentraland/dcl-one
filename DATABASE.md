@@ -10314,6 +10314,41 @@ through a transfer into the venue, the owner page returns the `rentals-index`
 503. Both page and count include these assets, and the NFT still reports its
 on-chain owner.
 
+On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
+`first=24`, `skip=0`) can use a published Account listing generation.
+Each seller's head records the live count and first 24 tokens for a source,
+readiness variant and shard at an interval boundary. The reader seeks one
+head per admitted partition, caps their summed counts at 100,000, merges
+their first keys, then hydrates the selected tokens. Complete mint-time,
+contract and numeric token ties use ascending numeric chain ID and then the
+source name in C collation. The returned LAND keys carry their original mint time and the maximum
+successful legacy order time. Each estate's size comes from the membership
+rows already read for its response. The legacy order joins the selected row
+on its owner. Separate v3 winner intervals retain the original detail clock when
+the page clock rounds down to milliseconds. The source and latest-sale
+readiness checks still use the request snapshot.
+
+`catalyst shop account-listings-build` captures source changes and copies a
+stable PostgreSQL snapshot into a hidden generation. Run the command with
+the same trade mirror settings as the readers. The command prints the
+generation ID after the baseline and its rank heads are complete.
+`catalyst shop account-listings-activate --generation ID` takes the writer
+lock, expands the saved source identities against current rows, applies
+their changes and selects the generation in one commit. Old writers using
+ordinary SQL participate through the database triggers. An interrupted
+baseline requires a new build. After publication, changed membership,
+ranks and winning orders commit with the source transaction.
+`catalyst shop account-listings-rollback` restores the exact reader and
+keeps active capture running. Exact Account reads log their reason and
+elapsed time. Cut over after all serving processes can report those reads.
+
+Source writers normally leave constraints deferred. Maintenance that sets
+constraints immediate must first drain competing writers or lock their
+whole source domain in a fixed order before taking any source row locks.
+Physical resets and rewrites require a maintenance window with readers,
+writers and exporting transactions drained, followed by a fresh build.
+Ordinary source resets use MVCC deletes so an open page retains its snapshot.
+
 The `/v1/nfts` page without an owner reads each source's first `first +
 skip` rows under the filters and the sort, then sorts and pages their union,
 which always holds the window of the whole set. Each collections and names

@@ -368,6 +368,44 @@ The owner is the seller with the most open legacy orders (1,409).
 | LAND browse, `isLand` + on sale, recently listed | 5.7 s, 20,302 read | 1.15 s, 4,012 read | 1.16 s, 2,520 read | 0.15 s |
 | NAMEs, `category=ens` + on sale | 1.1 s, 693 read | 1.0 s | 0.21 s, 1,550 read | 0.10 s |
 
+A separate PostgreSQL 17.6 rehearsal exercised the HTTP Account handler with
+the live trade reader, a synthetic Polygon collection and the same page size.
+The large seller had 1,409 open orders, the small seller had one. Each pair
+returned byte-identical JSON, including the total and attached orders.
+Neither page returned estate parcels or rentals. The table counts shared
+execution hits plus reads, summed once per route statement. The elapsed
+times are single local observations with plan collection enabled.
+
+| Seller and reader | Pre-page buffers | Page and attached orders, buffers | HTTP time |
+| --- | ---: | ---: | ---: |
+| Large, exact | 44 | 28,253 | 60 ms |
+| Large, published rank | 43 | 299 | 88 ms |
+| Small, exact | 44 | 53 | 31 ms |
+| Small, published rank | 43 | 63 | 17 ms |
+
+The synthetic database had no latest-sale publication. A separate populated
+Polygon input admission checked 6,251 eligible collections for a missing NFT
+watch, used 15,474 buffers and took 37.0 and 39.9 ms in two runs. That check
+precedes the seller page. These local HTTP samples used resident data.
+
+A separate 24-estate page had 411 fixed execution buffers with no children.
+Returning 2,400 parcels raised the total to 445. Adding 24 open listings
+with one period each raised it to 664. Adding another 8,191 periods raised
+it to 747. Each complete response matched the exact reader. The observed
+increases were 0.015 buffers per parcel, 9.125 per listing including its
+first period, and 0.011 per additional period (rounded up). All rental
+asset seeks were included in fixed work. The budget allocates four buffers
+per parcel, twenty per open listing and two per period in addition to the
+500 fixed buffers. The four resident-data HTTP calls took 16–37 ms.
+
+In the same 1,409-order synthetic collection, a competing source transaction
+was already waiting on the publication lock when the measured mutation
+started. Twenty single-token transfers took 89 ms at p95 and 127 ms worst
+through the competing commit. Six whole-collection deletions and restorations
+took 1.77 s median and 2.40 s worst. Twenty small cursor moves took 29 ms at
+p95, and twenty clock updates took 22 ms at p95. Those times include the
+competing transaction's own commit and the local client barrier.
+
 **Before.** `on_sale` held every listed token: 75,764 of them, from all 73,154 open, unexpired legacy orders and 2,624 v3 listings.
 - An owner's read probed `nft_pkey` once per listed token to find the owner's: 74,170 probes in the count and again in the page. That cost 32,597 + 14,609 blocks read on run 1.
 - The LAND and NAMEs reads spent most of their time in `v3_listed`, which checked 19,298 public listing legs (3.9 s and 5.5k blocks read cold for LAND), and in the `nft_order` sequential scan (13,716 blocks).

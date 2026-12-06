@@ -349,10 +349,12 @@ pub fn classify(stmt: &str) -> Option<Step> {
             let (schema, name) = split_qualified(name);
             create(Object::Function { schema, name })
         }
-        [a, b, ..] if a == "CREATE" && b == "TRIGGER" => {
+        [a, b, c, ..]
+            if a == "CREATE" && (b == "TRIGGER" || (b == "CONSTRAINT" && c == "TRIGGER")) =>
+        {
             let on = w.iter().position(|x| upper(x) == "ON")?;
             create(Object::Trigger {
-                name: at(2)?,
+                name: at(if b == "CONSTRAINT" { 3 } else { 2 })?,
                 table: at(on + 1)?,
             })
         }
@@ -1624,6 +1626,22 @@ mod tests {
         assert!(s[0].starts_with("CREATE TABLE a.b"));
         assert!(s[1].contains("SELECT 2;"));
         assert!(s[2].starts_with("DO $$"));
+    }
+
+    #[test]
+    fn deferred_constraint_trigger_is_installed_as_a_named_table_trigger() {
+        let sql = "CREATE CONSTRAINT TRIGGER maintain AFTER INSERT ON shop.changed
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.maintain()";
+        assert_eq!(
+            classify(sql),
+            Some(Step::Create {
+                object: Object::Trigger {
+                    name: "maintain".into(),
+                    table: "shop.changed".into()
+                },
+                columns: vec![],
+            }),
+        );
     }
 
     #[test]
