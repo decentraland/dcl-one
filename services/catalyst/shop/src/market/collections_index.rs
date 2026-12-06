@@ -1960,7 +1960,8 @@ fn reply_of(envelope: &Value) -> Reply {
 /// answer within [`REFUSAL_PENDING_FOR`] expires; a failed array (a transport
 /// error, an error status, a timeout) is no refusal.
 struct ArrayRefusals {
-    pending: BTreeMap<String, std::time::Instant>,
+    /// When each refusal was seen, on Tokio's clock, the one [`time_left`] reads.
+    pending: BTreeMap<String, tokio::time::Instant>,
     refusing: BTreeSet<String>,
 }
 
@@ -2044,7 +2045,7 @@ pub(super) async fn curation_envelopes(
                 array_refusals(|learned| {
                     learned
                         .pending
-                        .insert(url.to_string(), std::time::Instant::now())
+                        .insert(url.to_string(), tokio::time::Instant::now())
                 });
             } else {
                 array_refusals(|learned| learned.pending.remove(url));
@@ -13264,8 +13265,8 @@ mod tests {
     /// first call's plain request is held: no runner is slow enough to turn a
     /// refusal or an answer into a cut. The window is shorter than the cap, so
     /// the held request is cut by the deadline, as an attempt's last call is.
-    /// The two seconds a refusal stays pending are real time, the one bound a
-    /// runner can still reach; a case's calls come milliseconds apart.
+    /// A refusal stays pending on the same clock, so the late case moves it
+    /// past those two seconds and no bound is left in real time.
     #[tokio::test]
     async fn a_refused_array_is_remembered_across_attempts() {
         use std::sync::atomic::Ordering;
@@ -13346,12 +13347,7 @@ mod tests {
                 assert!(first.iter().all(|r| matches!(r, Reply::Untried)), "{case}");
             }
             if case == "refused, then answered plainly too late" {
-                // A refusal stays pending for that long in real time.
-                tokio::task::spawn_blocking(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(2_100));
-                })
-                .await
-                .unwrap();
+                tokio::time::advance(REFUSAL_PENDING_FOR + Duration::from_millis(100)).await;
                 chain.batchless.store(false, Ordering::SeqCst);
             }
             if case == "refused, then an array answered" {
