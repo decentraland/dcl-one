@@ -1701,14 +1701,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   air. Each tick the slide takes the speed the avatar moved at short of what the reply moves it
   at, so a move up, down or along the face gives the slide no speed. When the engine takes the
   move over, the slide goes on from the speed the avatar moved at down the face, and the move
-  from that speed less the slide the last reply sent. This is an approximation, since the
-  engine applied a request other than that reply: only the part of that speed along the slide
-  goes, at most the slide's speed, and none while the avatar rises, as a reply with a slide
-  never rises. After a reply with no slide, such as one from the air as the avatar reaches the
-  face or one while an air jump holds the height, the move goes on from all of that speed. A
-  fall that reaches the face carries its speed onto it, as does a slide that leaves a face and
-  reaches one again within 0.14 s (the coyote time), before the ground, a jump or the glider:
-  the speed keeps its size and turns down the face. After a longer fall the next face starts
+  from that speed less the slide the last reply sent, or from all of it after a reply with no
+  slide; `resyncMove` in `horizontal.ts` describes the approximation this makes. A fall that
+  reaches the face carries its speed onto it, as does a slide that leaves a face and reaches
+  one again within 0.14 s (the coyote time), before the ground, a jump or the glider: the
+  speed keeps its size and turns down the face. After a longer fall the next face starts
   from the fall speed, since the air move keeps none of the slide's horizontal speed.
   On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
   there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
@@ -1722,15 +1719,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - unity-explorer counts the corner of a ledge or a step under the capsule's rim as a steep
     face, so its avatar can hang on an edge, stuck. Here an edge with walkable ground under the
     centre (the tread below a step), or with nothing under the centre where a face would be, is
-    no steep face, and the avatar walks or falls off it. Don't copy the hang. The ray reaches
-    3.6 m below the feet, and a face steeper than about 85.5° passes under the centre beyond
-    that, so the corner of a ledge over a deeper drop, touched that steeply, reads as such a
-    face while the capsule touches it. A hit on a face with the same normal, within 1°, as the
-    face the capsule rested on the tick before stays that face whatever the ray finds: a steep
-    face passes under the centre 0.3 m / cos of its angle below the bottom sphere's centre (3.4 m
-    at 85°), so near its foot the ray finds the floor in front of it, and the slide would
-    otherwise turn into a fall there. It compares normals, not planes, so near the foot of a
-    meshed slope a seam of over 1° between its faces still turns the slide into a fall.
+    no steep face, and the avatar walks or falls off it. Don't copy the hang: an edge has no
+    face to slide down, and the capsule's hit on its corner takes the normal of the capsule's
+    own surface there. A face steeper than about 85.5° passes under the centre beyond the ray's
+    reach (3.6 m below the feet), so the corner of a ledge over a deeper drop, touched that
+    steeply, reads as such a face while the capsule touches it. A hit on a face with the same
+    normal, within 1°, as the face the capsule rested on the tick before stays that face
+    whatever the ray finds, so the slide holds down to the foot (within about 3.4 m of it at
+    85°), where the ray finds the floor in front of the face; `steepContactAngle` in `ground.ts`
+    gives the geometry. It compares normals, not planes, so near the foot of a meshed slope a
+    seam of over 1° between its faces still turns the slide into a fall.
   - unity-explorer keeps the slide's horizontal speed in its gravity speed once the avatar leaves
     the face, through a jump and the glider, until the ground: a slide off the end of a ramp flies
     on forward. Here only the tick past the edge moves along the face. The air move keeps none
@@ -1738,18 +1736,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     only a face reached within 0.14 s takes it on.
   - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
     slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
-    meanwhile, and a fall off the face starts at it.
+    meanwhile, and a fall off the face starts at it. Kept because the same rule keeps a move up,
+    down or along the face from giving the slide speed (`slideResync` in `vertical.ts`).
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
-    frame: the velocity it applied and the one the avatar moved at. The transform the engine sends
-    the scene changes only once the avatar has moved 0.01 m, or turned over 0.0001 rad, from the
-    last one sent, so a slow move reads there as none on most ticks. A stuck avatar presses down
-    the face at 0.3 m/s, so it slides again once the faces let it go. unity-explorer counts a move
-    of at most 3.2 mm in a frame, which depends on the frame rate, and its gravity always asks for
-    a frame of speed down the face. Here a slide the faces hold asks for a frame's gravity each
-    frame, since the model takes what the avatar moved at, while the top of a jump against a face,
-    or the start of a slide, asks for as little and the avatar makes it: it is no ground to jump
-    from again at any frame rate, so jumps into the face do not climb it.
+    frame: the velocity it applied and the one the avatar moved at, since the transform the
+    scene is sent misses a slow move on most ticks (`updateSlope` in `slope.ts`). A stuck
+    avatar presses down the face at 0.3 m/s, so it slides again once the faces let it go.
+    unity-explorer counts a move of at most 3.2 mm in a frame, which depends on the frame rate,
+    and its gravity always asks for a frame of speed down the face. Here a slide the faces hold
+    asks for a frame's gravity each frame, since the model takes what the avatar moved at, while
+    the top of a jump against a face, or the start of a slide, asks for as little and the avatar
+    makes it: it is no ground to jump from again at any frame rate, so jumps into the face do not
+    climb it.
   - A scene's steady force down stops on the face with a push's vertical speed: the engine
     reports a frame's impulses and forces as one push, and the model tells a force from an
     impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,
