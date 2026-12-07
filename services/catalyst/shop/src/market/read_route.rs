@@ -407,6 +407,98 @@ mod tests {
         assert_eq!(found, expected);
     }
 
+    /// The bound's 503 keeps the router's CORS headers: the layer runs inside
+    /// CORS on both routers, so CORS decorates the replacement. Every table is
+    /// held under `ACCESS EXCLUSIVE`, so each route's first read is cut at the
+    /// 10 s bound and the layer rewrites its 500 or 502. The lambdas router is
+    /// asked through both of its CORS policies (a `/lambdas/` path and a shared
+    /// one).
+    #[tokio::test]
+    async fn the_bounds_503_keeps_the_routers_cors_headers() {
+        const ORIGIN: &str = "https://decentraland.org";
+        let Some(db) =
+            crate::db::scratch::OwnedDatabase::new("readcors", crate::db::scratch::Schema::Full, 8)
+                .await
+        else {
+            return;
+        };
+        let state = std::sync::Arc::new(super::super::MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        ));
+        let mut locker = db.pool.acquire().await.unwrap().detach();
+        let mut tx = sqlx::Connection::begin(&mut locker).await.unwrap();
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let tables: String = sqlx::query_scalar(
+            "SELECT string_agg(format('%I.%I', n.nspname, c.relname), ', ') FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relkind IN ('r', 'p') \
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+               AND n.nspname NOT LIKE 'pg_toast%'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE"
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let ask = |app: Router, uri: &'static str| async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(axum::http::header::ORIGIN, ORIGIN)
+                        .header(REQUEST_ID, "req-7")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (uri, status, headers, body)
+        };
+        let answers = futures::future::join_all([
+            ask(
+                super::super::router(state.clone()),
+                "/lambdas/outfits/0x00000000000000000000000000000000000000a1",
+            ),
+            ask(super::super::router(state.clone()), "/v1/trades-mirror"),
+            ask(super::super::market_router(state), "/v1/trades-mirror"),
+        ])
+        .await;
+        tx.rollback().await.unwrap();
+        drop(locker);
+        let bound =
+            axum::body::to_bytes(super::super::nft_reads::timed_out().into_body(), usize::MAX)
+                .await
+                .unwrap();
+        for (uri, status, headers, body) in answers {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+            assert_eq!(body, bound, "{uri}: the bound's 503");
+            assert!(
+                headers.contains_key(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN),
+                "{uri}: CORS on the bound's 503: {headers:?}"
+            );
+            assert_eq!(
+                headers.get(REQUEST_ID).map(|v| v.to_str().unwrap()),
+                Some("req-7"),
+                "{uri}"
+            );
+        }
+        db.drop().await;
+    }
+
     /// `text` up to its first inline `#[cfg(test)] mod … {`.
     fn without_test_modules(text: &str) -> &str {
         text.match_indices("\n#[cfg(test)]\nmod ")
