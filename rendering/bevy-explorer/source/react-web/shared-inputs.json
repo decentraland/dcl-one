@@ -10904,6 +10904,14 @@
       "path": "library/ui/components/Pager",
       "entries": [
         {
+          "name": "PageNumber.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "Pager.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Pager.module.css",
           "kind": "regular"
         },
@@ -15300,7 +15308,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Pager.tsx",
-      "sha256": "3e71317234cdfc2681e4e8bf91169ec3adcd8c891181ff1f70755b0b03f2af08"
+      "sha256": "9418f7abffcfd1b240947c92d2997852fd678eaa5f073f2d18f2ebaa8cae9591"
     },
     {
       "path": "library/ui/apps/hud/design/Rail.tsx",
@@ -20204,11 +20212,11 @@
     },
     {
       "path": "library/ui/components/Pager/Pager.module.css",
-      "sha256": "17cd6b1431c474d7f568e8b4745ba75d3e986a01924c3e3d2065dbd38fea4482"
+      "sha256": "bd6b2fc112011ddf1d745579c54b824612af35a2e5920041961509d3c5279648"
     },
     {
       "path": "library/ui/components/Pager/Pager.tsx",
-      "sha256": "86efdcee39e753b122b6ab22a1fc437d2ab7f5378ea4fe67870c283f8a192b6b"
+      "sha256": "2e8fef5ad9a78ae3202ccc0697edb343aea80298284827c5451b57b7a1648ad0"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
@@ -76712,6 +76720,21 @@
     },
     {
       "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/ui/components/Pager/Pager.module.css",
       "kind": "native:runtime"
     },
@@ -76723,6 +76746,21 @@
     {
       "from": "library/ui/components/Pager/Pager.tsx",
       "to": "library/ui/components/Pager/Pager.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Pager/Pager.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
     },
     {
