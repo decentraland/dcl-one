@@ -4702,7 +4702,7 @@ mod tests {
     /// owner's listings set, hashed; the legacy order is a key probe
     /// (`nft_order_pkey`), never a Materialize of the owner's orders scanned
     /// per candidate; and `owner_v3` reads each trade's sent asset by its
-    /// trade. 6,000 tokens of two owners, 1,000 open legacy orders and 2,520
+    /// trade. 6,000 tokens of two owners, 2,000 open legacy orders and 2,520
     /// listings, most of the owner's expired, analyzed.
     #[tokio::test]
     async fn an_owners_listings_gate_each_candidate_lookup_in_both_plans() {
