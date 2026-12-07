@@ -287,7 +287,7 @@
   --loading-key: #ffbe47; /* key names in tip actions */
   --loading-pill-edge: #ba67f1;
 
-  --r-minimap: 5px; /* the minimap's square */
+  --r-minimap: 18px; /* the minimap's map, as unity-explorer rounds it */
   --r-xs: var(--dcl-radius-xs);
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
   --r-shop-cart-action: 5.429px; /* the Shop cart card's favourite and remove */

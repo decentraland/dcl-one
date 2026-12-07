@@ -1,6 +1,6 @@
 // The HUD minimap — the panel beside the navigation bar: a header row (collapse, place name,
-// menu), the player's parcel, then a square map. Collapsed, it keeps the two rows and drops the
-// map. Three map styles:
+// favourite, menu), the player's parcel and the players online, a square map, then the Night/Day
+// footer. Collapsed, it drops the map. Three map styles:
 //   parcel / satellite — drawn here in the DOM from map tiles (see MinimapTiles)
 //   imposters ("Camera") — a live top-down render by the engine, shown through a transparent
 //                          cutout (see the `minimap` bridge-scene domain)
@@ -47,7 +47,9 @@ import {
 } from '@explorer-core/features/minimap/minimapPrefs'
 import { MinimapSettings } from './MinimapSettings'
 import { SceneRestrictions } from './SceneRestrictions'
-import type { MapState, MinimapState } from '../session/useEngineSession'
+import type { MapState, MinimapState, SkyboxState } from '../session/useEngineSession'
+import { SkyboxTime } from './SkyboxTime'
+import peopleIcon from '../../assets/minimap/people.png'
 import { useOptionalSession } from '../session/SessionContext'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
@@ -83,6 +85,8 @@ export const Minimap = memo(function Minimap({
   map,
   sceneTitle,
   referrer,
+  skybox,
+  online,
   setEngineViewport
 }: {
   minimap: MinimapState
@@ -90,6 +94,10 @@ export const Minimap = memo(function Minimap({
   sceneTitle: string
   /** The player's address, which the copied link carries as its referrer. */
   referrer?: string
+  /** The Night/Day footer's state; no footer without it. */
+  skybox?: SkyboxState
+  /** Other players around, counted beside the parcel; not drawn without it. */
+  online?: number
   setEngineViewport: (region: EngineViewportRegion, rect: { x: number; y: number; width: number; height: number } | null) => void
 }): React.JSX.Element {
   // Only Genesis City advertises this satellite map, so it is what tells it from a World or a
@@ -435,7 +443,16 @@ export const Minimap = memo(function Minimap({
 
       <div className={styles.stats}>
         <PinOutline />
-        {map.x},{map.y}
+        <span className={styles.coords}>
+          {map.x}, {map.y}
+        </span>
+        {online != null && (
+          <span className={styles.online} aria-label={`${online} online`}>
+            <span className={styles.onlineDot} aria-hidden="true" />
+            <img className={styles.people} src={peopleIcon} alt="" draggable={false} />
+            <span aria-hidden="true">{online}</span>
+          </span>
+        )}
       </div>
 
       {open && (
@@ -524,6 +541,13 @@ export const Minimap = memo(function Minimap({
             </button>
           </div>
         </div>
+      )}
+
+      {skybox != null && (
+        <>
+          <div className={styles.divider} role="separator" />
+          <SkyboxTime skybox={skybox} />
+        </>
       )}
 
       {/* The way back from a world. */}
