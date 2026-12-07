@@ -397,6 +397,7 @@ fn without_denylisted(body: &[u8], denylist: &crate::content::Denylist) -> Optio
                 .and_then(|entity| entity.id)
                 .map(|id| id.into_owned())
                 .unwrap_or_default(),
+            pointers: Vec::new(),
             json: Bytes::copy_from_slice(raw.get().as_bytes()),
         })
         .collect();

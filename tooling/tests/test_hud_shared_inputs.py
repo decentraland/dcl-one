@@ -882,7 +882,8 @@ class SceneExportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.source = Path(temporary.name)
+        # resolved: node reports the real path, and macOS's temporary directory is a symlink
+        self.source = Path(temporary.name).resolve()
         self.script = self.source / 'scripts/scene-export.mjs'
         self.script.parent.mkdir(parents=True)
         shutil.copy(Path(__file__).parents[2] / 'rendering/bevy-explorer/source/scripts/scene-export.mjs', self.script)

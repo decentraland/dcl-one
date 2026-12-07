@@ -6,7 +6,10 @@ use common::{
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
-use crate::audio_host_wasm::{send, AudioCommand, InstanceId};
+use crate::{
+    audio_buffer_changes::{buffer_changes, BufferChange},
+    audio_host_wasm::{send, AudioCommand, InstanceId},
+};
 
 pub struct AudioSourcePluginImpl;
 
@@ -46,12 +49,10 @@ impl WebAudio {
         mut asset_events: EventReader<AssetEvent<bevy_kira_audio::AudioSource>>,
         assets: Res<Assets<bevy_kira_audio::AudioSource>>,
     ) {
-        for ev in asset_events.read() {
-            match ev {
-                AssetEvent::Added { id }
-                | AssetEvent::Modified { id }
-                | AssetEvent::LoadedWithDependencies { id } => {
-                    let Some(asset) = assets.get(*id) else {
+        for (id, change) in buffer_changes(asset_events.read()) {
+            match change {
+                BufferChange::Load => {
+                    let Some(asset) = assets.get(id) else {
                         continue;
                     };
                     let frames = asset
@@ -62,18 +63,17 @@ impl WebAudio {
                         .collect::<Vec<_>>();
                     let sample_rate = asset.sound.sample_rate as f32;
                     self.buffers
-                        .insert(*id, frames.len() as f64 / sample_rate as f64);
+                        .insert(id, frames.len() as f64 / sample_rate as f64);
                     send(AudioCommand::LoadBuffer {
-                        id: *id,
+                        id,
                         sample_rate,
                         frames,
                     });
                 }
-                AssetEvent::Removed { id } => {
-                    self.buffers.remove(id);
-                    send(AudioCommand::DropBuffer { id: *id });
+                BufferChange::Drop => {
+                    self.buffers.remove(&id);
+                    send(AudioCommand::DropBuffer { id });
                 }
-                _ => (),
             }
         }
     }

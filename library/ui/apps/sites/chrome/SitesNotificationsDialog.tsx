@@ -7,6 +7,7 @@ import {
   NotificationsReward,
   NotificationsItemAirdropped
 } from '../../../foundations/icons/notifications'
+import { EventEntry, eventEntryBadge } from '../../../components/EventEntry/EventEntry'
 import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
@@ -25,6 +26,8 @@ const badges: Record<string, typeof NotificationsDefault> = {
 }
 type Row = {
   category?: string
+  type?: string
+  eventImage?: string | undefined
   id: string
   title: string
   description: string
@@ -154,6 +157,32 @@ export default function SitesNotificationsDialog({
       {state !== 'loading' && rows.length > 0 ? (
         <ul className={styles.list}>
           {rows.map((row) => {
+            const eventBadge = eventEntryBadge(row.type)
+            if (eventBadge) {
+              const { href } = row
+              return (
+                <li key={row.id} data-unread={row.unread || undefined}>
+                  <EventEntry
+                    variant="web"
+                    badge={eventBadge}
+                    title={row.title}
+                    description={row.description}
+                    time={row.time}
+                    image={row.eventImage}
+                    unread={row.unread}
+                    renderLink={
+                      href
+                        ? ({ className, children }) => (
+                            <Link className={className} href={href} onClick={onClose}>
+                              {children}
+                            </Link>
+                          )
+                        : undefined
+                    }
+                  />
+                </li>
+              )
+            }
             const Badge = badges[row.category ?? ''] ?? NotificationsDefault
             const body = (
               <>
