@@ -1405,13 +1405,16 @@ mod routing_tests {
         );
     }
 
-    #[test]
-    fn stopping_disables_a_muted_native_track_reenabled_by_publish() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let drain = MicrophoneDrain::default();
-        let publication = pending(&runtime, &drain);
+    /// A muted track on `publication`, enabled as native LiveKit leaves it at the end of publish,
+    /// with its frame source and capture task.
+    fn reenabled_native_track(
+        runtime: &tokio::runtime::Runtime,
+        publication: &MicrophonePublication,
+    ) -> (
+        LocalAudioTrack,
+        broadcast::Sender<LocalAudioFrame>,
+        JoinHandle<()>,
+    ) {
         let (source, receiver) = broadcast::channel::<LocalAudioFrame>(1);
         let (track, capture) = runtime.block_on(build_audio_local_track(
             receiver,
@@ -1421,17 +1424,39 @@ mod routing_tests {
             publication.state.clone(),
         ));
         publication.state.lock_ignore_poison().track = Some(track.clone());
-        // Native LiveKit finishes publish by enabling the RTC track while its mute bit is set.
         track.enable();
         assert!(track.is_muted() && track.is_enabled());
+        (track, source, capture)
+    }
 
-        // Revocation runs outside the runtime and leaves the track to the task: muting a
-        // published track there would spawn with no runtime entered.
+    #[test]
+    fn revoke_leaves_the_native_track_to_the_task() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let publication = pending(&runtime, &MicrophoneDrain::default());
+        let (track, source, capture) = reenabled_native_track(&runtime, &publication);
+
+        // Revocation runs outside the runtime: muting a published track there would spawn with
+        // no runtime entered.
         publication.revoke();
         assert!(track.is_enabled());
 
+        drop(source);
+        runtime.block_on(capture).unwrap();
+    }
+
+    #[test]
+    fn muting_disables_a_muted_track_reenabled_by_publish() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let publication = pending(&runtime, &MicrophoneDrain::default());
+        let (track, source, capture) = reenabled_native_track(&runtime, &publication);
+
         mute_local_track(&track, true);
         assert!(!track.is_enabled());
+
         drop(source);
         runtime.block_on(capture).unwrap();
     }
