@@ -5236,8 +5236,10 @@ every page, returns `mirroredTrades` and `localTrades`: the rows of
   once that fold commits. The lock spares that duplicate work, and the
   recount needs it. The lease only spares duplicate work too: a pass makes
   no fence check, since a superseded one still folds exactly.
-  `catalyst_shop_trades_count_folded_rows_total` counts the rows folded,
-  which is the rate of counting statements;
+  `catalyst_shop_trades_count_folded_deltas_total` counts the rows folded
+  but the one that held the counts before each fold: the rate of counting
+  statements (one short once, on the first fold after an offline
+  `TRUNCATE`);
   `dcl_job_runs_total{worker="trades-count-fold"}` and
   `dcl_job_last_success_timestamp_seconds` show its passes.
 - Read: one statement sums the table, so it sees the rows before a fold or

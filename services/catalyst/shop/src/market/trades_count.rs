@@ -116,13 +116,23 @@ pub(crate) async fn fold_in(tx: &mut sqlx::PgConnection) -> Result<i64, sqlx::Er
 }
 
 /// Folds the deltas into one row; returns the rows folded.
+/// `catalyst_shop_trades_count_folded_deltas_total` counts the counting
+/// statements' rows among them ([`deltas_folded`]).
 pub async fn fold(pool: &PgPool) -> Result<i64, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let folded = fold_in(&mut tx).await?;
     tx.commit().await?;
-    dcl_metrics::counter!("catalyst_shop_trades_count_folded_rows_total")
-        .increment(u64::try_from(folded).unwrap_or(0));
+    dcl_metrics::counter!("catalyst_shop_trades_count_folded_deltas_total")
+        .increment(deltas_folded(folded));
     Ok(folded)
+}
+
+/// The counting statements' rows among the `rows` a fold deleted: all but
+/// the one row that held the counts before it (the seed's, the last fold's
+/// or a recount's). A fold acts only on two rows or more. The first fold
+/// after an offline TRUNCATE, which left no such row, counts one short.
+fn deltas_folded(rows: i64) -> u64 {
+    u64::try_from(rows - 1).unwrap_or(0)
 }
 
 /// The recount's statements in `tx`, which must not have run any yet, with
@@ -256,6 +266,15 @@ mod tests {
     }
 
     const ISOLATIONS: [&str; 2] = ["read committed", "repeatable read"];
+
+    /// An idle fold counts nothing; an acting one counts every row but the
+    /// one that held the counts.
+    #[test]
+    fn a_fold_counts_the_statements_it_folded() {
+        assert_eq!(deltas_folded(0), 0);
+        assert_eq!(deltas_folded(2), 1);
+        assert_eq!(deltas_folded(5_001), 5_000);
+    }
 
     /// `fut`, which must finish within 10 seconds: it waits on no lock.
     async fn promptly<T>(label: &str, fut: impl std::future::Future<Output = T>) -> T {

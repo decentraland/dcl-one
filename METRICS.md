@@ -612,7 +612,7 @@ The triggers' buffers are their nested statements', as auto_explain logs them. E
 - `/v1/trades`, newest first, held 945 trades created in the seven days to 2026-12-07T05:00Z, 72 of them in the last day. The mirror inserts each upstream trade in a statement of its own, so that is about 135 counting statements a day.
 - The node has 2 local trades.
 - With a fold every 60 s, the table holds the folded row and, most of the time, no delta. A day under a held xmin horizon adds about one page.
-- `catalyst_shop_trades_count_folded_rows_total` measures the rate once deployed.
+- `catalyst_shop_trades_count_folded_deltas_total` measures the rate once deployed: the rows each fold deletes, but the one that held the counts.
 
 ## Factory list hint revalidation
 
