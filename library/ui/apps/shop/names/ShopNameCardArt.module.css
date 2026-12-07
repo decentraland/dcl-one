@@ -95,9 +95,18 @@
 
   .shine {
     position: absolute;
-    inset: 0;
-    padding: 2.5px;
-    border-radius: inherit;
+    /* Drawn at twice its size and scaled by half: Chrome snaps a box's edges to whole CSS pixels, so a 2.5px
+       ring at a fractional width came out 3px on the top and left and 2px on the right and bottom. At 5px every
+       edge is whole, and the scale gives the design's even 2.5px. */
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 200%;
+    height: 200%;
+    border: 5px solid transparent;
+    border-radius: calc(var(--dcl-radius-lg) * 2);
+    transform: scale(0.5);
+    transform-origin: 0 0;
     background: conic-gradient(
       from 220.7deg at 52.74% 52.49%,
       #d3d3d3 0deg,
@@ -107,9 +116,10 @@
       transparent 218.62deg,
       color-mix(in srgb, #d3d3d3 85.88%, transparent) 308.73deg,
       #d3d3d3 360deg
-    );
+    )
+      border-box;
     mask:
-      linear-gradient(var(--dcl-neutrals-black) 0 0) content-box,
+      linear-gradient(var(--dcl-neutrals-black) 0 0) padding-box,
       linear-gradient(var(--dcl-neutrals-black) 0 0);
     mask-composite: exclude;
     pointer-events: none;

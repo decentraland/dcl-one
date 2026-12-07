@@ -17800,7 +17800,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
-      "sha256": "674b1f75afade19f66d87d41550b8d94610c695fc349e9bb8d8b7834d0a1fde2"
+      "sha256": "d076777a3807a9b4f1855d7d06ab73aca80a0d944757152bd85e1ec95e85fafd"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
@@ -20008,7 +20008,7 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "92f71df159315930cdbc1d46dd2915d264c122ae7c8e83e6052ee8a9416d2282"
+      "sha256": "16820eda3b65ee53a81b975f2b7ff9128ca9a3cf001aff1a2a6cd0484d66dacb"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
