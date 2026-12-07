@@ -20,6 +20,7 @@ use bevy::{
     },
 };
 use bevy_console::ConsoleCommand;
+use boimp::{Imposter, ImposterBakePlugin, ImposterLoaderSettings, ImposterRenderPlugin};
 use common::{
     partition::PARCEL_SIZE,
     sets::RealmLifecycle,
@@ -34,20 +35,21 @@ use crate::{
     mips::{add_mips, TexelKind},
     terrain::{TerrainSet, TerrainSurface},
 };
-use impostor::{atlas_files, atlas_settings, tree_impostor_plugin, TreeImpostor};
 use layout::{
     hidden_by_occupancy, TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL,
 };
-use lod::{impostor_box, update_lods, ImpostorDraw, ImpostorsEnabled, ModelRange, TreeInstances};
+use lod::{
+    impostor_box, impostor_centre, impostor_step_scale, update_lods, ImpostorDraw,
+    ImpostorsEnabled, ModelRange, TreeInstances, IMPOSTOR_SCALES,
+};
 use material::{
-    stone_material, surface_material, StoneMaterial, Surface, SurfaceMaterial, TreeMaterial,
-    TreeSway, ALL_SURFACES,
+    stone_material, surface_material, ImpostorLight, StoneMaterial, Surface, SurfaceMaterial,
+    TreeImpostor, TreeMaterial, TreeSway, ALL_SURFACES,
 };
 use prototypes::PROTOTYPES;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod bake;
-pub(crate) mod impostor;
 pub(crate) mod layout;
 pub(crate) mod lod;
 pub(crate) mod material;
@@ -63,33 +65,47 @@ pub(crate) struct LandscapeTreesPlugin;
 impl Plugin for LandscapeTreesPlugin {
     fn build(&self, app: &mut App) {
         embed_shaders(app);
+        let preview = app
+            .world()
+            .get_resource::<common::structs::PreviewMode>()
+            .is_some_and(|preview| preview.is_preview);
+        add_impostor_plugins(app, !preview);
         app.init_asset::<TreeLayout>()
             .init_asset::<TreeLayouts>()
             .init_asset_loader::<TreeLayoutLoader>()
             .add_plugins((
                 MaterialPlugin::<TreeMaterial>::default(),
                 MaterialPlugin::<StoneMaterial>::default(),
-                tree_impostor_plugin(),
+                MaterialPlugin::<TreeImpostor>::default(),
             ))
             .init_resource::<TreeWind>()
             .add_console_command::<TreeWindCommand, _>(tree_wind_command)
             .add_systems(Startup, setup)
-            .add_systems(Update, (add_texture_mips, apply_tree_wind))
+            .add_systems(Update, (add_texture_mips, apply_tree_wind, scale_impostors))
             .add_systems(
                 PostUpdate,
                 dress_trees.before(VisibilitySystems::CalculateBounds),
             );
+        // After the material's own plugin: plugins finish in the order they were added, and the
+        // bake pipeline is built from the material's pipeline.
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let preview = app
-                .world()
-                .get_resource::<common::structs::PreviewMode>()
-                .is_some_and(|preview| preview.is_preview);
-            if !preview {
-                bake::add_bake_command(app);
-            }
+        if !preview {
+            app.add_plugins(boimp::bake::ImposterBakeMaterialPlugin::<TreeMaterial>::default());
+            bake::add_bake_command(app);
         }
         add_spawn_systems(app);
+    }
+}
+
+/// boimp's plugins. Drawing needs its render plugin (its shaders and loader); outside preview
+/// mode the scene impostors bake, and their plugin's bake plugin brings the render plugin with
+/// it, so it is added here in its place, whichever of the two plugins is built first.
+fn add_impostor_plugins(app: &mut App, scenes_bake: bool) {
+    let bake = app.is_plugin_added::<ImposterBakePlugin>();
+    if scenes_bake && !bake {
+        app.add_plugins(ImposterBakePlugin);
+    } else if !bake && !app.is_plugin_added::<ImposterRenderPlugin>() {
+        app.add_plugins(ImposterRenderPlugin);
     }
 }
 
@@ -137,8 +153,8 @@ fn embed_shaders(app: &mut App) {
     embedded_asset!(app, "landscape_tree_impostor.wgsl");
 }
 
-/// The fragment stage the impostors draw with.
-pub(crate) fn tree_impostor_shader() -> ShaderRef {
+/// The impostors' fragment stage.
+pub(crate) fn impostor_fragment() -> ShaderRef {
     ShaderRef::Path(
         format!(
             "embedded://{}",
@@ -148,8 +164,7 @@ pub(crate) fn tree_impostor_shader() -> ShaderRef {
     )
 }
 
-/// A surface's fragment stage while it is baked into an impostor.
-#[cfg(not(target_arch = "wasm32"))]
+/// The tree material's fragment stage when it is baked into an impostor.
 pub(crate) fn tree_bake_shader() -> ShaderRef {
     ShaderRef::Path(
         format!(
@@ -196,6 +211,8 @@ pub(crate) struct LandscapeTreeAssets {
     pub worlds: Handle<TreeLayout>,
     /// By prototype.
     pub scenes: [Handle<Scene>; 8],
+    /// By prototype, for those with an impostor, at scale 1.
+    pub impostors: [Option<Handle<Imposter>>; 8],
     /// By prototype, the model's first mesh: the stones collide with it.
     pub meshes: [Handle<Mesh>; 8],
 }
@@ -222,7 +239,7 @@ fn setup(
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut stone_materials: ResMut<Assets<StoneMaterial>>,
     wind: Res<TreeWind>,
-    (mut meshes, mut impostor_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<TreeImpostor>>),
+    (mut meshes, impostor_materials): (ResMut<Assets<Mesh>>, Res<Assets<TreeImpostor>>),
 ) {
     let mut textures = Vec::new();
     let surfaces: Vec<_> = ALL_SURFACES
@@ -271,33 +288,32 @@ fn setup(
         }
         asset_server.load(GltfAssetLabel::Scene(0).from_asset(path))
     });
-    let mut atlases = Vec::new();
     let impostors = std::array::from_fn(|index| {
         let prototype = &PROTOTYPES[index];
         prototype.lod.impostor.map(|_| {
-            let [colour, normal_depth] = atlas_files(prototype.asset);
-            let colour: Handle<Image> = asset_server
-                .load_with_settings(format!("{IMPOSTOR_DIR}/{colour}"), atlas_settings(true));
-            let normal_depth: Handle<Image> = asset_server.load_with_settings(
-                format!("{IMPOSTOR_DIR}/{normal_depth}"),
-                atlas_settings(false),
-            );
-            atlases.extend([colour.clone(), normal_depth.clone()]);
-            impostor_materials.add(TreeImpostor::new(index, colour, normal_depth))
+            asset_server.load_with_settings::<Imposter, ImposterLoaderSettings>(
+                format!("{IMPOSTOR_DIR}/{}.boimp", prototype.asset),
+                |settings| *settings = impostor_loader_settings(),
+            )
         })
     });
     commands.insert_resource(ImpostorDraw {
-        boxes: std::array::from_fn(|index| {
-            let impostor = PROTOTYPES[index].lod.impostor;
-            impostor.map(|_| meshes.add(impostor_box(index)))
+        boxes: std::array::from_fn(|index| meshes.add(impostor_box(index))),
+        materials: std::array::from_fn(|index| {
+            if PROTOTYPES[index].lod.impostor.is_some() {
+                (0..IMPOSTOR_SCALES)
+                    .map(|_| impostor_materials.reserve_handle())
+                    .collect()
+            } else {
+                Vec::new()
+            }
         }),
-        materials: impostors,
-        atlases,
     });
     commands.insert_resource(LandscapeTreeAssets {
         genesis: asset_server.load(format!("{LAYOUT}#{GENESIS_LABEL}")),
         worlds: asset_server.load(format!("{LAYOUT}#{WORLDS_LABEL}")),
         scenes,
+        impostors,
         meshes: model_meshes,
     });
     commands.insert_resource(TreeMaterials {
@@ -308,21 +324,73 @@ fn setup(
     });
 }
 
-/// The textures and the impostors' atlases load without mips: give them theirs, then let the
-/// main world drop its copy. An atlas's colour and normal are premultiplied by coverage, so its
-/// texels average as they are stored.
+/// Impostors drawn with boimp's own material, blended at their edges, with their images kept on
+/// the GPU only. Each read blends the four nearest texels: just past its switch an impostor's
+/// texel spans about four screen pixels across, which one texel per read draws as a hard square.
+pub(crate) fn impostor_loader_settings() -> ImposterLoaderSettings {
+    ImposterLoaderSettings {
+        multisample: true,
+        alpha: 1.0,
+        alpha_blend: 0.0,
+        multisample_amount: 0.99,
+        asset_usages: RenderAssetUsages::RENDER_WORLD,
+        ..default()
+    }
+}
+
+/// An impostor's size and centre live in its material: give each loaded impostor its material at
+/// each of its prototype's scale steps, centred in its box.
+fn scale_impostors(
+    mut events: EventReader<AssetEvent<Imposter>>,
+    assets: Option<Res<LandscapeTreeAssets>>,
+    draw: Option<Res<ImpostorDraw>>,
+    imposters: Res<Assets<Imposter>>,
+    mut materials: ResMut<Assets<TreeImpostor>>,
+) {
+    let (Some(assets), Some(draw)) = (assets, draw) else {
+        events.clear();
+        return;
+    };
+    for event in events.read() {
+        let AssetEvent::LoadedWithDependencies { id } = event else {
+            continue;
+        };
+        let Some(prototype) = assets
+            .impostors
+            .iter()
+            .position(|handle| handle.as_ref().is_some_and(|handle| handle.id() == *id))
+        else {
+            continue;
+        };
+        let Some(base) = imposters.get(*id).cloned() else {
+            continue;
+        };
+        for (step, handle) in draw.materials[prototype].iter().enumerate() {
+            let mut scaled = base.clone();
+            let scale = scaled.data.center_and_scale.w * impostor_step_scale(prototype, step);
+            scaled.data.center_and_scale = impostor_centre(prototype).extend(scale);
+            materials.insert(
+                handle.id(),
+                TreeImpostor {
+                    base: scaled,
+                    extension: ImpostorLight {},
+                },
+            );
+        }
+    }
+}
+
+/// The textures load without mips: give them theirs, then let the main world drop its copy.
 fn add_texture_mips(
     mut events: EventReader<AssetEvent<Image>>,
     mut images: ResMut<Assets<Image>>,
     materials: Res<TreeMaterials>,
-    impostors: Res<ImpostorDraw>,
 ) {
     for event in events.read() {
         let AssetEvent::LoadedWithDependencies { id } = event else {
             continue;
         };
-        let textures = materials.textures.iter().chain(&impostors.atlases);
-        if !textures.into_iter().any(|texture| texture.id() == *id) {
+        if !materials.textures.iter().any(|texture| texture.id() == *id) {
             continue;
         }
         if let Some(image) = images.get_mut(*id) {
