@@ -18,12 +18,10 @@ before the new pod starts. Pulse runs in the comms pod and keeps its replay
 journal at `/tmp/pulse-replay.tsv` on an `emptyDir`.
 [API image](../../infra/containers/images.nix) · [Deployment and mount layout](https://github.com/decentraland/dcl-one-infra/blob/118d8a9b61e2a0c829d1479ff3f89dc9fbae7030/README.md#L790-L800) (§ Blob store pilot)
 
-This revision replaces the shared `STORAGE_ROOT_FOLDER` root and the
-per-replica `NODE_LOCAL_DIR` root proposed in #3507. Upload spools move to
-pod-local scratch. Asset bundles and imposter archives move to shared mounts:
-every replica serves the same file for a key, so one copy serves the fleet,
-and converted assets the node keeps today stay usable when conversion moves
-into the node. Pods read those mounts through a read-only handle and add files
+Upload spools belong on pod-local scratch. Asset bundles and imposter
+archives belong on shared mounts: every replica serves the same file for a
+key, so one copy serves the fleet, and converted assets stay usable when
+conversion moves into the node. Pods read those mounts through a read-only handle and add files
 only through a publish path. The current keyed file caches assume one process
 per root and keep that limit wherever a pod-local cache remains.
 
@@ -192,8 +190,11 @@ MLS payload with its owner before assigning it to a restricted tree.
   Preserve exclusive locking, append, sync and whole-file compaction. The
   claim carries a marker written when the journal is first created. When the
   marker exists and the journal is missing or unreadable, Pulse refuses to
-  start. Today opening a missing journal creates an empty one and admission
-  opens. A retained single-AZ volume covers pod replacement. Cross-AZ or
+  start. When neither exists, as on a new or re-created volume, Pulse creates
+  both and keeps admission closed until one clock-skew window (60 seconds)
+  after its start, so no handshake the lost journal could have recorded is
+  accepted. Today opening a missing journal creates an empty one and admission
+  opens at once. A retained single-AZ volume covers pod replacement. Cross-AZ or
   multi-active replay authority requires a separate design.
   [Journal](../../services/catalyst/comms/src/pulse/hardening.rs)
 
@@ -284,9 +285,9 @@ cleanup in the new layout.
    the same change; the old markers are lost with the volume.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
-   Pulse already refuses handshakes signed before it started, so the first
-   start on the new claim creates the journal and its marker. Every later
-   start requires them.
+   The first start on the new claim creates the journal and its marker and
+   keeps admission closed for one skew window. Every later start requires
+   them.
 7. Align database recovery with restorable file versions. A successful
    filesystem write can precede its export to S3. A file restore point must
    be at least the database restore point plus the maximum export lag, and
@@ -338,6 +339,8 @@ cleanup in the new layout.
 - Replace Pulse and replay a handshake that the old process accepted after the
   new process's start time, within the skew window. Verify it is refused.
   Remove the journal while its marker exists and verify Pulse does not start.
+  Start Pulse on an empty volume and verify admission stays closed for one
+  skew window.
 - Verify an absent required mount disables its writer and that bounded scratch
   growth preserves active work. Measure recovery time and missing references
   in an isolated database-and-files restore before enabling migrated writers.
