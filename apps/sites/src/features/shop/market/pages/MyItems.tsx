@@ -6,7 +6,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
-import { EmptyState, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryActions, ShopCategoryButton, ShopCategoryLink, ChromeLink } from "@dcl/one-ui";
+import { EmptyState, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSection, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryButton, GeneralMarketplace, ShopOffer, ShopCategoryLandsIcon } from "@dcl/one-ui";
 import type { SortOption } from "@shop/discovery/lib/itemsGrid";
 import { CATEGORIES, SUBCAT_MAP, subCategoryLabel } from "@shop/discovery/lib/categories";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
@@ -23,7 +23,6 @@ import BidRow from "../components/BidRow";
 import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
 // From shop@2d3bf62:app/src/assets/empty/signin-empty.svg (Apache-2.0, Metaverse Holdings Ltd.).
 import signInArt from "./myitems/signin-empty.svg";
-import "./myitems/myitems.css";
 
 export const MY_ITEMS_SECTIONS = ["wearables", "emotes", "names", "land", "bids"] as const;
 export type MyItemsSection = (typeof MY_ITEMS_SECTIONS)[number];
@@ -31,6 +30,8 @@ export type MyItemsSection = (typeof MY_ITEMS_SECTIONS)[number];
 const MARKETPLACE_SECTIONS: ReadonlySet<MyItemsSection | "creations"> = new Set(["land", "bids"]);
 
 const SECTION_LABEL: Record<MyItemsSection, string> = { wearables: "Wearables", emotes: "Emotes", names: "Names", land: "LAND", bids: "Bids" };
+/** The closed Items section's summary: the section shown, as the sidebar names it. */
+const SIDEBAR_LABEL: Record<MyItemsSection | "creations", string> = { ...SECTION_LABEL, names: "NAMEs", land: "Lands", creations: "My Creations" };
 const CATEGORY: Record<Exclude<MyItemsSection, "bids" | "land">, MyAssetsCategory> = { wearables: "wearable", emotes: "emote", names: "ens" };
 const SORTS = [
   { key: "newest", label: "filterBar.sortNewest", server: "newest" },
@@ -248,7 +249,7 @@ function OwnedMain({
 
   const filters=<ShopInventoryFilters rarities={rarities} showRarity={showRarity} onRarity={toggleRarity} status={status} onStatus={setStatus} statusLabel={STATUS_LABEL[status]}/>;
   return (
-    <BrowseLayout sidebar={renderSidebar(filters)} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
+    <BrowseLayout sidebar={renderSidebar(filters)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
       <ImportNudge address={address} />
       <FilterBar
         sort={sort}
@@ -287,6 +288,7 @@ export function MyItemsView({
   const marketplace = access === "on";
   const shown = (section === "creations" && storeOn) || (!marketplace && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [itemsOpen, setItemsOpen] = useState(true);
   const waiting = access === "pending" && section !== "creations" && MARKETPLACE_SECTIONS.has(section);
   // A sub-category filters the section it was picked in: any section change (the sidebar, the header's My Assets, a
   // ?section= link, Back) drops it, as it drops the section's other filters (OwnedMain is keyed by section).
@@ -304,39 +306,45 @@ export function MyItemsView({
   const pickSub = (key: string | null) => {
     if (key === null || sectionOfSub(key) === shown) setSubCategory(key);
   };
-  // As upstream: the Collectibles category nav (Wearables and Emotes open to their sub-categories), with no
-  // "Shop All" and with "My Creations" as its extra entry while the store dashboard is off. dcl-one's own
-  // sections (LAND, Bids, My store) follow it.
+  // The design's shop-filters: an Items section with the Collectibles categories (Wearables and Emotes open to their
+  // sub-categories, with no Shop All) and dcl-one's own sections after them (My Creations while the store dashboard
+  // is off, whose own way in is the Shop's My Store tab; Lands and Bids with the Marketplace), then Rarity and Status.
   const renderSidebar = (extra: ReactNode) => (
     <ShopFilterSidebar testId="my-items-sidebar">
-      <nav className="shop-myitems__nav" aria-label="My items sections">
-        <CategoryFilter
+      <nav aria-label="My items sections">
+        <ShopFilterSection
+          variant="filterSection"
+          divider
           title="Items"
-          category={CATEGORY_OF_SECTION[shown] ?? ""}
-          subCategory={subCategory}
-          onCategory={(key) => {
-            const next = SECTION_OF_CATEGORY[key];
-            if (!next || next === shown) return;
-            // Wearables and Emotes open their sub-categories in place: the mobile drawer stays open to choose one.
-            if (CATEGORIES.some((top) => top.key === key && top.subs)) onSection(next);
-            else pick(next);
-          }}
-          onSub={pickSub}
-          onCollections={storeOn ? undefined : () => pick("creations")}
-          collections={!storeOn && shown === "creations"}
-          extraLabel="My Creations"
-          hideAll
-        />
-        <ShopCategoryActions>
-          {(marketplace ? (["land", "bids"] as const) : []).map((s) => (
-            <ShopCategoryButton key={s} selected={shown === s} label={SECTION_LABEL[s]} onClick={() => pick(s)}/>
-          ))}
-          {storeOn ? (
-            <ShopCategoryLink Link={ChromeLink} href={shopPath("myStore")}>
-              My store
-            </ShopCategoryLink>
-          ) : null}
-        </ShopCategoryActions>
+          open={itemsOpen}
+          onToggle={() => setItemsOpen((o) => !o)}
+          summary={subCategory ? subCategoryLabel(subCategory) : SIDEBAR_LABEL[shown]}
+        >
+          <CategoryFilter
+            category={CATEGORY_OF_SECTION[shown] ?? ""}
+            subCategory={subCategory}
+            onCategory={(key) => {
+              // The shown section pressed again: all of it, without its sub-category.
+              if (key === "all") return pickSub(null);
+              const next = SECTION_OF_CATEGORY[key];
+              if (!next || next === shown) return;
+              // Wearables and Emotes open their sub-categories in place: the mobile drawer stays open to choose one.
+              if (CATEGORIES.some((top) => top.key === key && top.subs)) onSection(next);
+              else pick(next);
+            }}
+            onSub={pickSub}
+          >
+            {storeOn ? null : (
+              <ShopCategoryButton icon={<GeneralMarketplace size={20} aria-hidden="true" />} selected={shown === "creations"} label="My Creations" onClick={() => pick("creations")} />
+            )}
+            {marketplace ? (
+              <>
+                <ShopCategoryButton icon={<ShopCategoryLandsIcon />} selected={shown === "land"} label={SIDEBAR_LABEL.land} onClick={() => pick("land")} />
+                <ShopCategoryButton icon={<ShopOffer size={20} aria-hidden="true" />} selected={shown === "bids"} label={SECTION_LABEL.bids} onClick={() => pick("bids")} />
+              </>
+            ) : null}
+          </CategoryFilter>
+        </ShopFilterSection>
       </nav>
       {extra}
     </ShopFilterSidebar>
@@ -345,14 +353,14 @@ export function MyItemsView({
   // Whether this session may open LAND or Bids is still being read: the page's frame with the grid's skeletons.
   if (waiting) {
     return (
-      <BrowseLayout sidebar={renderSidebar(null)} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
+      <BrowseLayout sidebar={renderSidebar(null)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
         <ShopInventorySkeleton label="Loading your items…" />
       </BrowseLayout>
     );
   }
   if (shown === "creations" || shown === "bids") {
     return (
-      <BrowseLayout sidebar={renderSidebar(null)} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
+      <BrowseLayout sidebar={renderSidebar(null)} sidebarWidth={291} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
         <ImportNudge address={address} />
         <ShopOpenFilters onOpenFilters={() => setFiltersOpen(true)} />
         {shown === "creations" ? (

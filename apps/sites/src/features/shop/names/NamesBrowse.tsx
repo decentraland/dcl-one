@@ -116,7 +116,6 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
           onOpenFilters={() => setFiltersOpen(true)}
           chips={chips}
           onClearChips={() => update({ search: "", minPrice: "", maxPrice: "" })}
-          controls="semiTransparent"
           search={
             <form
               role="search"
