@@ -14,7 +14,7 @@ import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 import {
-  BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects, warmUpEffects,
+  BurstEmitters, DUST, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
@@ -33,8 +33,6 @@ export * from '@dcl/sdk'
 export function main() {
   // Pre-load every movement clip and sound up front so playback never hitches or starts late on first use.
   AssetLoad.create(engine.addEntity(), { assets: PRELOAD_ASSETS });
-  // Draw unseen copies of the locomotion effects from the start, so their first use does not hitch either.
-  warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS);
 
   initGroundRaycast();
   initStepCasts();

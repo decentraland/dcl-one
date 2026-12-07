@@ -7,9 +7,9 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust,
-  Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEvents, playerInWorld, RING, RUN_DUST, slotsFor,
-  STREAKS, UNSEEN_SIZE, Wind,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, Emitter, FOOT_DUST, FootDust,
+  Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEvents, RING, RUN_DUST, slotsFor,
+  STREAKS, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
@@ -1014,65 +1014,4 @@ test('ribbon streaks past the pool are dropped, not queued', () => {
   ribbons.update(4.75, true, 6) // the first ends and starts again; the four thin out
   ribbons.update(5.5, true, 6) // the four end: the three due since the last tick start, not the ones dropped before
   assert.equal(visible(), 4)
-})
-
-// What picks the engine's shaders for a particle system, and its texture.
-function shaders(p: PBParticleSystem) {
-  const changes = (range?: { start: number; end: number }) => range !== undefined && (range.start !== 1 || range.end !== 1)
-  return JSON.stringify([
-    p.shape?.$case, p.simulationSpace ?? PBParticleSystem_SimulationSpace.PSS_LOCAL, p.texture?.src, p.billboard ?? true,
-    p.faceTravelDirection ?? false, changes(p.sizeOverTime), p.colorOverTime !== undefined, p.spriteSheet !== undefined,
-    p.limitVelocity !== undefined, p.rotationOverTime !== undefined, p.blendMode,
-  ])
-}
-
-test("each effect has an unseen copy that draws as it does: particles transparent and emitting, a streak far under a pixel", () => {
-  const copies = EFFECT_WARM_UPS.map((copy) => {
-    const entity = engine.addEntity()
-    Transform.create(entity)
-    copy(entity)
-    return entity
-  })
-  const particles = copies.flatMap((entity) => {
-    const copy = ParticleSystem.getOrNull(entity)
-    return copy === null ? [] : [copy as PBParticleSystem]
-  })
-  const warmed = new Set(particles.map(shaders))
-  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
-    assert.ok(warmed.has(shaders(particles)), `no copy draws as ${shaders(particles)}`)
-  }
-  for (const copy of particles) {
-    assert.equal(copy.initialColor?.start?.a, 0)
-    assert.equal(copy.initialColor?.end?.a, 0)
-    assert.equal(copy.loop, true)
-    assert.ok((copy.rate ?? 0) > 0, 'it emits all along')
-    assert.equal(copy.playbackState, PBParticleSystem_PlaybackState.PS_PLAYING)
-    assert.notEqual(copy.active, false)
-  }
-  // the wind's streak: its box and material
-  const ribbons = new GliderRibbons()
-  ribbons.init()
-  const streak = ribbons.streaks[0].entity
-  const boxes = copies.filter((entity) => MeshRenderer.getOrNull(entity) !== null)
-  assert.equal(boxes.length, 1, "a copy of the wind's streak")
-  assert.deepEqual(Material.get(boxes[0]), Material.get(streak))
-  assert.deepEqual(MeshRenderer.get(boxes[0]), MeshRenderer.get(streak))
-  assert.deepEqual(Transform.get(boxes[0]).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE))
-  assert.ok(UNSEEN_SIZE <= 0.001, 'far under a pixel')
-})
-
-test('the player is in the world once the engine reports the animation the scene publishes for it', () => {
-  const info = {
-    stepTime: DT, previousStepTime: DT, requestedVelocity: undefined, actualVelocity: undefined,
-    externalVelocity: undefined, activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined,
-  }
-  assert.equal(playerInWorld(), false, 'no movement info')
-  AvatarMovementInfo.createOrReplace(engine.PlayerEntity, info)
-  assert.equal(playerInWorld(), false, 'movement info without the animation: out of the world')
-  AvatarMovementInfo.createOrReplace(engine.PlayerEntity, {
-    ...info,
-    activeAnimationState: { src: LOCOMOTION.idle, loop: true, speed: 1, idle: true, playbackTime: 0, duration: 1, loopCount: 0 },
-  })
-  assert.equal(playerInWorld(), true)
-  AvatarMovementInfo.deleteFrom(engine.PlayerEntity)
 })

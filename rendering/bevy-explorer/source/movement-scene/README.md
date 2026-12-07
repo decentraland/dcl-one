@@ -112,15 +112,6 @@ a box for every streak a glide holds at once on ticks up to the longest the scen
 (`STREAKS`). A waiting streak is hidden and has no `Tween`, so it costs the engine nothing. While a
 streak tweens, the engine writes its `Transform` and `TweenState` back to the scene every frame.
 
-The first time the engine draws an effect it compiles the effect's shaders and loads its texture,
-which freezes the web page for a moment at each effect's first use. From its start the scene draws
-an unseen copy of each effect under the player's entity (`warmUpEffects`: particles emitted all
-along but transparent, a streak far under a pixel). While the realm loads, the player is out of
-the world and the engine draws none of the scene's particles, so the scene removes the copies
-`WARM_UP_TIME` of the engine's frames after its first tick with the player in the world: the first
-tick on which the engine reports playing an animation that any scene, this one or another,
-publishes for the player. The copies live on while the engine plays none.
-
 Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
 avatar modifier area hides the avatar, the effects still show; hiding them with it needs an engine
 change.
