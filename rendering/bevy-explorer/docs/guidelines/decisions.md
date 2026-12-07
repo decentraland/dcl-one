@@ -1753,8 +1753,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     world axis raises the moving loop to full volume here.
   - The loops' level is the larger of that velocity's two horizontal axes divided by 6 m/s, not the
     speed, as unity-explorer computes it, so the mix depends on the heading: at the glide's default
-    top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to about 0.71
-    with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
+    top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
+    about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
   - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
     player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
