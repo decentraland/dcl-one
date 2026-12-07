@@ -487,6 +487,26 @@ test('on a steep face the reply cuts the move into the face unless it rises, and
   is(replyVelocity(-3, 2, 0, 0, null, null, noSlope(), -2), -3, 2, Math.hypot(3, 2), 'off a face')
 })
 
+// The resync tick after the ticks of `p`: the engine moved the avatar at `actual`, and the vertical model goes on from
+// it on `slope`. Returns the vertical speed this tick's reply sends; p.s.sx and p.s.sz hold the slide it sends.
+function resyncTick(p: Slide, actual: Vector3, slope: Slope = p.slope): number {
+  beginTick(DT, DT)
+  resyncVertical(p.s, actual.y)
+  slideResync(p.s, slope, actual.y)
+  return verticalTick(p.s, 0, false, false, false, false, false, DT, DT, slope)
+}
+
+// Sliding, the last reply sent only the slide: it is that reply's horizontal velocity.
+const sent = (p: Slide) => ({ x: p.x, z: p.z })
+
+// An air jump pressed on the face, holding the height from the next tick on.
+function holdAirJump(p: Slide) {
+  const t = p.s.t
+  Object.assign(p.s, { jumpCount: 1, airPressT: t - 0.1, consumedT: t - 0.1, airLaunchT: t + 0.1 })
+}
+
+const nearXZ = (v: { x: number, z: number }, x: number, z: number) => Math.abs(v.x - x) < 1e-9 && Math.abs(v.z - z) < 1e-9
+
 test('after the engine takes the move over mid-slide, the move goes on without the slide, so the reply sends the slide once', () => {
   for (const angle of [47, 60, 85]) {
     for (const [name, down, across] of [['no move', 0, 0], ['a move across the face', 0, 2], ['a move down the face', 2, 0]] as const) {
@@ -495,13 +515,10 @@ test('after the engine takes the move over mid-slide, the move goes on without t
       for (let i = 0; i < 60; i++) p.tick(angle)
       // the engine moved the avatar down the face at the slide, and at a move of its own that the face leaves as it is
       const actual = Vector3.create(p.x + down, p.actual, p.z + across)
-      // the next tick: the vertical model takes the slide from the speed the avatar moved at, and the reply adds it
-      beginTick(DT, DT)
-      resyncVertical(p.s, actual.y)
-      slideResync(p.s, p.slope, actual.y)
-      const vy = verticalTick(p.s, 0, false, false, false, false, false, DT, DT, p.slope)
-      const move = resyncMove(actual, p.slope, { x: p.s.sx, z: p.s.sz })
-      assert.ok(Math.abs(move.x - down) < 1e-9 && Math.abs(move.z - across) < 1e-9, `${at}: move (${move.x}, ${move.z})`)
+      const move = resyncMove(actual, sent(p))
+      assert.ok(nearXZ(move, down, across), `${at}: move (${move.x}, ${move.z})`)
+      // the vertical model takes the slide from the speed the avatar moved at, and the reply adds it
+      const vy = resyncTick(p, actual)
       const r = replyVelocity(move.x, move.z, 0, 0, null, null, p.slope, vy, { x: p.s.sx, z: p.s.sz })
       assert.ok(Math.abs(r.x - p.s.sx - down) < 1e-9 && Math.abs(r.z - across) < 1e-9, `${at}: reply (${r.x}, ${r.z}), slide ${p.s.sx}`)
       // down the face at the slide's speed, within this tick's speed-up
@@ -509,44 +526,69 @@ test('after the engine takes the move over mid-slide, the move goes on without t
       assert.ok(speed < -actual.y / Math.sin(rad(angle)) + G * DT + 1e-9, `${at}: ${speed} m/s down the face`)
     }
   }
-  // off a face, or rising, the move goes on from all of what the avatar moved at
-  const actual = Vector3.create(3, -2, 1)
-  assert.deepEqual({ ...resyncMove(actual, noSlope(), { x: 1, z: 0 }) }, { x: 3, z: 1 }, 'off a face')
-  assert.deepEqual({ ...resyncMove(Vector3.create(3, 2, 1), on(60), { x: 1, z: 0 }) }, { x: 3, z: 1 }, 'rising')
 })
 
 test('after the engine takes the move over as the avatar reaches a steep face, the move goes on from all of what it moved at', () => {
-  // a fall that reaches a 60 degree face: the last reply came from the air and sent no slide
-  initParameters(undefined, undefined)
-  const s = initialVState()
-  Object.assign(s, { t: 1, t0: 1 - DT, vy: -5, vg: -5 })
-  const slope = reaching(60)
+  // a fall that reaches a 60 degree face: the last reply came from the air and sent no slide; this tick's sends one
+  const p = new Slide()
+  Object.assign(p.s, { t: 1, t0: 1 - DT, vy: -5, vg: -5 })
   const actual = Vector3.create(5, -5, 0)
-  beginTick(DT, DT)
-  resyncVertical(s, actual.y)
-  slideResync(s, slope, actual.y)
-  verticalTick(s, 0, false, false, false, false, false, DT, DT, slope)
-  assert.ok(s.sx > 0, `the reply sends the slide: ${s.sx} m/s`)
-  const move = resyncMove(actual, slope, { x: s.sx, z: s.sz })
-  assert.deepEqual({ ...move }, { x: 5, z: 0 }, `move (${move.x}, ${move.z})`)
+  resyncTick(p, actual, reaching(60))
+  assert.ok(p.s.sx > 0, `this tick's reply sends the slide: ${p.s.sx} m/s`)
+  const move = resyncMove(actual, sent(p))
+  assert.ok(nearXZ(move, 5, 0), `move (${move.x}, ${move.z})`)
 })
 
-test('after the engine takes the move over while an air jump holds the height on a steep face, the move goes on from all of what the avatar moved at', () => {
+test('after the engine takes the move over on the first tick an air jump holds the height on a steep face, the move goes on without the last slide', () => {
   for (const angle of [47, 60, 85]) {
     const p = new Slide()
     for (let i = 0; i < 60; i++) p.tick(angle)
-    const t = p.s.t
-    Object.assign(p.s, { jumpCount: 1, airPressT: t - 0.1, consumedT: t - 0.1, airLaunchT: t + 0.1 })
+    holdAirJump(p)
     const actual = Vector3.create(p.x + 2, p.actual, p.z + 1)
-    beginTick(DT, DT)
-    resyncVertical(p.s, actual.y)
-    slideResync(p.s, p.slope, actual.y)
-    verticalTick(p.s, 0, false, false, false, false, false, DT, DT, p.slope)
-    assert.ok(p.s.sx === 0 && p.s.sz === 0, `${angle} degrees: the reply sends no slide: (${p.s.sx}, ${p.s.sz})`)
-    const move = resyncMove(actual, p.slope, { x: p.s.sx, z: p.s.sz })
-    assert.ok(Math.abs(move.x - actual.x) < 1e-12 && Math.abs(move.z - actual.z) < 1e-12,
-      `${angle} degrees: move (${move.x}, ${move.z}), the avatar moved at (${actual.x}, ${actual.z})`)
+    resyncTick(p, actual)
+    assert.ok(p.s.sx === 0 && p.s.sz === 0, `${angle} degrees: this tick's reply sends no slide: (${p.s.sx}, ${p.s.sz})`)
+    const move = resyncMove(actual, sent(p))
+    assert.ok(nearXZ(move, 2, 1), `${angle} degrees: move (${move.x}, ${move.z})`)
   }
+})
+
+test('after the engine takes the move over while an air jump goes on holding the height on a steep face, the move goes on from all of what the avatar moved at', () => {
+  for (const angle of [47, 60, 85]) {
+    const p = new Slide()
+    for (let i = 0; i < 60; i++) p.tick(angle)
+    holdAirJump(p)
+    p.tick(angle)
+    assert.ok(p.x === 0 && p.z === 0, `${angle} degrees: the last reply sent no slide: (${p.x}, ${p.z})`)
+    const actual = Vector3.create(2, 0, 1)
+    resyncTick(p, actual)
+    const move = resyncMove(actual, sent(p))
+    assert.ok(nearXZ(move, 2, 1), `${angle} degrees: move (${move.x}, ${move.z})`)
+  }
+})
+
+test('after the engine takes the move over as the avatar leaves a steep face, the move goes on without the last slide', () => {
+  for (const angle of [47, 60, 85]) {
+    const p = new Slide()
+    for (let i = 0; i < 60; i++) p.tick(angle)
+    const actual = Vector3.create(p.x + 2, p.actual, p.z + 1)
+    resyncTick(p, actual, noSlope())
+    assert.ok(p.s.sx === 0 && p.s.sz === 0, `${angle} degrees: off the face the reply sends no slide: (${p.s.sx}, ${p.s.sz})`)
+    const move = resyncMove(actual, sent(p))
+    assert.ok(nearXZ(move, 2, 1), `${angle} degrees: move (${move.x}, ${move.z})`)
+  }
+})
+
+test('after the engine takes the move over, the move loses only the part of what the avatar moved at along the last slide, up to that slide', () => {
+  // the last slide: 5 m/s along (0.6, 0.8); across it, (-0.8, 0.6)
+  const slide = { x: 3, z: 4 }
+  const moved = (along: number, across: number) => ({ x: 0.6 * along - 0.8 * across, z: 0.8 * along + 0.6 * across })
+  const is = (along: number, across: number, left: { x: number, z: number }, name: string) => {
+    const move = resyncMove(moved(along, across), slide)
+    assert.ok(nearXZ(move, left.x, left.z), `${name}: move (${move.x}, ${move.z}), not (${left.x}, ${left.z})`)
+  }
+  is(2, 1, moved(0, 1), 'a blocked slide: only its 2 m/s go')
+  is(-1, 1, moved(-1, 1), 'a move against the slide: nothing goes')
+  is(7, 1, moved(2, 1), 'faster than the slide: its 5 m/s go')
 })
 
 test('the ground, or the engine taking the move over, ends a slide: the next face starts from the speed the avatar has', () => {

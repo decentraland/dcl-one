@@ -25,6 +25,7 @@ export var movementAxis = Vector3.Zero();
 // Horizontal speed of the move alone, without the scene's pushes or the slide down a steep face, cut by a steep slope, a
 // wall or the steep face the avatar rests on as the velocity is (the animation's movement blend).
 export var moveSpeed = 0;
+// The reply's horizontal velocity as composed, before the scene caps the published velocity (recordSentSlide).
 var horizontalVelocity = Vector3.Zero();
 
 // ---------------------------------------------------------------- input
@@ -236,7 +237,7 @@ export function updateHorizontalVelocity() {
   stunEnd = stunEndTime();
 
   if (horizontalResync) {
-    const move = resyncMove(prevActualVelocity, slope, slideVelocity());
+    const move = resyncMove(prevActualVelocity, sentSlide);
     state.vx = move.x; state.vz = move.z;
     state.ax = state.vx * right.x + state.vz * right.z;
     state.az = state.vx * fwd.x + state.vz * fwd.z;
@@ -290,26 +291,33 @@ export function replyVelocity(
   return reply;
 }
 
+// The horizontal velocity down a steep face that the last published reply sent (recordSentSlide).
+const sentSlide: HorizontalVelocity = { x: 0, z: 0 };
+
+// Records the slide's part of the published velocity `v`: this tick's slide (slideVelocity), cut as the reply's
+// horizontal velocity was on its way out (capSpeed, the zero snap).
+export function recordSentSlide(v: Vector3) {
+  const composed = Math.hypot(horizontalVelocity.x, horizontalVelocity.z);
+  const f = composed > 0 ? Math.hypot(v.x, v.z) / composed : 0;
+  const slide = slideVelocity();
+  sentSlide.x = slide.x * f;
+  sentSlide.z = slide.z * f;
+}
+
 // The move velocity the horizontal model goes on from after the engine took the move over (horizontalResync): the
-// horizontal velocity the avatar moved at, `actual`, less, on the steep face `slope`, the slide's part of it. The
-// vertical model takes the slide's speed from `actual.y` (resyncVertical, slideResync), and the reply adds its
-// horizontal velocity down the face again, `slide` (slideVelocity), so the move keeps none of it. The slide's part is
-// the horizontal speed down the face that goes with `actual.y` along the face, up to what `actual` moves down the face.
-// The move keeps all of `actual` on the tick the avatar reaches the face, which it reached at the velocity of a reply in
-// the air, and when the reply sends no slide, as while an air jump holds the height.
-export function resyncMove(actual: Vector3, slope: Slope, slide: HorizontalVelocity): HorizontalVelocity {
+// horizontal velocity the avatar moved at, `actual`, less the slide the last reply sent, `sent` (recordSentSlide),
+// which the engine applied with it. The vertical model takes the slide's speed from `actual.y` (resyncVertical,
+// slideResync), and this tick's reply sends its own slide, so the move keeps none of the last one. What goes is the
+// part of `actual` along `sent`, from none to all of `sent`: a blocked slide takes off less, and a reply that sent no
+// slide (from the air, or while an air jump holds the height) leaves the move all of `actual`.
+export function resyncMove(actual: HorizontalVelocity, sent: HorizontalVelocity): HorizontalVelocity {
   resynced.x = actual.x;
   resynced.z = actual.z;
-  const n = slope.normal;
-  const h = Math.hypot(n.x, n.z);
-  const slides = slide.x !== 0 || slide.z !== 0;
-  if (slope.angle > 0 && !slope.entered && slides && actual.y < 0 && h > 1e-6) {
-    const down = (actual.x * n.x + actual.z * n.z) / h;
-    const slid = Math.min(down, -actual.y * n.y / h);
-    if (slid > 0) {
-      resynced.x -= slid * n.x / h;
-      resynced.z -= slid * n.z / h;
-    }
+  const size = Math.hypot(sent.x, sent.z);
+  if (size > 0) {
+    const along = Math.min(size, Math.max(0, (actual.x * sent.x + actual.z * sent.z) / size));
+    resynced.x -= along * sent.x / size;
+    resynced.z -= along * sent.z / size;
   }
   return resynced;
 }

@@ -1698,16 +1698,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   than its slope limit: a move up the face stops at it, and collide-and-slide does not turn it
   into a climb. The exception is a reply that rises, as a jump off the face does: the move
   into the face is not cut, so a jump with a move into a 47° face goes higher than one in open
-  air. Each tick the slide takes the speed the avatar moved at short of what the
-  reply moves it at, so a move up, down or along the face gives the slide no speed. When the
-  engine takes the move over on a face, the slide goes on from the speed the avatar moved at
-  down the face and the move from the rest, so the reply that follows sends the slide once. The
-  move goes on from all of it on the tick the avatar reaches the face, where the last reply came
-  from the air and sent no slide, and when the reply that follows sends no slide, as while an
-  air jump holds the height. A fall that reaches the face carries its speed onto it, as does a
-  slide that leaves a face and reaches one again within 0.14 s (the coyote time), before the
-  ground, a jump or the glider: the speed keeps its size and turns down the face. After a longer fall the next face starts
-  from the fall speed, since the air move keeps none of the slide's horizontal speed.
+  air. Each tick the slide takes the speed the avatar moved at short of what the reply moves it
+  at, so a move up, down or along the face gives the slide no speed. When the engine takes the
+  move over, the slide goes on from the speed the avatar moved at down the face, and the move
+  from that speed less the slide the last reply sent, which the engine applied: only the part
+  of that speed along the slide goes, up to the slide's speed, so the move carries none of that
+  slide, on the face or off it, and a blocked slide takes off only what the avatar moved along
+  it. After a reply with no slide, such as one from the air as the avatar reaches the face or
+  one while an air jump holds the height, the move goes on from all of that speed. A fall that
+  reaches the face carries its speed onto it, as does a slide that leaves a face and reaches
+  one again within 0.14 s (the coyote time), before the ground, a jump or the glider: the speed
+  keeps its size and turns down the face. After a longer fall the next face starts from the
+  fall speed, since the air move keeps none of the slide's horizontal speed.
   On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
   there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
