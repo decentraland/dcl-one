@@ -13,10 +13,16 @@ LANGUAGE sql STABLE AS $$
        AND (c.third_party_id IS NULL OR left(urn, char_length(c.urn_suffix) + 1) = c.urn_suffix || ':'))
 $$;
 
+CREATE OR REPLACE FUNCTION pg_temp.builder_payable(price text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN price ~ '^[0-9]{1,78}$'
+              THEN price::numeric <= 115792089237316195423570985008687907853269984665640564039457584007913129639935
+              ELSE false END
+$$;
+
 CREATE TEMP TABLE incoming_item ON COMMIT DROP AS
 SELECT s.id, c.id AS collection_id, lower(s.eth_address) AS eth_address, btrim(s.name) AS name, s.description,
        s.thumbnail, s.video, s.type, lower(NULLIF(s.rarity, '')) AS rarity,
-       CASE WHEN s.price ~ '^[0-9]{1,78}$' THEN s.price END AS price,
+       CASE WHEN pg_temp.builder_payable(s.price) THEN s.price END AS price,
        lower(NULLIF(s.beneficiary, '')) AS beneficiary, s.data, s.metrics, s.utility, s.mappings, s.urn_suffix,
        s.blockchain_item_id, s.is_published, s.total_supply, s.local_content_hash, s.content_hash,
        s.created_at AT TIME ZONE 'UTC' AS created_at, s.updated_at AT TIME ZONE 'UTC' AS updated_at,
@@ -39,7 +45,7 @@ DO $nameless$ DECLARE n bigint; ids text; BEGIN
 DO $unpayable$ DECLARE n bigint; ids text; BEGIN
   SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
     FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM stage
-           WHERE btrim(name) <> '' AND price <> '' AND price !~ '^[0-9]{1,78}$') k;
+           WHERE btrim(name) <> '' AND price <> '' AND NOT pg_temp.builder_payable(price)) k;
   IF n > 0 THEN RAISE NOTICE
     'builder-server/item: % items whose price no wallet can pay are imported without it, first: %', n, ids;
   END IF; END $unpayable$;

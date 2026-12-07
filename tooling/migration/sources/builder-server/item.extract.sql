@@ -36,7 +36,7 @@ CROSS JOIN LATERAL (
 ) o
 CROSS JOIN LATERAL (
     SELECT o.contents,
-           CASE WHEN i.video = 'video.mp4' THEN NULLIF(o.contents->>'video.mp4', '') ELSE i.video END AS video
+           CASE WHEN i.video = 'video.mp4' THEN NULLIF(o.contents->>'video.mp4', '') ELSE NULLIF(i.video, '') END AS video
 ) v
 LEFT JOIN collections c ON c.id = i.collection_id
 LEFT JOIN LATERAL (

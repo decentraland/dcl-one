@@ -1645,6 +1645,28 @@ def blob_store(source, root):
     return blobs.Store(root, blobs.namespace_dir(root, namespace).relative_to(root) if namespace else 'contents')
 
 
+def move_namespace(args, blobs, namespace, target_url, log, back=False):
+    """Moves `namespace`'s earlier directory into it (or back), refusing unless every node replica is stopped:
+    the operator says so with --replicas-stopped and no other session is connected to the target database."""
+    source, target = blobs.move_ends(storage_root(args), namespace, back)
+    if source.exists():
+        if not args.replicas_stopped:
+            raise MigrationError(f'moving {source} to {target} needs every node replica stopped: a running node'
+                                 ' keeps reading and writing the path it opened; stop them and pass --replicas-stopped')
+        sessions = psql(target_url, "SELECT count(*), coalesce(string_agg(DISTINCT coalesce(nullif(application_name, ''),"
+                                    " '-'), ', '), '') FROM pg_stat_activity WHERE datname = current_database()"
+                                    " AND pid <> pg_backend_pid() AND backend_type = 'client backend';\n").strip()
+        count, _, names = sessions.partition('\t')
+        if int(count):
+            raise MigrationError(f'moving {source} to {target} needs every node replica stopped, but {count} other'
+                                 f' sessions are connected to the target database (application names: {names});'
+                                 ' stop them and run again')
+    try:
+        log(f'{args.source}: {blobs.move_namespace(storage_root(args), namespace, back)}')
+    except blobs.SourceError as e:
+        raise MigrationError(str(e)) from e
+
+
 def storage_root(args):
     root = getattr(args, 'to', None) or getattr(args, 'storage_root', None) or os.environ.get('STORAGE_ROOT_FOLDER')
     if not root:
@@ -1926,6 +1948,12 @@ def cmd_blobs(args, sources):
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
         return verify_blobs(args.source, blob_store(args.source, storage_root(args)), target_url, log)
+    namespace = BLOB_SETS[args.source].get('namespace')
+    if args.move_back:
+        if not namespace:
+            raise MigrationError(f'--move-back: {args.source} keeps its blobs in no namespace')
+        move_namespace(args, blobs, namespace, target_url, log, back=True)
+        return 0
     if bool(args.from_dir) == bool(args.from_s3):
         raise MigrationError('pass exactly one of --from-dir DIR or --from-s3 BUCKET')
     prefix = args.s3_prefix if args.s3_prefix is not None else BLOB_SETS[args.source].get('s3_prefix', '')
@@ -1933,12 +1961,8 @@ def cmd_blobs(args, sources):
         upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
     except (OSError, RuntimeError) as e:
         raise MigrationError(str(e)) from e
-    namespace = BLOB_SETS[args.source].get('namespace')
     if namespace:
-        try:
-            log(f'{args.source}: {blobs.move_earlier(storage_root(args), namespace)}')
-        except blobs.SourceError as e:
-            raise MigrationError(str(e)) from e
+        move_namespace(args, blobs, namespace, target_url, log)
     store = blob_store(args.source, storage_root(args))
     source_url = database_url(sources[args.source].database_env)
     keys = [k for (k,) in hex_rows(psql(source_url, BLOB_SETS[args.source]['source'] + ';\n', read_only=True), 1)]
@@ -2353,6 +2377,12 @@ def parser():
                             ' --max-missing)')
     blobs.add_argument('--skip-probe', action='store_true',
                        help='copy even when none of the sampled objects reads upstream')
+    blobs.add_argument('--replicas-stopped', action='store_true',
+                       help="confirm every node replica is stopped, which moving a namespace's earlier directory"
+                            ' (or --move-back) needs; refused anyway while other sessions use the target database')
+    blobs.add_argument('--move-back', action='store_true',
+                       help="move the source's namespace back to its earlier directory, for a release that reads"
+                            ' only the earlier name; copies nothing')
     blobs.add_argument('--verify', action='store_true',
                        help='list imported rows whose blobs are missing from the store; copies nothing')
     limits = sub.add_parser('worlds-limits', help='seed worlds.world_limit_overrides from a WCS whitelist JSON')

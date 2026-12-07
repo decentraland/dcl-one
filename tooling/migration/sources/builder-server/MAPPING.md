@@ -62,7 +62,7 @@ Pinned at `98897af692f26063a088aebb2ea5bb3f683168a2` (migrations through
   is left out and reported; the items of a left-out collection load as loose
   drafts. The dump holds 3 such collections and 9 such items, all drafts from
   2021–2024. A price that is not a whole number of wei a uint256 holds
-  (negative, over 78 digits, or text) is dropped and reported; the item
+  (negative, above 2^256 − 1, or text) is dropped and reported; the item
   loads without one. The dump holds 8, all drafts in unpublished
   collections. Empty `price`/`beneficiary`/`rarity` become
   NULL; addresses are lowercased. An item whose collection is missing
@@ -209,11 +209,20 @@ s3://<bucket>/contents DIR`), checks the bytes hash to the name, and stores them
 item-files namespace, `<STORAGE_ROOT_FOLDER>/blobs/item-files/<shard>/<hash>`, where the
 node keeps item files apart from the content tree. A node whose volume still keeps them
 under the earlier name `<STORAGE_ROOT_FOLDER>/item-files` has them moved into the namespace
-first: the directory is renamed when the namespace isn't there yet, and otherwise each file
-moves to the same `<shard>/<hash>` in it. A file the namespace already holds with the same
-bytes is removed from the earlier directory, and one it holds with other bytes stays there
-and is reported. Restart the node afterwards so it reads them there. With no earlier
-directory the copy skips that move. `blobs builder-server --verify` lists the imported items
+first, with every node replica stopped: a running node keeps reading and writing the
+path it opened at startup. The copy refuses to move without `--replicas-stopped`, and
+while other sessions are connected to the target database. The directory is renamed when
+the namespace isn't there yet and both share a filesystem; otherwise each file moves to
+the same `<shard>/<hash>` in it, copied under a staging name and compared before its
+source is removed when the two are on different filesystems, so a copy that fails leaves
+the source whole and a re-run continues it. A file the namespace already holds with the
+same bytes is removed from the earlier directory. Where the two hold other bytes under
+one name, the copy that hashes to its name is kept; where neither does, both stay and are
+reported, as are files that are not named by a content id (a staging file a crash left).
+Start the node again afterwards. With no earlier directory the copy skips that move.
+`blobs builder-server --move-back --replicas-stopped` moves the namespace back to
+`item-files` the same way; a release that reads only the earlier name is not deployed
+over a moved volume until then. `blobs builder-server --verify` lists the imported items
 whose files the namespace lacks, and `run builder-server` ends with the same check.
 
 Upstream accepts any file name in `contents`; the node refuses an empty

@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import time
 import unittest.mock
 from unittest.mock import patch
@@ -72,8 +73,11 @@ class ContentMigrationCases:
             self.addCleanup(shutil.rmtree, d, True)
 
         def copy(*extra):
-            return self.migrate('blobs', 'builder-server', '--to', str(node), *extra,
-                                sources_dir=harness.migrate.SOURCES)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, out = self.migrate('blobs', 'builder-server', '--to', str(node), *extra,
+                                         sources_dir=harness.migrate.SOURCES)
+            return code, out + err.getvalue()
 
         def item(item_id, files, video=None):
             hashes = {}
@@ -123,23 +127,58 @@ class ContentMigrationCases:
         self.assertEqual(code, 1, out)
         self.assertIn(f"{ITEM}/model.glb: 1 missing: {hashes['model.glb']}", out)
 
-    def test_when_the_node_keeps_item_files_under_the_earlier_name_it_should_move_them_before_copying(self):
-        _, _, upstream, node, copy, item = self.builder_blobs('builder_blobs_move')
+    def test_when_the_node_keeps_item_files_under_the_earlier_name_it_should_move_them_only_with_every_replica_stopped(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_move')
         earlier_cid = harness.blobs.hash_bytes_v1(b'uploaded on the node')
         earlier = self.in_tree(node / 'item-files', earlier_cid)
         earlier.parent.mkdir(parents=True)
         earlier.write_bytes(b'uploaded on the node')
         hashes, _ = item(ITEM, {'model.glb': b'glb bytes'})
-        code, out = copy('--from-dir', str(upstream))
-        self.assertEqual(code, 0, out)
-        self.assertIn(f"moved {node / 'item-files'} to {node / 'blobs' / 'item-files'}", out)
         namespace = node / 'blobs' / 'item-files'
+
+        code, out = copy('--from-dir', str(upstream))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('--replicas-stopped', out)
+        self.assertTrue(earlier.is_file())
+
+        replica = subprocess.Popen(['psql', '-X', '-c', 'SELECT pg_sleep(60)'], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL,
+                                   env={**harness.migrate.connection_env(self.url(tgt)), 'PGAPPNAME': 'catalyst-serve'})
+        self.addCleanup(replica.wait)
+        self.addCleanup(replica.kill)
+        for _ in range(100):
+            if self.sql(tgt, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'catalyst-serve';\n").strip() == '1':
+                break
+            time.sleep(0.05)
+        code, out = copy('--from-dir', str(upstream), '--replicas-stopped')
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('1 other sessions are connected to the target database (application names: catalyst-serve)', out)
+        self.assertTrue(earlier.is_file())
+        replica.kill()
+        replica.wait()
+        self.sql(tgt, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'catalyst-serve';\n")
+        for _ in range(100):
+            if self.sql(tgt, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'catalyst-serve';\n").strip() == '0':
+                break
+            time.sleep(0.05)
+
+        code, out = copy('--from-dir', str(upstream), '--replicas-stopped')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"moved {node / 'item-files'} to {namespace}", out)
         self.assertFalse((node / 'item-files').exists())
         self.assertEqual(self.in_tree(namespace, earlier_cid).read_bytes(), b'uploaded on the node')
         self.assertTrue(self.in_tree(namespace, hashes['model.glb']).is_file())
         code, out = copy('--from-dir', str(upstream))
         self.assertEqual(code, 0, out)
         self.assertIn(f"nothing to move: no {node / 'item-files'}", out)
+
+        code, out = copy('--move-back')
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(namespace.is_dir())
+        code, out = copy('--move-back', '--replicas-stopped')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(namespace.exists())
+        self.assertEqual(self.in_tree(node / 'item-files', earlier_cid).read_bytes(), b'uploaded on the node')
 
     def test_when_planning_the_builder_import_it_should_carry_no_scene_step(self):
         source = harness.migrate.load_source(harness.migrate.SOURCES / 'builder-server')
@@ -1147,14 +1186,16 @@ class ContentMigrationCases:
         prices = {'7b100000-0000-4000-8000-00000000007a': "'-2000000000000000000'",
                   '7b100000-0000-4000-8000-00000000007b': f"'{'1' * 79}'",
                   '7b100000-0000-4000-8000-00000000007c': "'<u>this</u>'",
-                  '7b100000-0000-4000-8000-00000000007d': "'1000000000000000000'"}
+                  '7b100000-0000-4000-8000-00000000007d': "'1000000000000000000'",
+                  '7b100000-0000-4000-8000-00000000007e': f"'{2 ** 256}'",
+                  '7b100000-0000-4000-8000-00000000007f': f"'{2 ** 256 - 1}'"}
         tgt, code, out = self.builder_run('builder_bad_price', [
             self.upstream_item(item_id, f'p{n}', 'NULL', {'model.glb': MODEL}, price=price)
             for n, (item_id, price) in enumerate(prices.items())])
         self.assertEqual(code, 0, out)
         self.assertEqual(self.sql(tgt, "SELECT string_agg(coalesce(price, '-'), ',' ORDER BY id) FROM builder.items "
-                                       "WHERE id::text LIKE '7b1%';\n").strip(), '-,-,-,1000000000000000000')
-        self.assertIn('3 items whose price no wallet can pay are imported without it, '
+                                       "WHERE id::text LIKE '7b1%';\n").strip(), f'-,-,-,1000000000000000000,-,{2 ** 256 - 1}')
+        self.assertIn('4 items whose price no wallet can pay are imported without it, '
                       'first: 7b100000-0000-4000-8000-00000000007a', out)
 
     def test_when_upstream_holds_a_blank_name_the_run_should_leave_that_row_out_report_it_and_finish(self):
@@ -1175,13 +1216,15 @@ class ContentMigrationCases:
 
     def test_when_upstream_names_an_items_video_by_its_file_name_it_should_import_the_hash_its_contents_hold(self):
         clip, still = '7a400000-0000-4000-8000-00000000004a', '7a400000-0000-4000-8000-00000000004b'
+        empty = '7a400000-0000-4000-8000-00000000004c'
         tgt, code, out = self.builder_run('builder_video_name', [
             self.upstream_item(clip, 'clip', "'video.mp4'", {'model.glb': MODEL, 'video.mp4': MODEL}),
-            self.upstream_item(still, 'still', "'video.mp4'", {'model.glb': MODEL})])
+            self.upstream_item(still, 'still', "'video.mp4'", {'model.glb': MODEL}),
+            self.upstream_item(empty, 'empty', "''", {'model.glb': MODEL})])
         self.assertEqual(code, 0, out)
         self.assertEqual(self.sql(tgt, f"SELECT id || ' ' || coalesce(video, '-') FROM builder.items "
-                                       f"WHERE id IN ('{clip}', '{still}') ORDER BY id;\n").split('\n')[:2],
-                         [f'{clip} {MODEL}', f'{still} -'])
+                                       f"WHERE id IN ('{clip}', '{still}', '{empty}') ORDER BY id;\n").split('\n')[:3],
+                         [f'{clip} {MODEL}', f'{still} -', f'{empty} -'])
 
     def test_when_upstream_lost_a_file_an_item_names_the_run_should_leave_the_item_out_and_finish(self):
         lost_file, lost_video = '7a500000-0000-4000-8000-00000000005a', '7a500000-0000-4000-8000-00000000005b'

@@ -49,8 +49,11 @@ in-app purchases cannot be clawed back by a later Apple refund
   `<STORAGE_ROOT_FOLDER>/blobs/item-files`. On a node that still keeps them in the earlier
   `<STORAGE_ROOT_FOLDER>/item-files`, it first moves them into the namespace (the whole
   directory, or file by file when the namespace already holds files) and skips the move
-  when there is none. Restart the node after a move so it reads the
-  files there (`sources/builder-server/MAPPING.md`, "Blobs").
+  when there is none. The move needs every node replica stopped: pass
+  `--replicas-stopped`, and it still refuses while other sessions are connected to the
+  target database. Start the node again afterwards. `--move-back` moves the namespace
+  back to `item-files`, the same way, before a release that reads only the earlier name
+  is deployed over the volume (`sources/builder-server/MAPPING.md`, "Blobs").
 - **Badge art.** The node embeds the art of its seed badges only. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
@@ -164,7 +167,7 @@ python3 tooling/migration/migrate.py run places --since 2026-10-01T00:00:00Z
 python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER" --replicas-stopped
 python3 tooling/migration/migrate.py blobs builder-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`

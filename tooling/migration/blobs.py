@@ -17,12 +17,14 @@ import contextlib
 import csv
 import dataclasses
 import errno
+import filecmp
 import gzip
 import hashlib
 import http.client
 import itertools
 import os
 import re
+import shutil
 import stat
 import sys
 import time
@@ -354,40 +356,88 @@ def namespace_dir(root, path):
     return earlier if earlier.exists() and not current.exists() else current
 
 
-def move_earlier(root, path):
-    """Moves the namespace's earlier directory into it, the line to log: the whole directory when the namespace
-    is not there yet, else each file to the same place in the namespace. A file the namespace already holds with
-    the same bytes is removed from the earlier directory; one it holds with other bytes stays there."""
+def move_ends(root, path, back=False):
+    """(source, target) of moving the namespace's earlier directory into it, or back with `back`."""
     current, earlier = Path(root) / path, Path(root) / NAMESPACES[path]
-    if not earlier.exists():
-        return f'nothing to move: no {earlier}'
-    current.parent.mkdir(parents=True, exist_ok=True)
+    return (current, earlier) if back else (earlier, current)
+
+
+def move_namespace(root, path, back=False):
+    """Moves the namespace's earlier directory into it (`back`: the namespace to its earlier name), the line to
+    log. Every node replica must be stopped. The whole directory is renamed when the target is not there and
+    both share a filesystem; otherwise each file goes to the same place in the target, copied under a staging
+    name and compared first across filesystems, and its source is removed only once the target holds it. Where
+    both hold a name with other bytes, the copy that hashes to its name is kept; where neither does, both stay."""
+    source, target = move_ends(root, path, back)
+    if not source.exists():
+        return f'nothing to move: no {source}'
+    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        if not current.exists():
-            os.rename(earlier, current)
-            return f'moved {earlier} to {current}; restart the node so it reads it there'
-        moved = same = differ = 0
-        for source in sorted(earlier.rglob('*')):
-            if not source.is_file() or source.is_symlink():
-                continue
-            target = current / source.relative_to(earlier)
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            try:
                 os.rename(source, target)
-                moved += 1
-            elif target.read_bytes() == source.read_bytes():
-                source.unlink()
-                same += 1
-            else:
-                differ += 1
-        for directory in sorted((d for d in earlier.rglob('*') if d.is_dir()), reverse=True) + [earlier]:
+                return f'moved {source} to {target}; start the node again'
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+        moved, same, repaired, left = _move_files(Store(source.parent, source.name), Store(target.parent, target.name))
+        for directory in sorted((d for d in source.rglob('*') if d.is_dir()), reverse=True) + [source]:
             with contextlib.suppress(OSError):
                 directory.rmdir()
     except OSError as e:
-        raise SourceError(f'cannot move {earlier} to {current}: {e}') from e
-    return (f'moved {moved} files from {earlier} into {current}, {same} already there with the same bytes,'
-            f' {differ} left in {earlier} (the namespace holds other bytes under that name);'
-            ' restart the node so it reads them there')
+        raise SourceError(f'cannot move {source} to {target}: {e}') from e
+    return (f'moved {moved} files from {source} into {target}, {same} already there with the same bytes,'
+            f' {repaired} replacing a copy there that did not hash to its name, {left} left in {source}'
+            f' (not a content id, or neither copy hashes to its name); start the node again')
+
+
+def _move_files(source, target):
+    moved = same = repaired = left = 0
+    for path in sorted(source.contents.rglob('*')):
+        if not path.is_file() or path.is_symlink():
+            continue
+        cid = path.name
+        if not is_canonical_cid(cid) or path.parent.name != shard(cid):
+            left += 1
+        elif not target.path(cid).exists():
+            _place(path, target, cid)
+            moved += 1
+        elif filecmp.cmp(path, target.path(cid), shallow=False):
+            path.unlink()
+            same += 1
+        elif target.intact(cid) is not None:
+            path.unlink()
+            same += 1
+        elif source.intact(cid) is not None:
+            _place(path, target, cid, replace=True)
+            repaired += 1
+        else:
+            left += 1
+    return moved, same, repaired, left
+
+
+def _place(path, store, cid, replace=False):
+    final = store.path(cid)
+    final.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        (os.replace if replace else os.rename)(path, final)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    staged, out = store.staging(cid)
+    try:
+        with out, path.open('rb') as src:
+            shutil.copyfileobj(src, out, READ_SIZE)
+            out.flush()
+            os.fsync(out.fileno())
+        if not filecmp.cmp(path, staged, shallow=False):
+            raise OSError(errno.EIO, f'the copy of {path} differs from it')
+        store.commit(staged, cid, replace=replace)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    path.unlink()
 
 
 class Store:

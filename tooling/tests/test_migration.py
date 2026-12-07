@@ -2,6 +2,7 @@
 import contextlib
 import dataclasses
 import datetime
+import errno
 import gzip
 import hashlib
 import io
@@ -515,8 +516,9 @@ class Cids(unittest.TestCase):
 class Namespaces(unittest.TestCase):
     def test_the_tooling_should_resolve_the_namespaces_the_node_declares(self):
         rust = (ROOT / 'services/catalyst/storage/src/namespace.rs').read_text()
-        declared = dict(re.findall(r'path: "([^"]+)",\s*earlier: Some\("([^"]+)"\)', rust))
-        self.assertEqual(declared, blobs.NAMESPACES)
+        declared = re.findall(r'path: "([^"]+)",\s*earlier: (?:Some\("([^"]+)"\)|None)', rust)
+        self.assertEqual(len(declared), len(re.findall(r'Namespace \{\s*path:', rust)))
+        self.assertEqual({path: earlier or None for path, earlier in declared}, blobs.NAMESPACES)
 
     def test_a_volume_should_resolve_as_the_node_does(self):
         root = Path(tempfile.mkdtemp())
@@ -527,37 +529,89 @@ class Namespaces(unittest.TestCase):
         (root / 'blobs/item-files').mkdir(parents=True)
         self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), root / 'blobs/item-files')
 
-    def test_when_both_names_hold_files_it_should_move_the_earlier_ones_into_the_namespace(self):
+    def volume(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
-        earlier, namespace = root / 'item-files', root / 'blobs/item-files'
+        return root, root / 'item-files', root / 'blobs/item-files'
 
-        def put(tree, data, name=None):
-            name = name or blobs.hash_bytes_v1(data)
-            (tree / blobs.shard(name)).mkdir(parents=True, exist_ok=True)
-            (tree / blobs.shard(name) / name).write_bytes(data)
-            return name
+    @staticmethod
+    def put(tree, data, name=None):
+        name = name or blobs.hash_bytes_v1(data)
+        (tree / blobs.shard(name)).mkdir(parents=True, exist_ok=True)
+        (tree / blobs.shard(name) / name).write_bytes(data)
+        return name
 
-        only_earlier = put(earlier, b'only in the earlier tree')
-        both = put(earlier, b'in both trees')
-        put(namespace, b'in both trees')
-        differs = put(earlier, b'earlier copy')
-        put(namespace, b'namespace copy', differs)
-        only_namespace = put(namespace, b'only in the namespace')
+    def files(self, tree):
+        return {p.name: p.read_bytes() for p in tree.rglob('*') if p.is_file()} if tree.exists() else {}
 
-        said = blobs.move_earlier(root, 'blobs/item-files')
+    def test_when_both_names_hold_files_it_should_move_the_earlier_ones_and_keep_the_copy_that_hashes_to_its_name(self):
+        root, earlier, namespace = self.volume()
+        only_earlier = self.put(earlier, b'only in the earlier tree')
+        both = self.put(earlier, b'in both trees')
+        self.put(namespace, b'in both trees')
+        good_here = self.put(earlier, b'good namespace copy', blobs.hash_bytes_v1(b'good namespace copy'))
+        self.put(earlier, b'corrupt earlier copy', good_here)
+        self.put(namespace, b'good namespace copy')
+        good_there = self.put(earlier, b'good earlier copy')
+        self.put(namespace, b'corrupt namespace copy', good_there)
+        neither = blobs.hash_bytes_v1(b'neither')
+        self.put(earlier, b'corrupt one', neither)
+        self.put(namespace, b'corrupt two', neither)
+        staging = earlier / blobs.shard(both) / f'{both}.1.1.tmp'
+        staging.write_bytes(b'half written')
+        only_namespace = self.put(namespace, b'only in the namespace')
+
+        said = blobs.move_namespace(root, 'blobs/item-files')
+
         self.assertIn('moved 1 files', said)
-        self.assertIn('1 already there', said)
-        self.assertIn('1 left in', said)
-        for name, data in ((only_earlier, b'only in the earlier tree'), (both, b'in both trees'),
-                           (differs, b'namespace copy'), (only_namespace, b'only in the namespace')):
-            self.assertEqual((namespace / blobs.shard(name) / name).read_bytes(), data)
-        self.assertEqual(sorted(p.relative_to(earlier) for p in earlier.rglob('*') if p.is_file()),
-                         [Path(blobs.shard(differs)) / differs])
+        self.assertIn('2 already there', said)
+        self.assertIn('1 replacing a copy there', said)
+        self.assertIn('2 left in', said)
+        self.assertEqual(self.files(namespace), {
+            only_earlier: b'only in the earlier tree', both: b'in both trees', good_here: b'good namespace copy',
+            good_there: b'good earlier copy', neither: b'corrupt two', only_namespace: b'only in the namespace'})
+        self.assertEqual(self.files(earlier), {neither: b'corrupt one', staging.name: b'half written'})
 
-        (earlier / blobs.shard(differs) / differs).unlink()
-        blobs.move_earlier(root, 'blobs/item-files')
+    def test_across_filesystems_it_should_copy_compare_and_only_then_remove_each_source(self):
+        root, earlier, namespace = self.volume()
+        names = {self.put(earlier, data): data for data in (b'one', b'two')}
+        real_rename = os.rename
+
+        def cross_device(src, dst, *rest, **kw):
+            if Path(src).is_relative_to(earlier):
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return real_rename(src, dst, *rest, **kw)
+        with unittest.mock.patch.object(blobs.os, 'rename', cross_device):
+            said = blobs.move_namespace(root, 'blobs/item-files')
+        self.assertIn('moved 2 files', said)
+        self.assertEqual(self.files(namespace), names)
         self.assertFalse(earlier.exists())
+
+    def test_when_a_copy_across_filesystems_fails_it_should_leave_the_source_whole(self):
+        root, earlier, namespace = self.volume()
+        name = self.put(earlier, b'kept')
+        real_rename = os.rename
+
+        def cross_device(src, dst, *rest, **kw):
+            if Path(src).is_relative_to(earlier):
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+            return real_rename(src, dst, *rest, **kw)
+        with unittest.mock.patch.object(blobs.os, 'rename', cross_device), \
+                unittest.mock.patch.object(blobs.shutil, 'copyfileobj', side_effect=OSError(errno.ENOSPC, 'No space left')), \
+                self.assertRaises(blobs.SourceError):
+            blobs.move_namespace(root, 'blobs/item-files')
+        self.assertEqual(self.files(earlier), {name: b'kept'})
+        self.assertEqual(self.files(namespace), {})
+
+    def test_moving_back_should_restore_the_earlier_name(self):
+        root, earlier, namespace = self.volume()
+        name = self.put(earlier, b'draft')
+        blobs.move_namespace(root, 'blobs/item-files')
+        self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), namespace)
+        blobs.move_namespace(root, 'blobs/item-files', back=True)
+        self.assertEqual(self.files(earlier), {name: b'draft'})
+        self.assertFalse(namespace.exists())
+        self.assertIn('nothing to move', blobs.move_namespace(root, 'blobs/item-files', back=True))
 
 
 class BlobCopy(unittest.TestCase):
