@@ -1,10 +1,11 @@
-//! `~system/SceneStorage.request`: a scene's authoritative server sends the scene's request to its
-//! world storage service.
+//! `~system/SceneStorage`: a scene's authoritative server reads and writes the scene's world
+//! storage for it.
 //!
-//! The scene names a storage route (`/values...`, `/players...`, `/env...`), never a host. Only a
-//! server holding a valid storage delegation for the scene answers: it sends the request to the
-//! storage service it is configured with (`Service::Storage`), signed with that delegation, with
-//! its own client (no redirects, a timeout), and answers with the response. Anywhere else the
+//! The scene names an operation (get, set, delete or list a value, or read an environment
+//! variable), never a route or a host. Only a server holding a valid storage delegation for the
+//! scene answers: it builds the storage route (`/values...`, `/players...`, `/env...`), sends it to
+//! the storage service it is configured with (`Service::Storage`), signed with that delegation,
+//! with its own client (no redirects, a timeout), and answers with the result. Anywhere else the
 //! answer is `Unavailable`.
 //!
 //! Compatibility for scenes built before `~system/SceneStorage`, removable once they are rebuilt:
@@ -20,6 +21,7 @@ use bevy::{
 use common::{
     rpc::{
         RpcCall, RpcCallEvent, RpcOrigin, RpcResultSender, SceneStorageAnswer, SceneStorageError,
+        SceneStorageFailure, SceneStorageOp, SceneStorageReply, SceneStorageValue,
         SignedFetchReply, SignedFetchRequest,
     },
     sets::SceneSets,
@@ -39,6 +41,16 @@ const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
 /// The storage route families a scene may reach.
 const ROUTES: [&str; 3] = ["values", "players", "env"];
+
+/// The storage service's key limit, in characters.
+const MAX_KEY_CHARS: usize = 255;
+/// The storage service's default per-value limits (`WORLD_STORAGE_MAX_VALUE_SIZE_BYTES`,
+/// `PLAYER_STORAGE_MAX_VALUE_SIZE_BYTES`).
+pub(crate) const MAX_SCENE_VALUE_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_PLAYER_VALUE_BYTES: usize = 100 * 1024;
+/// The storage service's list bounds.
+pub(crate) const MAX_LIST_LIMIT: u32 = 100;
+pub(crate) const MAX_LIST_OFFSET: u32 = 100_000;
 
 /// What the scene sent, checked before anything is signed or sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +140,265 @@ pub(crate) fn validate(
         query: query.map(str::to_owned),
         body,
         content_type,
+    })
+}
+
+/// `text` percent-encoded as JavaScript's `encodeURIComponent` does.
+pub(crate) fn encode_component(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// A query value: as `encodeURIComponent`, and `'` escaped, as a URL's query escapes it.
+fn encode_query_value(text: &str) -> String {
+    encode_component(text).replace('\'', "%27")
+}
+
+/// A storage key: not empty, `.` or `..`, no NUL, at most [`MAX_KEY_CHARS`] characters.
+fn valid_key(key: &str) -> bool {
+    !matches!(key, "" | "." | "..") && !key.contains('\0') && key.chars().count() <= MAX_KEY_CHARS
+}
+
+/// A player's storage: `0x` and 40 hex digits, lowercased as the storage service stores it.
+fn player_address(player: &str) -> Option<String> {
+    let hex = player.strip_prefix("0x")?;
+    (hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| player.to_ascii_lowercase())
+}
+
+/// What a typed operation's answer is read as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expect {
+    Value,
+    Write,
+    /// with the offset asked for
+    List(u32),
+    Env,
+}
+
+/// The storage route a typed operation goes to, or why it is refused. Keys, prefix and player
+/// are percent-encoded as the SDK's `encodeURIComponent` does.
+pub(crate) fn route(op: &SceneStorageOp) -> Result<(StorageCall, Expect), &'static str> {
+    let scope = |player: &Option<String>| -> Result<String, &'static str> {
+        match player {
+            None => Ok(String::new()),
+            Some(player) => player_address(player)
+                .map(|address| format!("/players/{address}"))
+                .ok_or("the player is not a 0x address"),
+        }
+    };
+    let value_path = |key: &str, player: &Option<String>| -> Result<String, &'static str> {
+        if !valid_key(key) {
+            return Err("the key is empty, \".\", \"..\", has a NUL or is too long");
+        }
+        Ok(format!(
+            "{}/values/{}",
+            scope(player)?,
+            encode_component(key)
+        ))
+    };
+    let call = |method: &str, path: String| StorageCall {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: None,
+        content_type: None,
+    };
+    Ok(match op {
+        SceneStorageOp::GetValue { key, player } => {
+            (call("GET", value_path(key, player)?), Expect::Value)
+        }
+        SceneStorageOp::DeleteValue { key, player } => {
+            (call("DELETE", value_path(key, player)?), Expect::Write)
+        }
+        SceneStorageOp::SetValue {
+            key,
+            value_json,
+            player,
+        } => {
+            let max = match player {
+                None => MAX_SCENE_VALUE_BYTES,
+                Some(_) => MAX_PLAYER_VALUE_BYTES,
+            };
+            if value_json.len() > max {
+                return Err("the value is too large");
+            }
+            if serde_json::from_str::<serde::de::IgnoredAny>(value_json).is_err() {
+                return Err("the value is not one JSON value");
+            }
+            let mut call = call("PUT", value_path(key, player)?);
+            call.body = Some(format!("{{\"value\":{value_json}}}").into_bytes());
+            call.content_type = Some("application/json".to_owned());
+            (call, Expect::Write)
+        }
+        SceneStorageOp::ListValues {
+            prefix,
+            limit,
+            offset,
+            player,
+        } => {
+            if limit.is_some_and(|limit| limit > MAX_LIST_LIMIT) {
+                return Err("the limit is above 100");
+            }
+            if offset.is_some_and(|offset| offset > MAX_LIST_OFFSET) {
+                return Err("the offset is above 100000");
+            }
+            if prefix.as_deref().is_some_and(|prefix| {
+                prefix.contains('\0') || prefix.chars().count() > MAX_KEY_CHARS
+            }) {
+                return Err("the prefix has a NUL or is too long");
+            }
+            // as the SDK: an empty prefix and a zero limit or offset are left out
+            let mut query = Vec::new();
+            if let Some(prefix) = prefix.as_deref().filter(|prefix| !prefix.is_empty()) {
+                query.push(format!("prefix={}", encode_query_value(prefix)));
+            }
+            if let Some(limit) = limit.filter(|limit| *limit > 0) {
+                query.push(format!("limit={limit}"));
+            }
+            if let Some(offset) = offset.filter(|offset| *offset > 0) {
+                query.push(format!("offset={offset}"));
+            }
+            let mut call = call("GET", format!("{}/values", scope(player)?));
+            call.query = (!query.is_empty()).then(|| query.join("&"));
+            (call, Expect::List(offset.unwrap_or(0)))
+        }
+        SceneStorageOp::GetEnv { key } => {
+            if !valid_key(key) {
+                return Err("the key is empty, \".\", \"..\", has a NUL or is too long");
+            }
+            (
+                call("GET", format!("/env/{}", encode_component(key))),
+                Expect::Env,
+            )
+        }
+    })
+}
+
+/// A typed operation's result from the storage service's answer: 404 is "not found" for a value or
+/// an environment variable, 429 is `RateLimited`, any other status outside 2xx (a delete's 404
+/// included) is `Service`, and a 2xx body is read as the route answers it.
+pub(crate) fn typed_reply(expect: Expect, answer: SceneStorageAnswer) -> SceneStorageReply {
+    let received = answer.body.as_ref().map_or(0, Vec::len) as u64;
+    let status = answer.status.filter(|_| answer.error.is_none());
+    let result = match (answer.error, status) {
+        (error, None) | (error @ Some(_), _) => {
+            let error = error.unwrap_or(SceneStorageError::Network as i32);
+            Err(SceneStorageFailure {
+                error,
+                status: None,
+                message: Some(refusal_message(error).to_owned()),
+            })
+        }
+        (None, Some(429)) => Err(SceneStorageFailure::new(
+            SceneStorageError::RateLimited,
+            Some(429),
+            "the storage service refused for rate",
+        )),
+        (None, Some(404)) if expect == Expect::Value => Ok(SceneStorageValue::Value(None)),
+        (None, Some(404)) if expect == Expect::Env => Ok(SceneStorageValue::Env(None)),
+        (None, Some(status @ 200..=299)) => {
+            read_body(expect, answer.body.as_deref().unwrap_or_default()).ok_or_else(|| {
+                SceneStorageFailure::new(
+                    SceneStorageError::Service,
+                    Some(status),
+                    "the storage service answered an unexpected body",
+                )
+            })
+        }
+        (None, Some(status)) => Err(SceneStorageFailure::new(
+            SceneStorageError::Service,
+            Some(status),
+            format!("the storage service answered {status}"),
+        )),
+    };
+    SceneStorageReply {
+        status,
+        received,
+        result,
+    }
+}
+
+fn refusal_message(error: i32) -> &'static str {
+    match error {
+        e if e == SceneStorageError::Unavailable as i32 => "scene storage is not available here",
+        e if e == SceneStorageError::InvalidRequest as i32 => {
+            "invalid key, player, prefix, limit, offset or value"
+        }
+        e if e == SceneStorageError::RateLimited as i32 => "too many storage requests in flight",
+        _ => "the storage service could not be reached",
+    }
+}
+
+/// A 2xx body: `{"value": X}` for a value (X as JSON text), `{"value": "..."}` for an environment
+/// variable, `{"data": [{"key", "value"}], "pagination": {"offset", "total"}}` for a list. None if
+/// it is not.
+fn read_body(expect: Expect, body: &[u8]) -> Option<SceneStorageValue> {
+    use serde::Deserialize;
+    use serde_json::value::RawValue;
+
+    #[derive(Deserialize)]
+    struct Stored<'a> {
+        #[serde(borrow)]
+        value: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Env {
+        value: String,
+    }
+    #[derive(Deserialize)]
+    struct Entry<'a> {
+        key: String,
+        #[serde(borrow)]
+        value: &'a RawValue,
+    }
+    #[derive(Deserialize, Default)]
+    struct Pagination {
+        offset: Option<u32>,
+        total: Option<u32>,
+    }
+    #[derive(Deserialize)]
+    struct Listed<'a> {
+        #[serde(borrow)]
+        data: Vec<Entry<'a>>,
+        #[serde(default)]
+        pagination: Option<Pagination>,
+    }
+
+    Some(match expect {
+        Expect::Write => SceneStorageValue::Written,
+        Expect::Value => {
+            let stored: Stored = serde_json::from_slice(body).ok()?;
+            SceneStorageValue::Value(Some(stored.value.get().to_owned()))
+        }
+        Expect::Env => {
+            let env: Env = serde_json::from_slice(body).ok()?;
+            SceneStorageValue::Env(Some(env.value))
+        }
+        Expect::List(asked) => {
+            let listed: Listed = serde_json::from_slice(body).ok()?;
+            let pagination = listed.pagination.unwrap_or_default();
+            // as the SDK: the offset asked for and the page's size when the body leaves them out
+            let total = pagination
+                .total
+                .unwrap_or(u32::try_from(listed.data.len()).ok()?);
+            SceneStorageValue::Values {
+                values: listed
+                    .data
+                    .into_iter()
+                    .map(|entry| (entry.key, entry.value.get().to_owned()))
+                    .collect(),
+                offset: pagination.offset.unwrap_or(asked),
+                total,
+            }
+        }
     })
 }
 
@@ -232,21 +503,34 @@ pub(crate) fn admit(
 /// Who waits for a storage answer.
 #[derive(Debug, Clone)]
 pub(crate) enum Reply {
-    SceneStorage(RpcResultSender<SceneStorageAnswer>),
+    /// how its answer is read, and why its operation was refused, if it was
+    SceneStorage(
+        Expect,
+        Option<&'static str>,
+        RpcResultSender<SceneStorageReply>,
+    ),
     SignedFetch(RpcResultSender<Result<SignedFetchReply, String>>),
 }
 
 impl Reply {
     fn is_cancelled(&self) -> bool {
         match self {
-            Reply::SceneStorage(sender) => sender.is_cancelled(),
+            Reply::SceneStorage(_, _, sender) => sender.is_cancelled(),
             Reply::SignedFetch(sender) => sender.is_cancelled(),
         }
     }
 
     pub(crate) fn send(&self, answer: SceneStorageAnswer) {
         match self {
-            Reply::SceneStorage(sender) => sender.send(answer),
+            Reply::SceneStorage(expect, why, sender) => {
+                let mut reply = typed_reply(*expect, answer);
+                if let (Err(failure), Some(why)) = (&mut reply.result, why) {
+                    if failure.error == SceneStorageError::InvalidRequest as i32 {
+                        failure.message = Some((*why).to_owned());
+                    }
+                }
+                sender.send(reply)
+            }
             Reply::SignedFetch(sender) => {
                 sender.send(Ok(SignedFetchReply::Performed(as_fetch_answer(answer))))
             }
@@ -405,16 +689,16 @@ pub(crate) fn storage_request(
     server: bool,
 ) -> Option<(Reply, Result<StorageCall, SceneStorageError>)> {
     match call {
-        RpcCall::SceneStorage(request) => Some((
-            Reply::SceneStorage(request.response.clone()),
-            validate(
-                &request.method,
-                &request.path,
-                request.query.as_deref(),
-                request.body.clone(),
-                request.content_type.clone(),
+        RpcCall::SceneStorage(request) => Some(match route(&request.op) {
+            Ok((call, expect)) => (
+                Reply::SceneStorage(expect, None, request.response.clone()),
+                Ok(call),
             ),
-        )),
+            Err(why) => (
+                Reply::SceneStorage(Expect::Write, Some(why), request.response.clone()),
+                Err(SceneStorageError::InvalidRequest),
+            ),
+        }),
         RpcCall::SignedFetch(request) if server => Some((
             Reply::SignedFetch(request.response.clone()),
             diverted_signed_fetch(request)?,

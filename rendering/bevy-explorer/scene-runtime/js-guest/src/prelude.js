@@ -107,13 +107,14 @@
                 );
             },
         },
-        // The protocol's enum beside `request`, which is the generic method call.
+        // The protocol's enum beside its methods, which are generic method calls.
         '~system/SceneStorage': {
             SceneStorageError: enumOf([
                 ['SSE_UNAVAILABLE', 0],
                 ['SSE_INVALID_REQUEST', 1],
                 ['SSE_RATE_LIMITED', 2],
                 ['SSE_NETWORK', 3],
+                ['SSE_SERVICE', 4],
                 ['UNRECOGNIZED', -1],
             ]),
         },
