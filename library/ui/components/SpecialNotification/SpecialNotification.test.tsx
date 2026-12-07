@@ -110,6 +110,16 @@ describe('SpecialNotification shine stylesheet', () => {
     expect(block(css, /\.toast \{/)).toMatch(/inline-size: min\(300px, 100%\);/)
   })
 
+  it('should get the whole screen width from the Explorer HUD top-centre host, so it stays 300px on a phone', () => {
+    const host = block(
+      readFileSync(join(process.cwd(), 'apps/hud/features/notifications/NotificationToast.module.css'), 'utf8'),
+      /\.hostCentre \{/
+    )
+    expect(host).toMatch(/left: 0;\s*right: 0;/)
+    expect(host).toMatch(/justify-content: center;/)
+    expect(host).not.toMatch(/left: 50%/)
+  })
+
   it('should darken an open action on hover, only where a pointer hovers', () => {
     expect(block(block(css, /@media \(hover: hover\)/), /button\.toast:hover \{/)).toMatch(/^\s*filter: brightness\(0\.92\);\s*$/)
   })
