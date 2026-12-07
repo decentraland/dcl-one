@@ -219,9 +219,10 @@ class FinancialMigrationCases:
         db = self.catalyst_db('credits_purchase_newer')
         address = '0x' + 'e' * 40
         row = (f"'order-1', '{address}', 'pack', 10, 100, 1, 'website', 'complete', true, 'cs', 'pi', 0, 0, NULL, "
-               "'2026-01-01', '2026-01-02'")
+               "'2026-01-01', '2026-01-02', '2026-01-01'")
         self.credits_load(db, 'purchase', [row])
         self.assertEqual(self.sql(db, 'SELECT card_request_key IS NULL, card_checkout IS NULL FROM credits.purchases').strip(), 't\tt')
+        self.assertEqual(self.sql(db, "SELECT paid_at::date FROM credits.purchases").strip(), '2026-01-01')
         self.sql(db, "UPDATE credits.purchases SET card_request_key='local-request', card_checkout=true")
         self.sql(db, "UPDATE credits.purchases SET status = 'refunded', refunded_cents = 100, revoked_credits = 10, "
                      "updated_at = '2026-02-01';\n")
@@ -231,6 +232,59 @@ class FinancialMigrationCases:
         self.credits_load(db, 'purchase', [row.replace("'2026-01-02'", "'2026-03-01'")])
         self.assertEqual(self.sql(db, 'SELECT status, refunded_cents FROM credits.purchases;\n').strip(), 'paid\t0')
         self.assertEqual(self.sql(db, 'SELECT card_request_key, card_checkout FROM credits.purchases').strip(), 'local-request\tt')
+
+    def test_card_purchase_extract_uses_credit_time_instead_of_reservation_time(self):
+        db = self.fresh_db('credits_payment_age')
+        self.sql(db, """
+            CREATE TABLE stripe_orders(id text,user_address text,pack_id text,credits numeric,
+                usd_cents bigint,quantity int,marketplace_source text,status text,session_id text,
+                payment_intent_id text,reversal_usd_cents bigint,restored_usd_cents bigint,error text,
+                created_at bigint,updated_at bigint);
+            CREATE TABLE user_credits(id text,stripe_order_id text,credit_source text,
+                denomination text,usd_cents bigint,timestamp bigint);
+            INSERT INTO stripe_orders VALUES('order-age','0xABC','pack',50,500,1,'website',
+                'credited','cs_age','pi_age',0,0,NULL,1700000000000,1700800000000);
+            INSERT INTO user_credits VALUES('credit-age','order-age','purchase','USD',500,1700700000000);
+        """)
+        extract = self.financial_step('credits-server', 'purchase').extract.read_text()
+        self.assertEqual(self.sql(db, 'SELECT extract(epoch FROM paid_at)::bigint FROM (' + extract + ') p').strip(), '1700700000')
+
+    def test_card_dispute_import_retains_outcomes_without_moving_money(self):
+        db = self.catalyst_db('credits_dispute_admission')
+        self.sql(db, """
+            CREATE TABLE stripe_payment_disputes(payment_intent_id text,dispute_id text,
+                outcome text,inquiry boolean,updated_at bigint);
+            INSERT INTO stripe_payment_disputes VALUES
+                ('pi_lost','dp_lost','lost',false,1000),
+                ('pi_refund','dp_refund','charge_refunded',false,1000),
+                ('pi_open','dp_open',NULL,false,1000),
+                ('pi_won','dp_won','won',false,1000),
+                ('pi_inquiry','dp_inquiry',NULL,true,1000);
+        """)
+        step = self.financial_step('credits-server', 'card_dispute')
+        for _ in range(2):
+            self.sql(db, 'CREATE TEMP TABLE stage AS ' + step.extract.read_text() + ';' + step.load.read_text())
+        self.assertEqual(self.sql(db, "SELECT payment_intent FROM credits.imported_card_disputes "
+            "WHERE NOT inquiry AND outcome IS DISTINCT FROM 'won' ORDER BY 1").strip().splitlines(),
+            ['pi_lost', 'pi_open', 'pi_refund'])
+        self.assertEqual(self.sql(db, 'SELECT count(*) FROM credits.ledger').strip(), '0')
+        self.assertEqual(self.sql(db, 'SELECT dispute_id FROM credits.dispute_wins').strip(), 'dp_won')
+        self.sql(db, "UPDATE stripe_payment_disputes SET outcome='won',updated_at=2000 WHERE dispute_id='dp_lost'")
+        self.sql(db, 'CREATE TEMP TABLE stage AS ' + step.extract.read_text() + ';' + step.load.read_text())
+        self.sql(db, "UPDATE stripe_payment_disputes SET outcome='lost',updated_at=3000 WHERE dispute_id='dp_lost'")
+        self.sql(db, 'CREATE TEMP TABLE stage AS ' + step.extract.read_text() + ';' + step.load.read_text())
+        self.assertEqual(self.sql(db, "SELECT outcome FROM credits.imported_card_disputes WHERE dispute_id='dp_lost'").strip(), 'won')
+
+    def test_wallet_import_preserves_first_enrollment_separately_from_wallet_creation(self):
+        db = self.catalyst_db('credits_enrollment_age')
+        address = '0x' + 'a' * 40
+        self.sql(db, f"INSERT INTO credits.wallets(address,has_started_program,created_at) VALUES('{address}',false,'2025-01-01')")
+        self.credits_load(db, 'wallet', [f"'{address}', true, '2026-01-01', '2026-01-02'"])
+        self.assertEqual(self.sql(db, 'SELECT created_at::date,enrolled_at::date FROM credits.wallets').strip(), '2025-01-01\t2026-01-01')
+        self.credits_load(db, 'wallet', [f"'{address}', true, '2026-02-01', '2026-02-02'"])
+        self.assertEqual(self.sql(db, 'SELECT enrolled_at::date FROM credits.wallets').strip(), '2026-01-01')
+        self.credits_load(db, 'ledger', [f"'{address}', 1, 'credits-server:enrollment-ledger', 'grant', 5, '2026-01-01'"])
+        self.assertEqual(self.sql(db, 'SELECT enrolled_at::date FROM credits.wallets').strip(), '2026-01-01')
 
     # ── credits-server: studios, operators and budgets ──
 

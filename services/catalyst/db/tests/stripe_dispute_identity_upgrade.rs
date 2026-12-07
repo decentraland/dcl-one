@@ -135,9 +135,13 @@ async fn card_admission_upgrade_preserves_purchase_rows_and_replays() {
     sqlx::raw_sql(
         "ALTER TABLE credits.purchases DROP COLUMN card_request_key;
          ALTER TABLE credits.purchases DROP COLUMN card_checkout;
+         ALTER TABLE credits.purchases DROP COLUMN paid_at;
+         ALTER TABLE credits.purchases DROP COLUMN card_provider_params;
+         ALTER TABLE credits.purchases DROP COLUMN card_provider_attempts;
+         ALTER TABLE credits.wallets DROP COLUMN enrolled_at;
          INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,stripe_payment_intent)
          VALUES ('0x0000000000000000000000000000000000000001','legacy',50,500,'usd','disputed','pi_legacy_card');
-         DELETE FROM meta.schema_steps WHERE step = '0126_credits_card_admission';"
+         DELETE FROM meta.schema_steps WHERE step IN ('0126_credits_card_admission','0127_credits_card_evidence');"
     ).execute(&db.pool).await.unwrap();
     let result = schema_migrate::migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
         .await
@@ -152,6 +156,11 @@ async fn card_admission_upgrade_preserves_purchase_rows_and_replays() {
         "SELECT status,card_request_key,card_checkout FROM credits.purchases WHERE stripe_payment_intent='pi_legacy_card'"
     ).fetch_one(&db.pool).await.unwrap();
     assert_eq!(row, ("disputed".into(), None, None));
+    let unknown: bool = sqlx::query_scalar("SELECT paid_at IS NULL AND card_provider_params IS NULL AND card_provider_attempts IS NULL FROM credits.purchases WHERE stripe_payment_intent='pi_legacy_card'").fetch_one(&db.pool).await.unwrap();
+    assert!(
+        unknown,
+        "upgrade never guesses historical payment dates or provider requests"
+    );
     assert!(
         schema_migrate::migrate(&db.pool, SCHEMA_SQL, MIGRATIONS_SQL)
             .await

@@ -160,6 +160,13 @@ pub async fn create_intent(
     let order = pack
         .order(1)
         .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?;
+    let provider_params = super::super::stripe::StripeClient::intent_body(
+        pack.price_cents,
+        &pack.currency,
+        signer.as_str(),
+        &pack.sku,
+        &pack.credits,
+    );
     let profile_first = if state.settings.new_account_card_age_days == 0 {
         None
     } else {
@@ -170,21 +177,25 @@ pub async fn create_intent(
         .reserve_card(
             signer.as_str(),
             &order,
-            &idempotency_key,
-            None,
+            super::super::card_admission::CardRequest {
+                key: &idempotency_key,
+                order_id: None,
+                provider_params: Some(&provider_params),
+            },
             &state.settings,
             profile_first,
         )
         .await?;
+    let provider_params = reservation
+        .provider_params
+        .as_deref()
+        .ok_or_else(|| ApiError::conflict("This payment has no saved request; contact support"))?;
+    state
+        .credits
+        .begin_card_provider_attempt(reservation.id)
+        .await?;
     let pi = stripe
-        .create_payment_intent(
-            pack.price_cents,
-            &pack.currency,
-            signer.as_str(),
-            &pack.sku,
-            &pack.credits,
-            &idempotency_key,
-        )
+        .reserved_intent(provider_params, &idempotency_key)
         .await;
     let pi = match pi {
         Ok(pi) => pi,

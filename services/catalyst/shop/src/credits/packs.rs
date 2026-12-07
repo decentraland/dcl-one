@@ -1152,7 +1152,7 @@ macro_rules! mark_paid_sql {
              ), upd AS ( \
                  UPDATE credits.purchases p \
                  SET status = 'paid', stripe_event_id = $2, stripe_payment_intent = COALESCE(p.stripe_payment_intent, $4::text), \
-                     failure_reason = NULL, updated_at = timezone('UTC', now()) \
+                     failure_reason = NULL, paid_at = COALESCE(p.paid_at, timezone('UTC', now())), updated_at = timezone('UTC', now()) \
                  FROM cur WHERE p.id = cur.id AND cur.status = ANY($6::text[]) \
                      AND cur.amount_cents = $3 AND lower(cur.currency) = lower($5::text) \
                  RETURNING p.id \

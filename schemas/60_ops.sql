@@ -101,6 +101,7 @@ CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
 CREATE TABLE credits.wallets (
     address text NOT NULL,
     has_started_program boolean NOT NULL DEFAULT true,
+    enrolled_at timestamp without time zone,
     available numeric NOT NULL DEFAULT 0,
     earned_available numeric NOT NULL DEFAULT 0,
     is_blocked_for_claiming boolean NOT NULL DEFAULT false,
@@ -330,6 +331,9 @@ CREATE TABLE credits.purchases (
     stripe_event_id text,
     card_request_key text,
     card_checkout boolean,
+    paid_at timestamp without time zone,
+    card_provider_params text,
+    card_provider_attempts integer,
     refunded_cents bigint NOT NULL DEFAULT 0,
     revoked_credits numeric NOT NULL DEFAULT 0,
     failure_reason text,
@@ -356,6 +360,16 @@ CREATE UNIQUE INDEX purchases_order_id_uidx ON credits.purchases (order_id) WHER
 CREATE INDEX purchases_address_idx ON credits.purchases (address, id DESC);
 CREATE UNIQUE INDEX purchases_card_request_uidx ON credits.purchases (card_request_key)
     WHERE card_request_key IS NOT NULL;
+
+-- Admission-only imported dispute facts. They never drive ledger reversals.
+CREATE TABLE credits.imported_card_disputes (
+    payment_intent text NOT NULL,
+    dispute_id text NOT NULL,
+    outcome text,
+    inquiry boolean NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (payment_intent, dispute_id)
+);
 
 -- The purchase receipt email: one row per Stripe purchase, written in the
 -- transaction that grants it (`credits/receipts.rs`), so a grant that rolls

@@ -47,9 +47,16 @@ impl CanonicalProfiles {
     }
 }
 
+pub struct CardRequest<'a> {
+    pub key: &'a str,
+    pub order_id: Option<&'a str>,
+    pub provider_params: Option<&'a str>,
+}
+
 pub struct Reservation {
     pub id: i64,
     pub order_id: Option<String>,
+    pub provider_params: Option<String>,
 }
 
 impl Credits {
@@ -57,11 +64,15 @@ impl Credits {
         &self,
         address: &str,
         order: &PackOrder<'_>,
-        key: &str,
-        order_id: Option<&str>,
+        request: CardRequest<'_>,
         settings: &Settings,
         profile_first: Option<NaiveDateTime>,
     ) -> Result<Reservation, ApiError> {
+        let CardRequest {
+            key,
+            order_id,
+            provider_params,
+        } = request;
         let mut tx = self.pool.begin().await?;
         // Each read after acquiring the wallet lock must see its predecessor's reservation.
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -85,7 +96,14 @@ impl Credits {
                   AND (p.status = 'disputed' OR r.disputed = true)
                   AND NOT EXISTS (SELECT 1 FROM credits.dispute_wins w
                       WHERE w.payment_intent = p.stripe_payment_intent
-                        AND (r.dispute_id IS NULL OR w.dispute_id = r.dispute_id)))",
+                        AND (r.dispute_id IS NULL OR w.dispute_id = r.dispute_id))
+                UNION ALL
+                SELECT 1 FROM credits.purchases p
+                JOIN credits.imported_card_disputes d ON d.payment_intent = p.stripe_payment_intent
+                WHERE p.address = $1 AND p.method = 'card' AND NOT d.inquiry
+                  AND d.outcome IS DISTINCT FROM 'won'
+                  AND NOT EXISTS (SELECT 1 FROM credits.dispute_wins w
+                      WHERE w.payment_intent = d.payment_intent AND w.dispute_id = d.dispute_id))",
         )
         .bind(address)
         .fetch_one(&mut *tx)
@@ -97,7 +115,7 @@ impl Credits {
         }
         // Stripe retains idempotency results for at least 24 hours. Never submit
         // an old request again after that guarantee ends.
-        let existing = sqlx::query("SELECT id, address, order_id, created_at, status FROM credits.purchases WHERE card_request_key = $1")
+        let existing = sqlx::query("SELECT id, address, order_id, created_at, status, card_provider_params FROM credits.purchases WHERE card_request_key = $1")
             .bind(key).fetch_optional(&mut *tx).await?;
         let now: NaiveDateTime = sqlx::query_scalar("SELECT timezone('UTC', clock_timestamp())")
             .fetch_one(&mut *tx)
@@ -121,6 +139,7 @@ impl Credits {
             let reservation = Reservation {
                 id: row.get("id"),
                 order_id: row.get("order_id"),
+                provider_params: row.get("card_provider_params"),
             };
             tx.commit().await?;
             return Ok(reservation);
@@ -128,8 +147,8 @@ impl Credits {
         if settings.new_account_card_age_days > 0 {
             let local_first: Option<NaiveDateTime> = sqlx::query_scalar(
                 "SELECT min(first_seen) FROM (
-                    SELECT created_at AS first_seen FROM credits.wallets WHERE address = $1 AND has_started_program
-                    UNION ALL SELECT created_at FROM credits.purchases
+                    SELECT enrolled_at AS first_seen FROM credits.wallets WHERE address = $1
+                    UNION ALL SELECT paid_at FROM credits.purchases
                     WHERE address = $1 AND method = 'card' AND status IN ('paid','refunded','disputed')
                 ) dates")
                 .bind(address).fetch_one(&mut *tx).await?;
@@ -170,15 +189,16 @@ impl Credits {
         }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO credits.purchases
-                (address, sku, credits, amount_cents, currency, quantity, source, order_id, card_request_key, card_checkout)
-             VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10) RETURNING id")
+                (address, sku, credits, amount_cents, currency, quantity, source, order_id, card_request_key, card_checkout, card_provider_params, card_provider_attempts)
+             VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,0) RETURNING id")
             .bind(address).bind(&order.pack.sku).bind(&order.credits).bind(order.amount_cents)
             .bind(&order.pack.currency).bind(i32::try_from(order.quantity).map_err(|_| ApiError::bad_request("quantity out of range"))?).bind(order.source)
-            .bind(order_id).bind(key).bind(order_id.is_some()).fetch_one(&mut *tx).await?;
+            .bind(order_id).bind(key).bind(order_id.is_some()).bind(provider_params).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok(Reservation {
             id,
             order_id: order_id.map(str::to_owned),
+            provider_params: provider_params.map(str::to_owned),
         })
     }
 
@@ -196,11 +216,22 @@ impl Credits {
         Ok(())
     }
 
+    // Advance before sending: a concurrent or uncertain earlier call may already
+    // be chargeable, so a later rejection cannot release the reservation.
+    pub async fn begin_card_provider_attempt(&self, id: i64) -> Result<(), ApiError> {
+        let result = sqlx::query("UPDATE credits.purchases SET card_provider_attempts = card_provider_attempts + 1 WHERE id = $1 AND status IN ('pending','paid') AND card_provider_params IS NOT NULL")
+            .bind(id).execute(&self.pool).await?;
+        if result.rows_affected() != 1 {
+            return Err(ApiError::conflict("This payment cannot be submitted again"));
+        }
+        Ok(())
+    }
+
     pub async fn retire_card_failure(&self, id: i64, error: &ApiError) -> Result<(), ApiError> {
         // A timeout, server error or malformed success can still have opened a
         // chargeable payment. Keep its reservation for a retry with the same key.
         if matches!(error, ApiError::CardProviderRejected) {
-            sqlx::query("UPDATE credits.purchases SET status = 'failed', updated_at = timezone('UTC',now()) WHERE id = $1 AND status = 'pending'")
+            sqlx::query("UPDATE credits.purchases SET status = 'failed', updated_at = timezone('UTC',now()) WHERE id = $1 AND status = 'pending' AND card_provider_attempts = 1 AND stripe_payment_intent IS NULL AND stripe_checkout_session IS NULL")
                 .bind(id).execute(&self.pool).await?;
         }
         Ok(())
@@ -265,8 +296,11 @@ mod tests {
                 .reserve_card(
                     "0x0000000000000000000000000000000000000001",
                     &pack.order(1).unwrap(),
-                    "test",
-                    None,
+                    CardRequest {
+                        key: "test",
+                        order_id: None,
+                        provider_params: None
+                    },
                     &settings,
                     None
                 )

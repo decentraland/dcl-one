@@ -14,11 +14,17 @@ account age and current spending and insert the pending purchase in one
 transaction under a per-wallet advisory lock. Release the connection before
 calling Stripe, then attach its identifier to the reserved row. The request's
 Stripe idempotency key uniquely identifies the reservation and preserves its
-order id on retries. Definite Stripe client rejections release pending spending;
+order id and full provider form body on retries. Save the immutable form before
+any provider call and increment a durable attempt count before each call.
+Definite Stripe client rejections release pending spending only for a single
+attempt with no provider identifier;
 uncertain outcomes retain it so a possibly chargeable payment stays counted.
 
 Account age uses the earliest available canonical peer first-profile deployment,
-credits enrollment or settled card purchase creation. Missing evidence counts as
+the recorded first credits enrollment or first settled card payment time.
+Wallet creation and reservation creation provide no evidence of those events.
+Keep imported disputes as admission-only facts, preserving exact identities,
+outcomes and inquiries without applying financial effects again. Missing evidence counts as
 new; the node's pruned content history is not an account-age authority. The
 canonical peer request has a three-second deadline and returns no age on failure.
 Zero configured age days disables the spending cap. New accounts require USD

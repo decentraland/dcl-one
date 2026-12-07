@@ -169,6 +169,14 @@ pub async fn create_checkout(
         auth_ts,
     );
 
+    let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
+    let provider_params = super::super::stripe::StripeClient::checkout_body(
+        &order,
+        signer.as_str(),
+        &order_id,
+        &success_url,
+        &cancel_url,
+    );
     let profile_first = if state.settings.new_account_card_age_days == 0 {
         None
     } else {
@@ -179,8 +187,11 @@ pub async fn create_checkout(
         .reserve_card(
             signer.as_str(),
             &order,
-            &idempotency_key,
-            Some(&order_id),
+            super::super::card_admission::CardRequest {
+                key: &idempotency_key,
+                order_id: Some(&order_id),
+                provider_params: Some(&provider_params),
+            },
             &state.settings,
             profile_first,
         )
@@ -188,16 +199,16 @@ pub async fn create_checkout(
     let order_id = reservation
         .order_id
         .ok_or_else(|| ApiError::Internal("checkout reservation has no order id".into()))?;
-    let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
+    let provider_params = reservation
+        .provider_params
+        .as_deref()
+        .ok_or_else(|| ApiError::conflict("This payment has no saved request; contact support"))?;
+    state
+        .credits
+        .begin_card_provider_attempt(reservation.id)
+        .await?;
     let session = stripe
-        .create_checkout_session(
-            &order,
-            signer.as_str(),
-            &order_id,
-            &success_url,
-            &cancel_url,
-            &idempotency_key,
-        )
+        .reserved_checkout(provider_params, &idempotency_key)
         .await;
     let session = match session {
         Ok(session) => session,

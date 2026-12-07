@@ -19,7 +19,7 @@
 //! The Stripe endpoint must deliver every event handled below, among them
 //! `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
 //! `checkout.session.async_payment_failed`, `payment_intent.succeeded`,
-//! `charge.refunded`, `charge.dispute.created`,
+//! `payment_intent.canceled`, `charge.refunded`, `charge.dispute.created`,
 //! `charge.dispute.funds_withdrawn` (without it an inquiry that escalates is
 //! never revoked) and `charge.dispute.closed` (without it a won dispute's
 //! Credits are never restored). A delayed payment method completes its session unpaid,
@@ -151,6 +151,15 @@ pub async fn webhook(
         "checkout.session.completed" | "checkout.session.async_payment_succeeded" => {
             granted = settle_session(&state, &mut tx, &object, &event_id, &event_type, &mut facts)
                 .await?;
+        }
+        "payment_intent.canceled" => {
+            let pi = object
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| ApiError::bad_request("payment_intent missing id"))?;
+            Credits::lock_payment_in_tx(&mut tx, pi).await?;
+            sqlx::query("UPDATE credits.purchases SET status = 'failed', stripe_event_id = $2, updated_at = timezone('UTC',now()) WHERE stripe_payment_intent = $1 AND status IN ('pending','abandoned')")
+                .bind(pi).bind(&event_id).execute(&mut *tx).await?;
         }
         "checkout.session.expired" => {
             mark_session_terminal(&mut tx, &object, &event_id, "abandoned", None).await?;

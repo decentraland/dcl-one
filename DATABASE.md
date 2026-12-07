@@ -4753,12 +4753,15 @@ restriction. An inquiry never records a disputed reversal.
 
 The earliest known date among the canonical peer's first profile deployment
 `localTimestamp`, credits enrollment and the first settled card purchase's
-creation decides account age. The profile read targets
+payment time (`purchases.paid_at`) decides account age. The profile read targets
 `https://peer.decentraland.org/content/deployments`, ascending local timestamp,
 profile type, signer pointer, limit one, with a three-second deadline. Missing
 or failed profile evidence supplies no age; no age evidence means new. This
 node's pruned profile history supplies no age evidence. Enrollment counts only
-wallets that started the program.
+the first enrollment (`wallets.enrolled_at`), recorded by both enrollment writers.
+Historical node rows without that evidence stay unknown; wallet creation does not
+establish enrollment age. Imported program registration and purchase-credit
+timestamps supply their respective evidence.
 
 For accounts younger than `NEW_ACCOUNT_CARD_AGE_DAYS` (7 by default), admission
 counts paid, refunded and disputed card purchases by `updated_at` over rolling
@@ -4773,14 +4776,28 @@ New-account non-USD purchases refuse because no USD conversion is authoritative.
 The 403 refusal carries `NEW_ACCOUNT_CARD_LIMIT`, both limits and the smaller
 remaining allowance, floored at zero. Both checkout clients display these amounts.
 
-A definite Stripe client rejection retires the pending row. Transport failures,
-server failures and malformed replies retain it because a payment may exist;
+A definite Stripe client rejection retires only a reservation with exactly one
+provider attempt and no attached provider identifier. The complete form body is
+saved as `card_provider_params` with the initial reservation, and retries submit
+that immutable body. `card_provider_attempts` increments before each network
+call; a concurrent or uncertain earlier attempt prevents rejection cleanup.
+Rows without a saved body refuse resubmission rather than invent parameters.
+Confirmed `payment_intent.canceled` events retire pending intents; retryable
+`payment_intent.payment_failed` events keep reservations and permit settlement.
+Transport failures, server failures and malformed replies retain it because a payment may exist;
 retrying the same request resumes Stripe's idempotent creation. Requests older
 than 23 hours refuse resubmission to stay within Stripe's 24-hour guarantee.
 Pending direct intents remain reserved until their lifecycle ends; reservation
 state is durable across process crashes. Additive step
 `0126_credits_card_admission` adds two nullable columns without changing existing
-purchase facts; the object pass adds their unique request-key index. The import
+purchase facts; the object pass adds their unique request-key index.
+`0127_credits_card_evidence` adds nullable first-enrollment, first-payment,
+saved-provider-body and attempt-count columns without guessing historical dates.
+The object pass adds `credits.imported_card_disputes`, keyed by PaymentIntent
+and dispute id. Its import retains outcomes and inquiry flags without writing
+ledger effects, and records exact wins in `credits.dispute_wins` so delayed
+withdrawal events cannot revoke a won imported dispute. Admission reads these facts through the primary key alongside
+purchases and requires a matching win for each non-inquiry, non-won dispute. The import
 leaves those fields NULL and preserves local values on re-import. Tests cover
 upgrade, re-import, concurrent admission, retries, age, rolling windows, disputes
 and both route families. No performance improvement is claimed or measured.
