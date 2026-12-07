@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useModalEscape } from '../Modal/ModalPortalContext'
+import { useModalEscape } from '../Tooltip/ModalPortalContext'
 import { Button } from '../Button/Button'
 import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
 import { pressedWith } from './pressedWith'
@@ -102,7 +102,9 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
       style={portal ? (position ?? { visibility: 'hidden' }) : undefined}
       onKeyDown={(event) => {
         if (!portal || event.key !== 'Tab' || event.defaultPrevented) return
-        // Resume Tab order from the trigger, since the portal follows the dialog's other controls.
+        // Resume Tab order from the trigger, since the portal follows the dialog's other controls:
+        // Tab moves on from it, and Shift+Tab stops on it, as it does from an inline menu.
+        if (event.shiftKey) event.preventDefault()
         trigger.current?.focus({ preventScroll: true })
         close()
       }}

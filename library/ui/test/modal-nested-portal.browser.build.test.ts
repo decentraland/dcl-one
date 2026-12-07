@@ -39,8 +39,8 @@ async function clickControl(label: string) {
   })
 }
 
-async function pressKey(name: string, virtualKeyCode: number, code = name) {
-  const key = { key: name, code, windowsVirtualKeyCode: virtualKeyCode }
+async function pressKey(name: string, virtualKeyCode: number, code = name, modifiers = 0) {
+  const key = { key: name, code, windowsVirtualKeyCode: virtualKeyCode, modifiers }
   await browser.session.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
   await browser.session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
 }
@@ -183,6 +183,19 @@ describe('when opening an overlay inside a native modal', () => {
     expect(await dialogOpen()).toBe(true)
   })
 
+  it('should stop Shift+Tab from a kebab menu on its trigger', async () => {
+    await browser.session.navigate(browser.origin + '?kind=kebab')
+    await clickControl('Open overlay')
+    await pressKey('Tab', 9)
+    expect(await browser.evaluate('document.activeElement.getAttribute("role")')).toBe('menuitem')
+    await pressKey('Tab', 9, 'Tab', 8)
+    expect(await browser.evaluate('document.activeElement.getAttribute("aria-label")')).toBe(
+      'Open overlay'
+    )
+    expect(await browser.evaluate('!!document.querySelector("[role=menu]")')).toBe(false)
+    expect(await dialogOpen()).toBe(true)
+  })
+
   it('should close only a kebab submenu on Escape, then the menu, then the dialog', async () => {
     await browser.session.navigate(browser.origin + '?kind=submenu')
     await clickControl('Open overlay')
@@ -226,6 +239,7 @@ describe('when opening an overlay inside a native modal', () => {
     })()`)
     await expect.poll(dialogOpen).toBe(true)
     expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(false)
+    expect(await browser.evaluate('document.activeElement.textContent')).toBe('Open overlay')
     await escape()
     await expect.poll(dialogOpen).toBe(false)
   })

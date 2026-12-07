@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useModalEscape } from '../Modal/ModalPortalContext'
+import { useModalEscape } from '../Tooltip/ModalPortalContext'
 import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
 import styles from './ContextMenu.module.css'
 

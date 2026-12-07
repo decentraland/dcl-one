@@ -10,7 +10,7 @@ import {
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './Tooltip.module.css'
-import { useModalEscape } from '../Modal/ModalPortalContext'
+import { useModalEscape } from './ModalPortalContext'
 
 export type TooltipSide = 'right' | 'left' | 'top' | 'bottom'
 export type TooltipAlign = 'start' | 'center' | 'end'

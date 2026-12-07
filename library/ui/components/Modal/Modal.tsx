@@ -4,7 +4,7 @@ import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { CloseButton } from '../CloseButton/CloseButton'
 import styles from './Modal.module.css'
-import { ModalPortalContext } from './ModalPortalContext'
+import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
 
 export type ModalProps = Omit<
   DialogHTMLAttributes<HTMLDialogElement>,
@@ -144,20 +144,19 @@ export function Modal({
 }: ModalProps) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
   // Overlays open inside this dialog, in opening order: Escape closes the last one first.
-  const overlays = useRef(new Map<() => void, boolean>())
-  const register = useCallback((close: () => void, keepPriority = false) => {
-    overlays.current.set(close, keepPriority)
+  const overlays = useRef(new Set<() => void>())
+  const register = useCallback((close: () => void) => {
+    overlays.current.add(close)
     return () => {
       overlays.current.delete(close)
     }
   }, [])
   const modal = useMemo(() => ({ portal: dialog, register }), [dialog, register])
   const dismissOverlay = useCallback(() => {
-    const top = Array.from(overlays.current).at(-1)
-    if (!top) return false
-    const [closeOverlay, keepPriority] = top
-    // A controlled overlay can keep itself open after a dismissal request.
-    if (!keepPriority) overlays.current.delete(closeOverlay)
+    const closeOverlay = Array.from(overlays.current).at(-1)
+    if (!closeOverlay) return false
+    // Dropped before it runs: a controlled overlay that stays open gives the next Escape to the dialog.
+    overlays.current.delete(closeOverlay)
     closeOverlay()
     return true
   }, [])
@@ -165,7 +164,8 @@ export function Modal({
     if (!dismissOverlay() && closeOnEscape) dismiss()
   }
   const pressedOutside = useRef(false)
-  const reopenAfterCancel = useRef(false)
+  // Set when a forced close only dismissed an overlay: the control to focus again once the dialog reopens.
+  const reopenAfterCancel = useRef<{ focus: HTMLElement | null } | null>(null)
   const titleId = useId()
   const descriptionId = useId()
   const dismiss = () => {
@@ -289,7 +289,9 @@ export function Modal({
           event.preventDefault()
           dismissLayer()
         } else {
-          reopenAfterCancel.current = dismissOverlay()
+          const focused =
+            document.activeElement instanceof HTMLElement ? document.activeElement : null
+          reopenAfterCancel.current = dismissOverlay() ? { focus: focused } : null
         }
       }}
       // A close the browser forces (a repeated Escape, a back gesture) cannot be refused: show the
@@ -298,13 +300,18 @@ export function Modal({
         if (event.target !== event.currentTarget) return
         const dialog = event.currentTarget
         const reopen = reopenAfterCancel.current
-        reopenAfterCancel.current = false
+        reopenAfterCancel.current = null
         // The event arrives a task later: a dialog already shown again has nothing to follow.
         if (!open || dialog.open) return
         nativeDialogs.delete(dialog)
         // A forced close that only dismissed an overlay keeps the dialog open.
         if (!reopen && dismissible && closeOnEscape) onClose()
-        else show(dialog)
+        else {
+          show(dialog)
+          // Showing again moves focus to the dialog's first control; put it back where it was.
+          const focus = reopen?.focus
+          if (focus?.isConnected && dialog.contains(focus)) focus.focus()
+        }
       }}
       onPointerDown={(event) => {
         pressedOutside.current =

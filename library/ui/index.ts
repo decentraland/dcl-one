@@ -197,7 +197,6 @@ export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { Modal } from './components/Modal/Modal'
 export type { ModalProps } from './components/Modal/Modal'
-export { useModalPortalTarget } from './components/Modal/ModalPortalContext'
 export * from './components/ModalCard/ModalCard'
 
 export { Toast } from './components/Toast/Toast'
