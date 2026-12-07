@@ -32,7 +32,9 @@ import databases → copy remaining media/configuration → rebuild and verify.
 Start with [Run order](#run-order). Use the [source table](#database-sources)
 for each service and [known limits](#known-limits-and-data-to-check) for omissions.
 The [tool inventory](#tools-and-when-to-use-them) also covers schema upgrades and
-one-off repairs.
+one-off repairs. See [repeat runs](#repeat-runs-deltas-and-full-reads) for each
+source's catch-up support and [before public launch](#before-opening-dcldev-to-the-community)
+for missing data tools, incomplete features and recoverable interruptions.
 
 | Data group | Examples | Action |
 | --- | --- | --- |
@@ -187,6 +189,16 @@ Set `SYNC_PROFILE_MAX_AGE_DAYS=0` to include older profiles; the default is 365 
 Compare the required source records and files with the target and inspect failed downloads. A working
 fetch-on-request alone does not prove a complete stored copy.
 
+**Later profiles and scenes:** content sync already follows new peer deployments
+and persists per-peer positions in `content.server_sync_cursors`, alongside its
+snapshot state. Keep the target database and storage to continue after restart;
+there is no `migrate.py run profiles` command. `SYNC_FROM_TIMESTAMP_MS` is an
+epoch-millisecond lower bound, not a timestamp to advance after each run: a
+positive value excludes older entities from bootstrap. Start at `0` for the
+initial full copy, then let sync manage its positions. A deliberately bounded
+copy can start at a known timestamp, but cannot claim to contain older profiles.
+See [repeat runs](#repeat-runs-deltas-and-full-reads).
+
 **Completion gate:** wait until the initial scene sync has finished, compare the
 required Genesis scene records and files against the source, and resolve failed
 or undecided scene downloads. The [sync metrics](../services/catalyst/docs/metrics/sync.md)
@@ -338,8 +350,8 @@ The existing imports have these coverage limits:
 | MANA-denominated credits are not a node balance | They remain spendable on-chain until expiry; importing them as a second balance would allow double spending. A holder can use the original credit on-chain, but does not see it added to the node's USD credit balance. |
 | Later Apple refunds do not reverse imported credits automatically | In this checkout, Apple purchases import as grants without App Store refund integration. [Pending #1773](https://github.com/decentraland/dcl-one/pull/1773) adds purchase/refund handling, including imported purchases; it is not available here. |
 | Held USD proceeds are not yet an available balance | Credits with a future `available_at` are excluded. The Credits mapping requires waiting until they are available; do not treat them as copied spendable funds. |
-| Unsettled payment intents block handover | The Credits guard refuses `PENDING` and `EXPIRED` intents without proof of release, as well as unresolved payment states listed in its mapping. Expiry alone is not proof that money is settled. |
-| Transaction relay history is not imported | The source history lacks the chain/contract mapping the target requires. Looking up an older relayed transaction in the target cannot rely on this migration to supply its record. |
+| Unsettled payment intents block handover | The Credits guard refuses every `PENDING` and `EXPIRED` intent, as well as unresolved payment states listed in its mapping. It cannot accept release proof; affected records need a separately reviewed release mechanism. Expiry alone is not proof that money is settled. |
+| Transaction relay history is not imported | No source manifest imports old relay records. Preserving API history requires a verified mapping into the target's transaction identities, chains and contracts; copying on-chain receipts alone does not supply that history. |
 
 These limits need resolution or explicit acceptance before a live handover;
 a completed checkpoint does not resolve them.
@@ -409,6 +421,67 @@ Only enable garbage collection after imported rows reference the verified files.
 Retain migration checkpoints and inventories through final acceptance and the recovery window;
 the importer README describes their eventual removal.
 
+### Repeat runs: deltas and full reads
+
+**Resume** means finish an interrupted copy. **Delta** means fetch records added
+or changed after an earlier completed copy. The SQL engine supports both, but
+date filtering exists only on steps that declare a timestamp column (a
+`watermark`) in their `source.toml`. One service can mix delta and full-read
+steps. The following table lists every timestamp-filtered step; **every other
+step in that source reads its whole extract again after completion**.
+
+| Source passed to `migrate.py run` | Steps supporting `--since` | Full reads and special handling |
+| --- | --- | --- |
+| `badges` | `user_progress` | Catalogue and visit rules read in full. Open visits are not imported. |
+| `builder-server` | None | All steps read in full; creator writes must remain closed. Final deletions/URN swaps require the mapping's guarded **Start over**, not just `--restart`. |
+| `camera-reel-service` | None | All image rows read again; use consistent offline DB/file exports. This is not a live incremental photo mirror. |
+| `comms-gatekeeper` | `player_connection` | Other steps read in full; admin and scene-ban sets reconcile imported rows. |
+| `credits-server` | None | All steps read in full, under financial guards. Repeat for held USD earnings once available. |
+| `events` | `event` | Schedules, Going responses, settings and subscriptions read in full; the attendance reconciliation step handles imported responses absent from the source. |
+| `marketplace-favorites-server` | `lists`, `picks` | Picks use creation time, not an edit timestamp. Explicit handover source; excluded from `run all`. |
+| `marketplace-server` | `trades`, `coupons`, `coupon_state` | Trades/coupons use creation time; coupon state uses its check time. Chain changes require the indexes too. Explicit handover source. |
+| `notifications-workers` | `subscription`, `unconfirmed_email`, `opt_out`, `notification`, `broadcast_read`, `broadcast` | Email-confirmation and opt-out reconciliation steps always read whole sets. |
+| `places` | `user_favorite`, `user_like` | Places, World-scene identities and roads read in full. Favorites use creation time. |
+| `referral-server` | `referral_progress`, `referral_progress_viewed` | Separate Redis login-day merge still required; this source runs after Social. |
+| `shop-server` | `outfit_thumbnail`, `outfit`, `notify_request`, `treasury_ledger`, `treasury_pending_refill` | Treasury guard reads in full. Thumbnail/ledger timestamps are creation times. Explicit handover source; outfit-only selection avoids treasury. |
+| `signatures-server` | `rentals` | Rental assets and periods read in full. |
+| `social-service-ea` | `friendships`, `friendship_actions`, `blocks`, `user_mutes`, `communities`, `community_requests`, `community_places`, `community_posts`, `community_post_likes`, `referral_progress`, `referral_progress_viewed`, `referral_emails`, `referral_reward_images` | Settings, ranking metrics and bans read in full. Memberships and the block/mute/post reconciliation sets read whole sets. Several delta steps use action/creation time; they do not track every subsequent edit. |
+| `world-storage-service` | `world_storage`, `player_storage`, `env_variable` | Each has a whole-set reconciliation step for imported removals. |
+| `worlds-content-server` | `world`, `world_scene`, `world_scene_place`, `quota_block` | Permissions reconcile as a whole set. Re-run file copying before the rows; pass the blocked-name export again. |
+
+For the initial approved SQL copy, run the source without a date. For later
+passes, retain `dcl_migration.checkpoint` in the same target database:
+
+```sh
+python3 tooling/migration/migrate.py status
+python3 tooling/migration/migrate.py run events --since last
+# Deliberately re-read a known time range; only timestamped steps are filtered.
+python3 tooling/migration/migrate.py run events --since 2026-12-01T00:00:00Z
+```
+
+A plain repeat `run` also catches up automatically. Interrupted steps resume
+their committed batch cursor; completed timestamped steps re-read from the
+earlier of the last walk's start and last timestamp, minus `--overlap` (default
+`10m`). Set that overlap above the longest source transaction plus timestamp
+clock lag. Finish an interrupted walk before changing its date, or deliberately
+use `--restart`; restarting does not remove stale target rows. Whole-set steps
+stage their entire extract in one transaction and restart that set after failure.
+
+**Delta is not change replication.** A creation-time cursor cannot detect edits
+to an older row, and ordinary steps do not propagate hard deletions. Only the
+manifest's explicit `whole = true` reconciliation steps compare whole sets, with
+ownership checks on what they may remove. Use the authoritative final snapshot
+and deletion reconciliation described above before opening target writes. See
+the [engine's exact resume rules](../tooling/migration/README.md#how-a-step-runs).
+
+File-copy commands have no general `--since` date. Re-run them against the
+matching source snapshot: their inventory avoids copying already recorded
+objects where that copier supports it, and missing objects need the documented
+retry option. Community-picture retries use a repeated command, not `--verify`.
+`worlds-limits` re-reads its supplied configuration export. Mirrors of lists,
+flags and deny lists refresh their configured documents; chain indexers keep
+their own block positions. None uses the SQL importer's timestamp checkpoint.
+
 ## Reference: sources, coverage and temporary data
 
 <details>
@@ -470,6 +543,18 @@ DCL-One's `lists_local`, `feature_flags_local` and `denylist_users_local` tables
 store admin changes made in that deployment. They are not evidence of missing
 .org data. Only treat a production exception as missing if its source and the
 values omitted by the copy have been identified.
+
+#### Connection records already covered
+
+Gatekeeper's `player_connection_info` is already imported into
+`social.player_connections`: the newest observation per normalized wallet,
+including saved IP/device values and dates. The load preserves newer target
+observations and does not replace known values with nulls. Verify the selected
+source records against the target with restricted operator access.
+
+This is covered data, not a missing migration. No separate production store of
+every login has been identified. The extract and load are linked in the
+[Gatekeeper mapping](../tooling/migration/sources/comms-gatekeeper/MAPPING.md).
 
 </details>
 
@@ -533,7 +618,7 @@ The following implementation work is already open. Status was checked on
 
 | Pending change | Checked scope | What it does not establish |
 | --- | --- | --- |
-| [#3700](https://github.com/decentraland/dcl-one/pull/3700), head `de08575a735a` | Builder file copier from the source bucket's `contents/` or a local export into `<STORAGE_ROOT_FOLDER>/item-files`; checksum verification and repair. Builder reads also fall back to the content tree after authorization. | A completed production file transfer. It requires no physical namespace move. |
+| [#3700](https://github.com/decentraland/dcl-one/pull/3700), head `c3a6aa355d58` | Builder file copier from the source bucket's `contents/` or a local export into `<STORAGE_ROOT_FOLDER>/item-files`; checksum verification and repair. Builder reads stay in the item-files tree. | A completed production file transfer. It requires no physical namespace move. |
 | [#3731](https://github.com/decentraland/dcl-one/pull/3731) | Shop outfit-picture copier (`blobs shop-server`) reads `outfit_thumbnails.bytes` directly from the source database; verifies SHA-256/size, records the inventory and adds `--verify`. Documents outfit-only import without treasury. | Availability in this checkout before merge, a completed production transfer, or a financial handover. |
 | [#3643](https://github.com/decentraland/dcl-one/pull/3643), head `a86768cd3c2b` | Separate storage bindings, durable asset bundles/manifests and realm-scoped imposter publications, including published-imposter seeding. | A complete production archive inventory or transfer. Its full activation remains blocked on scratch admission, physical mount identity and shared-filesystem recovery/replacement/restore acceptance. |
 | [#3642](https://github.com/decentraland/dcl-one/pull/3642), head `72d263ae8d64` | Direct gateway content mount with protected-route handling. | Copying files, or proving the mounted deployment's recovery behavior. |
@@ -544,23 +629,6 @@ URLs/checksums with the source. Existing bundle caches are not automatically
 promoted to durable publications by enabling the pending setting. Test required
 independent reads with target fallback/generation disabled. Do not infer an
 additional historical archive or registry history from a missing SQL importer.
-
-#### Connection records already covered
-
-The identified source is Gatekeeper's PostgreSQL table
-`player_connection_info`. The
-[extract](../tooling/migration/sources/comms-gatekeeper/player_connection.extract.sql)
-selects the newest row per normalized wallet, retaining `address`, `ip_address`,
-`device_id`, `created_at` and `updated_at`. The
-[load](../tooling/migration/sources/comms-gatekeeper/player_connection.load.sql)
-writes `social.player_connections`, keeps a newer target observation and does
-not replace known IP/device values with nulls.
-
-This preserves the mapped wallet observation, not a sequence of every login.
-No additional production connection-history store has been identified by this
-guide. There is therefore no evidence here of a separate missing history
-transfer. Compare the selected source rows with the target using restricted
-operator access; keep IP/device values out of public reports.
 
 #### Requirements not established by the checked sources
 
@@ -573,8 +641,10 @@ No production source was established here for onboarding history, historical
 price quotes, additional admin history or a
 separate campaign-stock archive. These are not confirmed migration gaps and
 must not become required implementation work on that basis. The Credits mapping
-does explicitly omit seasonal tables and held proceeds; review those documented
-omissions for a financial handover rather than assuming another campaign store.
+does explicitly omit past seasonal tables and the separate proceeds bookkeeping.
+Held USD earnings are imported on a later pass once available. Review the
+[accepted credits boundaries](adr/2026-12-05-credits-boundaries-at-cutover.md)
+rather than assuming another campaign store.
 
 Credits and transaction relay limits remain in the
 [separate production handovers](#7-handle-explicit-handovers-separately).
@@ -721,3 +791,135 @@ production databases. The `pulse-rust-migration` document concerns runtime
 compatibility, not a production-data import.
 
 </details>
+
+## Before opening dcl.dev to the community
+
+This is the launch checklist, checked against the available code and source
+mappings on **2026-12-07**. It separates missing transfer tools, missing runtime
+features and small interruptions. An imported record count is not a launch
+approval. Resolve each applicable item, or explicitly withhold its affected
+feature from the public offering until it is ready.
+
+**Scope of the check:** the service catalogue was used to locate dependencies;
+Unity Explorer's configured endpoints and their callers were checked at
+[`ad6304ea4f31`](https://github.com/decentraland/unity-explorer/tree/ad6304ea4f315c5eeddcaf530388186aebc62cbe).
+The source mappings cover 16 databases. A repository's presence in a catalogue,
+or an endpoint in current source, does not establish which version is deployed
+or which optional feature is enabled. Match this list with the actual launch
+client, enabled flags and running services before declaring coverage complete.
+No live production inventory or dcl.dev acceptance run is established here.
+
+### 1. Saved data worth preserving whose transfer is incomplete
+
+These items have an identified source or explicit mapping boundary. They are
+not speculative histories inferred from empty target tables.
+
+| Data / affected feature | What is missing in this checkout | Required action and completion check |
+| --- | --- | --- |
+| Builder wearable/emote item files and videos | Row import exists, but its built-in file copier is pending in [#3700](https://github.com/decentraland/dcl-one/pull/3700). | Use that work after merge, or the [mapped external-copy procedure](../tooling/migration/sources/builder-server/MAPPING.md). Copy before item rows; independently compare required hashes/sizes and open item files from the target. Do not infer file presence from the inventory alone. |
+| Shop saved-outfit pictures | Row import exists; the database-byte copier and verification command are pending in [#3731](https://github.com/decentraland/dcl-one/pull/3731). | Copy and verify pictures before outfits. An outfit-only import selects `outfit_thumbnail` and `outfit`; it does not need treasury handover. Confirm target picture URLs. |
+| Accumulated referral login days in Redis | SQL imports progress, but does not read the Redis sets. The [mapping](../tooling/migration/sources/social-service-ea/MAPPING.md#referral-state) gives a separate merge procedure, not a command of this importer. | Before replacing the source, drain its login consumer, freeze writers, import final progress and merge day sets as documented. Compare days for unfinished eligible referrals before enabling target rewards. Skipping this loses accumulated reward progress; it is not disposable session data. |
+| Generated bundles and distant-view pictures | Fetching/seeding exists, but does not prove a complete durable transfer. [#3643](https://github.com/decentraland/dcl-one/pull/3643) adds storage/publication safeguards; [#3642](https://github.com/decentraland/dcl-one/pull/3642) adds direct gateway reads, not a copier. | Inventory required source objects, transfer/seed them and check the target with old-store fallback and generation disabled. Complete the pending storage acceptance checks before relying on it. This is an inventory/transfer and durability requirement, not evidence that another SQL database is missing. |
+| Historical Camera URLs and files outside canonical photo rows | The [Camera importer](../tooling/migration/sources/camera-reel-service/MAPPING.md) covers canonical rows and exact original/thumbnail bytes. It cannot represent arbitrary orphan filenames or guarantee old-origin links. | Inventory actual noncanonical/orphan objects and old links. Preserve required origins/routing or provide a verified transfer path for the identified objects. Check MIME, privacy, original bytes and representative old URLs; an empty exception inventory closes this item without new tooling. |
+| Historical transaction-relay records | Transaction history exists in the source service, but no relay-history importer is among the 16 manifests. | If old transaction lookup is required, reconcile the source records and design/verify their target identity, chain and contract mapping before implementing an importer. Otherwise retain an accessible history service and document that boundary. Existing on-chain transaction receipts and live relay support do not establish an imported API history. |
+
+Provider-held records are a separate boundary, not automatically a missing
+importer. [External service boundaries](#external-service-boundaries) covers
+Discourse topics, newsletter/terms providers, analytics and ClickHouse charts.
+Retain authorized access or arrange a verified transfer when replacing that
+provider. Do not commission a second copy tool merely because provider data is
+outside PostgreSQL.
+
+**Already covered:** latest saved Gatekeeper connection records, community
+memberships/posts, saved Going responses, earned badges and saved progress have
+existing imports. Profiles and published content have existing sync. The checked
+Social database has no community message archive. Unity Explorer keeps chat
+history on the user's device; these server imports do not move it to a different
+client. That is a client-history continuity question, not a missing Social SQL
+table or a reason to wipe the user's existing files.
+
+### 2. Features and dependencies that a data import will not complete
+
+The following are concrete implementation or client-routing limits. They are
+not fixed by copying more rows. Applicability to the public launch depends on
+the client/features actually offered.
+
+| Feature | Checked limitation / user impact | Required action before offering it |
+| --- | --- | --- |
+| Exact-name World blocking | A nonempty source `BLOCKED_WORLD_NAMES` list stops import. The shared name denylist cannot distinguish a blocked `example.eth` from an allowed `example.dcl`. | Implement and verify equivalent deployment/read restrictions, or keep the affected World migration closed. Test blocked names with and without DB rows. Never substitute an empty export to bypass it. See the [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight). |
+| Apple in-app purchases and subsequent refunds | Shop's [pending routes](../services/catalyst/shop/src/lib.rs) return `503` for `/v1/iap/quote`, `/v1/iap/register` and `/v1/iap/verify`. Imported Apple-funded USD grants have no automatic Apple refund reversal. [#1773](https://github.com/decentraland/dcl-one/pull/1773) is pending. | Complete and verify purchase/refund support, including imported purchases, or explicitly withdraw those purchase flows and resolve outstanding refunds. The [credits decision](adr/2026-12-05-credits-boundaries-at-cutover.md) calls this unsupported, not approved permanent scope. |
+| Version-2 seasonal-program API | `/shop-api/v2/credit-program/seasons` is explicitly pending and answers `503`; version 1 and the seasonal runtime exist. | Check the launch clients' actual API version. Implement version 2 if needed, or use the supported version and verify its responses. Do not describe the whole seasonal feature as absent. |
+| Unity Explorer's in-app bug/support ticket submission | The checked client calls `intercom-proxy.<domain>/intercom/tickets`. No matching ticket handler or gateway route was found in DCL-One. The Sites Intercom widget is a different integration. | Retain an explicitly configured working proxy or implement the signed ticket contract and origin checks. Submit a test report and verify receipt before advertising this client feature. Source use is confirmed; production enablement and the launch proxy remain to be verified. |
+| Creator pages still calling .org services | The [production dependency inventory](development.md#production-apis-in-use) records creator Builder, marketplace, content, preview, social and campaign calls outside the node. Copying their data does not redirect those calls. | Configure each offered flow against the intended target and verify requests, reads and writes. A successful preview that still reads .org does not prove dcl.dev has the data; a creator save must not silently alter .org. Retain only explicitly intended external dependencies. |
+| Social compatibility at unusual request/configuration boundaries | The [compatibility inventory](../services/catalyst/tests/fixtures/conformance/social/parity.json) records three `known_gap` entries: HTTP body-reading/rejection timing, unsupported zero/nonfinite WebSocket buffering configurations, and an early-startup subscription `503` where the old listener was not yet open. | Check the actual deployment configuration and launch client retry behavior. Resolve or explicitly accept the applicable differences; these are not proof that friends or communities as a whole are missing. The inventory's other `unverified` entries, including multi-replica recovery and live providers, still need deployment evidence. |
+
+The endpoint check also found existing implementations for the following
+service groups. **These are verification work, not newly discovered missing
+services.** Confirm them end to end against the deployment before claiming the
+corresponding features work:
+
+| Service group used by clients | Existing DCL-One path / implementation | Launch check |
+| --- | --- | --- |
+| Profiles, content, registry, realm selection, Worlds | Content sync, Explore Registry/realms, Worlds routes | Required scenes/profiles/files load from the intended target; chain and access checks are ready. |
+| Places, map, What's On, lists, flags, blocks | Explore routes and configured mirrors | Target discovery works with imported data; moderators/configuration are present and intended external feeds are identified. |
+| Friends, communities, membership, chat relay, voice | Social HTTP/RPC, `catalyst-message-router`, gatekeeper, Pulse/Archipelago and LiveKit | Start separate target sessions; test two members exchanging messages, membership rejection and a fresh call. The relay must be deployed, not merely built. |
+| Photos, badges, notifications | Camera Reel, Social badges and notification persistence/delivery | Target media URLs, achievements and inbox work; new test notices arrive once. Imported inbox history must not be emailed again. |
+| Shop, rentals, favorites, credits, relay, chain RPC | Shop, chain indexes and RPC routes | Test the supported purchase/listing/rental flows on the intended chain; honor financial handover boundaries. |
+| Image conversion, profile images, translation | Social media and profile-image routes | Verify representative image requests and translation with the configured provider. |
+| Sign-in and wallet approvals | Sites authentication and Explore auth requests | Fresh sign-in, signed approvals, callback origins and provider access work on dcl.dev. Copying a profile is not an authentication test. |
+| Wearable creation/review, scene authoring | Builder and the desktop Creator Hub/scene CLI | Verify supported creation/deployment flows. The web scene editor and old server-side scene-project catalogue are outside the accepted [desktop-only scope](adr/2026-11-19-creator-hub-desktop-only.md), not omitted backend migration work. |
+
+External notification subscribers remain an explicit unknown in the
+[Social compatibility inventory](../services/catalyst/tests/fixtures/conformance/social/parity.json).
+Before retiring a producer, identify its actual consumers and verify the
+replacement saves/delivers each required result. Do not migrate SNS/SQS itself,
+and do not infer that local inbox tests cover every external consumer.
+
+### 3. Small, recoverable temporary losses
+
+For these cases, tell users how to retry rather than building a historical-data
+importer. Populating dcl.dev does not itself terminate sessions still on .org.
+
+| Temporary state not carried across | User impact | Recovery / check |
+| --- | --- | --- |
+| Pending sign-in, device pairing and unsubmitted wallet approval requests | A request begun on the old site cannot continue as a target request. | Start it again on dcl.dev; verify the new sign-in/pairing flow. Already submitted transactions require reconciliation before retrying. |
+| Online markers, open sockets and live headcounts | Users reconnect and online counts rebuild. | Reconnect on the target and check the displayed presence. |
+| Incomplete multipart World uploads | An unfinished upload is not a published scene and is not imported. | Upload again through the target and verify the completed deployment. |
+| Process locks and transient worker ownership | Target workers take fresh ownership. | Start the target's jobs after applicable handover checks; never copy leases or replay queues as a shortcut. |
+
+**Do not classify these as minor disposable data:** earned progress, referral
+login days, pending membership requests, email-confirmation links, stream cleanup
+intents, paid operations or unsettled rewards. Their saved records or outcomes
+must be preserved/reconciled. Open badge visit timers can lose unfinished
+qualification; live voice/streaming sessions and in-memory Cast slides need a
+scheduled restart. Explain those interruptions using the
+[session procedures](#temporary-requests-and-live-session-data).
+
+### Other conditions before public activation
+
+- **Choose the data exposure deliberately.** A public development deployment
+  follows the [public-copy exclusions](#public-development-copy-exclusions).
+  Full production imports include private records/secrets; do not turn a
+  restricted full-copy rehearsal into a public site by opening its network.
+- **Close financial obligations separately.** Held USD earnings require later
+  import passes until available; all `PENDING`/`EXPIRED` intents block Credits
+  handover. Uncredited seller proceeds and treasury-held funds require the
+  reconciliation described in the [credits decision](adr/2026-12-05-credits-boundaries-at-cutover.md),
+  which records that the reconciliation has no implementation or named owner.
+  These are not minor session losses and do not require moving payment control
+  just to offer a development site.
+- **State accepted exclusions accurately.** Past seasons/goals and unfinished
+  past-season progress are deliberately not imported under that same decision;
+  seasonal runtime remains. Old signed MANA credits stay spendable on chain
+  until expiry and must not become a second node balance. Published content is
+  separate from retired web scene-project records.
+- **Prove the final copy and intended independence.** Reconcile hard deletions,
+  lifted quota blocks and final permissions; date deltas alone are insufficient.
+  Check required files with old-store fallback disabled where independence is
+  promised, preserve a matched DB/storage backup and rehearse restore. Use the
+  [activation evidence list](#resume-final-verification-and-activation).
+- **Record remaining unknowns before release.** Match the actual deployed
+  service/client versions and feature flags to the checked scope above. Record
+  each applicable gap, its responsible team, resolution or accepted exclusion,
+  and verification result. Source inspection alone does not certify the public
+  deployment or all integrations as ready.

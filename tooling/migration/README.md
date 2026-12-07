@@ -42,6 +42,14 @@ remain the detailed reference for omissions, files and financial limits.
 The guide distinguishes tools in this checkout from pending implementation work;
 neither a missing importer nor a target-only table proves production data is missing.
 
+For each source's timestamp-filtered steps versus full reads, see
+[Repeat runs: deltas and full reads](../../docs/data-migration.md#repeat-runs-deltas-and-full-reads).
+`--since last` catches up completed timestamped steps; other steps still read
+their whole extract. Profiles/scenes use content sync's own saved positions,
+not this SQL engine. The guide's final
+[public-launch section](../../docs/data-migration.md#before-opening-dcldev-to-the-community)
+separates missing copy tools, incomplete features and recoverable session loss.
+
 ## Before a cutover run
 
 - **Blobs first.** Rows that name stored files (builder item contents, camera
