@@ -21,3 +21,6 @@ num-traits = { workspace = true }
 num-derive = "0.4.2"
 num = "0.4"
 anyhow = { workspace = true }
+
+[dev-dependencies]
+rmp-serde = { workspace = true }

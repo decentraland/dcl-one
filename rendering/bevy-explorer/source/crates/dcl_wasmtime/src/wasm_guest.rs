@@ -1272,8 +1272,7 @@ mod tests {
             lines.extend(entities.iter().map(|entity| format!("{what} {entity}")));
         }
         for (component, state) in &crdt.lww {
-            for entity in &state.updates {
-                let entry = &state.last_write[entity];
+            for (entity, entry) in &state.last_write {
                 let value = match entry.is_some {
                     true => hex(&entry.data),
                     false => "deleted".to_owned(),
