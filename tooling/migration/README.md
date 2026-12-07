@@ -31,6 +31,11 @@ For unsupported data or behavior, with reasons and affected use cases, see
 [Missing coverage](../../docs/data-migration.md#missing-coverage-and-affected-use-cases).
 Configuration and execution instructions are in the guide's run order; they are
 not missing logic. Neither document establishes whether a tool has run on dcl.dev.
+Genesis content sync and its completion checks must precede both the
+`comms-gatekeeper` and `world-storage-service` imports: moderation needs active
+scene bindings, and saved storage uses scene records to select its namespace.
+See [content preparation](../../docs/data-migration.md#3-copy-genesis-content-before-dependent-database-imports)
+and the following database-import step.
 
 Other data outside this SQL engine includes transactions-server (its relay
 history has no chain or contract, which

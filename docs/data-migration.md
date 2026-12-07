@@ -101,7 +101,7 @@ mapping, including omissions, source revision, skips and additional prerequisite
 | Friends and communities — [social-service-ea](../tooling/migration/sources/social-service-ea/MAPPING.md) | `SOCIAL_SERVICE_EA_DATABASE_URL` | Settings, friends, blocks, communities, membership/posts and referral records. Saved membership requests also carry over. Copy community pictures after rows. |
 | Invite-a-friend progress — [referral-server](../tooling/migration/sources/referral-server/MAPPING.md) | `REFERRAL_SERVER_DATABASE_URL` | Signup/reward progress and what the user has already viewed. **After social-service-ea**. Recorded login days in Redis need a separate merge to preserve reward progress. |
 | LAND rentals — [signatures-server](../tooling/migration/sources/signatures-server/MAPPING.md) | `SIGNATURES_SERVER_DATABASE_URL` | Rental assets, signed rental listings/agreements and rental periods. Check current ownership and cancellations against the chain. |
-| Saved scene/player data — [world-storage-service](../tooling/migration/sources/world-storage-service/MAPPING.md) | `WORLD_STORAGE_DATABASE_URL` | Values a scene saves for a World or player, plus encrypted scene configuration. **After worlds-content-server**; encrypted values need the original key. |
+| Saved scene/player data — [world-storage-service](../tooling/migration/sources/world-storage-service/MAPPING.md) | `WORLD_STORAGE_DATABASE_URL` | Values a scene saves for a World or player, plus encrypted scene configuration. **After places and worlds-content-server, with Genesis content already synced**; encrypted values need the original key. |
 | Credits and budgets — [credits-server](../tooling/migration/sources/credits-server/MAPPING.md) | `CREDITS_SERVER_DATABASE_URL` | Balances, purchases, money history, studio budgets and grant records. **Separate production handover only**, excluded from `run all`. |
 | Saved outfits and Shop funds — [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, picture references, waitlist and treasury records. Copy outfit pictures first. **Separate production handover only**, excluded from `run all`. |
 | Marketplace offers — [marketplace-server](../tooling/migration/sources/marketplace-server/MAPPING.md) | `MARKETPLACE_SERVER_DATABASE_URL` | Signed buy/sell offers, their assets and coupons. **Separate production handover only**, excluded from `run all`; a second deployment must not execute these offers. |
@@ -148,7 +148,7 @@ states why a separate transfer, reapplication or implementation is needed.
 | Rewards campaigns and stock | No campaign, reward-stock or rewards database source exists. Seasonal Credits goals are target-owned records, not imported campaign state. | Continue an existing campaign with its saved configuration and remaining stock. |
 | Complete presence and operations history | Gatekeeper imports its mapped moderation and saved IP/device records, but no import path covers complete upstream presence archives or operations/audit history. | Investigate a past connection or operator action outside the explicitly imported records. |
 
-Credits also has behavior gaps, detailed in [the separate handover](#6-handle-explicit-handovers-separately):
+Credits also has behavior gaps, detailed in [the separate handover](#7-handle-explicit-handovers-separately):
 MANA-denominated credits are not a node balance, later Apple refunds cannot
 reverse imported credits automatically, and transaction relay history is not
 imported. These are coverage limits, not instructions to run an existing tool.
@@ -195,7 +195,7 @@ and what to restart; it does not change what the existing commands copy.
 
 For a site open to development users, use the public catalogue `mirror` profile
 described above and synthetic test accounts/data. **Leave out every production
-`run` and `blobs` command in steps 2–6 below, including `run all`.** Do not feed
+`run` and `blobs` command in steps 2–7 below, including `run all`.** Do not feed
 production snapshots or storage into that public target. This deliberately does
 not reproduce all production state. A full rehearsal needs a separate restricted
 destination, with access limited to the migration operators.
@@ -244,7 +244,9 @@ columns; with the target URL it compiles loads against empty staging tables and
 rolls back. It does not prove real rows or files will load. Source snapshots must
 match the pinned mappings or be checked for differences before use.
 
-Disable target jobs, external effects and storage GC before loading. Keep
+Disable target user writes, jobs, external effects and storage GC before loading.
+Only the preparation workers explicitly required in steps 3 and 6 are exceptions
+to the job shutdown; external effects and user writes remain disabled. Keep
 `CREATE_WRITES_ENABLED=false` for Builder. Disable mirrors of imported services
 before their loads (`PLACES_MIRROR_UPSTREAM`, `WORLDS_MIRROR_UPSTREAM`,
 `COMMUNITIES_MIRROR_UPSTREAM`, and each mapping's other switches). An events
@@ -282,17 +284,63 @@ Keep GC off between file transfer and row publication: unreferenced copied files
 can otherwise be collected. Do not treat `blob_missing` records or bypass flags
 as evidence of a complete copy.
 
-### 3. Import nonfinancial sources in dependency order
+### 3. Copy Genesis content before dependent database imports
+
+Content deployments, auth chains, profiles and hash-addressed content files come
+from Catalyst peer sync/read-through; the SQL engine does not import `content.*`.
+This is existing runtime copy logic, not a missing importer. Run the required
+content-sync and retry workers for this preparation only; keep target user
+writes, unrelated jobs, external effects, storage collection and content-history
+pruning disabled. The sync process needs `FLEET_JOBS_ENABLED=true`; setting it
+false also disables sync. This does not replace the individual safeguards on
+other jobs and imported-service mirrors.
+
+For a full available bootstrap, enable `SYNC_ENABLED`, configure production peers through `SYNC_SOURCE`
+(or DAO discovery through `SYNC_FROM_DAO`), use `SYNC_FROM_TIMESTAMP_MS=0`, and
+include `profile` and `scene` in `SYNC_ENTITY_TYPES` (empty selects all types).
+Set `SYNC_PROFILE_MAX_AGE_DAYS=0` to include older profiles; the default is 365 days.
+These are usage settings, not development gaps or evidence about a destination's
+current settings. When checking an actual copy, compare the required source
+records and files with the target and inspect failed downloads. A working
+read-through request alone proves only that request, not a complete offline copy.
+
+**Completion gate:** wait until the initial scene sync has finished, compare the
+required Genesis scene records and files against the source, and resolve failed
+or undecided scene downloads. The [sync metrics](../services/catalyst/docs/metrics/sync.md)
+report bootstrap and failed-deployment state, but a ready status alone is not a
+proof that every required scene is stored. Do not proceed to the dependent
+imports with unresolved required scenes.
+
+After active profiles are present, repair their separately named avatar renders:
+
+```sh
+catalyst content repair-profile-snapshots
+```
+
+This uses the target's `DATABASE_URL`, `STORAGE_ROOT_FOLDER` and `SYNC_SOURCE`.
+
+### 4. Import nonfinancial sources in dependency order
 
 For each command below, first execute the same command with `--dry-run`, inspect
 its counts/skips, then execute it without that flag. All other prerequisites must
-already hold, including Builder's external file transfer and `FORUM_URL`.
+already hold, including completed Genesis content preparation in
+[step 3](#3-copy-genesis-content-before-dependent-database-imports), Builder's external file transfer and `FORUM_URL`.
 This is the full sequence for a restricted rehearsal or authoritative replacement;
 public development copies use the exclusions above and do not run this block.
 
 ```sh
 python3 tooling/migration/migrate.py run places
 python3 tooling/migration/migrate.py run worlds-content-server --worlds-blocked-names "$WORLD_BLOCKED_NAMES_FILE"
+```
+
+Before the next commands, verify the imported catalogue's required Genesis scenes
+have their `content.deployments` records and `content.active_pointers` bindings
+from step 3. Comms resolves each scene's admin/ban identity from those records and
+aborts on missing or ambiguous bindings. Saved scene/player data uses those same
+records to choose its scene namespace; importing it early can select a fallback
+namespace instead. Stop and repair missing bindings before either import.
+
+```sh
 python3 tooling/migration/migrate.py run comms-gatekeeper
 python3 tooling/migration/migrate.py run world-storage-service
 python3 tooling/migration/migrate.py run social-service-ea
@@ -311,7 +359,7 @@ excludes all four handover sources above and still needs every file/configuratio
 prerequisite. `--skip-unconfigured` deliberately omits sources; it cannot establish
 that all data was copied. Do not use it to hide an unavailable required source.
 
-### 4. Copy row-dependent media and operator configuration
+### 5. Copy row-dependent media and operator configuration
 
 ```sh
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"
@@ -345,27 +393,8 @@ the [README's command and zero-missing check](../tooling/migration/README.md#bef
 See [events operations](../services/catalyst/docs/events.md) for moderator checks.
 Transfer encryption keys only through deployment secret configuration.
 
-### 5. Rebuild data that has another authority
+### 6. Rebuild chain data and generated caches
 
-Content deployments, auth chains, profiles and hash-addressed content files come
-from Catalyst peer sync/read-through; the SQL engine does not import `content.*`.
-This is existing runtime copy logic, not a missing importer. For a full available
-bootstrap, enable `SYNC_ENABLED`, configure production peers through `SYNC_SOURCE`
-(or DAO discovery through `SYNC_FROM_DAO`), use `SYNC_FROM_TIMESTAMP_MS=0`, and
-include `profile` and `scene` in `SYNC_ENTITY_TYPES` (empty selects all types).
-Set `SYNC_PROFILE_MAX_AGE_DAYS=0` to include older profiles; the default is 365 days.
-These are usage settings, not development gaps or evidence about a destination's
-current settings. When checking an actual copy, compare the required source
-records and files with the target and inspect failed downloads. A working
-read-through request alone proves only that request, not a complete offline copy.
-
-After active profiles are present, repair their separately named avatar renders:
-
-```sh
-catalyst content repair-profile-snapshots
-```
-
-This uses the target's `DATABASE_URL`, `STORAGE_ROOT_FOLDER` and `SYNC_SOURCE`.
 For an existing renderer imposter cache, the separate result importer is:
 
 ```sh
@@ -385,7 +414,7 @@ and test the target's URLs. They are not included in the 16 SQL sources. Explore
 flags/lists, remote denylists and other upstream-fed documents likewise require
 the configuration and completeness checks in Development's upstream inventory.
 
-### 6. Handle explicit handovers separately
+### 7. Handle explicit handovers separately
 
 Only after the source writer freeze, settled in-flight operations, verified
 backup restore, file preparation and disabled target money-moving jobs:
