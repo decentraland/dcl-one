@@ -462,14 +462,17 @@ impl IpfsIo {
                         data.len()
                     );
                     warn!("{message}");
-                    self.failed_remotes.lock_ignore_poison().record(
+                    // asked for again after the retry window, as bytes changed on the way would
+                    // be; but a whole body with other bytes mostly comes from a stored file that
+                    // is broken or chunked another way, which asking again does not change
+                    self.failed_remotes.lock_ignore_poison().record_failure(
                         remote.clone(),
                         None,
+                        false,
                         Instant::now(),
                     );
-                    // bytes cut short or changed on the way: asking again may pass
                     return ipfs_io_read_state
-                        .send_failure(Err(DownloadFailed::reader_error(message, true)));
+                        .send_failure(Err(DownloadFailed::reader_error(message, false)));
                 }
                 content_hash::Check::Unknown => {
                     warn!("`{remote}` is named `{hash}`, which is not a content hash this client checks: not caching it");

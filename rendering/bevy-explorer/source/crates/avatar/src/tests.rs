@@ -401,7 +401,7 @@ fn an_avatar_keeps_its_body_until_the_body_fails() {
     );
     // another body failing does not move this one
     let default_failed = AvatarLoadFailures {
-        bodies: HashSet::from([base_wearables::default_bodyshape_urn()]),
+        bodies: HashMap::from([(base_wearables::default_bodyshape_urn(), false)]),
         ..Default::default()
     };
     assert_eq!(
@@ -414,7 +414,7 @@ fn an_avatar_keeps_its_body_until_the_body_fails() {
 fn a_failed_body_falls_back_to_the_default_body() {
     let body = other_body();
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([body.clone()]),
+        bodies: HashMap::from([(body.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(
@@ -428,13 +428,13 @@ fn an_avatar_whose_body_and_default_body_failed_has_no_body_to_build() {
     let default = base_wearables::default_bodyshape_urn();
     let body = other_body();
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([body.clone(), default.clone()]),
+        bodies: HashMap::from([(body.clone(), false), (default.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(AvatarLoadFailures::body(Some(&failures), body), None);
     // the default body failing alone ends the fallback too
     let failures = AvatarLoadFailures {
-        bodies: HashSet::from([default.clone()]),
+        bodies: HashMap::from([(default.clone(), false)]),
         ..Default::default()
     };
     assert_eq!(AvatarLoadFailures::body(Some(&failures), default), None);
@@ -445,7 +445,7 @@ fn only_the_wearables_that_failed_are_left_out() {
     let hat = urn("urn:decentraland:off-chain:base-avatars:cap");
     let shirt = urn("urn:decentraland:off-chain:base-avatars:f_sweater");
     let failures = AvatarLoadFailures {
-        wearables: HashSet::from([hat.clone()]),
+        wearables: HashMap::from([(hat.clone(), false)]),
         ..Default::default()
     };
     assert!(AvatarLoadFailures::wearable_failed(Some(&failures), &hat));
@@ -697,7 +697,10 @@ fn a_body_that_exhausted_its_fallback_reports_failure_to_the_renderer_host() {
                 disable_dither: false,
             },
             AvatarLoadFailures {
-                bodies: HashSet::from_iter([body.clone(), base_wearables::default_bodyshape_urn()]),
+                bodies: HashMap::from([
+                    (body.clone(), false),
+                    (base_wearables::default_bodyshape_urn(), false),
+                ]),
                 ..Default::default()
             },
         ))
@@ -2272,41 +2275,25 @@ fn failed_bodies_wearables_and_fetches_are_definitive_unless_each_may_pass() {
     let mut failures = AvatarLoadFailures::default();
     assert!(!failures.definitive());
 
-    note_failure(
-        &mut failures.bodies,
-        &mut failures.passing,
-        body.clone(),
-        true,
-    );
-    note_failure(
-        &mut failures.wearables,
-        &mut failures.passing,
-        hat.clone(),
-        true,
-    );
-    failures.fetches = HashSet::from([shirt.clone()]);
-    failures.passing_fetches = HashSet::from([shirt.clone()]);
+    note_failure(&mut failures.bodies, body.clone(), true);
+    note_failure(&mut failures.wearables, hat.clone(), true);
+    failures.fetches = HashMap::from([(shirt.clone(), true)]);
     assert!(!failures.definitive());
 
     // a fetch that may not pass
-    failures.passing_fetches.clear();
+    failures.fetches.insert(shirt.clone(), false);
     assert!(failures.definitive());
-    failures.passing_fetches.insert(shirt);
+    failures.fetches.insert(shirt, true);
     assert!(!failures.definitive());
 
     // a later failure a retry cannot fix stays one, whatever comes after it
-    note_failure(
-        &mut failures.wearables,
-        &mut failures.passing,
-        hat.clone(),
-        false,
-    );
+    note_failure(&mut failures.wearables, hat.clone(), false);
     assert!(failures.definitive());
-    note_failure(&mut failures.wearables, &mut failures.passing, hat, true);
+    note_failure(&mut failures.wearables, hat, true);
     assert!(failures.definitive());
     // as does a body
     let mut failures = AvatarLoadFailures::default();
-    note_failure(&mut failures.bodies, &mut failures.passing, body, false);
+    note_failure(&mut failures.bodies, body, false);
     assert!(failures.definitive());
 }
 

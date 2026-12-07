@@ -67,15 +67,16 @@
 //! 0 once every file is written, and:
 //! - 3 ([`EXIT_INCOMPLETE_AVATAR`]), writing no file, when an avatar could not be drawn
 //!   complete for a reason a retry cannot fix: a failure listed above that is not one of exit
-//!   4's (stderr names the entity and what failed). Among them: a definitive status for a file
-//!   (400, 404, 405, 410, 414 or 451), a file that downloaded and does not parse, a model with
-//!   no scene, a body with no bones.
+//!   4's (stderr names the entity and what failed). Among them: a status that `ipfs`'s
+//!   `failed_remotes::is_definitive` counts as definitive for a file, a file that downloaded
+//!   whole and does not hash to its name or does not parse, a model with no scene, a body with no
+//!   bones.
 //! - 4 ([`EXIT_DOWNLOAD_FAILED`]), writing no file, when an avatar could not be drawn complete
 //!   and every failure is a file that could not be downloaded for a reason that may pass on a
-//!   later run: a connection error, a timeout or stall, a body that could not be read or that
-//!   does not hash to its name, any other status (a 5xx, a 429). Stderr names them as for 3,
-//!   with "could not be downloaded". A file a glTF loader reads for itself (an external
-//!   buffer) reports 3 whatever failed, since the loader's error hides the download's.
+//!   later run: a connection error, a timeout or stall, a body that could not be read, any other
+//!   status (a 5xx, a 429). Stderr names them as for 3, with "could not be downloaded". A file a
+//!   glTF loader reads for itself (an external buffer) reports 3 whatever failed, since the
+//!   loader's error hides the download's.
 //!
 //!   For 3 and 4 the run ends at the first frame at which an avatar has failed, before a
 //!   screenshot is requested, and it ends for every entry: one failed avatar in a payload of
@@ -322,14 +323,20 @@ fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<I
     images.add(image)
 }
 
-/// The exit of a run in which an avatar failed: [`EXIT_INCOMPLETE_AVATAR`] when one of the
-/// failures is one a retry cannot fix, else [`EXIT_DOWNLOAD_FAILED`].
-fn failure_exit(definitive: bool) -> u8 {
-    if definitive {
-        EXIT_INCOMPLETE_AVATAR
-    } else {
-        EXIT_DOWNLOAD_FAILED
-    }
+/// The exit of a frame in which the avatars of `failed` failed, each given as whether one of its
+/// failures is one a retry cannot fix: none when no avatar failed, [`EXIT_INCOMPLETE_AVATAR`]
+/// when one avatar has such a failure, whichever it is, else [`EXIT_DOWNLOAD_FAILED`].
+fn failure_exit(failed: impl IntoIterator<Item = bool>) -> Option<u8> {
+    failed
+        .into_iter()
+        .reduce(|one, other| one || other)
+        .map(|definitive| {
+            if definitive {
+                EXIT_INCOMPLETE_AVATAR
+            } else {
+                EXIT_DOWNLOAD_FAILED
+            }
+        })
 }
 
 fn usage(message: &str) -> AppExit {
@@ -625,8 +632,8 @@ fn drive_capture(
     // complete. The node serves any two pictures of a plausible size, whatever the exit code: a
     // failure exits here, before a screenshot is requested.
     let mut complete = 0;
-    // whether an avatar failed, and whether one of the failures is one a retry cannot fix
-    let mut failed_run = None;
+    // for each avatar that failed, whether one of its failures is one a retry cannot fix
+    let mut failed = Vec::new();
     for live in &booths.live {
         let avatar = *live.booth.avatar;
         let built = builds
@@ -642,7 +649,7 @@ fn drive_capture(
             .flat_map(|(_, _, images)| images)
             .collect();
         let names = files.map(AvatarLoadFailures::sorted);
-        let failed: Vec<&str> = names
+        let failed_files: Vec<&str> = names
             .iter()
             .flatten()
             .flatten()
@@ -654,28 +661,28 @@ fn drive_capture(
                     .map(String::as_str),
             )
             .collect();
-        if !failed.is_empty() {
+        if !failed_files.is_empty() {
             let definitive = files.is_some_and(AvatarLoadFailures::definitive)
                 || images.iter().any(|images| images.definitive);
             eprintln!(
                 "avatar_render: {}: {} failed to load{}",
                 live.entity,
-                failed.join(", "),
+                failed_files.join(", "),
                 if definitive {
                     ""
                 } else {
                     " (could not be downloaded; a later run may pass)"
                 }
             );
-            failed_run = Some(failed_run.unwrap_or(false) || definitive);
+            failed.push(definitive);
             continue;
         }
         if built {
             complete += 1;
         }
     }
-    if let Some(definitive) = failed_run {
-        exit.write(AppExit::from_code(failure_exit(definitive)));
+    if let Some(code) = failure_exit(failed) {
+        exit.write(AppExit::from_code(code));
         return;
     }
 
@@ -736,12 +743,17 @@ fn drive_capture(
 mod tests {
     use super::*;
 
-    /// The node reads these numbers; a failure a retry cannot fix wins over failed downloads.
+    /// The node reads these numbers; a failure a retry cannot fix wins over failed downloads,
+    /// whichever avatar of the frame it belongs to.
     #[test]
     fn a_failed_avatar_exits_3_unless_every_failure_may_pass_on_a_retry() {
-        assert_eq!(failure_exit(true), 3);
-        assert_eq!(failure_exit(false), 4);
         assert_eq!(EXIT_INCOMPLETE_AVATAR, 3);
         assert_eq!(EXIT_DOWNLOAD_FAILED, 4);
+        assert_eq!(failure_exit([]), None);
+        assert_eq!(failure_exit([false]), Some(4));
+        assert_eq!(failure_exit([false, false]), Some(4));
+        assert_eq!(failure_exit([true]), Some(3));
+        assert_eq!(failure_exit([false, true, false]), Some(3));
+        assert_eq!(failure_exit([true, false]), Some(3));
     }
 }

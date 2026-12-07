@@ -974,8 +974,9 @@ async fn a_download_that_does_not_match_its_hash_fails_and_is_not_cached() {
             .err()
             .expect("bytes that are not the hash's fail the read");
         assert!(error.to_string().contains("does not hash to"), "{error}");
-        // bytes cut short or changed on the way: asking again may pass
-        assert!(may_pass(error));
+        // a whole body with other bytes: a stored file that is broken or chunked another way,
+        // which asking again does not change
+        assert!(!may_pass(error));
         assert!(!dir.join(&hash).exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(dir).unwrap();
@@ -1003,6 +1004,7 @@ async fn a_hash_mismatch_is_asked_for_again_after_the_retry_window() {
                 None
             );
             assert_eq!(failed.session_len(), 0);
+            assert!(!failed.may_pass(&url));
         }
         // the next download of the url, answered with the right bytes, is read
         let right = CacheKey::Content(crate::content_hash::raw_cid(b"x"));

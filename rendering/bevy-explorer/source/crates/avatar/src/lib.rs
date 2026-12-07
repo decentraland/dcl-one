@@ -757,16 +757,15 @@ pub struct RetryRenderAvatar;
 /// Each rebuild adds at least one file, so the fallback ends.
 #[derive(Component, Default, Debug)]
 pub struct AvatarLoadFailures {
-    bodies: HashSet<WearableUrn>,
-    wearables: HashSet<WearableUrn>,
-    /// the wearables, defaults too, whose fetch failed in the last pass over the avatar. A build
-    /// passes over them and the next change of the avatar asks again, so no fallback reads it
-    fetches: HashSet<WearableUrn>,
-    /// of the bodies and wearables, the ones whose model could not be downloaded for a reason
-    /// that may pass on a retry (`ipfs::may_pass_on_retry`). Only a capture reads it
-    passing: HashSet<WearableUrn>,
-    /// of the fetches, the ones that may pass on a retry
-    passing_fetches: HashSet<WearableUrn>,
+    /// the failed bodies, each with whether its model could not be downloaded for a reason that
+    /// may pass on a retry (`ipfs::may_pass_on_retry`); only a capture reads that
+    bodies: HashMap<WearableUrn, bool>,
+    /// the failed wearables, each with whether its failure may pass on a retry
+    wearables: HashMap<WearableUrn, bool>,
+    /// the wearables, defaults too, whose fetch failed in the last pass over the avatar, each with
+    /// whether it may pass on a retry. A build passes over them and the next change of the avatar
+    /// asks again, so no fallback reads it
+    fetches: HashMap<WearableUrn, bool>,
 }
 
 /// A body or wearable the avatar failed to build from, and whether its failure may pass on a
@@ -786,22 +785,22 @@ impl AvatarLoadFailures {
         let Some(failures) = failures else {
             return Some(requested);
         };
-        if !failures.bodies.contains(&requested) {
+        if !failures.bodies.contains_key(&requested) {
             return Some(requested);
         }
         let default = base_wearables::default_bodyshape_urn();
-        (!failures.bodies.contains(&default)).then_some(default)
+        (!failures.bodies.contains_key(&default)).then_some(default)
     }
 
     fn wearable_failed(failures: Option<&Self>, urn: &WearableUrn) -> bool {
-        failures.is_some_and(|failures| failures.wearables.contains(urn))
+        failures.is_some_and(|failures| failures.wearables.contains_key(urn))
     }
 
     /// The bodies whose model failed, the wearables whose model failed and the wearables whose
     /// fetch failed, each in order.
     pub fn sorted(&self) -> [Vec<String>; 3] {
         [&self.bodies, &self.wearables, &self.fetches].map(|urns| {
-            let mut urns: Vec<_> = urns.iter().map(ToString::to_string).collect();
+            let mut urns: Vec<_> = urns.keys().map(ToString::to_string).collect();
             urns.sort_unstable();
             urns
         })
@@ -811,10 +810,10 @@ impl AvatarLoadFailures {
     /// be downloaded for a reason that may pass.
     pub fn definitive(&self) -> bool {
         self.bodies
-            .iter()
-            .chain(&self.wearables)
-            .any(|urn| !self.passing.contains(urn))
-            || !self.fetches.is_subset(&self.passing_fetches)
+            .values()
+            .chain(self.wearables.values())
+            .chain(self.fetches.values())
+            .any(|may_pass| !may_pass)
     }
 }
 
@@ -855,36 +854,20 @@ fn record_avatar_failures(
         .entity(avatar)
         .queue_silenced(move |mut entity: EntityWorldMut| {
             let mut failures = entity.take::<AvatarLoadFailures>().unwrap_or_default();
-            let AvatarLoadFailures {
-                bodies,
-                wearables: failed_wearables,
-                passing,
-                ..
-            } = &mut failures;
             if let Some((urn, may_pass)) = body {
-                note_failure(bodies, passing, urn, may_pass);
+                note_failure(&mut failures.bodies, urn, may_pass);
             }
             for (urn, may_pass) in wearables {
-                note_failure(failed_wearables, passing, urn, may_pass);
+                note_failure(&mut failures.wearables, urn, may_pass);
             }
             entity.insert((failures, RetryRenderAvatar));
         });
 }
 
-/// Adds `urn` to the `failed` bodies or wearables, and to `passing` when its failure may pass on
-/// a retry. A failure a retry cannot fix stays one.
-fn note_failure(
-    failed: &mut HashSet<WearableUrn>,
-    passing: &mut HashSet<WearableUrn>,
-    urn: WearableUrn,
-    may_pass: bool,
-) {
-    let first = failed.insert(urn.clone());
-    if !may_pass {
-        passing.remove(&urn);
-    } else if first {
-        passing.insert(urn);
-    }
+/// Adds `urn` to the `failed` bodies or wearables with whether its failure may pass on a retry.
+/// A failure a retry cannot fix stays one.
+fn note_failure(failed: &mut HashMap<WearableUrn, bool>, urn: WearableUrn, may_pass: bool) {
+    *failed.entry(urn).or_insert(may_pass) &= may_pass;
 }
 
 /// Keeps, on the avatar on `avatar`, the wearables whose fetch failed in this pass, each with
@@ -896,14 +879,8 @@ fn note_failed_fetches(
     current: Option<&AvatarLoadFailures>,
     fetches: HashMap<WearableUrn, bool>,
 ) {
-    let passing: HashSet<WearableUrn> = fetches
-        .iter()
-        .filter(|(_, may_pass)| **may_pass)
-        .map(|(urn, _)| urn.clone())
-        .collect();
-    let fetches: HashSet<WearableUrn> = fetches.into_keys().collect();
     let unchanged = match current {
-        Some(current) => current.fetches == fetches && current.passing_fetches == passing,
+        Some(current) => current.fetches == fetches,
         None => fetches.is_empty(),
     };
     if unchanged {
@@ -914,7 +891,6 @@ fn note_failed_fetches(
         .queue_silenced(move |mut entity: EntityWorldMut| {
             let mut failures = entity.take::<AvatarLoadFailures>().unwrap_or_default();
             failures.fetches = fetches;
-            failures.passing_fetches = passing;
             entity.insert(failures);
         });
 }
