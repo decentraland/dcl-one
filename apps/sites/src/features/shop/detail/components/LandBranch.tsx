@@ -996,8 +996,8 @@ function RentalHistory({
     ["land-rental-history", contractAddress, tokenId, page],
     (signal) =>
       fetchRentalListings(
-        // every rental of this LAND (`history`), paged by offset as the rentals service reads it
-        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], history: true, limit: RENTALS_PER_PAGE, offset: (page - 1) * RENTALS_PER_PAGE },
+        // every rental of this LAND (`history`), newest first, paged by offset as the rentals service reads it
+        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], history: true, sortDirection: "desc", limit: RENTALS_PER_PAGE, offset: (page - 1) * RENTALS_PER_PAGE },
         { client: shopClient(), signal },
       ),
     { keepPrevious: true },

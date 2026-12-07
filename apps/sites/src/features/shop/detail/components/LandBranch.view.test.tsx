@@ -165,24 +165,33 @@ describe("the LAND page", () => {
       expect(within(activity).queryByRole("link", { name: "Make an offer" })).toBeNull();
     });
 
-    it("lists every rental of the LAND, a page at a time by offset", async () => {
-      const rentals = Array.from({ length: 14 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+    it("lists every rental of the LAND, newest first, a page at a time by offset", async () => {
+      // created in order: rental 0 first, rental 13 last; each with its own tenant
+      const tenant = (i: number) => evmAddress(`0x${(0x7e0000 + i).toString(16).padStart(40, "0")}`);
+      const rentals = Array.from({ length: 14 }, (_, i) => ({ ...listing("executed", LESSOR, `rental-${i}`), tenant: tenant(i), createdAt: i }));
+      const tenantLink = (i: number) => screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${tenant(i)}` });
       const client = renderLand({
         answers: {
           ...NO_ACTIVITY,
           // without `history` the service keeps only the newest rental of each LAND
           "/v1/rentals-listings": (url: URL) => {
             if (url.searchParams.get("history") !== "true") return { ok: true, data: { results: rentals.slice(0, 1), total: 1 } };
+            // the service orders by creation, oldest first unless asked for `desc`
+            const ordered = url.searchParams.get("sortDirection") === "desc" ? [...rentals].reverse() : rentals;
             const offset = Number(url.searchParams.get("offset") ?? 0);
-            return { ok: true, data: { results: rentals.slice(offset, offset + 12), total: rentals.length } };
+            return { ok: true, data: { results: ordered.slice(offset, offset + 12), total: rentals.length } };
           },
         },
       });
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText(/Showing 1-12\s+of 14/)).toBeInTheDocument();
+      expect(tenantLink(13)).not.toBeNull();
+      expect(tenantLink(0)).toBeNull();
       fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
       expect(await screen.findByText(/Showing 13-14\s+of 14/)).toBeInTheDocument();
+      expect(tenantLink(0)).not.toBeNull();
+      expect(tenantLink(13)).toBeNull();
       expect(client.calls.some((c) => c.url.includes("rentals-listings") && c.url.includes("history=true") && c.url.includes("offset=12"))).toBe(true);
     });
 
