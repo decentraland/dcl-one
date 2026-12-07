@@ -515,12 +515,49 @@ async fn a_grant_is_bounded_by_the_map() {
     assert!(metrics.contains("outcome=\"grant_malformed\""), "{metrics}");
 }
 
-/// An AoI outside its grant and over the budget gets 20, which the engine renews on, not 15.
+/// A handshake may repeat granted parcels up to the grant's area, counted per rect, as an update
+/// may; one more rect is refused with 19.
 #[tokio::test]
-async fn an_aoi_outside_the_grant_and_over_the_budget_is_refused_as_the_grant() {
+async fn a_handshake_may_repeat_granted_parcels_up_to_the_grant_area() {
+    let f = Fixture::new().await;
+    let repeats = |n| aoi(REALM, (0..n).map(|_| rect(0, 0, 0, 0)).collect());
+    let mut srv = f.server();
+    match srv.dispatch(
+        1,
+        channel::RELIABLE,
+        &f.handshake(repeats(4), Some(f.valid_grant().await)),
+        f.now_ms,
+        0,
+    ) {
+        Action::AuthenticatedListener {
+            scope: Some(scope),
+            listener,
+            ..
+        } => {
+            assert_eq!(scope.parcels(), 4);
+            assert_eq!(listener.parcel_count(), 1);
+        }
+        other => panic!("expected a granted listener, got {other:?}"),
+    }
+
+    let mut srv = f.server();
+    let bytes = f.handshake(repeats(5), Some(f.valid_grant().await));
+    let mut action = Action::Ignore;
+    let metrics = crate::pulse::metrics::render_recorded(|| {
+        action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
+    });
+    assert!(is_field_rejection(&action), "{action:?}");
+    assert!(
+        metrics.contains("outcome=\"grant_overlap_over_area\""),
+        "{metrics}"
+    );
+}
+
+/// An AoI outside its grant gets 20, which the engine renews on.
+#[tokio::test]
+async fn an_aoi_outside_the_grant_is_refused_as_the_grant() {
     let f = Fixture::new().await;
     let mut srv = f.server();
-    srv.max_scene_listener_parcels = 8 + SCENE_LISTENER_REALM_BUDGET_COST;
     let bytes = f.handshake(
         aoi(REALM, vec![rect(0, 0, 9, 9)]),
         Some(f.valid_grant().await),
