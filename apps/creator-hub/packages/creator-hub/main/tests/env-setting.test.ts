@@ -3,15 +3,16 @@ import { Env } from '/shared/types/env';
 
 const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
-  override: { value: null as string | null },
+  override: { value: null as string | null, source: null as string | null },
 }));
 
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn() } }));
 vi.mock('../src/modules/config', () => ({ getConfig: mocks.getConfig }));
 vi.mock('../src/modules/electron', () => ({
   getEnvOverride: () => mocks.override.value,
-  setEnvOverride: (value: string | null) => {
+  setEnvOverride: (value: string | null, source: string) => {
     mocks.override.value = value;
+    mocks.override.source = source;
   },
 }));
 
@@ -20,16 +21,17 @@ const { applyEnvSetting } = await import('../src/modules/env-setting');
 describe('applyEnvSetting', () => {
   beforeEach(() => {
     mocks.override.value = null;
+    mocks.override.source = null;
     mocks.getConfig.mockReset();
   });
 
   describe('when the dcl.dev setting is on and no --env argument was given', () => {
-    it('should run the app against dcl-one', async () => {
+    it('should run the app against dcl-one, marked as coming from the settings', async () => {
       mocks.getConfig.mockResolvedValue({ settings: { useDclOneEnv: true } });
 
       await applyEnvSetting();
 
-      expect(mocks.override.value).toBe(Env.DCL_ONE);
+      expect(mocks.override).toEqual({ value: Env.DCL_ONE, source: 'setting' });
     });
   });
 

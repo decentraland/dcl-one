@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import Button from '/@/atoms/Button';
 import Text from '/@/atoms/Text';
 
@@ -12,10 +12,20 @@ import type { BaseTabProps } from '../../types';
 
 import './styles.css';
 
-// The environment the app started with: the dcl.dev setting is read only at startup.
-const runningOnDclOne = env.getEnv() === Env.DCL_ONE;
+/**
+ * The environment the app started with, read once: the dcl.dev setting applies only at startup.
+ * An `--env` launch argument comes back on every restart, so while one is set a restart changes
+ * nothing. In watch mode the Electron process exiting stops the dev server too, so a relaunch
+ * finds nothing to load.
+ */
+const readRunningEnv = () => ({
+  runningOnDclOne: env.getEnv() === Env.DCL_ONE,
+  envFromArgument: env.isEnvFromArgument(),
+  canRelaunch: !import.meta.env.DEV,
+});
 
 const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
+  const [{ runningOnDclOne, envFromArgument, canRelaunch }] = useState(readRunningEnv);
   const handleDevAssetCatalogChange = useCallback(
     (checked: boolean) => {
       updateSettings({ ...settings, useDevAssetCatalog: checked });
@@ -34,7 +44,7 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
     void misc.relaunch();
   }, []);
 
-  const restartPending = !!settings.useDclOneEnv !== runningOnDclOne;
+  const restartPending = !envFromArgument && !!settings.useDclOneEnv !== runningOnDclOne;
 
   return (
     <div className="FormContainer ExperimentalTab">
@@ -51,6 +61,15 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
         >
           {t('modal.app_settings.fields.dcl_one_env.help')}
         </Text>
+        {envFromArgument && (
+          <Text
+            variant="body2"
+            tone="secondary"
+            className="ExperimentalHint"
+          >
+            {t('modal.app_settings.fields.dcl_one_env.argument_in_use')}
+          </Text>
+        )}
         {restartPending && (
           <div className="ExperimentalHint ExperimentalRestart">
             <Text
@@ -59,13 +78,15 @@ const ExperimentalTab = ({ settings, updateSettings }: BaseTabProps) => {
             >
               {t('modal.app_settings.fields.dcl_one_env.restart_pending')}
             </Text>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleRestart}
-            >
-              {t('modal.app_settings.fields.dcl_one_env.restart')}
-            </Button>
+            {canRelaunch && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleRestart}
+              >
+                {t('modal.app_settings.fields.dcl_one_env.restart')}
+              </Button>
+            )}
           </div>
         )}
       </div>

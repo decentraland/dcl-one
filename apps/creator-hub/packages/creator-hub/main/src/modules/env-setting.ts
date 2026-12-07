@@ -5,8 +5,9 @@ import { getConfig } from './config';
 import { getEnvOverride, setEnvOverride } from './electron';
 
 /**
- * Applies the "Use dcl.dev" setting as the environment override, unless an `--env` launch
- * argument already set one. Runs once at startup, before the first window reads the environment.
+ * Applies the "Use dcl.dev" setting as the environment override. Runs once at startup, before
+ * the launch arguments are handled: an `--env` argument then replaces it, and a cold-start
+ * deeplink, which can open the first window, finds the environment already set.
  */
 export async function applyEnvSetting(): Promise<void> {
   if (getEnvOverride()) return;
@@ -14,7 +15,7 @@ export async function applyEnvSetting(): Promise<void> {
     const { settings } = await getConfig();
     if (!settings.useDclOneEnv) return;
     log.info('[Env] Using dcl-one from the app settings');
-    setEnvOverride(Env.DCL_ONE);
+    setEnvOverride(Env.DCL_ONE, 'setting');
   } catch (error) {
     log.warn('[Env] Could not read the environment setting', error);
   }

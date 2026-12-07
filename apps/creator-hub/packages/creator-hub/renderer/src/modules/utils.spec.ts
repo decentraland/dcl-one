@@ -16,6 +16,7 @@ const CONFIGS = {
   'dcl-one': {
     ENVIRONMENT: 'production',
     JUMP_URL: 'https://dcl.dev/jump',
+    PEER_URL: 'https://dcl.dev',
     WORLDS_CONTENT_SERVER_URL: 'https://dcl.dev/worlds-content-server',
   },
 };
@@ -131,6 +132,12 @@ describe('getSceneJumpInDeeplink', () => {
     it('should jump to the World on the dcl-one Worlds server', () => {
       expect(getSceneJumpInDeeplink({ world: 'example-world.dcl.eth', x: 2, y: 1 })).toBe(
         `decentraland://?realm=${DCL_ONE_REALM}&dclenv=org`,
+      );
+    });
+
+    it('should jump to a Genesis City position on the dcl-one catalyst', () => {
+      expect(getSceneJumpInDeeplink({ x: 23, y: -14 })).toBe(
+        `decentraland://?realm=${encodeURIComponent('https://dcl.dev')}&position=23,-14&dclenv=org`,
       );
     });
 

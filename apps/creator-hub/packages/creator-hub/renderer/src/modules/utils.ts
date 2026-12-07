@@ -87,8 +87,12 @@ export const getSceneJumpInDeeplink = (
   { position = false }: { position?: boolean } = {},
 ) => {
   const dclEnv = env.getEnv() === 'dev' ? 'zone' : 'org';
-  if (!location.world)
-    return `decentraland://?position=${location.x},${location.y}&dclenv=${dclEnv}`;
+  if (!location.world) {
+    // A bare position lands in production Genesis City; under dcl-one, the scene is on its catalyst.
+    const realm =
+      env.getEnv() === Env.DCL_ONE ? `realm=${encodeURIComponent(config.get('PEER_URL'))}&` : '';
+    return `decentraland://?${realm}position=${location.x},${location.y}&dclenv=${dclEnv}`;
+  }
   return position
     ? `decentraland://?realm=${deeplinkRealm(location.world)}&position=${location.x},${location.y}&dclenv=${dclEnv}`
     : getJumpInDeeplink(location.world);

@@ -732,7 +732,8 @@
           "toggle": "Usar dcl.dev",
           "help": "Ejecuta Creator Hub contra dcl.dev en lugar de producción: el inicio de sesión, tus NAMEs, la publicación en LAND y Worlds, y Jump in usan dcl.dev. Se aplica al reiniciar. Una opción --env al iniciar tiene prioridad.",
           "restart_pending": "Reinicia Creator Hub para aplicar este cambio.",
-          "restart": "Reiniciar ahora"
+          "restart": "Reiniciar ahora",
+          "argument_in_use": "Una opción --env al iniciar fija el entorno de esta sesión, así que este interruptor se aplica cuando Creator Hub se inicie sin ella."
         },
         "dev_asset_catalog": {
           "toggle": "Usar CDN de activos de desarrollo",

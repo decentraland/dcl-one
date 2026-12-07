@@ -14,15 +14,22 @@ import { getDefaultScenesPath } from '/shared/paths';
 import type { Env } from '/shared/types/env';
 import type { DeploymentLogEntry, RendererErrorLogEntry } from '/shared/types/ipc';
 
-// Store environment override from CLI arguments
-let envOverride: Env | null = null;
+/** Where the environment override came from: an `--env` launch argument or the app settings. */
+export type EnvSource = 'argument' | 'setting';
 
-export function setEnvOverride(value: Env | null) {
-  envOverride = value;
+let envOverride: { env: Env; source: EnvSource } | null = null;
+
+export function setEnvOverride(value: Env | null, source: EnvSource = 'argument') {
+  envOverride = value ? { env: value, source } : null;
 }
 
 export function getEnvOverride(): Env | null {
-  return envOverride;
+  return envOverride?.env ?? null;
+}
+
+/** Whether an `--env` launch argument picked the environment, which the settings can't change. */
+export function isEnvFromArgument(): boolean {
+  return envOverride?.source === 'argument';
 }
 
 export function getHome() {
@@ -79,13 +86,6 @@ const isOpenable = ({ protocol, hostname }: URL) =>
   EXTERNAL_SCHEMES.has(protocol) || (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname));
 
 /** Opens an https, mailto, `decentraland://` or loopback http link with the OS; rejects any other. */
-/** Restarts the app: quitting runs the before-quit cleanup, whose exit then starts it again. */
-export function relaunch() {
-  log.info('[App] Relaunch requested');
-  app.relaunch();
-  app.quit();
-}
-
 export async function openExternal(url: string) {
   if (!URL.canParse(url) || !isOpenable(new URL(url))) {
     throw new Error('Refused to open a link outside the allowed schemes');

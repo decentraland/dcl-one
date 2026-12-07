@@ -155,8 +155,8 @@ app
     await runMigrations();
     log.info(`[App] Ready v${app.getVersion()}`);
 
-    handleAppArguments(process.argv);
     await applyEnvSetting();
+    handleAppArguments(process.argv);
 
     initIpc({
       beforeQuitCleanup: async () => {

@@ -205,6 +205,7 @@ export interface MobileDebugBroadcastResult {
 
 export interface Ipc {
   'electron.getEnvOverride': () => Env | null;
+  'electron.isEnvFromArgument': () => boolean;
   'electron.getUserDataPath': () => string;
   'electron.getDefaultScenesPath': () => string;
   'electron.getAppVersion': () => Promise<string>;
