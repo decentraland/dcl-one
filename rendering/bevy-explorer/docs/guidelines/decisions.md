@@ -1826,12 +1826,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   clips that open and close the glider, and other clients that play the animation hear them too.
   unity-explorer plays them for the local player only. The idle and moving loops are the scene's
   own audio sources, kept on the player around the glider: they fade with distance and pan with
-  the camera, as the one-shots at the avatar do. unity-explorer plays them at the glider of every
-  avatar on the avatar mixer; here they play for the local player only, on purpose: other players
-  hear the opening and closing sounds, and their gliders need no loops.
+  the camera, as the one-shots at the avatar do, but on the scene sounds' curve `(1 - d / 75)²`,
+  where the one-shots take the movement sounds' `1 / d` (below). unity-explorer plays them at the
+  glider of every avatar on the avatar mixer; here they play for the local player only, on
+  purpose: other players hear the opening and closing sounds, and their gliders need no loops.
   - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
-    four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
-    plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
+    four on the avatar mixer. The loops' level changes every tick, and `MovementAnimation.sounds`
+    starts one-shots with no volume of their own, so the loops stay scene audio sources, which
+    play on the Scene bus.
   - The loops' level follows the player's published horizontal velocity, scene pushes included;
     unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
     scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
@@ -1845,6 +1847,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
     avatar. Blocking and banning don't reach the loops either way: they play for the local player
     only, whom neither hides.
+- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
+  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
+  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
+  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
+  beside `MovementAnimation.sounds`, which the scene sets per sound.
+- **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
+  unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
+  32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
+  inverse-distance law (gain `1 / d`, halved by each doubling of distance), so here the gain is
+  `1 / d` itself: it matches the keys and needs no key table. From 32 m both fade to 0 at 50 m
+  on a cubic Hermite that starts on the slope of `1 / d`, so the fade leaves it without a kink
+  (the arithmetic is on `Rolloff::fade`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
