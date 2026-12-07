@@ -120,7 +120,8 @@ static PROFILED_SCOPES_SHARED: LazyLock<ProfiledScopesShared> =
 /// One recording thread's accumulation of the frame under way.
 struct ThreadFrameSlot {
     frame: Mutex<FrameAccumulations>,
-    /// Set as the thread ends. The next fold or clear takes what is left and drops the slot.
+    /// Set as the thread ends. The next fold takes, or the next clear discards, what is left, and
+    /// drops the slot.
     ended: AtomicBool,
 }
 
