@@ -463,22 +463,24 @@
   /* The web shop-card is responsive from the design's 220px to 420px wide: the grids keep their columns at 220px at
      least, and the card stops at 420px in a wider one. */
   .catalogue {
+    --shop-card-thumb-height: 188px;
+
     max-width: 420px;
   }
 
   /* The web shop-card: the thumbnail fills the card's width at the design's fixed 188px height, the item image
      centred in it, so a card is the same height in every grid and a wide column does not make it taller. */
   .catalogue > .thumb {
-    height: 188px;
+    height: var(--shop-card-thumb-height);
     aspect-ratio: auto;
   }
 
-  /* The item-card's shadow (shadow=true): a 7px bar of Pale Black, 12px in from each side at the thumbnail's
+  /* The web shop-card's item-card draws its shadow: a 7px bar of Pale Black, 12px in from each side at the thumbnail's
      bottom, blurred, so a haze shows under the thumbnail. The design's export is its background, stretched to the box
      it gives the blurred bar (7px around it, 7.29% past each side); the thumbnail is drawn over its top half. */
   .thumbShadow {
     position: absolute;
-    top: calc(188px - 14px);
+    top: calc(var(--shop-card-thumb-height) - 14px);
     left: calc(var(--dcl-space-12) - (100% - 24px) * 0.0729);
     width: calc((100% - 24px) * 1.1458);
     height: 21px;

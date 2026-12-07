@@ -17,7 +17,7 @@ import {
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
-import thumbShadow from './thumb-shadow.svg'
+import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
 /** The router's link, passed in so the card opens its item under any router. */

@@ -9348,6 +9348,10 @@
         {
           "name": "slider-handle.webp",
           "kind": "regular"
+        },
+        {
+          "name": "thumb-shadow.svg",
+          "kind": "regular"
         }
       ]
     },
@@ -11012,10 +11016,6 @@
         },
         {
           "name": "ShopCard.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "thumb-shadow.svg",
           "kind": "regular"
         }
       ]
@@ -17812,7 +17812,7 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "sha256": "102385c92ff97134817912208ed3e52b936de8ae330e0aa7042b69504d0e09ad"
+      "sha256": "4e39987f5714c2c2ef39b88c232f01c85e707a36501182c0870e1abd4d37a4b9"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
@@ -19435,6 +19435,10 @@
       }
     },
     {
+      "path": "library/ui/assets/thumb-shadow.svg",
+      "sha256": "7f7b766828ac75ee5d1cfcf5e96728aa0a914bbe27647816444f766fc9c4b63b"
+    },
+    {
       "path": "library/ui/components/AnimatedBackground/AnimatedBackground.module.css",
       "sha256": "a016665633e10a79f097ea309a849d8a03f96f8e0c5691536dbc4cd32cea9394"
     },
@@ -20008,15 +20012,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "02dd76239484cd5f967183a9f0a5e2d9b15f91693f518e83598890d90ed6b6fb"
+      "sha256": "1a454a1ae0f13f549a3e17e464993bc784eb2eda5b7d5c8e82c2df31ad1dbb10"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "fe9b40e5a3e3e8ea73f064a8af876e3c60212348072bdf3d17114a68bc72efe4"
-    },
-    {
-      "path": "library/ui/components/ShopCard/thumb-shadow.svg",
-      "sha256": "7f7b766828ac75ee5d1cfcf5e96728aa0a914bbe27647816444f766fc9c4b63b"
+      "sha256": "5ec15ed347fe47b7572213fe7caa3791a65775562d5e54da4b1cd4a9ad4a8651"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -75725,32 +75725,32 @@
     },
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
-      "to": "library/ui/components/ShopCard/ShopCard.module.css",
+      "to": "library/ui/assets/thumb-shadow.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
-      "to": "library/ui/components/ShopCard/ShopCard.module.css",
+      "to": "library/ui/assets/thumb-shadow.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
-      "to": "library/ui/components/ShopCard/ShopCard.module.css",
+      "to": "library/ui/assets/thumb-shadow.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
-      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "to": "library/ui/components/ShopCard/ShopCard.module.css",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
-      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "to": "library/ui/components/ShopCard/ShopCard.module.css",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
-      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "to": "library/ui/components/ShopCard/ShopCard.module.css",
       "kind": "test:runtime"
     },
     {
@@ -90955,7 +90955,7 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/components/ShopCard/thumb-shadow.svg",
+      "to": "library/ui/assets/thumb-shadow.svg",
       "kind": "test:asset"
     }
   ]

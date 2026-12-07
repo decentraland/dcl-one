@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { NAME_PRICE_SLIDER_MAX, ShopNamesFilters, namePriceAt, namePricePosition } from './ShopNamesFilters'
@@ -60,5 +61,76 @@ describe('ShopNamesFilters', () => {
     const { onOnSale } = filters()
     fireEvent.click(screen.getByRole('switch', { name: 'Only NAMEs on sale' }))
     expect(onOnSale).toHaveBeenCalledWith(false)
+  })
+})
+
+/** The page's loop: an applied range comes back as the filters' bounds (the URL), and a chip can clear them. */
+function Page({ onPrice }: { onPrice: (range: { minPrice: string; maxPrice: string }) => void }) {
+  const [range, setRange] = useState({ minPrice: '', maxPrice: '' })
+  return (
+    <>
+      <ShopNamesFilters
+        hrefs={HREFS}
+        minPrice={range.minPrice}
+        maxPrice={range.maxPrice}
+        onPrice={(next) => {
+          onPrice(next)
+          setRange(next)
+        }}
+        priceProblem={() => null}
+        onSale
+        onOnSale={vi.fn()}
+      />
+      <button type="button" onClick={() => setRange({ minPrice: '', maxPrice: '' })}>
+        Clear price
+      </button>
+    </>
+  )
+}
+
+describe('ShopNamesFilters, as the page feeds the applied range back', () => {
+  it('keeps the focus on a handle moved with the keyboard, step after step', () => {
+    const onPrice = vi.fn()
+    render(<Page onPrice={onPrice} />)
+    const handle = screen.getByRole('slider', { name: 'Minimum price' })
+    handle.focus()
+    for (const position of ['1', '2']) {
+      fireEvent.keyDown(handle, { key: 'ArrowRight' })
+      fireEvent.change(handle, { target: { value: position } })
+      fireEvent.keyUp(handle, { key: 'ArrowRight' })
+      expect(handle.isConnected).toBe(true)
+      expect(document.activeElement).toBe(handle)
+    }
+    expect(onPrice).toHaveBeenLastCalledWith({ minPrice: '220', maxPrice: '' })
+  })
+
+  it('keeps the focus in Min after Enter applies it', () => {
+    render(<Page onPrice={vi.fn()} />)
+    const min = screen.getByRole('textbox', { name: 'Minimum price in MANA' })
+    min.focus()
+    fireEvent.change(min, { target: { value: '5' } })
+    fireEvent.submit(screen.getByRole('form', { name: 'Price in MANA' }))
+    expect(min.isConnected).toBe(true)
+    expect(document.activeElement).toBe(min)
+    expect(min).toHaveValue('5')
+  })
+
+  it('empties the boxes when the bounds are cleared from outside, as a chip or Back does', () => {
+    render(<Page onPrice={vi.fn()} />)
+    const min = screen.getByRole('textbox', { name: 'Minimum price in MANA' })
+    fireEvent.change(min, { target: { value: '5' } })
+    fireEvent.submit(screen.getByRole('form', { name: 'Price in MANA' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear price' }))
+    expect(min).toHaveValue('')
+  })
+
+  it('applies a handle left without letting go once, not twice', () => {
+    const onPrice = vi.fn()
+    render(<Page onPrice={onPrice} />)
+    const handle = screen.getByRole('slider', { name: 'Maximum price' })
+    handle.focus()
+    fireEvent.change(handle, { target: { value: '100' } })
+    fireEvent.blur(handle, { relatedTarget: document.body })
+    expect(onPrice).toHaveBeenCalledTimes(1)
   })
 })
