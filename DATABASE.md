@@ -126,6 +126,30 @@ node that accepted it. A new deployment or a replay of that manifest fails
 validation. The `content_sync_manifest_rejections_total` counter reports peer
 rejections with the reason `declaration_limit` or `invalid_cid`.
 
+## Triggers across areas
+
+A trigger on one area's table that runs another area's function puts that
+function's work inside every write it fires on: the writer's transaction pays
+its time, holds its locks and fails with its errors. `docs/table-edges.toml`
+`[triggers]` lists each one, and `tooling/table-edge-check.py` fails on a
+trigger the list lacks. The same check reads the body of every schema function
+as SQL of the area that owns the function, so a table it names in another
+area's schema is an edge in `[edges]` like any other.
+
+| Write to | Runs | Fires |
+| --- | --- | --- |
+| `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
+| `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
+| `explore.event` | `social.note_ranking_rebuild` | a truncate |
+| `shop.land_data` | `land_authz.lock_name_rank_writer`, `land_authz.order_long_names` | each statement |
+| `shop.land_data` | `land_authz.rank_land_name` | each row, and a truncate |
+| `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
+| `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
+| `content.denylist`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
+
+The time these functions add to their writes is not measured. Measure the
+write with and without the trigger before changing one.
+
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
@@ -330,14 +354,20 @@ Shop mirrors and the fence:
   leaves a fresh table alone. A build that left a network out, whether found
   at a restart or just made, is looked at again after at most 10 min, with no
   jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
-  publish marker alone (a fresh `folded_block`, as the owned-items reads of
-  the nft index do), and hands the same answer to the rebuild: the schedule
-  and the rebuild cannot disagree on which networks are published. Each pass
-  is one keyed read of `shop.item_neighbors_meta` and the two cursor rows,
-  plus a second meta read after a rebuild. A pass that fails (a database
-  error, or the fence refusing the swap after a lease handoff) waits the
-  interval, doubled for each failure in a row and capped at 6 h: 6 h at the
-  default.
+  publish marker alone: a fresh `folded_block` on the chain the catalogue
+  serves on that network, mainnet or testnet, as the owned-items reads
+  check it. It hands the same answer to the rebuild, so the schedule and the
+  rebuild cannot disagree on which networks are published. Unlike those
+  reads, the rebuild reads the holdings in a later transaction: while a walk
+  is ahead of its fold, a build can take the rows of the next fold,
+  committed but not yet published, while `source_folded_block_*` names the
+  published block (harmless for statistical neighbours; the blocks are only
+  checked for NULL). Each pass is one keyed read of
+  `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
+  after a rebuild. A pass that fails (a database error, the cursors' read
+  included, or the fence refusing the swap after a lease handoff) builds
+  nothing and waits the interval, doubled for each failure in a row and
+  capped at 6 h: 6 h at the default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
@@ -880,6 +910,16 @@ the database clock; the status response observes the cursor and that clock
 together. Both
 request and listing SQL gate the history function behind a `CASE` membership
 check, so a wallet absent from `logsPermissions` does not pay for that probe.
+
+A refresh of an already published LAND index has a 60-second live deadline,
+including RPC, ingest and folding. Its fold sets PostgreSQL statement and
+transaction timeouts from the remaining deadline before taking locks; the
+transaction timeout releases locks even if the client abandons the query.
+Committed ingest ranges survive a timeout and the next pass resumes them, but a
+timed-out pass does not advance the publication. The initial unpublished replay
+retains its 1800-second per-statement fold budget. Repeated slow refreshes leave
+readers unavailable when their freshness windows expire (330 seconds for scene
+rewards, 10 minutes for Lambda LAND readers); they never renew stale evidence.
 
 Timestamp repair runs after live ingest and ownership publication, consuming
 only the remaining request budget within a 30-second deadline and applying
@@ -3216,9 +3256,10 @@ contract ("Builder chain state workload"). The feature switch reads, never
 writes, `explore_api.feature_flags` (`app`, `document`) and
 `explore_api.feature_flags_local` (`app`, `name`, `value`) for app
 `builder` on the caller's connection, each by its primary key (or its
-prefix), once per publication, submission and validator call, and decides
-with `shared::feature_flags` (on only for the boolean `true`); Explore's
-flags mirror writes the `builder` document.
+prefix), once per publication, submission and validator call, through
+`shared::feature_flags::stored`, which holds both statements, and decides
+on its snapshot (on only for the boolean `true`); Explore's flags mirror
+writes the `builder` document.
 
 Invariants:
 
@@ -4143,7 +4184,9 @@ removed during maintenance. Authority errors remain undecided.
 
 Access edits commit a unique revision and database-clock cutoff to
 `social.world_access_rechecks` in the same transaction. Community closures persist
-retry intent before their advisory wakeups. The primary's `comms-room-maintenance`
+retry intent before their advisory wakeups: Worlds reads the allow-list worlds
+listing the community, and one statement makes their rows due. Both writes are
+functions of `comms::gatekeeper::revocation`, which Worlds calls. The primary's `comms-room-maintenance`
 pass shares one room inventory between 16 due edits and a rotating batch of 16
 live worlds. Cutoffs stay after success so an old token cannot regain access by
 reconnecting. World tokens carry
@@ -5688,8 +5731,10 @@ databases, without resetting wallet, photo or notification data.
 Credits keeps its own in-memory feature-flag snapshots, fetched with the
 configured Credits audience outside SQL transactions. Social's persisted
 `dapps` answer and Explorer's site answer cannot authorize these rewards.
-Local flag overrides remain in `explore_api.feature_flags_local`; missing
-remote policy is retryable rather than a completed photo decision.
+Local flag overrides remain in `explore_api.feature_flags_local`, read for
+both apps in one statement by `shared::feature_flags::local_overrides_of` on
+the gate's connection; missing remote policy is retryable rather than a
+completed photo decision.
 
 `credits.captcha_attempts` holds a wallet's failure count and most recent
 failure time. Three failures block claims for 24 hours from the last failure;
@@ -8511,8 +8556,9 @@ builder (`market::items::build_items_query`).
   them for 10 rows.
 
   The page and the total run with nested loops off (`SET LOCAL
-  enable_nestloop = off`), set back to the default after each
-  (`items::fetch_items`). A page that walks an index to its LIMIT expects
+  enable_nestloop = off`). After each, the transaction's own value is put
+  back, whatever the caller set (`items::fetch_items`). A page that walks
+  an index to its LIMIT expects
   to stop early. Custom plan or generic, the planner then puts the winners
   on a Nested Loop's inner side and scans all of them again for each item
   it walks. Under a price range few items meet, that is every item times
@@ -11365,8 +11411,9 @@ On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
 `first=24`, `skip=0`) reads `shop.account_listing_token` and
 `shop.account_listing_offer` once a build is active. So does the on-sale
 page of every seller: `isOnSale=true` with no owner and no other filter,
-with `first + skip` at most 1,000 (`LISTED_PAGE_WINDOW`; `first` is at most
-100 on every read). See "The page of every seller" below.
+with `first` above 0 and `first + skip` at most 1,000 (`LISTED_PAGE_WINDOW`;
+`first` is at most 100 on every read). Both take an explicit
+`sortBy=newest`, the default sort. See "The page of every seller" below.
 
 **The rows.** A token row exists while a seller has an open legacy order or
 a static-live v3 offer leg on a token. It holds:
@@ -11396,14 +11443,15 @@ global flag.
 
 **The page of every seller** is the reader above without the seller, on the
 request snapshot:
-1. The first statement reads the contracts' index bumps, with no signer. For each network it also reads the signers whose index rose past the trade cursor, with the venue bits of each, as two arrays in caller order.
-2. The page statement reads the table once and decides each owned row as the Account page does. A row's bumps are its contract's together with its own seller's, which it finds at its seller's position in the arrays: an array lookup, not a subquery per row.
+1. The first statement reads the contracts' index bumps, with no signer. For each network it also reads the signers whose index rose past the trade cursor, with the venue bits of each: one grouped read per network gives two arrays in caller order. Past 16 signers on either network (`LISTED_SIGNER_CAP`) there is no page statement, and the request reads the exact page (fallback reason `signers`).
+2. The page statement reads the table once and decides each owned row as the Account page does. A row's bumps are its contract's together with its own seller's, which it finds at its seller's position in the arrays: an array lookup, not a subquery per row. The lookup walks the array, so it costs rows times signers: about 2.7 ms a signer at today's size, 405 ms in all with 100 signers. The dev database's trade history holds no signer bump on either network, so in practice the arrays are empty.
 3. It keeps the rows on sale in a materialized CTE. The page is a top-N sort of them in page order, cut to the `first`/`skip` window. The total counts them up to 100,001 and is capped at 100,000, as the live reader's is.
-4. There is no custody merge. A lessor's LAND that the rentals venue holds is on sale on that lessor's page only, as with the live reader without an owner.
-5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order, where the live reader leaves it undefined.
+4. There is no custody merge: LAND that the rentals venue holds is not attributed to its lessor here, as with the live reader without an owner.
+5. The keys hydrate as on the Account page. Rows tied on mint time, contract and token keep the chain and kind order. The live reader orders every page of these filters the same way, past the window too, so a client paging across 1,000 (or an owner's across 24) neither repeats nor skips a tied row.
 
 No index orders every seller's rows, so the page sorts every row on sale.
-The statement keeps to the table's sequential scan, which reads ahead:
+The statement keeps to the table's sequential scan, which reads ahead (a test
+asserts this plan):
 - It selects `kind`, which no covering index holds.
 - The scan filters on the row's own columns only, below `OFFSET 0`. The offer probe applies above it. With the probe costed inside the scan, the planner chose a scan of the whole page index instead. Such a scan reads one page at a time: on the dev database, 2,567 cold reads took 1.05 s.
 
@@ -11683,6 +11731,53 @@ in two parts, as such an owner's page is now read), and its capped total
 with no category 7 to 8 s. A statement
 repeated on one connection is planned generically from its sixth run: that
 plan took 1.0 s for the 78 ms page and 1.3 to 1.6 s for the price-sorted one.
+
+An owner's read that looks each candidate's orders up (`isOnSale=false`,
+page and total, or a sort by price or listing time without `isOnSale`)
+reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
+tokens of the unexpired NFT orders the owner signed: `shop.trades` by
+signer, each trade's sent token looked up by its trade
+(`idx_trade_assets_trade`; `OFFSET 0` keeps the lookup per trade, which a
+join would turn into a hash of every sent asset for an owner with thousands
+of expired listings). Each candidate's listing lookup is gated by
+`b.owner <> <owner> OR <token> IN owner_v3`, which the planner evaluates as
+a one-time filter over a hashed subplan: a token of the owner's outside the
+set skips the lookup. Every `unified_trades` row, composed live or copied
+into the listing legs, takes its signer, kind, expiry, network, contract
+and token from one such trade and its sent asset, and trades are only
+inserted, so the set holds every key the lookup can find for a candidate
+the owner holds; a candidate held by another wallet (a lessor's LAND, held
+by the rentals venue) is looked up as before. The set is only read through
+`IN`: a MATERIALIZED CTE is estimated at one row, and joined it would drive
+a nested loop over the candidates. These reads also put `OFFSET 0` on the
+legacy order lookup: without it a generic plan pulls the lookup up into a
+join on the owner's open orders, materializes them and scans them again
+for every candidate (1.01 million rows removed, 235 ms, on a seller with
+1,400 open orders). A large owner's page sorted by price reads its listed
+part from `on_sale` and its unlisted part through the gate, whose CTE joins
+the statement's prefix.
+
+Measured on the development deployment's data (PostgreSQL 18, warm cache,
+`first=48`, wearables newest `isOnSale=false`, page and total of four
+owners, each pair before and after on one snapshot with identical rows; ms
+and shared buffers):
+
+| Owner | Total before | Total after | Page before | Page after |
+|---|---|---|---|---|
+| 1,400 open legacy orders | 130 ms, 29 k | 37 ms, 16 k | 137 ms, 35 k | 48 ms, 21 k |
+| 2,300 live v3 listings, 5,700 signed | 791 ms, 113 k | 68 ms, 20 k | 785 ms, 117 k | 69 ms, 24 k |
+| 400 tokens | 366 ms, 34 k | 12 ms, 4 k | 408 ms, 35 k | 15 ms, 6 k |
+| 8,200 tokens | 368 ms, 122 k | 175 ms, 72 k | 73 ms, 5 k | 68 ms, 5 k |
+
+The generic plans match these within noise, except the 8,200-token owner's
+page (243 ms, 114 k: per-token work, no order lookup). The worst first load (total
+and page) of these owners over seven not-for-sale shapes went from 1.86 s
+to 0.41 s. The NAMEs page of the listings' signer went from 4 to 6–13 ms
+(`owner_v3` reads its 5,700 signed trades).
+`the_owner_gate_reads_what_the_per_candidate_lookup_reads` compares both
+forms row for row and
+`an_owners_listings_gate_each_candidate_lookup_in_both_plans` checks the
+custom and generic plans.
 
 The earlier seed (3.0M Polygon tokens, 3,500 legacy orders, no v3 listing)
 gave, before and after the per-source windows: newest wearables 1,605 ms to
@@ -12147,6 +12242,8 @@ Where the Account listing guards are installed, the reset also needs Account cap
 ### LAND fold statistics and plans
 
 The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
+
+Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds and analyzes the whole log again. A pass does not publish while `LAND_AUTHZ_STOP_BLOCK` holds the index short of the confirmed head, when the head moves more than `HEAD_LAG_BLOCKS` during the pass, or before a full replay is recorded. A network held or lagging before its rebuild is published therefore shows the ANALYZE once per pass in `pg_stat_statements`: the old per-pass cost, limited to those states. Once published, a held or lagging pass keeps the previous `folded_block` and folds without it, so a published network shows none.
 
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
@@ -12869,3 +12966,68 @@ The sale fold and collections projection publish their network's contribution in
 Both writers use the native signal query. It caps each network before discarding sales without an attributable creator. The publisher counts that same materialized input and logs the network, window start and cap when the count reaches 50,000. Tomorrow’s window is a prefix of that same capped sequence. Attribution follows the latest eligible Issue at or before the sale’s position. Each valid u128 price contributes to an exact numeric sum. Only ordering and display clamp the sum to u128. A changed network replaces its contributions and removes withdrawn rows. Sales-only updates can reuse the previous approved roster. An advance over empty blocks can advance the proof without rebuilding either window.
 
 A relevant change to sale executions or assets, catalogue items, collection URNs, or historical Issues changes a transactional witness. The witness table uses at most 128 slots per network. Sales, items, collections and NFT writers use separate slot ranges. Each source statement marks its affected networks in network order, including multi-row updates and network moves. Writers whose backend IDs select the same slot in the same range serialize there. A transaction that modifies several source tables still follows its own statement order. The request first admits the catalogue, trades and both sale publications. On the same snapshot it checks all four markers, the exact UTC start, and the witnesses. Missing or obsolete coverage uses the existing tally. A repair also changes the native 30-day fallback memo key. If the coverage or page query fails, its savepoint rolls back and the request runs the tally on the admitted snapshot without memoizing it. Mirror and subgraph readers keep their existing admission and tally. Profile lookup happens after ranking and the sales freshness deadline is checked before the response.
+
+## Scene reward programs and receipts
+
+`credits.scene_reward_programs`, `credits.scene_reward_receipts` and
+`credits.scene_reward_name_days` hold what
+ops approved for a studio's scene to pay players and every reward paid
+(`shop::credits::scene_rewards`). All three arrive through the additive object pass.
+
+- Workload: programs are a handful per studio, written by operators a few
+  times a day. Receipts grow by one row per reward paid, bounded by each
+  program's ceiling and caps (estimate: thousands per program per day at
+  most, unmeasured). A grant reads one program and one receipt by primary
+  key, the studio's balance from `studio_budget_entries_studio_idx`, receipt
+  counts restricted to the active caps' day and recipient over
+  `(program_id, reward_day, recipient)` and `(program_id, recipient)`
+  (the optional daily and lifetime counts are skipped when their caps are
+  off), and, for a program requiring a NAME, the
+  recipient's tokens (at most 256) in `credits.scene_reward_name_days` by its
+  primary key. Its location evidence comes through the owners' queries that
+  `serve` attaches (`serve_adapters::SceneRewardEvidence`), on the grant's
+  own connection: the active scene at the pin (`worlds.world_scenes` by its
+  world key and parcel, joined to `worlds.worlds.blocked_since`, or
+  `content.active_pointers` and `content.deployments` for Genesis City,
+  unless denied). World rewards also apply the shared World name policy
+  (`BLOCKED_WORLD_NAMES` and the memoized `banned-names` list) and the
+  content denylist's authoritative read on that connection. A scene or
+  content authority read that fails leaves evidence unavailable; the name
+  list retains its shared refresh and fallback policy. These checks run
+  before preparation and again under the payment locks. Other location
+  evidence includes a world's owner and deployment or streaming permission
+  holders (two primary-key probes), and the LAND and Estate roles over at
+  most 400 approved parcels, at the current publication and five minutes
+  before the database clock, replayed
+  from `land_authz.authz_event` by `authz_event_token_idx` and
+  `authz_event_account_idx`. A single statement reads both histories and
+  readiness; transfers clear token approvals and update operators. Missing
+  history, unpublished authorization changes or a publication older than
+  `land_authz::SCENE_REWARD_FOLD_WINDOW` (330 seconds) leave eligibility
+  unknown. This covers the maximum 240-second pause, the 60-second live
+  pass deadline and 30 seconds of historical repair. A live pass exceeding
+  its deadline ends without extending the publication; an initial replay
+  with no published fold keeps its existing longer fold budget and cannot
+  supply eligibility. The publication follows the index
+  confirmation policy; it does not claim the unconfirmed chain head. The
+  Shop reads none of those tables itself.
+- Invariants: a reward is paid at most once per (program, outcome,
+  recipient), enforced by the receipt's primary key; its credit is one
+  `credits.ledger` row (unique `ledger_id`) and one `grant` entry of the
+  studio's budget, all written in one transaction with the program's
+  `issued_cents`, which never passes `ceiling_cents` (`CHECK`). A grant takes
+  the studio row, then the program row, then the wallet row, so concurrent
+  grants of one studio serialize and a budget is never overdrawn. A Genesis
+  City approval is all set or all null and only on a `main` program.
+  `credits.scene_reward_name_days` keys one NAME token to at most one
+  reward of a program per UTC reward day, whoever holds the token; its row
+  is written with the receipt it names, under the program's row lock, and
+  the receipt keeps the token and the block the NAME authority answered at.
+- Omitted relationship constraint: the receipt's `scene_id` and `deployer`
+  are the observation of the location's scene at payment time, kept as
+  facts without a foreign key, since the scene is retired by a later publish.
+  Neither table is ever deleted from.
+- Operator creates and changes record the authenticated actor and program
+  snapshot in `ops.admin_audit` in the same transaction. Audit failure rolls
+  back the configuration write.
+- Not imported: the TS import does not read or write these tables.
