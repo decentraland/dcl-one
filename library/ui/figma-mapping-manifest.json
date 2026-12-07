@@ -16,6 +16,132 @@
       ]
     },
     {
+      "setId": "3959:1973",
+      "name": "SearchBar",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "product": {
+          "type": "VARIANT",
+          "default": "web",
+          "options": [
+            "web",
+            "explorer"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "idle",
+          "options": [
+            "idle",
+            "history",
+            "predictive",
+            "not-found",
+            "results-shop",
+            "results-blog"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "15798:45751",
+          "name": "state=idle, product=web",
+          "props": {
+            "product": "web",
+            "state": "idle"
+          }
+        },
+        {
+          "id": "3959:1986",
+          "name": "state=history, product=web",
+          "props": {
+            "product": "web",
+            "state": "history"
+          }
+        },
+        {
+          "id": "3959:2007",
+          "name": "state=predictive, product=web",
+          "props": {
+            "product": "web",
+            "state": "predictive"
+          }
+        },
+        {
+          "id": "3961:2062",
+          "name": "state=not-found, product=web",
+          "props": {
+            "product": "web",
+            "state": "not-found"
+          }
+        },
+        {
+          "id": "15714:20",
+          "name": "state=results-shop, product=web",
+          "props": {
+            "product": "web",
+            "state": "results-shop"
+          }
+        },
+        {
+          "id": "15715:14",
+          "name": "state=results-blog, product=web",
+          "props": {
+            "product": "web",
+            "state": "results-blog"
+          }
+        },
+        {
+          "id": "15805:246",
+          "name": "state=idle, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "idle"
+          }
+        },
+        {
+          "id": "15805:255",
+          "name": "state=history, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "history"
+          }
+        },
+        {
+          "id": "15805:274",
+          "name": "state=predictive, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "predictive"
+          }
+        },
+        {
+          "id": "15805:316",
+          "name": "state=not-found, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "not-found"
+          }
+        },
+        {
+          "id": "15805:320",
+          "name": "state=results-shop, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "results-shop"
+          }
+        },
+        {
+          "id": "15805:347",
+          "name": "state=results-blog, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "results-blog"
+          }
+        }
+      ]
+    },
+    {
       "setId": "4275:1730",
       "name": "spinner",
       "page": "",
@@ -715,6 +841,46 @@
       ]
     },
     {
+      "setId": "8711:15094",
+      "name": "Dropdown",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "Property 1": {
+          "type": "VARIANT",
+          "default": "Idle",
+          "options": [
+            "Idle",
+            "Blocked",
+            "Opened"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "8711:15095",
+          "name": "Property 1=Idle",
+          "props": {
+            "Property 1": "Idle"
+          }
+        },
+        {
+          "id": "8711:15100",
+          "name": "Property 1=Opened",
+          "props": {
+            "Property 1": "Opened"
+          }
+        },
+        {
+          "id": "8711:15115",
+          "name": "Property 1=Blocked",
+          "props": {
+            "Property 1": "Blocked"
+          }
+        }
+      ]
+    },
+    {
       "setId": "8711:19210",
       "name": "progress-bar",
       "page": "",
@@ -1151,6 +1317,34 @@
       ]
     },
     {
+      "setId": "9826:4254",
+      "name": "Modal&Img",
+      "page": "",
+      "kind": "component",
+      "properties": {},
+      "variants": [
+        {
+          "id": "9826:4254",
+          "name": "Modal&Img",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "setId": "10204:4821",
+      "name": "ModalPlusCheckbox",
+      "page": "",
+      "kind": "component",
+      "properties": {},
+      "variants": [
+        {
+          "id": "10204:4821",
+          "name": "ModalPlusCheckbox",
+          "props": {}
+        }
+      ]
+    },
+    {
       "setId": "10652:4243",
       "name": "SmartItemBadge",
       "page": "",
@@ -1253,6 +1447,34 @@
           "props": {
             "Property 1": "Away"
           }
+        }
+      ]
+    },
+    {
+      "setId": "13113:503",
+      "name": "Modal&Img",
+      "page": "",
+      "kind": "component",
+      "properties": {},
+      "variants": [
+        {
+          "id": "13113:503",
+          "name": "Modal&Img",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "setId": "13113:504",
+      "name": "ModalSingleCTA",
+      "page": "",
+      "kind": "component",
+      "properties": {},
+      "variants": [
+        {
+          "id": "13113:504",
+          "name": "ModalSingleCTA",
+          "props": {}
         }
       ]
     },
