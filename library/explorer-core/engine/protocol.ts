@@ -1091,8 +1091,8 @@ export interface LobbyStageReadyMessage {
 }
 
 /** The lobby stage looks this session offers (scene → page), by `LOBBY_STAGE_PRESETS` id, the
- *  default one first. Sent once the engine has read its feature flags, and again with each report of
- *  the lobby's region. A stored choice that is not among them shows the first. */
+ *  default one first. Sent once the engine has read its feature flags, and again with each hello
+ *  and each report of the lobby's region. A stored choice that is not among them shows the first. */
 export interface LobbyStagePresetsMessage {
   kind: 'lobbyStagePresets'
   ids: string[]

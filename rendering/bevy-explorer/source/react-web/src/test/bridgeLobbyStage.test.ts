@@ -3,8 +3,8 @@
 // told the offer. The engine's ECS is a fake that keeps components as plain records.
 import { describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
-import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
-import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
+import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
+import type { FeatureFlag, PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 
 const ecs = vi.hoisted(() => {
   type Record_ = Record<string, unknown>
@@ -71,7 +71,14 @@ vi.mock('../../bridge-scene/src/bevy-api', () => ({ BevyApi: api }))
 
 const LOBBY = { x: 0, y: 0, width: 1920, height: 1080 }
 
-/** A fresh bridge whose engine answers the looks on offer with `offer` (undefined: an engine without the call). */
+/** The lobby backgrounds flag whose payload offers these looks, the first one as the default. */
+function flagOffering(ids: string[]): FeatureFlag {
+  const names = ids.map((id) => LOBBY_STAGE_PRESETS.find((p) => p.id === id)?.name ?? id)
+  const value = JSON.stringify({ default: names[0], available: names })
+  return { name: LOBBY_BACKGROUNDS_FLAG, on: true, variant: { name: 'config', enabled: true, payload: { type: 'json', value } } }
+}
+
+/** A fresh bridge whose engine's flag offers the looks `offer` answers (undefined: an engine without the call). */
 async function openLobby(offer: (() => Promise<string[]>) | undefined) {
   vi.resetModules()
   ecs.reset()
@@ -79,7 +86,8 @@ async function openLobby(offer: (() => Promise<string[]>) | undefined) {
   for (const key of Object.keys(api)) delete api[key]
   const setLobbyStage = vi.fn(async (_stage: unknown) => undefined)
   api.setLobbyStage = setLobbyStage
-  if (offer != null) api.getLobbyStagePresets = offer
+  const getFeatureFlags = vi.fn((_names: string[]) => offer!().then((ids) => [flagOffering(ids)]))
+  if (offer != null) api.getFeatureFlags = getFeatureFlags
   const { registerAvatarPreview } = await import('../../bridge-scene/src/domains/avatarPreview')
   const handlers = new Map<string, (msg: PageToScene) => void>()
   const sent: SceneToPage[] = []
@@ -93,10 +101,11 @@ async function openLobby(offer: (() => Promise<string[]>) | undefined) {
   const report = (stagePreset?: string): void => handlers.get('engineViewport')!({ kind: 'engineViewport', region: 'lobby', rect: LOBBY, dpr: 1, stagePreset } as PageToScene)
   const shown = (): unknown[] => setLobbyStage.mock.calls.map(([stage]) => (stage as { preset: string } | null)?.preset ?? null)
   const told = (): string[][] => sent.filter((m) => m.kind === 'lobbyStagePresets').map((m) => (m as { ids: string[] }).ids)
-  return { hello, report, shown, told }
+  return { hello, report, shown, told, getFeatureFlags }
 }
 
 const settled = async (): Promise<void> => {
+  await Promise.resolve()
   await Promise.resolve()
   await Promise.resolve()
 }
@@ -105,6 +114,7 @@ describe('the lobby stage and the looks on offer', () => {
   it('draws no stage until the engine has said what it offers, then the default look for a choice not offered', async () => {
     let answer: (ids: string[]) => void = () => undefined
     const h = await openLobby(() => new Promise<string[]>((resolve) => (answer = resolve)))
+    expect(h.getFeatureFlags).toHaveBeenCalledWith(['alfa-lobby-backgrounds'])
     h.report('halloween-2026')
     expect(h.shown()).toEqual([])
     expect(h.told()).toEqual([])

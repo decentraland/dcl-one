@@ -1,5 +1,9 @@
-/** Every look the engine has, in its order. Which of them a session offers, and which one is the
- *  default, the engine says (`lobbyStagePresets`): the `alfa-lobby-backgrounds` feature flag decides. */
+import { flagJsonPayload } from './featureFlags'
+import type { FeatureFlag } from './generated'
+
+/** Every look the engine has, in the order a session offers them. `name` is what the
+ *  `alfa-lobby-backgrounds` feature flag calls the look, so renaming one hides it from a payload
+ *  that names it. */
 export const LOBBY_STAGE_PRESETS = [
   { id: 'game-world', name: 'Game World' },
   { id: 'halloween-2026', name: 'Halloween 2026' },
@@ -32,4 +36,35 @@ export const NO_STAGE_CHOICE = ''
 export function chosenStagePreset(stored: string | null | undefined, offered: readonly string[]): string | null {
   if (stored != null && offered.includes(stored)) return stored
   return offered[0] ?? null
+}
+
+export const LOBBY_BACKGROUNDS_FLAG = 'alfa-lobby-backgrounds'
+const BACKGROUNDS_VARIANT = 'config'
+
+/** The ids of the looks a session offers, the default one first. The flag's `config` variant
+ *  carries `{ "default": "Game World", "available": ["Game World", "Halloween 2026"] }`, both
+ *  optional, looks by name. Without a payload, or when it names no look, every look is offered. */
+export function offeredStagePresets(flag: FeatureFlag | undefined): string[] {
+  const config = backgroundsConfig(flagJsonPayload(flag, BACKGROUNDS_VARIANT))
+  const named = (config?.available ?? []).length > 0 ? LOBBY_STAGE_PRESETS.filter((p) => config?.available?.includes(p.name)) : []
+  const looks = named.length > 0 ? named : [...LOBBY_STAGE_PRESETS]
+  const first = looks.findIndex((p) => p.name === config?.default)
+  if (first > 0) looks.unshift(...looks.splice(first, 1))
+  return looks.map((p) => p.id)
+}
+
+/** Null for a payload of another shape. A key is found by its exact name, else whatever its case,
+ *  and a number or boolean where a name belongs is read as its text. */
+function backgroundsConfig(payload: unknown): { default: string | null; available: string[] | null } | null {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null
+  const entries = Object.entries(payload)
+  const field = (name: string): unknown => (entries.find(([key]) => key === name) ?? entries.find(([key]) => key.toLowerCase() === name))?.[1]
+  const fallback = field('default')
+  const available = field('available')
+  if (!isName(fallback) || !(available == null || (Array.isArray(available) && available.every(isName)))) return null
+  return { default: fallback == null ? null : String(fallback), available: available == null ? null : available.map((name) => (name == null ? '' : String(name))) }
+}
+
+function isName(value: unknown): value is string | number | boolean | null | undefined {
+  return value == null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
 }

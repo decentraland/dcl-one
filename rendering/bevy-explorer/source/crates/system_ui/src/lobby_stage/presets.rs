@@ -1,11 +1,10 @@
 //! Positions and rotations are in the stage's own frame: the origin one metre above the avatar's
 //! feet, +x to the camera's right, +y up, +z towards the camera.
 //!
-//! [`PRESETS`] lists every look. Which of them a session offers, and which comes first (the
-//! default), is [`offered`]: the `alfa-lobby-backgrounds` feature flag names them by display name.
+//! [`PRESETS`] lists every look. Which of them a session offers, and which is the default, the
+//! system scene decides from the `alfa-lobby-backgrounds` feature flag.
 
 use bevy::{math::EulerRot, prelude::*};
-use common::feature_flags::{FeatureFlags, FlagVariant};
 
 /// `position.y` is measured from the floor surface.
 pub struct StageProp {
@@ -83,8 +82,6 @@ pub(crate) struct Snow {
 
 pub struct StagePreset {
     pub id: &'static str,
-    /// The name the feature flag and the settings page call it by.
-    pub(crate) name: &'static str,
     pub backdrop: &'static str,
     /// Screen height, from the bottom, where the floor has fully dissolved into the backdrop.
     pub blend_screen_height: f32,
@@ -356,7 +353,6 @@ const CANDLE_LIGHT: Color = Color::srgba(1.0, 0.72, 0.38, 1.0);
 pub const PRESETS: &[StagePreset] = &[
     StagePreset {
         id: "game-world",
-        name: "Game World",
         backdrop: "embedded://lobby_stage/game_world_backdrop.jpg",
         blend_screen_height: 0.445,
         blend_depth: 4.85,
@@ -383,7 +379,6 @@ pub const PRESETS: &[StagePreset] = &[
     },
     StagePreset {
         id: "halloween-2026",
-        name: "Halloween 2026",
         backdrop: "embedded://lobby_stage/halloween_backdrop.jpg",
         blend_screen_height: 0.445,
         blend_depth: 4.85,
@@ -412,7 +407,6 @@ pub const PRESETS: &[StagePreset] = &[
     },
     StagePreset {
         id: "holidays-2026",
-        name: "Holidays 2026",
         backdrop: "embedded://lobby_stage/holidays_backdrop.jpg",
         blend_screen_height: 0.341,
         blend_depth: 4.85,
@@ -543,131 +537,6 @@ pub fn preset(id: &str) -> &'static StagePreset {
     PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[0])
 }
 
-pub(crate) const AVAILABILITY_FLAG: &str = "alfa-lobby-backgrounds";
-const AVAILABILITY_VARIANT: &str = "config";
-
-/// The flag's payload: `{"default":"Game World","available":["Game World","Halloween 2026"]}`,
-/// both optional, looks by display name.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Availability {
-    pub default: Option<String>,
-    pub available: Option<Vec<String>>,
-}
-
-/// The flag's payload, or None when the flag carries none: its variant is not `config`, the
-/// payload is not JSON, is empty, or does not parse. Neither the flag being on nor the variant
-/// being enabled is asked for; the variant's name decides.
-pub(crate) fn availability(flags: &FeatureFlags) -> Option<Availability> {
-    variant_availability(flags.variant(AVAILABILITY_FLAG).as_ref())
-}
-
-fn variant_availability(variant: Option<&FlagVariant>) -> Option<Availability> {
-    let variant = variant.filter(|v| v.name == AVAILABILITY_VARIANT)?;
-    let payload = variant.payload.as_ref()?;
-    if !payload.kind.eq_ignore_ascii_case("json") || payload.value.is_empty() {
-        return None;
-    }
-    let parsed = parse_availability(&payload.value);
-    if parsed.is_err() {
-        warn!("lobby backgrounds: the feature flag's payload is not the expected JSON");
-    }
-    parsed.ok().flatten()
-}
-
-/// `Ok(None)` for a JSON `null`. A key is found by its exact name, else whatever its case; a
-/// number or boolean where a name belongs is read as its text.
-fn parse_availability(raw: &str) -> Result<Option<Availability>, ()> {
-    let json: serde_json::Value = serde_json::from_str(raw).map_err(|_| ())?;
-    if json.is_null() {
-        return Ok(None);
-    }
-    let object = json.as_object().ok_or(())?;
-    let field = |name: &str| {
-        object.get(name).or_else(|| {
-            object
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value)
-        })
-    };
-    let text = |value: &serde_json::Value| match value {
-        serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(text) => Ok(Some(text.clone())),
-        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => Ok(Some(value.to_string())),
-        _ => Err(()),
-    };
-    let default = field("default").map(text).transpose()?.flatten();
-    let available = match field("available") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Array(names)) => {
-            let mut kept = Vec::with_capacity(names.len());
-            for name in names {
-                // a null names no look
-                kept.push(text(name)?.unwrap_or_default());
-            }
-            Some(kept)
-        }
-        Some(_) => return Err(()),
-    };
-    Ok(Some(Availability { default, available }))
-}
-
-/// The looks a session offers, the default one first.
-pub(crate) fn offered(config: Option<&Availability>) -> Vec<&'static StagePreset> {
-    let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
-    resolve(&names, config)
-        .into_iter()
-        .filter_map(|name| PRESETS.iter().find(|p| p.name == name))
-        .collect()
-}
-
-/// `names` narrowed to the available ones, in their own order, with the default moved to the
-/// front. Names match exactly, case and spaces included.
-fn resolve<'a>(names: &[&'a str], config: Option<&Availability>) -> Vec<&'a str> {
-    let available = filter(names, config.and_then(|c| c.available.as_deref()));
-    let Some(default) = config
-        .and_then(|c| c.default.as_deref())
-        .filter(|name| !name.is_empty())
-    else {
-        return available;
-    };
-    let Some(index) = available.iter().position(|name| *name == default) else {
-        warn!(
-            "Default lobby background \"{default}\" is not available, using \"{}\"",
-            available.first().copied().unwrap_or_default()
-        );
-        return available;
-    };
-    let mut ordered = available;
-    let first = ordered.remove(index);
-    ordered.insert(0, first);
-    ordered
-}
-
-fn filter<'a>(names: &[&'a str], available: Option<&[String]>) -> Vec<&'a str> {
-    let Some(available) = available.filter(|a| !a.is_empty()) else {
-        return names.to_vec();
-    };
-    let kept: Vec<&str> = names
-        .iter()
-        .copied()
-        .filter(|name| available.iter().any(|a| a == name))
-        .collect();
-    for name in available {
-        if !names.contains(&name.as_str()) {
-            warn!(
-                "Lobby background \"{name}\" from the feature flag is not configured, skipping it"
-            );
-        }
-    }
-    if kept.is_empty() {
-        // never leave the lobby without a backdrop
-        warn!("None of the lobby backgrounds from the feature flag are configured, offering all of them");
-        return names.to_vec();
-    }
-    kept
-}
-
 /// A flicker's intensity at `seconds`: eased from each key to the next, as a curve whose keys
 /// have flat tangents, and looping after the last key.
 pub(crate) fn flicker(keys: &[(f32, f32)], seconds: f32) -> f32 {
@@ -705,27 +574,6 @@ pub fn mirrored_rotation(degrees: Vec3) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::feature_flags::FlagPayload;
-
-    const NAMES: &[&str] = &["Default", "Arena", "Night"];
-
-    fn config(default: Option<&str>, available: Option<&[&str]>) -> Availability {
-        Availability {
-            default: default.map(str::to_owned),
-            available: available.map(|names| names.iter().map(|n| (*n).to_owned()).collect()),
-        }
-    }
-
-    fn variant(name: &str, kind: &str, value: &str, enabled: bool) -> FlagVariant {
-        FlagVariant {
-            name: name.to_owned(),
-            enabled,
-            payload: Some(FlagPayload {
-                kind: kind.to_owned(),
-                value: value.to_owned(),
-            }),
-        }
-    }
 
     #[test]
     fn unknown_preset_falls_back_to_the_first() {
@@ -734,130 +582,12 @@ mod tests {
     }
 
     #[test]
-    fn presets_have_distinct_ids_and_names() {
+    fn presets_have_distinct_ids() {
         for (i, a) in PRESETS.iter().enumerate() {
             for b in &PRESETS[i + 1..] {
                 assert_ne!(a.id, b.id);
-                assert_ne!(a.name, b.name);
             }
         }
-    }
-
-    #[test]
-    fn every_look_is_offered_in_order_without_a_config() {
-        assert_eq!(resolve(NAMES, None), NAMES);
-        let ids: Vec<&str> = offered(None).iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["game-world", "halloween-2026", "holidays-2026"]);
-    }
-
-    #[test]
-    fn only_available_looks_are_kept_in_their_own_order() {
-        let c = config(None, Some(&["Night", "Default"]));
-        assert_eq!(resolve(NAMES, Some(&c)), ["Default", "Night"]);
-    }
-
-    #[test]
-    fn available_names_that_are_not_looks_are_skipped() {
-        let c = config(None, Some(&["Arena", "Unknown"]));
-        assert_eq!(resolve(NAMES, Some(&c)), ["Arena"]);
-    }
-
-    #[test]
-    fn every_look_is_offered_when_no_available_name_is_a_look() {
-        let c = config(None, Some(&["Unknown"]));
-        assert_eq!(resolve(NAMES, Some(&c)), NAMES);
-    }
-
-    #[test]
-    fn every_look_is_offered_when_available_is_empty() {
-        let c = config(None, Some(&[]));
-        assert_eq!(resolve(NAMES, Some(&c)), NAMES);
-    }
-
-    #[test]
-    fn the_default_moves_first_and_the_rest_keep_their_order() {
-        let c = config(Some("Night"), None);
-        assert_eq!(resolve(NAMES, Some(&c)), ["Night", "Default", "Arena"]);
-    }
-
-    #[test]
-    fn the_default_moves_first_among_the_available_looks() {
-        let c = config(Some("Night"), Some(&["Arena", "Night"]));
-        assert_eq!(resolve(NAMES, Some(&c)), ["Night", "Arena"]);
-    }
-
-    #[test]
-    fn the_order_is_kept_when_the_default_is_not_available() {
-        let c = config(Some("Default"), Some(&["Arena", "Night"]));
-        assert_eq!(resolve(NAMES, Some(&c)), ["Arena", "Night"]);
-    }
-
-    #[test]
-    fn names_match_exactly() {
-        let c = config(Some("night"), Some(&["Arena ", "Night"]));
-        assert_eq!(resolve(NAMES, Some(&c)), ["Night"]);
-        let c = config(Some(""), Some(&["Arena", "Night"]));
-        assert_eq!(resolve(NAMES, Some(&c)), ["Arena", "Night"]);
-    }
-
-    #[test]
-    fn the_served_payload_offers_holidays_first_and_hides_halloween() {
-        let served = variant(
-            "config",
-            "json",
-            r#"{"default": "Holidays 2026", "available": ["Holidays 2026", "Game World"]}"#,
-            true,
-        );
-        let c = variant_availability(Some(&served)).unwrap();
-        let ids: Vec<&str> = offered(Some(&c)).iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["holidays-2026", "game-world"]);
-    }
-
-    #[test]
-    fn the_variant_name_and_payload_type_decide_whether_there_is_a_config() {
-        let json = r#"{"default":"Night"}"#;
-        assert!(variant_availability(None).is_none());
-        assert!(variant_availability(Some(&variant("disabled", "json", json, false))).is_none());
-        assert!(variant_availability(Some(&variant("Config", "json", json, true))).is_none());
-        assert!(variant_availability(Some(&variant("config", "string", json, true))).is_none());
-        assert!(variant_availability(Some(&variant("config", "json", "", true))).is_none());
-        assert!(variant_availability(Some(&variant("config", "JSON", json, true))).is_some());
-        // the variant being enabled is not asked for
-        assert!(variant_availability(Some(&variant("config", "json", json, false))).is_some());
-        let bare = FlagVariant {
-            name: "config".to_owned(),
-            enabled: true,
-            payload: None,
-        };
-        assert!(variant_availability(Some(&bare)).is_none());
-    }
-
-    #[test]
-    fn a_payload_that_does_not_parse_is_no_config() {
-        for raw in [
-            "{",
-            "null",
-            "[]",
-            "\"Night\"",
-            r#"{"available":"Night"}"#,
-            r#"{"available":[["Night"]]}"#,
-            r#"{"default":{"name":"Night"}}"#,
-        ] {
-            let v = variant("config", "json", raw, true);
-            assert!(variant_availability(Some(&v)).is_none(), "{raw}");
-        }
-    }
-
-    #[test]
-    fn payload_keys_are_found_whatever_their_case() {
-        let parsed = parse_availability(r#"{"Default":"Night","AVAILABLE":["Arena",null,7]}"#);
-        assert_eq!(
-            parsed,
-            Ok(Some(config(Some("Night"), Some(&["Arena", "", "7"]))))
-        );
-        assert_eq!(parse_availability("{}"), Ok(Some(Availability::default())));
-        let nulls = parse_availability(r#"{"default":null,"available":null}"#);
-        assert_eq!(nulls, Ok(Some(Availability::default())));
     }
 
     #[test]

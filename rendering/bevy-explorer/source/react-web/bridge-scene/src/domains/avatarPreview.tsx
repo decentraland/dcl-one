@@ -19,10 +19,10 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { getPlayer } from '@dcl/sdk/players'
 import type { Entity } from '@dcl/ecs'
 import type { Ctx } from '../bridge'
-import { PREVIEW_MAX_ZOOM, type EngineViewportRequest, type PreviewFocus, type PreviewNametag } from '@explorer-core/engine/protocol'
+import { PREVIEW_MAX_ZOOM, type EngineViewportRequest, type FeatureFlag, type PreviewFocus, type PreviewNametag } from '@explorer-core/engine/protocol'
 import { currentLook } from './avatarDraft'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
-import { LOBBY_STAGE_PRESETS, chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
+import { LOBBY_BACKGROUNDS_FLAG, LOBBY_STAGE_PRESETS, chosenStagePreset, offeredStagePresets } from '@explorer-core/engine/lobbyStage'
 import { BevyApi } from '../bevy-api'
 import { SCROLL_FOLLOW, SHOP_FRAMING, SHOP_NAMES_FRAMING, SHOP_NAMETAG_SCALE, fovForRange, panned, rangeForFov, recentreShare, recentred, scrolledFov, shiftWithin } from './previewView'
 
@@ -140,8 +140,8 @@ let stage: Stage = 'backpack'
 let stagePreset: string = LOBBY_STAGE_PRESETS[0].id
 // The page's stored choice, whether or not it is on offer.
 let wantedPreset: string | undefined
-// The looks the engine offers this session, the default one first; null until it has said, and
-// no stage is drawn before then.
+// The looks this session offers, the default one first; null until the engine has read its
+// feature flags, and no stage is drawn before then.
 let offeredPresets: string[] | null = null
 let stageUp = false
 // The lobby avatar's idle emotes are the lobby page's alone (not its stand-ins' pages).
@@ -431,23 +431,22 @@ function tellOfferedPresets(ctx: Ctx): void {
 // Asked once: the engine answers when its feature flags have settled, and a session's offer does
 // not change. An engine without the call, or one that fails it, offers every look.
 function loadOfferedPresets(ctx: Ctx): void {
-  const all = LOBBY_STAGE_PRESETS.map((p) => p.id as string)
-  const settle = (ids: string[]): void => {
-    offeredPresets = ids.length > 0 ? ids : all
+  const settle = (flag?: FeatureFlag): void => {
+    offeredPresets = offeredStagePresets(flag)
     settleStagePreset()
     tellOfferedPresets(ctx)
     if (stageUp) showStage()
   }
-  const asked = BevyApi.getLobbyStagePresets?.()
+  const asked = BevyApi.getFeatureFlags?.([LOBBY_BACKGROUNDS_FLAG])
   if (asked == null) {
-    settle(all)
+    settle()
     return
   }
   asked.then(
-    (ids) => settle(knownStagePresets(ids)),
+    (flags) => settle(flags[0]),
     (e) => {
       console.error('[avatarPreview] lobby stage presets', e)
-      settle(all)
+      settle()
     }
   )
 }

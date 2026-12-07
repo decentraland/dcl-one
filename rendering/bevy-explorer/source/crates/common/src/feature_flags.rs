@@ -46,8 +46,8 @@ use crate::{
 /// routes the Bevy variants (`ipfs::bevy_variants::flagged_base`).
 /// `alfa-global-portable-experiences` lists the global portable experiences that run at startup,
 /// the quests' among them (`restricted_actions::flagged_portables`). `alfa-lobby-backgrounds`
-/// names the lobby backgrounds on offer and the default one
-/// (`system_ui::lobby_stage::presets::availability`).
+/// names the lobby backgrounds on offer and the default one; the system scene reads it
+/// (`offeredStagePresets` in `library/explorer-core/engine/lobbyStage.ts`).
 /// `alfa-stop-on-duplicate-identity` turns on the HUD's Session Ended dialog (`comms::connectivity`).
 /// `alfa-audience-loading-screen-tips` lists the loading screen's tips for new and returning
 /// players (the HUD reads it, `library/ui/apps/hud/features/session/loadingTips.ts`).

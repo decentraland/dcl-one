@@ -1580,16 +1580,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   144 fps runs 2° behind 60 fps after 0.1 s.
 - **The lobby backgrounds are listed Game World first.** Unity lists Halloween 2026 first, and
   the first entry is the default whenever the `alfa-lobby-backgrounds` feature flag names none.
-  Here Game World is first (`system_ui::lobby_stage::presets::PRESETS`), so a session without
-  the flag, or whose flag gives no default on offer, opens on Game World instead of Halloween.
-  The flag's rule is otherwise Unity's: the `config` variant's JSON payload, `available` kept in
-  the client's own order, `default` moved first, names matched exactly. See the
+  Here Game World is first (`LOBBY_STAGE_PRESETS` in `library/explorer-core/engine/lobbyStage.ts`),
+  so a session without the flag, or whose flag gives no default on offer, opens on Game World
+  instead of Halloween. The `config` variant must also be enabled for its payload to count, as
+  for every flag payload this client reads (`FeatureFlags::payload`); Unity asks only for the
+  variant's name. The flag's rule is otherwise Unity's: the `config` variant's JSON payload,
+  `available` kept in the client's own order, `default` moved first, names matched exactly. See the
   [decision record](../../../../docs/adr/2026-12-02-lobby-backgrounds-flag.md).
 - **The lobby stage waits for the feature flags.** Unity has its flags before its lobby is
   built. Here the flags are read without holding the start up, so the system scene draws no
-  stage until the engine has answered which looks are on offer (a 5 second read at most), and
-  the HUD's stand-in shows the look remembered from the session before, or no backdrop picture
-  on a first start.
+  stage until the engine has answered with the flag that names the looks on offer (a 5 second
+  read at most), and the HUD's stand-in shows the look remembered from the session before, or
+  no backdrop picture on a first start.
 - **The Holidays props are placed again on a wide frame.** The stage's backdrop is fitted to the
   frame's width while its props keep their size in the frame's height, so on a frame wider than
   about 1.89:1 the props slide over the backdrop's picture: on a maximised browser window the

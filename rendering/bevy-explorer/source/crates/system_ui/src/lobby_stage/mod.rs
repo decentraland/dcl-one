@@ -25,11 +25,8 @@ use bevy::{
     scene::SceneInstanceReady,
 };
 use common::{
-    feature_flags::{FeatureFlags, FlagsSource},
-    rpc::RpcResultSender,
     sets::{PostUpdateSets, SceneSets},
     structs::{sun_cascades, AppConfig, StageCamera, StageLight, MIN_CASCADE},
-    util::DespawnWith,
 };
 use scene_runner::{initialize_scene::SuperUserScene, renderer_context::RendererSceneContext};
 use system_bridge::{settings::NewCameraEvent, LobbyStage, SystemApi};
@@ -99,8 +96,7 @@ impl Plugin for LobbyStagePlugin {
                 .chain()
                 .in_set(SceneSets::RestrictedActions),
         )
-        .init_resource::<Offered>()
-        .add_systems(Update, (answer_offered, flicker_lights))
+        .add_systems(Update, flicker_lights)
         .add_systems(
             PostUpdate,
             (fit_stage, seat_props).in_set(PostUpdateSets::CameraFit),
@@ -184,69 +180,6 @@ struct Vignette;
 struct Mossy {
     moss: LinearRgba,
     mask: f32,
-}
-
-/// The ids of the looks this session offers, the default one first; None until the feature flags
-/// have settled and the system scene has asked.
-#[derive(Resource, Default)]
-struct Offered(Option<Vec<String>>);
-
-/// A `getLobbyStagePresets` call waiting for the feature flags, as an entity of its own that is
-/// despawned with the system scene that asked (`DespawnWith`).
-#[derive(Component)]
-struct OfferRequest(RpcResultSender<Vec<String>>);
-
-/// Tells the system scene which looks this session offers, the default one first. The answer
-/// waits for the feature flags and is then kept: a session's offer does not change.
-fn answer_offered(
-    mut commands: Commands,
-    mut requests: EventReader<SystemApi>,
-    flags: Option<Res<FeatureFlags>>,
-    roots: Query<Entity, SystemRoot>,
-    waiting: Query<(Entity, &OfferRequest)>,
-    mut offered: ResMut<Offered>,
-) {
-    let asked: Vec<_> = requests
-        .read()
-        .filter_map(|request| match request {
-            SystemApi::GetLobbyStagePresets(sender) => Some(sender.clone()),
-            _ => None,
-        })
-        .collect();
-    if asked.is_empty() && waiting.is_empty() {
-        return;
-    }
-    let settled = flags
-        .as_ref()
-        .is_none_or(|flags| flags.source() != FlagsSource::Pending);
-    if offered.0.is_none() && settled {
-        let config = flags
-            .as_ref()
-            .and_then(|flags| presets::availability(flags));
-        offered.0 = Some(
-            presets::offered(config.as_ref())
-                .iter()
-                .map(|preset| preset.id.to_owned())
-                .collect(),
-        );
-    }
-    let Some(ids) = offered.0.as_ref() else {
-        let Some(root) = roots.iter().next() else {
-            warn!("getLobbyStagePresets: no system scene");
-            return;
-        };
-        for sender in asked {
-            commands.spawn((OfferRequest(sender), DespawnWith(root)));
-        }
-        return;
-    };
-    for sender in &asked {
-        sender.send(ids.clone());
-    }
-    for (entity, request) in &waiting {
-        request.0.send(ids.clone());
-        commands.entity(entity).try_despawn();
-    }
 }
 
 fn flicker_lights(time: Res<Time>, mut lights: Query<(&Flicker, &mut PointLight)>) {

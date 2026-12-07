@@ -86,6 +86,10 @@
           "kind": "regular"
         },
         {
+          "name": "featureFlags.ts",
+          "kind": "regular"
+        },
+        {
           "name": "generated",
           "kind": "directory"
         },
@@ -872,6 +876,10 @@
           "kind": "regular"
         },
         {
+          "name": "featureFlags.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "friendLocation.test.ts",
           "kind": "regular"
         },
@@ -929,6 +937,10 @@
         },
         {
           "name": "lobbyLayout.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "lobbyStage.test.ts",
           "kind": "regular"
         },
         {
@@ -11700,7 +11712,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "b169eb373f624defab69801082bc168cfd866429848c78e89f93e293977d851e"
+      "sha256": "70606aad02b52cd587b8b9d5c240a35e7168956b1313e0395708d31d2f7abc8f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -11724,7 +11736,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/avatarPreview.tsx",
-      "sha256": "173ce9d489b9c079001d7bd93404ae7aac921e414a4bc45183f7f25376f37e08"
+      "sha256": "14b220a4d0116524c5d852715d0b7b9b4d759fd4ace51a936da7ef72a194b939"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/bindings.ts",
@@ -12096,7 +12108,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeLobbyStage.test.ts",
-      "sha256": "42df92aba6c2131380862fa52172ff0e4cdc80248c86c5a4e3b714cf5037d9e4"
+      "sha256": "f2ef2e3ee5cd3052fc3d638ec45ba7031944e6bf4439534995acf0a62f2596cd"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeMinimap.test.ts",
@@ -12511,8 +12523,12 @@
       "sha256": "57584c0c98a8ee4cee0c64c4ae0d62fd11086b962efb2119632c2ca0f3bca9a2"
     },
     {
+      "path": "library/explorer-core/engine/featureFlags.ts",
+      "sha256": "e0b2f3280b7100bd6cb4ecbeeba0f921876325160e8236aa56b7fe9727e57191"
+    },
+    {
       "path": "library/explorer-core/engine/lobbyStage.ts",
-      "sha256": "edc81dd31d91b8cdfbbb982271f3dca5b0f85dfa14b7154b91a2873ac9016589"
+      "sha256": "ed0d434db7995122222d3adffff5d3cc2317484e69c1e1c46ee187176b428b19"
     },
     {
       "path": "library/explorer-core/engine/mention.ts",
@@ -12560,7 +12576,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "badae521aba79e5e489ccc146d3f0bbe65a30879fe2fda0c3c53f4fff663b182"
+      "sha256": "8941d77f6d1cd87e53d1bb2366eb21346355b64f750f3c20a7341b8aff3e34bf"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -13079,6 +13095,10 @@
       "sha256": "2f214a17441173c028820fa22b5ee6cb359612884fab84f035cb45b36e53723d"
     },
     {
+      "path": "library/explorer-core/test/featureFlags.test.ts",
+      "sha256": "71c965659f246189b0aa8384a5ca2ecd42d503457b73dadfe0a5a7c2c3fc7284"
+    },
+    {
       "path": "library/explorer-core/test/friendLocation.test.ts",
       "sha256": "765c89962851ec95ecf78507a1943e98c90a6665ee141da57d639eec198b9866"
     },
@@ -13137,6 +13157,10 @@
     {
       "path": "library/explorer-core/test/lobbyLayout.test.ts",
       "sha256": "8888fae051be8b8457351e67db6e322ac113459223df9b1e7ddc7667f54178b4"
+    },
+    {
+      "path": "library/explorer-core/test/lobbyStage.test.ts",
+      "sha256": "96f59f1859324f498378dc8ff512f64b3104d6f8ef341cff1fd4af8dcb1ce511"
     },
     {
       "path": "library/explorer-core/test/mapCore.test.ts",
@@ -16104,7 +16128,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/loadingTips.ts",
-      "sha256": "3b29a666539716b1c97dddfec4eb50477cb78479f955e7eb3e1c377203ebf0a3"
+      "sha256": "07ca75ae23a7818fa24473c8612acb265b9bf391c367f47f11fb63e28033915b"
     },
     {
       "path": "library/ui/apps/hud/features/session/profileStore.ts",
@@ -16116,7 +16140,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "d8473001dae58fd23ca393cd2b9812d6910a8d411d39ef406e8bc6209ff437de"
+      "sha256": "ccd86010700dcbd81d303a68e5f5412a2bd844a5c5a18b2f1a0600f80e7ac563"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -20260,6 +20284,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/engine/lobbyStage.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/lobbyStage.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/engine/lobbyStage.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/engine/mockBridge.ts",
       "to": "library/explorer-core/engine/lobbyStage.ts",
       "kind": "native:runtime"
@@ -22195,6 +22234,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/featureFlags.test.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/featureFlags.test.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/featureFlags.test.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/friendLocation.test.ts",
       "to": "library/explorer-core/features/friends/friendLocation.ts",
       "kind": "native:runtime"
@@ -22522,6 +22576,21 @@
     {
       "from": "library/explorer-core/test/lobbyLayout.test.ts",
       "to": "library/explorer-core/features/lobby/layoutStorage.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/lobbyStage.test.ts",
+      "to": "library/explorer-core/engine/lobbyStage.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/lobbyStage.test.ts",
+      "to": "library/explorer-core/engine/lobbyStage.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/lobbyStage.test.ts",
+      "to": "library/explorer-core/engine/lobbyStage.ts",
       "kind": "test:runtime"
     },
     {
@@ -44467,6 +44536,21 @@
     {
       "from": "library/ui/apps/hud/features/session/TravelError.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/loadingTips.ts",
+      "to": "library/explorer-core/engine/featureFlags.ts",
       "kind": "test:runtime"
     },
     {
@@ -78291,6 +78375,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/engine/featureFlags.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/engine/lobbyStage.ts",
       "kind": "type"
     },
@@ -79001,6 +79090,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/featureFlags.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/friendLocation.test.ts",
       "kind": "type"
     },
@@ -79072,6 +79166,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/lobbyLayout.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/lobbyStage.test.ts",
       "kind": "type"
     },
     {

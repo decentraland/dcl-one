@@ -1342,7 +1342,7 @@ export interface EngineSession {
   /** Trigger a sidebar nav action in the scene (open menu/popup, emotes, mic). */
   nav: (action: NavAction, options?: { preAuth?: true }) => void
   /** `offered` lists the LOBBY_STAGE_PRESETS ids this session offers, the default one first, as the
-   *  engine last said (remembered from the session before until it says); empty when it never has.
+   *  system scene last said (remembered from the session before until it says); empty when it never has.
    *  `preset` is the one on show: the stored choice while it is offered, else the default; null
    *  while nothing is known to be offered. `set` stores a choice; `idleEmotes` applies to the lobby
    *  page alone. */
