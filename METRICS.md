@@ -2753,3 +2753,33 @@ Before, the custom plan walked `nft_mint_order_idx` (or the name order) across a
 A bounded read for them needs an owner-ordered index and a total that doesn't read each token.
 
 **After the deploy:** the owner pages sorted by mint, name or latest sale contain `AND n.owner = $` followed by `OFFSET 0` in their `shop.nft` legs, and run unnamed, each request planned for its owner. Bracket "All" newest and name for an owner of about 400, 2,000, 10,000 and 100,000+ tokens. Report the first call after the deploy separately.
+
+## Items grid winners from the stored offers (2026-12-07)
+
+`/v3/catalog/items`' winners read from `shop.item_offer` (W′) instead of the live item orders (W), on the development deployment (PostgreSQL 18.6), read-only and warm, rate 0.1, one `REPEATABLE READ` snapshot. Listing-legs reads were off, as the deployment runs: W's rendered text equals the deployment's own statement in `pg_stat_statements`, whose mean over 295 calls was 60.7 ms with the same 24,446 buffers. The store held 4,831 offers (293 pages), 685 of them item orders over 685 items; 2,324 of 12,594 items were sold out, and 8 of them had an open item order.
+
+**Same winners.** W′ returned 685 rows; W returned 693. W less the 8 sold-out items' winners is W′, row for row.
+
+| Statement | Time | Shared buffers |
+| --- | ---: | ---: |
+| W (live item orders), custom and generic plans | 59 ms | 24,446 |
+| W′ (stored offers), custom plan | 7.3 ms | 3,028 |
+| W′, generic plan | 7.6 ms | 3,028 |
+| The live winners of a page's 100 sold-out keys, custom plan | 6.2 ms | 715 |
+| The same, generic plan | 2.7 ms | 872 |
+| The live winners of 1,000 sold-out keys, custom plan | 13.5 ms | 3,553 |
+| The same, generic plan | 10.1 ms | 4,813 |
+| The rows read again: the 8 sold-out keys with a live winner | 0.8 ms | 62 |
+| For comparison, reading all 100 / 1,000 sold-out rows again | 18 / 161 ms | 700 / 7,000 |
+
+The live winners of the sold-out keys plan in 7–9 ms. Their first run read 300 blocks from disk at 1,000 keys and took 188 ms.
+
+**Cold.** The shared database can't be emptied, so these are bounds: distinct heap pages counted by `ctid`, index leaves bounded by the probes and the index's size, at the random-read cost measured for W (about 0.33 ms a page).
+- **W′:** a scan of the 298-page store, plus one primary-key probe per item order into `shop.trade_assets` for its beneficiary: 160 distinct heap pages and at most 685 leaves of the 806-page index. That's about 0.3 s.
+- **The live winners of the sold-out keys:** a scan of `shop.trade_assets_item` (46 pages), then the matching orders' trades, assets and collections:
+  - 100 keys: at most about 340 pages, 0.11 s;
+  - 1,000 keys: at most about 1,460 pages under the custom plan (0.48 s) and 1,070 under the generic plan (0.35 s).
+- **The rows read again:** at most 62 pages here. Reading all 1,000 sold-out rows again would have added 644 + 466 heap pages and their leaves.
+- **A request sent live** (`mana_price`, a gate clause) pays W. W reads the same tables as the cold bound in "Items grid winners (2026-12-07)", less `trade_chain_state`, which only the listing-legs reads use: about 1.5–1.75 s cold once the grouped reads no longer keep its pages cached.
+
+**After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. Its denominator is only the requests that read winners. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.
