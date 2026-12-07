@@ -49,6 +49,16 @@ impl From<PbVisibilityComponent> for VisibilityComponent {
     }
 }
 
+impl VisibilityComponent {
+    /// The entity's own visibility the component sets.
+    fn visibility(&self) -> Visibility {
+        match self.visible() {
+            true => Visibility::Visible,
+            false => Visibility::Hidden,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
 #[component(immutable)]
 #[require(Visibility)]
@@ -71,10 +81,7 @@ fn visibility_component_on_insert(
         unreachable!("Infallible query.");
     };
 
-    *visibility = match visibility_component.visible() {
-        true => Visibility::Visible,
-        false => Visibility::Hidden,
-    };
+    *visibility = visibility_component.visibility();
 
     if visibility_component.propagate_to_children() {
         commands
@@ -139,13 +146,8 @@ fn attach_sync_on_remove(
         return;
     };
 
-    let restored_visibility = match maybe_visibility_component {
-        Some(VisibilityComponent(inner)) => match inner.visible.unwrap_or(true) {
-            true => Visibility::Visible,
-            false => Visibility::Hidden,
-        },
-        None => Visibility::Inherited,
-    };
+    let restored_visibility =
+        maybe_visibility_component.map_or(Visibility::Inherited, VisibilityComponent::visibility);
     let mut entity_commands = commands.entity(entity);
     entity_commands.try_insert(restored_visibility);
 

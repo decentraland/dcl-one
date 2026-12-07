@@ -14,8 +14,8 @@ use camera::update_cursor_lock;
 use common::{
     sets::{PostUpdateSets, SceneSets},
     structs::{
-        CursorLocks, EngineMovementControl, PhotoMode, PlayerModifiers, PrimaryCamera, PrimaryUser,
-        PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
+        AvatarHiddenBy, CursorLocks, EngineMovementControl, PhotoMode, PlayerModifiers,
+        PrimaryCamera, PrimaryUser, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
 };
 use console::DoAddConsoleCommand;
@@ -77,6 +77,7 @@ fn manage_player_visibility(
         (
             &GlobalTransform,
             &mut Visibility,
+            &mut AvatarHiddenBy,
             &mut Propagate<RenderLayers>,
             Has<OutOfWorld>,
             &PlayerModifiers,
@@ -86,11 +87,12 @@ fn manage_player_visibility(
 ) {
     if let (
         Ok((cam_transform, photo_mode)),
-        Ok((player_transform, mut vis, mut layers, is_oow, modifiers)),
+        Ok((player_transform, mut vis, mut hidden_by, mut layers, is_oow, modifiers)),
     ) = (camera.single(), player.single_mut())
     {
+        hidden_by.set_if_neq(AvatarHiddenBy::new(modifiers, is_oow));
         #[allow(clippy::collapsible_else_if)]
-        if is_oow || modifiers.hide {
+        if *hidden_by != AvatarHiddenBy::Nothing {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }

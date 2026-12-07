@@ -1,5 +1,4 @@
 use bevy::{
-    ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
@@ -8,8 +7,8 @@ use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
     sets::SceneSets,
     structs::{
-        ActiveAvatarArea, AttachPoints, AvatarControl, OutOfWorld, PermissionState, PlayerAddress,
-        PlayerModifiers, PrimaryPlayerRes, PrimaryUser,
+        ActiveAvatarArea, AttachPoints, AvatarControl, AvatarHiddenBy, PermissionState,
+        PlayerAddress, PlayerModifiers, PrimaryPlayerRes, PrimaryUser,
     },
 };
 use comms::{global_crdt::ForeignPlayer, BlockedOrBanned, Transport};
@@ -464,63 +463,21 @@ pub(crate) fn update_avatar_modifier_area(
 fn manage_foreign_player_visibility(
     mut players: Query<(
         &mut Visibility,
+        &mut AvatarHiddenBy,
         &ForeignPlayer,
         &PlayerModifiers,
         Has<BlockedOrBanned>,
     )>,
     transports: Query<&Transport>,
 ) {
-    for (mut visibility, player, modifiers, moderated) in &mut players {
-        let visible = !modifiers.hide && foreign_avatar_admitted(player, moderated, &transports);
-        visibility.set_if_neq(if visible {
+    for (mut visibility, mut hidden_by, player, modifiers, moderated) in &mut players {
+        let admitted = !moderated && player.has_pulse_transport(&transports);
+        hidden_by.set_if_neq(AvatarHiddenBy::new(modifiers, !admitted));
+        visibility.set_if_neq(if *hidden_by == AvatarHiddenBy::Nothing {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
-    }
-}
-
-/// Whether a remote player's avatar may show, the avatar modifier areas aside.
-fn foreign_avatar_admitted(
-    player: &ForeignPlayer,
-    moderated: bool,
-    transports: &Query<&Transport>,
-) -> bool {
-    !moderated && player.has_pulse_transport(transports)
-}
-
-/// Tells whether a scene's own avatar modifier areas are all that hides a player's avatar: what
-/// that scene attaches to the avatar then stays shown, while other scenes' attachments hide. An
-/// area of another scene hiding the avatar too hides the attachments of both.
-#[derive(SystemParam)]
-pub struct AvatarHiddenByAreas<'w, 's> {
-    players: Query<
-        'w,
-        's,
-        (
-            &'static PlayerModifiers,
-            Option<&'static ForeignPlayer>,
-            Has<OutOfWorld>,
-            Has<BlockedOrBanned>,
-        ),
-    >,
-    transports: Query<'w, 's, &'static Transport>,
-}
-
-impl AvatarHiddenByAreas<'_, '_> {
-    /// Whether `player`'s avatar is hidden by avatar modifier areas alone, all of them `scene`'s.
-    /// The other reasons match `manage_foreign_player_visibility` and, for the primary player,
-    /// `user_input`'s player visibility.
-    pub fn by_scene_areas_only(&self, player: Entity, scene: Entity) -> bool {
-        let Ok((modifiers, maybe_foreign, out_of_world, moderated)) = self.players.get(player)
-        else {
-            return false;
-        };
-        let shown_otherwise = match maybe_foreign {
-            None => !out_of_world,
-            Some(foreign) => foreign_avatar_admitted(foreign, moderated, &self.transports),
-        };
-        shown_otherwise && modifiers.hide_avatar_scenes == [scene]
     }
 }
 
@@ -948,6 +905,10 @@ mod tests {
             .clone()
     }
 
+    fn hidden_by(app: &App, player: Entity) -> AvatarHiddenBy {
+        *app.world().get::<AvatarHiddenBy>(player).unwrap()
+    }
+
     /// Spawns an area of `scene` that hides avatars over parcels 0,0 and 1,0, and runs the
     /// frames that grant it.
     fn hide_avatars_from(app: &mut App, scene: Entity) {
@@ -971,7 +932,7 @@ mod tests {
             }),
             GlobalTransform::from_xyz(16.0, 0.0, -8.0),
         ));
-        // a frame to request the scene's permission, one to apply it
+        // the frames to enter the area, request and grant the scene's permission, and apply it
         for _ in 0..3 {
             app.update();
         }
@@ -988,9 +949,11 @@ mod tests {
             .insert(GlobalTransform::from_xyz(16.0, 0.0, -8.0));
         place(&mut app, remote, IVec2::ZERO);
 
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Nothing);
         hide_avatars_from(&mut app, other);
         assert_eq!(hide_avatar_scenes(&app, local), [other]);
         assert_eq!(hide_avatar_scenes(&app, remote), [other]);
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::AreasOf(other));
 
         hide_avatars_from(&mut app, banned);
         for player in [local, remote] {
@@ -998,12 +961,14 @@ mod tests {
             assert_eq!(scenes.len(), 2);
             assert!(scenes.contains(&banned) && scenes.contains(&other));
         }
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
 
         // the place refuses the local player: the remote player standing there is hidden by
         // the refusal, by no scene's area
         admission(&mut app, true);
         assert!(hidden(&app, remote));
         assert!(hide_avatar_scenes(&app, remote).is_empty());
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
         assert_eq!(hide_avatar_scenes(&app, local).len(), 2);
     }
 
