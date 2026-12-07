@@ -168,36 +168,66 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
         .unwrap_or((default, default))
 }
 
-/// The roll a quaternion gives a camera-facing particle, in radians clockwise on screen.
-///
-/// Billboards keep facing the camera and turn only in the screen plane, by the
-/// quaternion's Euler Z angle (Z, then X, then Y, in the proto's left-handed frame) in
-/// [0, 2π): the start roll for `initial_rotation`, radians per second for
-/// `rotation_over_time`. An angle less than [`ROLL_ZERO_TOLERANCE`] below zero, the rounding
-/// error of a quaternion with no Z turn, stays near zero rather than wrapping to a full turn.
-/// A zero or invalid quaternion gives no roll; so does a quarter turn about X, where Z and Y
-/// coincide.
-fn billboard_roll(quat: Quaternion) -> f32 {
+/// A quaternion's Euler angles in radians, in the proto's order and frame: Z, then X, then
+/// Y, as `(x, y, z)`. Each angle is read in [0, 2π), except that one less than
+/// [`WRAP_TOLERANCE`] below zero, the rounding error of a quaternion with no turn about that
+/// axis, stays near zero rather than becoming a full turn (and one within it of 2π wraps to
+/// near zero). Near a quarter turn about X, where Z and Y coincide, the whole turn reads as Y
+/// and Z is zero. A zero or invalid quaternion has no angles.
+fn euler_angles(quat: Quaternion) -> Option<Vec3> {
     let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
     if !(len.is_finite() && len > 0.) {
-        return 0.;
+        return None;
     }
     let (x, y, z, w) = (quat.x / len, quat.y / len, quat.z / len, quat.w / len);
-    // row 1 of the rotation matrix Ry * Rx * Rz is (cos X sin Z, cos X cos Z, -sin X)
+    // the rotation matrix Ry * Rx * Rz has row 0 (.., .., sin Y cos X),
+    // row 1 (cos X sin Z, cos X cos Z, -sin X) and row 2 (.., .., cos Y cos X)
     let sin_x = 2. * (w * x - y * z);
-    if sin_x.abs() > 0.9999 {
-        return 0.;
-    }
-    let roll = (2. * (x * y + w * z)).atan2(1. - 2. * (x * x + z * z));
-    if roll < -ROLL_ZERO_TOLERANCE {
-        roll + std::f32::consts::TAU
+    let (angle_x, angle_y, angle_z) = if sin_x.abs() > GIMBAL_SIN {
+        // cos X is zero and row 0 starts (cos(Y ∓ Z), ±sin(Y ∓ Z)): the turn reads as Y alone
+        let (m00, m01) = (1. - 2. * (y * y + z * z), 2. * (x * y - w * z));
+        let angle_y = if sin_x > 0. {
+            m01.atan2(m00)
+        } else {
+            (-m01).atan2(m00)
+        };
+        (std::f32::consts::FRAC_PI_2.copysign(sin_x), angle_y, 0.)
     } else {
-        roll
+        (
+            sin_x.asin(),
+            (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y)),
+            (2. * (x * y + w * z)).atan2(1. - 2. * (x * x + z * z)),
+        )
+    };
+    Some(Vec3::new(angle_x, angle_y, angle_z).map(make_positive))
+}
+
+/// |sin X| above which [`euler_angles`] treats X as a quarter turn.
+const GIMBAL_SIN: f32 = 0.9999;
+
+/// Radians within which an angle just below zero or just below 2π counts as zero.
+const WRAP_TOLERANCE: f32 = 1e-4;
+
+/// An angle from [-π, π] read in [0, 2π), keeping rounding near zero at zero.
+fn make_positive(angle: f32) -> f32 {
+    use std::f32::consts::TAU;
+    if angle < -WRAP_TOLERANCE {
+        angle + TAU
+    } else if angle > TAU - WRAP_TOLERANCE {
+        angle - TAU
+    } else {
+        angle
     }
 }
 
-/// Radians below zero within which a billboard roll counts as zero, not as a full turn.
-const ROLL_ZERO_TOLERANCE: f32 = 1e-4;
+/// The roll a quaternion gives a camera-facing particle, in radians clockwise on screen.
+///
+/// Billboards keep facing the camera and turn only in the screen plane, by the
+/// quaternion's Euler Z angle: the start roll for `initial_rotation`, radians per second for
+/// `rotation_over_time`.
+fn billboard_roll(quat: Quaternion) -> f32 {
+    euler_angles(quat).map_or(0., |angles| angles.z)
+}
 
 fn color_range(range: Option<&ColorRange>) -> (Vec4, Vec4) {
     range
@@ -266,22 +296,17 @@ impl EmitterConfig {
             None => (0., 0.),
         };
 
+        // Each Euler angle of `rotation_over_time` is read as radians per second about its
+        // axis. For a turn about one axis that is the spin about it; with several, particles
+        // spin about the axis of the combined rate, not the quaternion's own per-second turn.
+        // The spin is about fixed axes, so with a tilted `initial_rotation` it is not about the
+        // particle's own axes. In Bevy's frame the X and Y turns reverse.
         let angular_velocity = ps
             .rotation_over_time
-            .map(|quat| {
-                // Each Euler angle (Z, then X, then Y, in the proto's left-handed frame),
-                // read in [0, 2π), is the spin about its axis in radians per second. In
-                // Bevy's frame the X and Y turns reverse. A zero or invalid quaternion gives
-                // no spin.
-                let Some(normalized) = Vec4::new(quat.x, quat.y, quat.z, quat.w).try_normalize()
-                else {
-                    return Vec3::ZERO;
-                };
-                let (y, x, z) = Quat::from_vec4(normalized).to_euler(EulerRot::YXZ);
-                let [x, y, z] = [x, y, z].map(|angle| angle.rem_euclid(std::f32::consts::TAU));
-                Vec3::new(-x, -y, z)
-            })
-            .unwrap_or(Vec3::ZERO);
+            .and_then(euler_angles)
+            .map_or(Vec3::ZERO, |angles| {
+                Vec3::new(-angles.x, -angles.y, angles.z)
+            });
         let roll_rate = ps.rotation_over_time.map(billboard_roll).unwrap_or(0.);
         if angular_velocity != Vec3::ZERO || roll_rate != 0. {
             features |= features::ROTATE_OVER_TIME;
@@ -690,13 +715,18 @@ mod tests {
     /// the proto's frame.
     fn spin(axis: Vec3, degrees: f32) -> Vec3 {
         let q = Quat::from_axis_angle(axis, degrees.to_radians());
+        angular_velocity(Quaternion {
+            x: q.x,
+            y: q.y,
+            z: q.z,
+            w: q.w,
+        })
+    }
+
+    /// The angular velocity `rotation_over_time` gives a particle, in Bevy's frame.
+    fn angular_velocity(rotation_over_time: Quaternion) -> Vec3 {
         EmitterConfig::from_proto(&PbParticleSystem {
-            rotation_over_time: Some(Quaternion {
-                x: q.x,
-                y: q.y,
-                z: q.z,
-                w: q.w,
-            }),
+            rotation_over_time: Some(rotation_over_time),
             ..Default::default()
         })
         .sim
@@ -739,5 +769,62 @@ mod tests {
         });
         assert_eq!(config.sim.angular_velocity, Vec4::ZERO);
         assert_eq!(config.features & features::ROTATE_OVER_TIME, 0);
+    }
+
+    #[test]
+    fn rotation_over_time_reads_its_euler_angles_in_order() {
+        // Z, then X, then Y: Ry(40) * Rx(30) * Rz(50) spins at 30, 40 and 50°/s
+        assert_near_vec(
+            angular_velocity(euler_degrees(30., 40., 50.)),
+            Vec3::new(-30f32.to_radians(), -40f32.to_radians(), 50f32.to_radians()),
+        );
+    }
+
+    #[test]
+    fn rotation_over_time_without_a_z_turn_has_no_z_rate() {
+        // Quaternion.fromEulerDegrees(45, 45, 0) as a scene sends it: its Z angle rounds to a
+        // hair below zero, which is no turn, not a full turn per second
+        let quat = Quaternion {
+            x: 0.35355338,
+            y: 0.35355338,
+            z: -0.14644662,
+            w: 0.8535534,
+        };
+        assert_near_vec(
+            angular_velocity(quat),
+            Vec3::new(-FRAC_PI_4, -FRAC_PI_4, 0.),
+        );
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(quat),
+            ..Default::default()
+        });
+        assert_near(config.sim.roll_rate, 0.);
+    }
+
+    #[test]
+    fn make_positive_keeps_rounding_near_zero() {
+        assert!(make_positive(-1e-7).abs() < 1e-6);
+        assert_eq!(make_positive(-0.5), TAU - 0.5);
+        assert!(make_positive(TAU - 1e-5).abs() < 1e-4);
+        assert_eq!(make_positive(FRAC_PI_2), FRAC_PI_2);
+    }
+
+    #[test]
+    fn euler_angles_at_gimbal_lock_read_the_turn_as_y() {
+        // a quarter turn about X folds the Z turn into Y
+        assert_near_vec(
+            euler_angles(euler_degrees(90., 0., 30.)).unwrap(),
+            Vec3::new(FRAC_PI_2, TAU - 30f32.to_radians(), 0.),
+        );
+        assert_near_vec(
+            euler_angles(euler_degrees(-90., 0., 30.)).unwrap(),
+            Vec3::new(3. * FRAC_PI_2, 30f32.to_radians(), 0.),
+        );
+        // the lock starts where |sin X| passes 0.9999, about 89.2°
+        assert_near_vec(
+            euler_angles(euler_degrees(89., 0., 30.)).unwrap(),
+            Vec3::new(89f32.to_radians(), 0., 30f32.to_radians()),
+        );
+        assert_eq!(euler_angles(euler_degrees(89.5, 0., 30.)).unwrap().z, 0.);
     }
 }
