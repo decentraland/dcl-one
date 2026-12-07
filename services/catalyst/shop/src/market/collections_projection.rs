@@ -998,11 +998,15 @@ mod tests {
             .execute(&mut *held)
             .await
             .unwrap();
-        let err = project(&pool, &owner, NET, 97_895_000).await.unwrap_err();
+        let err = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap_err();
         assert!(fence_held(&err), "{err:#}");
         assert_eq!((ownership().await, matic_rows(&pool).await), before);
         held.commit().await.unwrap();
-        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(marker(&pool).await, (true, Some(97_895_000)));
         assert_eq!(matic_rows(&pool).await, vec![CREATED.to_string()]);
     }
@@ -1017,7 +1021,9 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         let claim = || async {
             let mut held = pool.begin().await.unwrap();
             sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
