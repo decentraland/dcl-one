@@ -127,8 +127,8 @@ or `/cast-presenter-service/` unprefixed; no service of these hosts has such a p
 
 With `GATEWAY_MODE=scene-storage` the image serves world storage to hosted scene
 pods and nothing else. The storage service is then reached over plain HTTP
-inside the cluster network. Only scene pods should reach port 8081; the network
-policies in the `dcl-one-infra` repository allow that.
+inside the cluster network. A deployment must let only scene pods reach port
+8081, with network policies (the `dcl-one-infra` repository).
 
 - Port 8081 answers any `Host`. It forwards `/values...`, `/players...` and
   `/env...` (the scene SDK's storage paths) to `GATEWAY_APIS_UPSTREAMS` under
@@ -148,11 +148,13 @@ policies in the `dcl-one-infra` repository allow that.
   15 s keep-alive, 5 s to connect to the APIs and 30 s for their answer.
 - Port 8080 serves only `/_gateway/healthz` (200) for liveness and readiness
   probes; any other path is 404. Port 8081 has no health path.
+- Request bodies are buffered in `/tmp/gateway`: size `/tmp` for 256 bodies of
+  up to 529,408 bytes (about 130 MiB).
 - The other settings keep their validation; `GATEWAY_SITES_UPSTREAMS` and the
   rest of the public routing are not used.
 
 ```sh
 docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --tmpfs /tmp:rw,nosuid,size=64m -p 8081:8081 -e GATEWAY_MODE=scene-storage \
+  --tmpfs /tmp:rw,nosuid,size=256m -p 8081:8081 -e GATEWAY_MODE=scene-storage \
   quay.io/decentraland/dcl-one-gateway:main
 ```
