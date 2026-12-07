@@ -537,6 +537,41 @@ Production's overflow frequency is still to be measured: the growth of the trade
 
 The index is 34 MB on the copy, against 13 MB for `nft_order_open_idx`. It covers every open order, expired ones included (214,371 of the copy's 299,692).
 
+### On-sale page of every seller (2026-12-07)
+
+`/v1/nfts?isOnSale=true` with no owner and no other filter, on the dev
+database (PostgreSQL 18, `shared_buffers` 909 MB, `work_mem` 4 MB, synchronous
+I/O), with read-only statements.
+
+**Before: the live reader.** The request answered 503 at its 10 s bound on
+every call. Its one statement, run alone:
+- `v3_listed`: 2,931 rows, 141k buffers, 0.77 s.
+- `on_sale`: 75,807 listed tokens, 148k buffers, 1.17 s.
+- The capped total probed `nft`, `collections`, `items` and `nft_order` for each of 73,703 rows: 1.21 M buffers, 3.6 s warm.
+- The page read every candidate again: 1.45 M buffers, 2.9 s warm.
+- In all: 2.66 M buffers, 20.8 s cold (54k reads), 6.5 s warm.
+
+**After: the Account rows.** `shop.account_listing_token` had 2,904 pages
+(23 MB), 75,827 rows and 73,703 rows on sale. The statements are the reader's
+own, rendered with its values and run as prepared statements. No signer's
+index had moved past the trade cursors, so the signer arrays were empty.
+
+| Statement | Plan | Buffers | Time |
+| --- | --- | ---: | ---: |
+| Scalars | | 24 hits | 0.7–0.9 ms |
+| Page and total, first shape: a page scan and a total scan | the page: an index-only scan of all of `account_listing_token_page` | 2,567 reads, 2,929 hits | 1,175 ms |
+| One scan, the offer probe inside it | a bitmap scan of all of `account_listing_token_page`, then the table | 5,349 hits | 123 ms warm |
+| One scan, the probe above `OFFSET 0` (shipped) | the table's sequential scan | 2,904 hits, 808 temp blocks | 124–134 ms warm |
+| The same, with the table out of shared buffers | the table's sequential scan | 2,904 reads in 60 ms, 808 temp blocks | 188 ms |
+| Sequential scan of the table, cold (the same day) | | 2,904 reads | 252 ms |
+
+- **The first shape's cost was the access path.** A full index scan reads one leaf page at a time: 2,567 reads in 1.05 s, 0.41 ms each. A sequential scan reads ahead: 87 µs a page.
+- **The shipped shape keeps the sequential scan.** It selects `kind`, which no covering index holds, so the index paths must also read the table. Its own columns' filter, below `OFFSET 0`, costs the scan at 9,094, against about 11,000 for the bitmap index scan alone.
+- **Windows.** `first=24&skip=0`, `first=100&skip=900` and `first=24&skip=976` took 124–134 ms: the scan and the sort cost the same in all of them.
+- **The temporary file.** The 73,703 rows on sale take 6.4 MB, past `work_mem`. Writing them took 8 ms, and reading them back 2 ms.
+- **Cold.** With the table out of shared buffers, the statement took 188 ms. Its 2,904 reads took 60 ms, about 21 µs each, so the operating system's cache probably held them. From disk, at the 87 µs a page of the cold scan, it would be 252 ms of reads plus 130 ms of work: about 0.38 s. The hydration of 24 keys took 44.8 ms cold (72 reads) for the Account page. A cold Account call took 0.33 s end to end with its page statement at 1 ms.
+- **The revisit point** is about 5,000 table pages, at about 130 µs a page cold plus 0.33 s for the rest of the call. The arithmetic is in DATABASE.md, under the Account on-sale rows.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
