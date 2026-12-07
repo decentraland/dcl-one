@@ -1,13 +1,33 @@
 # Copying production data into another deployment
 
-This is the entry point for populating a deployment from Decentraland production
-data. It covers the existing import tools, their order, files outside PostgreSQL,
-and the work that remains outside those tools. A successful SQL import alone does
-not establish that a deployment has all production data or can take over a service.
+Use this guide to copy Decentraland production data into another deployment,
+including dcl.dev. It lists what to keep, what to restart, and the order to run
+the existing tools. Missing import paths are called out; a completed database
+copy does not mean every feature has its data.
 
-Commands run from the repository root with the `catalyst` binary built from the
-same checkout. Deployment addresses, credentials, paths and keys come from private
-operator configuration; none belong in this document or a migration report in git.
+Commands run from the repository root using the `catalyst` binary from the same
+checkout. Supply addresses, credentials, file paths and keys through private
+operator configuration. Keep them out of git and public reports.
+
+## What to keep and what to restart
+
+| Data group | Feature examples | What to do |
+| --- | --- | --- |
+| **History and data needed to keep features working** | Profiles and avatars; saved destinations; scheduled activities; friends; photos; scene files and permissions; badge achievements; balances and signed orders. | Preserve the saved records and files. Some come from database imports, others from content sync or chain reads. See the source and coverage tables below. |
+| **Temporary requests and live session data** | A pending sign-in or wallet approval; who is online now; time still being counted toward a visit badge; a running voice call. | Finish outstanding work or let it expire, then start new sessions. Do not copy running sessions or replay requests. See the temporary-data table below. |
+| **Copies that can be built again** | Map tiles, NFT ownership views, current price quotes and generated avatar images. | Rebuild from the original content, chain or feed, or copy verified result files. They still need a working source. |
+
+Here, **scheduled activities** means the What's On feature: a concert, meetup or
+other activity created by a person, with a title, time, location and poster.
+The tool calls this source `events`. It is separate from service messages,
+blockchain transaction records and analytics tracking (such as Segment).
+**Places** means the destinations shown in discovery and on the map, including
+names, locations, favorites and votes.
+
+A saved **Going response (RSVP)** belongs with the scheduled activity and is
+kept. A **live attendance count or unfinished visit timer** belongs to a session
+and restarts. Earned badges and saved badge progress are kept; an open visit is
+not. Being stored in a database does not make a record lasting data.
 
 ## Choose the destination's role first
 
@@ -19,11 +39,11 @@ operator configuration; none belong in this document or a migration report in gi
   them safe to execute from a second deployment. A public development site must not
   expose imported private photos, email addresses, moderation evidence or secrets.
   Use the public-copy exclusions below; the full import sequence is for a
-  restricted rehearsal or an authoritative replacement.
-- **An authoritative replacement:** rehearse on an isolated target, then arrange a
-  service-by-service writer freeze, final snapshot, reconciliation and ownership
-  transfer. Payment and treasury imports require their own handover. Do not leave
-  two deployments issuing payments, sending notices or accepting competing writes.
+  test limited to migration operators or a replacement for production.
+- **A replacement for production:** test the move on a separate target, then stop
+  writes to each source, take its final snapshot, compare the results and transfer
+  responsibility to the target. Payment and treasury imports need a separate
+  handover. Do not leave two deployments issuing payments, sending notices or accepting competing writes.
 
 Production Builder collections use Polygon mainnet URNs and contracts: the target
 must use `ETH_NETWORK=mainnet`. Importing them into an Amoy/testnet deployment does
@@ -34,16 +54,16 @@ already copies public catalogues and reads content through on misses. Follow
 [Development](development.md), including its upstream inventory. That profile is
 not a complete database migration or an isolated production-data rehearsal.
 
-## Tool inventory
+## Tools and when to use them
 
 | Tool or path | Purpose and order |
 | --- | --- |
-| `catalyst schema apply` | Bootstrap a new target from the binary's single rendered schema, before data loads. Never apply upstream service migrations to it. |
+| `catalyst schema apply` | Create the tables for a new target from the binary's single rendered schema, before data loads. Never apply upstream service migrations to it. |
 | `catalyst schema status`, `catalyst schema migrate` | Inspect and upgrade an existing compatible target; numbered `schemas/migrations/*.sql` are embedded, ordered and receipted by the binary. Do not execute them as a shell loop. |
 | `schemas/releases/*.sql`, `schemas/releases/v3/` | Individually reviewed schema releases, not a list to execute in filename order. Follow the [database contract](../DATABASE.md#bootstrap-schema-versions-and-local-writes) for the actual starting version and required releases. Version 2 to 3 uses `catalyst schema migrate --release` with all other sessions stopped; version 1 first needs the documented version-2 preparation. Never reset an existing database. |
 | [`tooling/migration/migrate.py`](../tooling/migration/README.md) | One PostgreSQL import engine; per-service `source.toml`, extract/load SQL and `MAPPING.md` live under `tooling/migration/sources/`. The manifest orders steps and declares dependencies. |
-| `migrate.py blobs` | File transfers for worlds, Camera, badges, community thumbnails and event posters. File order differs by source; see below. |
-| `migrate.py worlds-limits` | Seed World size overrides from the source whitelist export and its actual default limit. |
+| `migrate.py blobs` | Copy scene files, saved photos, badge art, community pictures and scheduled-activity posters. File order differs by source; see below. |
+| `migrate.py worlds-limits` | Set per-World storage limits from the source whitelist export and its actual default limit. |
 | `migrate.py worlds-unban-quota-blocks` | Repair only targets affected by the former quota-block import; not a normal first-import step. Read the Worlds mapping before use. |
 | [`rebind-legacy-catalogue-to-testnet.sql`](../tooling/migration/rebind-legacy-catalogue-to-testnet.sql), [`rebuild-quarantined-legacy-sepolia-trades.sql`](../tooling/migration/rebuild-quarantined-legacy-sepolia-trades.sql) | One-off Sepolia/Amoy repairs, **never part of a mainnet production import**. With the relevant writers stopped, follow [Market chain index cursors](../DATABASE.md#market-chain-index-cursors) for prerequisites, explicit confirmations and restart/rebuild checks. The first clears a misbound catalogue; the second schedules a fenced trade-history rebuild. Do not run either on a mainnet target. |
 | `tooling/migration/sources/builder-server/start_over.sql` | Guarded Builder-only final refresh while target creator writes remain closed. Not a general reset or a way to discard local edits. |
@@ -52,7 +72,7 @@ not a complete database migration or an isolated production-data rehearsal.
 | `catalyst explore import-likes` | Alternate likes-only JSONL import for settling mirrored vote totals; use the [Places procedure](../services/catalyst/docs/places.md), after the source stops taking votes and before target votes open. Each entity is settled once, so it is not a repeating catch-up tool. |
 | `catalyst camera-reel import` | Separate Camera ingestion route; historical SQL migration must precede it. It does not replace the source photo/filename/MIME migration. |
 | `catalyst bvimposters seed` | Import a renderer cache's existing imposter results; optional when those results are supplied another way. |
-| `catalyst shop notice-rewind` | Seed chain notification producers from the stopped events-notifier's final SQL cursors, after notification import and index catch-up, before enabling producers; follow [Shop notices](../services/catalyst/docs/shop-notices.md#cutover-from-events-notifier). |
+| `catalyst shop notice-rewind` | Set where Shop resumes reading chain changes for notifications, using the stopped events-notifier's final SQL positions, after notification import and index catch-up, before enabling producers; follow [Shop notices](../services/catalyst/docs/shop-notices.md#cutover-from-events-notifier). |
 | Content sync, catalogue mirrors and chain indexers | Rebuild peer/chain-derived data; not PostgreSQL service imports. Configure and verify these separately. |
 
 Desktop Creator Hub migrations, asset-pack migration utilities and SDK conversion
@@ -60,63 +80,80 @@ tools transform local creator projects or assets; they do not populate backend
 production databases. The `pulse-rust-migration` document concerns runtime
 compatibility, not a production-data import.
 
-## All PostgreSQL sources
+## History and data needed to keep features working
+
+### Database sources
 
 The engine currently has 16 source manifests. Each link below is the authoritative
 mapping, including omissions, source revision, skips and additional prerequisites.
 `list` prints every step and table; use it rather than maintaining a second SQL list.
 
-| Source and mapping | Connection variable | Imported state / prerequisite |
+| Feature / source mapping | Connection variable | Saved data and required preparation |
 | --- | --- | --- |
-| [badges](../tooling/migration/sources/badges/MAPPING.md) | `BADGES_DATABASE_URL` | Catalog, presence badges, progress and achievements; badge art follows rows. |
-| [builder-server](../tooling/migration/sources/builder-server/MAPPING.md) | `BUILDER_SERVER_DATABASE_URL` | Collections, items, curations, timeline and slot cheques; external item-file copy and inventory first; `FORUM_URL` required; creator writes closed. |
-| [camera-reel-service](../tooling/migration/sources/camera-reel-service/MAPPING.md) | `CAMERA_REEL_DATABASE_URL` | Canonical historical photos; quiescent DB and original/thumbnail files with MIME inventory first. |
-| [places](../tooling/migration/sources/places/MAPPING.md) | `PLACES_DATABASE_URL` | Places, World scene identities, moderation, rankings, favorites, likes and roads; World thumbnails copied first. |
-| [worlds-content-server](../tooling/migration/sources/worlds-content-server/MAPPING.md) | `WORLDS_CONTENT_SERVER_DATABASE_URL` | Worlds, scenes, permissions and quota blocks; **after places**; blobs and effective blocked-name export required. |
-| [comms-gatekeeper](../tooling/migration/sources/comms-gatekeeper/MAPPING.md) | `COMMS_GATEKEEPER_DATABASE_URL` | Scene admins/bans, stream state, user bans/warnings and connection facts; **after places and worlds-content-server**. |
-| [events](../tooling/migration/sources/events/MAPPING.md) | `EVENTS_DATABASE_URL` | Schedules, events, attendance and profile settings/subscriptions; poster copy follows rows; moderators come from configuration. |
-| [notifications-workers](../tooling/migration/sources/notifications-workers/MAPPING.md) | `NOTIFICATIONS_DATABASE_URL` | Subscriptions, opt-outs, notification inboxes, broadcasts and read state; no queue replay. |
-| [social-service-ea](../tooling/migration/sources/social-service-ea/MAPPING.md) | `SOCIAL_SERVICE_EA_DATABASE_URL` | Social settings, friendships, blocks, communities, members/posts and referral facts; community pictures follow rows. |
-| [referral-server](../tooling/migration/sources/referral-server/MAPPING.md) | `REFERRAL_SERVER_DATABASE_URL` | Referral progress/viewed state; **after social-service-ea**; Redis login-day state is separate. |
-| [signatures-server](../tooling/migration/sources/signatures-server/MAPPING.md) | `SIGNATURES_SERVER_DATABASE_URL` | Rental assets, signed rentals/listings and periods; verify chain-derived cancellation and ownership state. |
-| [world-storage-service](../tooling/migration/sources/world-storage-service/MAPPING.md) | `WORLD_STORAGE_DATABASE_URL` | World/player key-value data and encrypted env values; **after worlds-content-server**; ciphertext needs the original encryption key. |
-| [credits-server](../tooling/migration/sources/credits-server/MAPPING.md) | `CREDITS_SERVER_DATABASE_URL` | Wallets, purchases, ledger, studios/budgets and grant audit; **explicit handover only**, excluded from `run all`. |
-| [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, thumbnail references, waitlist and treasury; external thumbnail copy first; **explicit handover only**, excluded from `run all`. |
-| [marketplace-server](../tooling/migration/sources/marketplace-server/MAPPING.md) | `MARKETPLACE_SERVER_DATABASE_URL` | Signed trades, assets and coupons; **explicit handover only**, excluded from `run all`. |
-| [marketplace-favorites-server](../tooling/migration/sources/marketplace-favorites-server/MAPPING.md) | `MARKETPLACE_FAVORITES_SERVER_DATABASE_URL` | Lists, access rules and picks from the Marketplace DB; **explicit handover only**, excluded from `run all`. |
+| Badges — [badges](../tooling/migration/sources/badges/MAPPING.md) | `BADGES_DATABASE_URL` | Badge definitions, visit rules, saved progress and earned tiers, so achievements remain visible. Copy badge pictures after rows. Open visit timers are excluded. |
+| Wearable/emote creation — [builder-server](../tooling/migration/sources/builder-server/MAPPING.md) | `BUILDER_SERVER_DATABASE_URL` | Collections, items, review decisions/history and signed item-slot approvals. Copy item files and record their inventory first; set `FORUM_URL`; keep creator writes closed. |
+| Photo gallery — [camera-reel-service](../tooling/migration/sources/camera-reel-service/MAPPING.md) | `CAMERA_REEL_DATABASE_URL` | Saved photos and their details. First stop source changes and copy original/thumbnail files with their file-type inventory. |
+| Discovery and map destinations — [places](../tooling/migration/sources/places/MAPPING.md) | `PLACES_DATABASE_URL` | Destination records, World scene identities, moderation, rankings, favorites, likes and roads. Copy World thumbnails first. |
+| Published Worlds — [worlds-content-server](../tooling/migration/sources/worlds-content-server/MAPPING.md) | `WORLDS_CONTENT_SERVER_DATABASE_URL` | Worlds, scenes, access permissions and size-limit blocks, so scenes load with the same access rules. **After places**; files and the source's blocked-name export are required. |
+| Scene safety and streaming — [comms-gatekeeper](../tooling/migration/sources/comms-gatekeeper/MAPPING.md) | `COMMS_GATEKEEPER_DATABASE_URL` | Admin grants, bans, warnings, saved stream credentials and connection records used for moderation. **After places and worlds-content-server**, with Genesis content already synced. Live calls are separate. |
+| What's On scheduled activities — [events](../tooling/migration/sources/events/MAPPING.md) | `EVENTS_DATABASE_URL` | Activity listings, repeat schedules, saved Going responses, notification subscriptions and settings. Copy posters after rows; seed moderators from configuration. No live headcount is transferred. |
+| Notification inbox and email preferences — [notifications-workers](../tooling/migration/sources/notifications-workers/MAPPING.md) | `NOTIFICATIONS_DATABASE_URL` | Saved notices, read/unread state, broadcast notices, subscriptions and opt-outs. Also carries outstanding email-confirmation links; it does not replay email queues. |
+| Friends and communities — [social-service-ea](../tooling/migration/sources/social-service-ea/MAPPING.md) | `SOCIAL_SERVICE_EA_DATABASE_URL` | Settings, friends, blocks, communities, membership/posts and referral records. Saved membership requests also carry over. Copy community pictures after rows. |
+| Invite-a-friend progress — [referral-server](../tooling/migration/sources/referral-server/MAPPING.md) | `REFERRAL_SERVER_DATABASE_URL` | Signup/reward progress and what the user has already viewed. **After social-service-ea**. Recorded login days in Redis need a separate merge to preserve reward progress. |
+| LAND rentals — [signatures-server](../tooling/migration/sources/signatures-server/MAPPING.md) | `SIGNATURES_SERVER_DATABASE_URL` | Rental assets, signed rental listings/agreements and rental periods. Check current ownership and cancellations against the chain. |
+| Saved scene/player data — [world-storage-service](../tooling/migration/sources/world-storage-service/MAPPING.md) | `WORLD_STORAGE_DATABASE_URL` | Values a scene saves for a World or player, plus encrypted scene configuration. **After worlds-content-server**; encrypted values need the original key. |
+| Credits and budgets — [credits-server](../tooling/migration/sources/credits-server/MAPPING.md) | `CREDITS_SERVER_DATABASE_URL` | Balances, purchases, money history, studio budgets and grant records. **Separate production handover only**, excluded from `run all`. |
+| Saved outfits and Shop funds — [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, picture references, waitlist and treasury records. Copy outfit pictures first. **Separate production handover only**, excluded from `run all`. |
+| Marketplace offers — [marketplace-server](../tooling/migration/sources/marketplace-server/MAPPING.md) | `MARKETPLACE_SERVER_DATABASE_URL` | Signed buy/sell offers, their assets and coupons. **Separate production handover only**, excluded from `run all`; a second deployment must not execute these offers. |
+| Saved Marketplace lists — [marketplace-favorites-server](../tooling/migration/sources/marketplace-favorites-server/MAPPING.md) | `MARKETPLACE_FAVORITES_SERVER_DATABASE_URL` | Lists, selected items and who can access them. **Separate production handover only**, excluded from `run all`. |
 
 Sources not joined by the bold dependencies can be imported independently once
 their file and configuration prerequisites hold. Within each source, let the
 engine execute the steps in manifest order. `--step` is for deliberate partial
 work; it is not a shortcut to a complete import.
 
-## Stateful service coverage beyond the SQL manifests
+### Features outside the database imports
 
-The 16 services in the preceding table have the stated SQL route, subject to
-their mapping's omissions. The remaining stateful backend areas and upstream
-dependencies are classified here. **No import path** means these tools do not
-preserve that production state; it remains a handover gap, rather than an
-instruction to copy an upstream table directly into the target.
+The database imports do not cover everything. **No import path** means a separate
+transfer is still needed to preserve that data; do not load an upstream table
+directly into the target.
 
-| Service or state | Route and remaining gap |
+| Feature | How to preserve it / remaining gap |
 | --- | --- |
-| Catalyst content servers, content storage and profile entities | Peer sync/read-through plus hash-addressed files; operator denylist file import and profile-render repair are separate. No SQL dump import of `content.*`. |
-| Lambdas, profile pages and realm-provider catalogue | Derived from content, chain ownership and configured realms/peers. No separate profile-page database import; verify the underlying content and chain coverage. |
-| Auth-server onboarding | **No import path** for `explore_api.onboarding_checkpoints`; the 16 manifests do not carry checkpoints, email resolution or nudge completion history. A separate mapping and handover is needed before claiming preserved onboarding progress; see [Onboarding checkpoints](../DATABASE.md#onboarding-checkpoints-workload). |
-| Auth-server wallet requests and identities; Sites pairing | **No import path** for outstanding auth requests, relay claims, auth identities/tombstones or pairing sessions. Drain pending calls, let users sign in/pair again, and arrange identity/provider configuration separately; copying pending calls could execute them twice. See [Auth relay state](../DATABASE.md#auth-api-relay-state-workload) and [Sites pairing](../DATABASE.md#sites-pairing-sessions-workload). |
-| dcl-lists and Explorer feature flags | Mirror public lists/documents into `explore_api.lists` and `explore_api.feature_flags` using the sources in [Development](development.md#production-apis-in-use). **No import path** for operator overlays in `lists_local` and `feature_flags_local`; inventory and reapply intended overrides through the operator APIs. |
-| Config/user denylists and moderation configuration | Remote feeds rebuild mirrored denials; operator content denylist uses the file importer. **No import path** for Explorer user-denylist local overlays (`explore_api.denylist_users_local`). Moderator/admin lists come from configuration and explicit operator seeding, not copied service users. |
-| LAND ownership, Marketplace subgraphs/catalogues and third-party registry | Chain indexers and catalogue mirrors rebuild published state, bound to the source chain. Signed off-chain trades, rentals and favorites instead use their SQL sources above. Derived map grids and ownership projections rebuild from those inputs. |
-| MANA price service | Configured price pollers rebuild current quotes and chain inputs rebuild their derived prices. **No import path** for prior `economy.price_snapshots` or operator overrides/audit; review and reapply intended overrides separately. |
-| Deployments-to-SQS and events-notifier | Content sync, Places ingestion and chain indexers rebuild facts; notification SQL import preserves supported inbox/read results. Final events-notifier SQL cursors seed Shop producers with `notice-rewind`; SNS/SQS and their delivery state are excluded. |
-| Asset-bundle registry/converter, profile-images and imposters | Copy/rebuild generated result files, or retain verified read-through to their configured origin. Imposters have `bvimposters seed`; profile snapshots have a repair command. **No general result-bucket or registry-history importer** is supplied. |
-| Archipelago/Pulse, presence and SDK multiplayer hosting | Rebuild live topology and presence from new connections; drain/restart sessions. **No import path** for upstream presence archives, in-memory room assignments or running scene executions. World/player persistence uses `world-storage-service`, not a live process snapshot. |
-| Comms voice, streaming and Cast provider state | Gatekeeper SQL source covers its listed durable records only. Live LiveKit sessions, ingress/provider ownership, presentation memory and active credentials need a separate drain/reconciliation; no general live-session import. |
-| Social community chat and MLS | Social relationships/community data use the SQL source above. **No import path** in these tools for `chat.*` history, MLS key packages/group state or private voice state; do not infer coverage from a successful Social checkpoint. |
-| Scene insights / creators analytics | The [scene-insights API](../services/catalyst/scene-insights/README.md#configuration) reads its configured ClickHouse store; Social analytics forwards to its configured external service. **No historical analytics/telemetry store copy** is implemented by the PostgreSQL importer. Preserve external store access or plan its own transfer. |
-| Builder forum, validator, warehouse and newsletter integrations | SQL imports carry the Builder rows listed in its mapping, including supported forum references; they do not copy Discourse posts, validator in-flight work or the external warehouse/newsletter datasets. Configure those providers separately and settle outstanding work before enabling target effects. |
-| Rewards campaigns and other services outside the repository's deliverables | **Not migrated** by these tools: there is no campaign/stock/rewards database source. Seasonal Credits goals are target-owned state, not an import of a rewards service. External governance/CMS/provider datasets likewise remain external; a reference from a migrated UI does not provide a data transfer. |
-| Target operations and audit | Target leases, rate limits, retry claims, replay guards and new audit rows are created by the target. **No import path** for a complete upstream operations/audit history; only the specific audit facts named in a mapping are carried. Do not copy live locks or worker claims. |
+| Profiles, avatars and published Genesis scenes | Catalyst content sync fetches deployment records, signing proofs and content files from peers. Profile pages and Lambdas (profile/content lookup APIs) read that content and chain ownership; realm lists come from configured peers. They have no separate page database. Import the content denylist (blocked content IDs) and repair missing avatar images separately. No SQL import of `content.*`. |
+| First-time user setup | **No import path** for `explore_api.onboarding_checkpoints`: completed setup steps, email lookup and reminder history. These are saved progress, separate from pending sign-ins. See [Onboarding checkpoints](../DATABASE.md#onboarding-checkpoints-workload). |
+| Explorer lists and feature switches | Mirror public lists and flags using [Development's upstream inventory](development.md#production-apis-in-use). **No import path** for operator changes in `lists_local` and `feature_flags_local`; review and reapply them through operator APIs. |
+| Blocked content/users and moderator access | Fetch remote block lists and import the operator content-denylist file. **No import path** for local user blocks in `explore_api.denylist_users_local`; reapply intended entries. Seed moderator/admin lists from configuration. |
+| LAND/NFT ownership, sale catalogues and third-party wearable providers | Rebuild from chain indexers and catalogue mirrors on the correct chain. These are local views of published ownership and contract changes. Off-chain offers, rentals and favorites instead use the database sources above. Rebuild the discovery map from those inputs. |
+| MANA prices | Fetch current quotes again. **No import path** for historical `economy.price_snapshots` or operator price changes/audit; review and reapply intended changes separately. |
+| Scene loading files and generated avatar images | Copy/rebuild asset bundles (scene files prepared for loading), manifests (their file lists), screenshots and imposters (distant-avatar images), or verify fetching from the configured original server. `bvimposters seed` copies imposter results; profile-render repair fetches avatar images. **No general result-bucket or registry-history importer** exists. |
+| Community chat history | **No import path** for `chat.*` history or MLS encryption keys/group state needed to read encrypted chats. The Social database import covers relationships and communities, not message history. Private voice sessions restart separately. |
+| Creator scene analytics | [Scene insights](../services/catalyst/scene-insights/README.md#configuration) reads ClickHouse; Social analytics forwards tracking records to an external service. **No historical analytics-store copy** in the PostgreSQL tool. Preserve store access or transfer it separately. These records describe usage, not What's On activities. |
+| Creator review discussions and external subscriptions | Builder imports supported forum links, not Discourse posts. Its review provider, warehouse and newsletter service keep separate data; configure those services and settle outstanding work before enabling target calls. |
+| Rewards campaigns, governance and externally managed pages | **Not migrated**: no campaign, reward-stock or rewards database source exists. Seasonal Credits goals are target-owned data, not an import of those campaigns. Governance and CMS data remain external. |
+| Safety records and audit history | The gatekeeper import includes saved player IP/device records, not live presence. **No import path** for complete upstream presence archives or operations/audit history; only facts named in a source mapping are carried. |
+| Saved referral login days | Redis sets record days already credited toward an invite reward. They are **lasting progress**, despite being outside PostgreSQL. Follow the [Social mapping's cutover procedure](../tooling/migration/sources/social-service-ea/MAPPING.md) to merge them; the SQL import alone is incomplete. |
+
+## Temporary requests and live session data
+
+These records describe unfinished requests or current connections. They are
+separate from profiles, saved activity listings and earned progress.
+
+| Feature / temporary data | What happens when moving |
+| --- | --- |
+| Pending sign-in, wallet approval and device pairing | Let requests finish or expire; users sign in or pair again. **No import path** for outstanding auth requests, transaction-send claims, parked login identities, their short-lived completion records or pairing sessions. A parked login identity is a temporary sign-in package, not the user's profile. Configure identity providers separately. See [Auth requests](../DATABASE.md#auth-api-relay-state-workload) and [Sites pairing](../DATABASE.md#sites-pairing-sessions-workload). |
+| Who is online and in which multiplayer group | Pulse/Archipelago room assignments, live attendance counts and running SDK scene processes start again from new connections. Saved World/player values use the database import; the running process is not copied. |
+| Visit time still being counted for a badge | Open visits and pending leave tracking are not imported. Move outside a badge's attendance window to avoid losing an unfinished visit. Saved badge progress and earned tiers do carry over. |
+| Voice, video streams and Cast presentations | Drain active calls/streams and restart sessions. Check provider ownership, saved stream keys and unfinished stream cleanup before enabling the target. The gatekeeper imports saved keys and cleanup work; it cannot move a running LiveKit call or Cast slides held in memory. |
+| Jobs, locks, retries and request replay protection | The target creates its own worker claims, rate limits and replay guards. Do not copy live locks or old scheduler state. Finish or reconcile outstanding effects before starting target jobs. |
+| Email, payments, reward grants and creator-validation work in progress | Settle or check each outcome before switching, so a retry cannot send mail, pay or grant twice. Do not simply discard pending financial work. SNS/SQS backlog is excluded; preserve the final saved results and follow the notification and money handover procedures below. |
+
+**The full-source tools are not a “lasting data only” filter.** For example,
+notification imports retain pending email-confirmation links, Social imports
+retain saved community membership requests, and gatekeeper imports retain stream
+cleanup work. Those workflows must be reviewed with their source mapping; being
+pending does not make them safe to delete. This grouping explains what to keep
+and what to restart; it does not change what the existing commands copy.
 
 ## Public development copy exclusions
 
@@ -330,12 +367,13 @@ refund. Transaction relay history has no compatible chain/contract mapping and
 is not imported. These gaps need resolution or explicit acceptance before a live
 handover; a completed checkpoint does not resolve them.
 
-## Queues and service coverage
+## Queues: preserve results, not messages
 
 Do **not** migrate SNS topics, SQS queues, dead-letter queues, delivery receipts or
-old consumer cursors. For each producer, inventory its durable result: content
-deployments, indexed places, notification inbox/read state, badge progress or
-conversion/CDN objects. Copy or rebuild that result with its owning path above.
+old consumer cursors. For each service, list its saved results: published
+scene/profile files, discovery destinations, inbox notices and read/unread state,
+badge progress or generated loading files/images. Copy or rebuild those results
+using the paths above.
 Before a live handover, let old consumers settle or reconcile their final results
 against the frozen inputs. Do not replay an old backlog into the new deployment:
 it can duplicate mail, grants and other effects.
@@ -362,9 +400,9 @@ reconcile them separately. Operational configuration, feature overrides and
 moderator lists are not implied by an upstream DB snapshot.
 
 Use the source and service coverage tables above to record what the destination
-includes and excludes. Their **No import path** entries remain explicit gaps in
-an all-data handover. A service catalogue is a discovery aid, not evidence that
-an importer supports a source schema.
+includes and excludes. Their **No import path** entries for lasting data remain
+gaps in an all-data handover; temporary sessions restart as described above.
+A service list helps find sources; it does not prove the tool can import them.
 
 ## Resume, final verification and activation
 
