@@ -31,8 +31,13 @@ for each service and [known limits](#known-limits-and-data-to-check) for omissio
 The [tool inventory](#tools-and-when-to-use-them) also covers schema upgrades and
 one-off repairs.
 
-Keep profiles, saved records and files. Restart live sessions and temporary
-sign-in requests. Do not migrate SNS/SQS; preserve their saved results instead.
+| Data group | Examples | Action |
+| --- | --- | --- |
+| Keep | Profiles, files, saved Going responses, earned badges and saved progress | Use the [source copy paths](#production-data-and-transfer-methods). |
+| Restart | Sign-in requests, live calls, online counts and unfinished visit timers | Follow [temporary requests and live sessions](#temporary-requests-and-live-session-data). |
+| Rebuild | Ownership views, map tiles and current prices | Follow [step 6](#6-rebuild-chain-data-and-generated-caches). |
+
+Do not migrate SNS/SQS; preserve their saved results instead.
 
 In this guide, `events` means What's On listings, such as concerts and meetups,
 not service messages or analytics. Saved Going responses (RSVPs) are copied;
@@ -236,6 +241,7 @@ python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"
 python3 tooling/migration/migrate.py blobs social-service-ea --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs badges --verify --to "$BADGES_ASSETS_DIR"
+# Retry missing community pictures; this source has no --verify.
 python3 tooling/migration/migrate.py blobs social-service-ea --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs events --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
@@ -385,7 +391,7 @@ the importer README describes their eventual removal.
 ## Reference: sources, coverage and temporary data
 
 <details>
-<summary>All 16 sources, existing copy paths, known limits and live sessions</summary>
+<summary>All 16 sources and existing copy paths</summary>
 
 ## Production data and transfer methods
 
@@ -444,54 +450,294 @@ store admin changes made in that deployment. They are not evidence of missing
 .org data. Only treat a production exception as missing if its source and the
 values omitted by the copy have been identified.
 
+</details>
+
 ### Known limits and data to check
 
-This table separates known tool limits from production data still to identify.
+These cases explain what can be lost, why it matters, and what to check before
+calling the copy complete. Examples are illustrative, not reports of production
+records. A missing DCL-One importer alone does not prove .org has data to move.
 
-| Production data or behavior | Limit and affected feature |
-| --- | --- |
-| Blocked World names | **Confirmed policy mismatch.** A nonempty source blocked-name list stops the Worlds import. DCL-One's shared rule would block both `example.eth` and `example.dcl`, rather than just the specified name. See the [required preflight](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight). |
-| Builder item files and Shop outfit pictures | **External file copy required.** There is no built-in copier for these files. Their mappings specify the inventory needed before importing rows; see step 2. |
-| Community chat history | **Not covered by the SQL importer.** Importing communities and memberships does not copy earlier messages or the encryption keys/group state needed to read them (MLS). |
-| Rewards campaigns and remaining stock | **No source importer.** Existing rewards campaigns and their available stock need a separate transfer; target Credits goals do not supply them. |
-| Complete generated-file archive | **Only specific copy/rebuild tools exist.** No general importer preserves every generated loading file, screenshot, imposter image and registry history. Identify the required archive before deciding whether rebuilding is sufficient. |
-| Onboarding progress, old price quotes and admin history | **Production source needs checking.** The SQL tool has no importer for DCL-One's onboarding checkpoints, historical price snapshots or complete admin history. Identify the corresponding .org records and required use cases before calling these missing production data. |
-| Complete historical connection records | **Only mapped records are copied.** Gatekeeper imports its documented moderation and saved IP/device records, not every possible presence archive. Identify any additional production archive that must be retained. |
+<details>
+<summary>Examples and steps for each limit</summary>
 
-Credits and transaction relay limits are listed with the
+#### Blocked World names
+
+**Use case and why:** .org blocks `example.eth`, but allows `example.dcl`.
+Copying that name into DCL-One's shared banned-name list would block both.
+Ignoring the restriction would instead allow a World that .org deliberately
+blocks. Neither result preserves the production rule.
+
+1. Export the source deployment's actual `BLOCKED_WORLD_NAMES` setting as a JSON
+   array, including blocked names that have no World database row.
+2. Pass it through `--worlds-blocked-names` as the
+   [Worlds mapping](../tooling/migration/sources/worlds-content-server/MAPPING.md#blocked-names-required-cutover-preflight)
+   requires. A confirmed empty array is accepted; a nonempty array stops the import.
+3. For a nonempty list, keep this gap open until equivalent exact-name checks are
+   implemented and verified for both deployment and read routes. Test the blocked
+   name, its allowed sibling and a blocked name without a row. Do not substitute
+   `[]` to get past the check or transfer production responsibility early.
+
+#### Builder item files and Shop outfit pictures
+
+**Use case and why:** a collection's item rows arrive, but its wearable files do
+not; or a saved outfit arrives without its picture. Copying metadata alone leaves
+an incomplete feature, even if the row counts match.
+
+1. Identify every required file using the
+   [Builder](../tooling/migration/sources/builder-server/MAPPING.md) or
+   [Shop](../tooling/migration/sources/shop-server/MAPPING.md) mapping. These two
+   sources have no built-in file copier.
+2. Transfer the exact bytes and record the required hash/size inventory before
+   loading the rows. Keep automatic deletion of unreferenced files disabled.
+3. Independently verify stored bytes, then test representative item files and
+   outfit picture URLs. An inventory entry does not prove the file is present.
+   Shop's full import still requires the separate financial handover in step 7.
+
+#### Community chat history
+
+**Use case and why:** a member opens a copied community and expects to read an
+older conversation. Community membership is copied by Social; earlier messages
+and the encryption state needed to read them are not supplied by that import.
+A community appearing in the UI does not prove its conversations were preserved.
+
+1. Identify the production message store, history to retain, and encryption
+   dependencies, including MLS (the group-message encryption system) and any
+   required state held by clients. Keep access restricted to authorized members.
+2. Plan a separate supported transfer or continued access to that history. The
+   SQL importer provides no chat-history/key transfer procedure; copying member
+   rows or encrypted message bytes alone is insufficient.
+3. Verify an authorized member can read an older message and a nonmember cannot.
+   Until that works, record historical chat as uncovered; do not label a working
+   new conversation as proof of history migration.
+
+#### Rewards campaigns and remaining stock
+
+**Use case and why:** a campaign has already issued some rewards and still has
+stock left. Copying users or Credits goals does not carry the campaign's rules,
+remaining stock or issued-reward history. Recreating it with its initial stock
+could offer rewards twice or make promises it cannot fulfill.
+
+1. Identify the production campaign service and the records needed: rules,
+   remaining stock, completed grants and unresolved claims. Confirm which
+   campaigns actually need to continue in the target.
+2. Define a separate transfer or retain the original service. There is no campaign
+   source importer here. Keep target reward delivery disabled during the test.
+3. Before a live handover, reconcile completed and unresolved claims with the
+   provider, then verify eligibility and remaining stock without issuing a second
+   reward. A populated Credits table is not this verification.
+
+#### Complete generated-file archive
+
+**Use case and why:** a scene loads only because .dev fetches a generated file
+from the old server. Removing access to that server later breaks it. Rebuilding
+current files may be sufficient for a test, but does not preserve an archive of
+older outputs or registry history.
+
+1. List the required loading bundles, manifests, screenshots, imposter images
+   (scene images for distant views) and any historical outputs. Identify which
+   can be rebuilt and which must be retained exactly.
+2. Use the specific existing copy/repair tools where supported. Plan a separate
+   transfer for the remaining archive; no general archive importer exists.
+3. Verify the required target files and URLs. Where an independent copy is
+   required, test with target-side fallback to the old store disabled, without
+   interrupting .org. Record historical files still dependent on the old store.
+
+#### Onboarding progress, old price quotes and admin history
+
+**Use cases and why:** a returning user should not need to repeat completed setup;
+a support investigation may need an old quote or who changed a setting. These
+are different needs. None is established merely by finding DCL-One tables for them.
+
+1. Find the corresponding .org source and actual records, if any. Specify the
+   user or operator workflow to preserve, its identifiers and required dates.
+2. Check whether an existing import, external store or existing read path already
+   supplies them. Current prices cannot stand in for historical quotes; target
+   defaults cannot prove a user completed setup.
+3. Only if required source records remain uncovered, document the precise gap
+   and plan their transfer or retention. Test a known completed setup or known
+   historical record afterward. If no source is identified, label it unverified,
+   not confirmed missing production data.
+
+#### Complete historical connection records
+
+**Use case and why:** an authorized moderator investigates a connection made
+before the copy. Gatekeeper imports mapped IP/device and moderation records,
+not every possible presence archive. A new connection working says nothing
+about that investigation; these records also contain private information.
+
+1. Compare the required dates and fields with the
+   [Gatekeeper mapping](../tooling/migration/sources/comms-gatekeeper/MAPPING.md).
+2. Identify any additional production archive that the investigation needs.
+   Retain authorized access or plan its transfer separately; do not copy live
+   player positions merely to preserve historical evidence.
+3. Check a known historical case and the target's access restrictions. State the
+   time range and fields preserved, rather than claiming all connection history.
+
+Credits and transaction relay limits remain in the
 [separate production handovers](#7-handle-explicit-handovers-separately).
+
+</details>
 
 ### Data retained by external services
 
-The PostgreSQL importer does not copy these stores. Keeping access to the same
-external service can preserve them without a new importer; moving them to a new
-service requires a separate transfer.
+The SQL importer copies neither these providers nor their entire stores. For
+an initial .dev copy, decide whether authorized read access to the existing
+service is enough or a separate copy is required. Keep test writes and deliveries
+disabled: pointing .dev at a production provider must not create production work.
 
-| Data | Existing boundary and use case |
-| --- | --- |
-| Creator scene analytics | [Scene insights](../services/catalyst/scene-insights/README.md#configuration) reads ClickHouse; Social tracking goes to an external analytics service. No historical analytics-store copy exists in the SQL tool. Retain that store or transfer it to keep pre-move usage charts. These are usage records, not What's On activities. |
-| Creator review discussions and subscriptions | Builder imports supported forum links, not Discourse posts. The review provider, warehouse and newsletter service retain their own data. Preserve those services or transfer their data to keep earlier discussions and subscriptions; configure target calls as part of handover. |
-| Governance and externally managed pages | These remain external; the migration engine does not copy their stores. Retain access to the existing services or transfer their data separately if replacing them. |
+<details>
+<summary>Examples and steps for external data</summary>
 
-This inventory does not establish the execution status of any destination.
-The content copy can retrieve what its source peers still provide; it is not a
-claim that every past version is retained there. No specific missing historical
-version is established by this guide. Do not import `content.*` through SQL.
+#### Creator scene analytics
+
+**Use case and why:** a creator opens a scene's earlier usage charts or logs.
+Copying the scene does not copy its telemetry. New measurements collected after
+the move cannot reconstruct missing older measurements.
+
+1. Identify the production analytics store and required time range. Scene insights
+   reads ClickHouse; Social tracking uses an external analytics service. Confirm
+   that the requested history is still retained, rather than assuming it exists.
+2. For Scene insights, configure authorized read-only access to the retained
+   ClickHouse store, or arrange a separate data-store transfer and configure the
+   new store. Follow [Scene insights configuration](../services/catalyst/scene-insights/README.md#configuration).
+   Treat Social's analytics provider separately; the PostgreSQL import does not
+   transfer either provider's historical store.
+3. Compare the same scene and time range before/after, including access controls.
+   A chart of newly collected data is not proof of historical coverage. Keep
+   development tracking separate from production measurements.
+
+#### Creator review discussions and subscriptions
+
+**Use cases and why:** a creator follows an imported collection's forum link to
+read its review; an operator needs an existing newsletter subscription or review
+provider result. A saved link is not a copy of the discussion, and a collection
+record is not a copy of the newsletter or review provider's database.
+
+1. Inventory the external records and who owns them: Discourse topics/replies,
+   review provider state, warehouse records and newsletter subscriptions. Builder
+   imports supported forum links, not Discourse posts or those providers' stores.
+2. Decide separately for each provider whether to retain access or transfer its
+   data. For forum links, use the source's actual `FORUM_URL` during import, as the
+   [Builder mapping](../tooling/migration/sources/builder-server/MAPPING.md) requires.
+   A new forum address alone does not transfer old topics. Keep .dev's forum posts,
+   review callbacks, warehouse forwarding and newsletter submissions disabled or
+   routed to a separate test service.
+3. Verify an earlier topic and its replies, or a known provider record, through
+   authorized reads. For subscriptions, compare retained subscription status
+   without sending a test mailing to production users. Record unsupported links
+   or absent provider history explicitly.
+
+#### Governance and externally managed pages
+
+**Use case and why:** a person follows a governance link from dcl.dev and expects
+an earlier proposal or page. Moving DCL-One does not transfer that external
+application or its saved decisions; a new homepage working proves little.
+
+1. Identify the actual external application, its operator, the links used by
+   dcl.dev and the older records that must remain available. This is an inventory
+   task, not a claim that every external page has a database requiring import.
+2. Retain authorized access to the existing application, or plan a separate move
+   with its operator if it is being replaced. Do not assume `migrate.py` copies it.
+3. Open representative older records as the intended user and check permissions
+   and link destinations. Keep production voting or other writes out of the
+   development-copy test.
+
+Content peers are another availability boundary: Catalyst can copy only records
+and files its peers still provide. Verify required history; do not infer every
+past version exists. Do not import `content.*` through SQL.
+
+</details>
 
 ## Temporary requests and live session data
 
-| Data | What to do |
-| --- | --- |
-| Pending sign-in, wallet approval and device pairing | Let requests finish or expire; users sign in or pair again. These are not profiles. See [auth requests](../DATABASE.md#auth-api-relay-state-workload) and [Sites pairing](../DATABASE.md#sites-pairing-sessions-workload). |
-| Online players, multiplayer groups and running scenes | Reconnect players and start scene processes again. Pulse/Archipelago manages live connections; saved scene/player values use the database import. |
-| Unfinished badge visits | Open visits are not copied. Move outside the badge attendance window to avoid losing a visit still being counted. |
-| Voice, streaming and Cast | End and restart live sessions. LiveKit calls and Cast slides held in memory cannot move. Gatekeeper imports saved stream keys and cleanup work; check provider ownership before enabling them. |
-| Worker locks and retries | Let the target create its own. Settle outstanding email, payment, reward and validation outcomes before enabling jobs, so work is not performed twice. |
+These are ongoing actions or connections, not saved user history. For a .dev
+data-copy test, leave .org sessions running and start separate test sessions in
+.dev. Ending production calls, stopping writers and transferring provider control
+apply only to an approved production replacement, not to populating a test site.
 
-The import commands do not filter out all unfinished work: they also preserve
-email-confirmation links, community membership requests and stream cleanup work.
-Follow each source mapping. Do not discard pending financial work or replay
-SNS/SQS messages.
+<details>
+<summary>Examples, restart steps and why they matter</summary>
+
+#### Pending sign-in, wallet approval and device pairing
+
+**Use case and why:** someone starts signing in or approving a wallet action on
+.org just before the snapshot. Copying their profile must not replay that pending
+authorization from .dev, submit the action twice or treat a temporary request as
+a permanent identity.
+
+1. Keep the profile and other saved data through their supported copy paths.
+   Do not transfer active auth requests, transaction-send claims or pairing sessions.
+2. In .dev, initiate a new sign-in/pairing flow with a test user. For production
+   replacement, let source requests finish or expire and reconcile any transaction
+   already submitted before allowing a new attempt.
+3. Check that the new session works and the action is not performed twice. See
+   [auth requests](../DATABASE.md#auth-api-relay-state-workload) and
+   [Sites pairing](../DATABASE.md#sites-pairing-sessions-workload).
+
+#### Online players, multiplayer groups and running scenes
+
+**Use case and why:** a player is inside a scene on .org. A database snapshot does
+not move their network connection or the scene's running process. Copying online
+markers could show players who are not actually connected to .dev.
+
+1. Import saved scene/player values with `world-storage-service`, after the content
+   prerequisites. Do not treat those values as a copy of running scene memory.
+2. Connect test players to .dev. Pulse/Archipelago creates the live multiplayer
+   groups for those new connections; scene processes start on the target.
+3. Verify the saved state the scene uses, that test players see each other, and
+   that live counts reflect target connections. Saved Going responses for What's
+   On remain saved records; they are not these live attendance counts.
+
+#### Unfinished badge visits
+
+**Use case and why:** a badge needs a qualifying visit, and the snapshot happens
+while the user's visit timer is still open. Earned tiers and saved progress are
+copied, but the open timer is not. Copying saved progress does not guarantee that
+an unfinished visit receives credit.
+
+1. Check the [Badges mapping](../tooling/migration/sources/badges/MAPPING.md) and
+   identify whether a required attendance window overlaps a planned live move.
+2. For production replacement, schedule outside that window and let the source
+   record completed visits before the final snapshot. Do not invent timer values
+   in the target. A .dev rehearsal should not interrupt .org visits.
+3. Verify earned tiers and saved progress, then test a fresh visit separately.
+   Document unfinished visits that cannot be preserved rather than claiming
+   every minute of live attendance was copied.
+
+#### Voice, streaming and Cast
+
+**Use case and why:** a presenter is sharing slides while viewers are in a
+LiveKit call. Gatekeeper can import saved stream credentials and unfinished
+cleanup work; it cannot move the active call or Cast slides held in memory.
+Reusing production provider control in .dev can also affect the real session.
+
+1. Preserve saved keys and cleanup work through the Gatekeeper mapping, keeping
+   target provider-changing jobs disabled during the data-copy test.
+2. Start separate test calls/streams using isolated test provider configuration.
+   For a live production replacement, coordinate ending/restarting sessions and
+   transfer provider responsibility before enabling target operations.
+3. Verify stream permissions, the new call and presentation, and any outstanding
+   cleanup. Imported keys alone do not prove a call or presentation survived.
+
+#### Worker locks, retries and work in progress
+
+**Use case and why:** an email, reward, payment or creator validation is pending
+when data is copied. A new worker could repeat an effect already performed by the
+old service, while dropping all pending work could lose an outcome owed to a user.
+
+1. Keep target jobs and deliveries disabled for the .dev copy. Let the target
+   create its own worker locks and retry ownership; do not copy live locks or
+   replay SNS/SQS messages.
+2. Before a live handover, check final outcomes against the provider/source and
+   follow the relevant notification, validation or financial procedure. Saved
+   email-confirmation links, membership requests and stream cleanup intents are
+   deliberately imported; being unfinished does not make them disposable.
+3. Verify existing outcomes and any approved continuation before enabling jobs.
+   Use the [notification reconciliation instructions](#queues-preserve-results-not-messages)
+   and the separate financial handovers to prevent duplicate email, grants or
+   payments. Do not claim pending financial work is settled merely because a
+   database import completed.
 
 </details>
 
