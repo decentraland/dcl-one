@@ -1009,3 +1009,182 @@ async fn the_walk_leaving_service_lowers_the_mark() {
     set("chain_id = 1").await;
     assert_eq!(mark().await, (-1, 3));
 }
+
+/// How [`explain_fold`] plans the fold's statement.
+#[derive(Clone, Copy, Debug)]
+enum FoldPlan {
+    /// The custom plan for the bound parameters, the one the fold runs.
+    Custom,
+    /// A generic plan (`force_generic_plan` over a prepared statement).
+    Generic,
+    /// The custom plan without nested loops. The dev database's estimates
+    /// planned a join of `touched` with the creations as a hash join, which
+    /// this fixture's don't: a per-key probe must not depend on that choice.
+    NoNestedLoop,
+}
+
+/// The fold's statement at `since` on Polygon in a transaction rolled back,
+/// explained under `plan`.
+async fn explain_fold(pool: &PgPool, since: i64, plan: FoldPlan) -> serde_json::Value {
+    let mut tx = pool.begin().await.unwrap();
+    if let FoldPlan::NoNestedLoop = plan {
+        sqlx::raw_sql("SET LOCAL enable_nestloop = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    let plan: serde_json::Value = if let FoldPlan::Generic = plan {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET LOCAL plan_cache_mode = force_generic_plan; \
+             PREPARE idle_fold(text, bigint, bigint, text, bigint) AS {}",
+            sales_index::FOLD_BIDS_SQL
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let plan = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE idle_fold('matic', {since}, 137, '{}', NULL)",
+            chain_walk::INDEXER_NFT
+        )))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        // A prepared statement outlives the transaction on its connection.
+        sqlx::raw_sql("DEALLOCATE idle_fold")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        plan
+    } else {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+            sales_index::FOLD_BIDS_SQL
+        )))
+        .bind("matic")
+        .bind(since)
+        .bind(137_i64)
+        .bind(chain_walk::INDEXER_NFT)
+        .bind(None::<i64>)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+    };
+    tx.rollback().await.unwrap();
+    plan
+}
+
+/// Every node of `plan`.
+fn plan_nodes(plan: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let mut nodes = vec![&plan[0]["Plan"]];
+    let mut all = Vec::new();
+    while let Some(node) = nodes.pop() {
+        all.push(node);
+        if let Some(children) = node["Plans"].as_array() {
+            nodes.extend(children);
+        }
+    }
+    all
+}
+
+/// An idle fold reads what its arms read, not the network's bid history:
+/// 3,000 bids folded once, then the fold at the folded block under each
+/// [`FoldPlan`]. A pass that touches five keys probes each key's creation
+/// once.
+#[tokio::test]
+async fn an_idle_bid_fold_reads_a_bounded_number_of_buffers() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    walk_to(pool, "matic", 10_000).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.nft_event (network, block_number, log_index, block_time, kind, emitter, \
+             contract_address, token_id, from_address, to_address) \
+         SELECT 'matic', g, 0, g * 10, 'transfer', '{C1}', '{C1}', g, '{ZERO}', '{ALICE}' FROM generate_series(1, 3000) g; \
+         INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, \
+             token_id, bid_id, buyer, price, expires_at, tx_hash, fingerprint) \
+         SELECT 'matic', 3000 + g, 0, (3000 + g) * 10, 'bid_created', '{BIDS}', '{C1}', g, \
+                '0x' || lpad(to_hex(g), 64, '0'), '{BOB}', 7, 1700000000, '0x' || lpad(to_hex(g), 64, '0'), '0x' \
+         FROM generate_series(1, 3000) g;"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let owner = chain_walk::test_owner(pool, &POLYGON_SALES, &IndexSettings::default()).await;
+    assert_eq!(sales_index::fold(pool, None, &owner).await.unwrap(), 3000);
+    sqlx::raw_sql("VACUUM ANALYZE shop.sale_event, shop.nft_bid, shop.nft_event")
+        .execute(pool)
+        .await
+        .unwrap();
+    let since = 6_000;
+    let buffers = |plan: &serde_json::Value| -> u64 {
+        let root = &plan[0]["Plan"];
+        root["Shared Hit Blocks"].as_u64().unwrap() + root["Shared Read Blocks"].as_u64().unwrap()
+    };
+    // `created`'s reads of `sale_event`: the nodes filtering on `bid_created`.
+    let creation_reads = |plan: &serde_json::Value| -> Vec<serde_json::Value> {
+        let reads: Vec<serde_json::Value> = plan_nodes(plan)
+            .into_iter()
+            .filter(|n| {
+                n["Relation Name"] == "sale_event"
+                    && [&n["Filter"], &n["Index Cond"], &n["Recheck Cond"]]
+                        .iter()
+                        .any(|c| c.as_str().is_some_and(|c| c.contains("bid_created")))
+            })
+            .cloned()
+            .collect();
+        assert!(!reads.is_empty(), "{plan}");
+        reads
+    };
+    // An idle pass touches no key, so under any plan it never reads a
+    // creation, and no read of `sale_event` returns more than a few rows.
+    // The custom plan reads a few buffers; the others' remaining arms follow
+    // the planner's costs (on this small fixture a generic plan's `past` is
+    // a sequential scan of `sale_event` that returns nothing).
+    let plans = [FoldPlan::Custom, FoldPlan::Generic, FoldPlan::NoNestedLoop];
+    for kind in plans {
+        let plan = explain_fold(pool, since, kind).await;
+        let read = buffers(&plan);
+        eprintln!("idle bid fold ({kind:?}): {read} buffers");
+        if let FoldPlan::Custom = kind {
+            assert!(read <= 40, "{read} buffers on an idle fold");
+        }
+        for node in creation_reads(&plan) {
+            assert_eq!(node["Actual Loops"], 0, "{kind:?}: {node}");
+        }
+        for node in plan_nodes(&plan) {
+            if node["Relation Name"] == "sale_event" {
+                let returned = node["Actual Rows"].as_f64().unwrap_or_default()
+                    * node["Actual Loops"].as_f64().unwrap_or_default();
+                assert!(returned <= 5.0, "{kind:?}: {node}");
+            }
+        }
+    }
+    // Five new bids past the fold: each touched key's creation is one probe.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO shop.sale_event (network, block_number, log_index, block_time, kind, emitter, contract_address, \
+             token_id, bid_id, buyer, price, expires_at, tx_hash, fingerprint) \
+         SELECT 'matic', 7000 + g, 0, (7000 + g) * 10, 'bid_created', '{BIDS}', '{C1}', g, \
+                '0x' || lpad(to_hex(10000 + g), 64, '0'), '{CARL}', 7, 1700000000, '0x' || lpad(to_hex(10000 + g), 64, '0'), '0x' \
+         FROM generate_series(1, 5) g;"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    for kind in plans {
+        let plan = explain_fold(pool, since, kind).await;
+        for node in creation_reads(&plan) {
+            assert_eq!(
+                node["Index Name"], "sale_event_bidder_idx",
+                "{kind:?}: {node}"
+            );
+            assert_eq!(node["Actual Loops"], 5, "{kind:?}: {node}");
+            // At most one row a probe (the figure is per loop).
+            assert!(
+                node["Actual Rows"].as_f64().unwrap() <= 1.0,
+                "{kind:?}: {node}"
+            );
+        }
+    }
+    db.drop().await;
+}

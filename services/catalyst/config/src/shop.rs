@@ -1,6 +1,10 @@
 //! The shop's settings: the marketplace, the economy, credits and the shop fold.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
+
+/// The relay's default burst limit: 30 requests per client per minute.
+pub const DEFAULT_RELAY_MAX_REQUESTS: NonZeroU32 = NonZeroU32::new(30).unwrap();
+pub const DEFAULT_RELAY_WINDOW_MS: NonZeroU64 = NonZeroU64::new(60_000).unwrap();
 
 use clap::Args;
 
@@ -11,9 +15,9 @@ use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQ
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
-    /// Builder's on-chain routes (Builder and the web Shop's Sell page).
-    /// `NODE_POSTURE=mirror` sets it on every chain pair; on mainnet the
-    /// Builder routes keep it until they read the collections index (#2806).
+    /// lambdas catalogue's fallback. `NODE_POSTURE=mirror` sets it on every
+    /// chain pair; on mainnet it stays set for that fallback even where the
+    /// collections index owns the network.
     #[arg(long, env = "ETH_COLLECTIONS_SUBGRAPH_URL")]
     pub eth_collections_subgraph_url: Option<String>,
 
@@ -240,18 +244,25 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_SALES_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_sales_index_enabled: bool,
 
-    /// Walk the Polygon Committee contracts' MemberSet logs into `shop.committee_event`
-    /// over the `TRADE_RPC_URLS` 137 entry, else on mainnet `RPC_ENDPOINT_POLYGON`.
-    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    /// Walk the Committee contracts' MemberSet logs into `shop.committee_event` on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, over that chain's `TRADE_RPC_URLS` entry, else
+    /// `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs.
+    /// On unless turned off: the builder reads the curation committee from this index
+    /// alone, and answers 503 everywhere it needs one while no node publishes it. The
+    /// `island` and `journey` postures turn it off, so a node under one of them answers
+    /// 503 on every committee decision unless its operator turns it back on.
+    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
 
     /// Walk the Polygon Third Party Registry for approved providers and publishing slots.
     #[arg(long, env = "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_third_party_registry_index_enabled: bool,
 
-    /// Walk the Polygon collection factories and their collections' events, and on Ethereum
-    /// mainnet the collections-v1 contracts', into `shop.collection_event`, over each network's
-    /// `TRADE_RPC_URLS` entry (Ethereum's falls back to `ETH_RPC_URL`).
+    /// Walk the collection factories and their collections' events on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, and on Ethereum mainnet the collections-v1
+    /// contracts', into `shop.collection_event`. Polygon reads that chain's `TRADE_RPC_URLS`
+    /// entry, else `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs; Ethereum
+    /// reads its own `TRADE_RPC_URLS` entry, else `ETH_RPC_URL`.
     #[arg(long, env = "MARKETPLACE_COLLECTIONS_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_collections_index_enabled: bool,
 
@@ -312,11 +323,12 @@ pub struct MarketplaceConfig {
 
     /// The chains the NFT and trade-events walks read. A catalogue node serves
     /// Ethereum and Polygon mainnet (1/137) or Sepolia and Amoy (11155111/80002).
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-    pub marketplace_index_chain_id_ethereum: i64,
+    /// Unset: the pair `ETH_NETWORK` names.
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+    pub marketplace_index_chain_id_ethereum: Option<i64>,
 
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-    pub marketplace_index_chain_id_matic: i64,
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+    pub marketplace_index_chain_id_matic: Option<i64>,
 
     /// `rpc` (default), `shadow` or `portal`. In shadow, each window the RPC
     /// walk accepts is also read from the portal (`CHAIN_LOGS_PORTAL_URL`) in
@@ -366,6 +378,13 @@ pub struct MarketplaceConfig {
     /// assertion, labelled as such, never a measurement.
     #[arg(long, env = "CHAIN_LOGS_PORTAL_ASSERT_FULL_HISTORY", default_value_t = false, action = clap::ArgAction::Set)]
     pub chain_logs_portal_assert_full_history: bool,
+
+    /// The Account on-sale rows on a mainnet catalogue: `serve` installs their
+    /// capture, builds them and serves the Account page from them; `build`
+    /// builds them and keeps the exact reader; `off` stops capture and serving
+    /// (turning it on again rebuilds them).
+    #[arg(long, env = "ACCOUNT_LISTINGS", default_value = "serve", value_parser = ["serve", "build", "off"])]
+    pub account_listings: String,
 
     /// Between two rebuilds of the co-ownership neighbours (min 600).
     #[arg(
@@ -439,6 +458,15 @@ pub struct EconomyConfig {
 
     #[arg(long, env = "MAX_GAS_LIMIT", default_value_t = 1_500_000)]
     pub max_gas_limit: u64,
+
+    /// Relay requests per client in one fixed window (`RATE_LIMIT_WINDOW_MS`),
+    /// shared by every relay mount of this process.
+    #[arg(long, env = "RATE_LIMIT_MAX_REQUESTS", default_value_t = DEFAULT_RELAY_MAX_REQUESTS)]
+    pub rate_limit_max_requests: NonZeroU32,
+
+    /// The relay's fixed per-client window, in milliseconds.
+    #[arg(long, env = "RATE_LIMIT_WINDOW_MS", default_value_t = DEFAULT_RELAY_WINDOW_MS)]
+    pub rate_limit_window_ms: NonZeroU64,
 
     /// The highest fee per gas, in wei, the direct relay signer signs: EIP-1559
     /// `max_fee_per_gas`, a legacy `gas_price`. Unset, no cap; required under CREDITS_TRIAL_MODE.
@@ -918,10 +946,13 @@ mod tests {
             !c.marketplace.marketplace_nft_index_enabled
                 && !c.marketplace.marketplace_trade_events_index_enabled
                 && !c.marketplace.marketplace_sales_index_enabled
-                && !c.marketplace.marketplace_committee_index_enabled
                 && !c.marketplace.marketplace_third_party_registry_index_enabled
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
+        );
+        assert!(
+            c.marketplace.marketplace_committee_index_enabled,
+            "the committee index is on unless turned off: the builder reads the curation committee from it alone"
         );
         assert_eq!(
             (
@@ -950,7 +981,7 @@ mod tests {
                 c.marketplace.marketplace_index_chain_id_ethereum,
                 c.marketplace.marketplace_index_chain_id_matic
             ),
-            (1, 137)
+            (None, None)
         );
         assert_eq!(
             (
