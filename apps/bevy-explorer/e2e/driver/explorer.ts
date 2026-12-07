@@ -195,6 +195,9 @@ export interface PointerReport {
   entries: { button: string; event: string; hoverText: string | null; enabled: boolean; tooFar: boolean }[]
   events: { event: string; button: string; tick: number }[]
   diagnosis: string | null
+  /** For a click or a down that pressed: why the hit takes no `PetDown` for the button (out of
+   *  reach, not enabled, or no entry for it); `null` otherwise. Absent on a client that predates it. */
+  warning?: string | null
 }
 
 /** `/raycast_stats`: the capped tier's budget and last pass, and the uncapped tier's last pass. */

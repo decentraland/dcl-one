@@ -103,7 +103,7 @@ input (`window.__dclTrustedInput`), so they need no DevTools client.
 {"hit": {"entity": 512, "container": 512, "scene": "pointer-targets", "playerDistance": 4.0, "cameraDistance": 6.2},
  "entries": [{"button": "IaPointer", "event": "PetDown", "hoverText": "Near", "enabled": true, "tooFar": false}],
  "events": [{"event": "PetDown", "button": "IaPointer", "tick": 31}],
- "diagnosis": null}
+ "diagnosis": null, "warning": null}
 ```
 
 - `hit`: what the pointer pipeline targeted, or `null`. `entity` is the hit entity and
@@ -116,6 +116,11 @@ input (`window.__dclTrustedInput`), so they need no DevTools client.
 - `events`: the pointer events the scene received for the entity or the hit entity, each with
   `event`, `button` and the scene `tick` it was written for.
 - `diagnosis`: `null` when the entity was hovered or clicked, otherwise one of the strings below.
+- `warning`: for a click or a down that pressed, why the hit container takes no `PetDown` for the
+  pressed button, read from its `entries`: `entity <id> has no PetDown entry for <button>`,
+  `entity <id>'s PetDown entry for <button> is out of reach (tooFar)` or `... is not enabled (the
+  hit is outside its scene)`; `null` when one of its `PetDown` entries for the button (or for
+  `IaAny`) is enabled, and for a hover or an up.
 
 ### Diagnoses
 
@@ -126,7 +131,8 @@ A diagnosis is a resolved reply with `diagnosis` set, not a failure: read it fro
 | `blocked by entity <id>` | The ray hit another entity's collider first; `<id>` is that container |
 | `entity not live` | The scene has no live entity for the id, or it was replaced while the job ran |
 | `input held by the HUD` | The HUD holds the bound input, so the press would not reach the scene |
-| `timed out waiting for <stage>` | The job passed its deadline; `<stage>` is `target` (the ray hit nothing before the deadline: no collider, or one still loading), `hover` (a hover did not finish), `tick` (the scene never logged the press) or `release` (the release was never played) |
+| `no PetDown came for the entity` | The press was played and the pointer pipeline wrote no `PetDown` for the entity (see `warning`). The press is released on the first scene tick after the one it was played on, so the scene sees it held for a tick (a scene-wide press still reaches the scene's root) and the reply comes once the release has been played |
+| `timed out waiting for <stage>` | The job passed its deadline; `<stage>` is `target` (the ray hit nothing before the deadline: no collider, or one still loading), `hover` (a hover did not finish), `tick` (the press was not played, or the scene did not tick, before the deadline) or `release` (the release was never played) |
 
 ### Refusals
 
@@ -143,7 +149,8 @@ A refusal fails the command (the web call rejects, the loopback answers `ok: fal
 ### The open press
 
 `--event down` presses and keeps the aim open on the entity (no expiry) once the scene has logged
-the press. The press stays held until `--event up` on the same entity or `/hover_entity --clear`;
+the press; a down that brings no `PetDown` is released like a click's (`no PetDown came for the
+entity`). The press stays held until `--event up` on the same entity or `/hover_entity --clear`;
 other pointer commands are refused meanwhile. A hover or a click ends its aim when it replies.
 When a press is still held at the end (`--clear`, or a click that failed after pressing), the
 release is played on the aimed entity first: the reply, and the end of the aim, wait until it has

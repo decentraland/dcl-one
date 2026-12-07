@@ -7,11 +7,12 @@
 //!
 //! `{"hit": {"entity", "container", "scene", "playerDistance", "cameraDistance"} | null,
 //! "entries": [HoverEntryReport], "events": [{"event", "button", "tick"}], "diagnosis": string |
-//! null}`
+//! null, "warning": string | null}`
 //!
-//! A diagnosis (the entity is blocked, out of reach of the ray, gone, the HUD holds the input, a
-//! stage timed out) still answers with that JSON; a refusal (a press is already held, a gamepad
-//! binding, nothing to release) fails the command.
+//! A diagnosis (the entity is blocked, out of reach of the ray, gone, the HUD holds the input, the
+//! press got no `PetDown`, a stage timed out) still answers with that JSON; a refusal (a press is
+//! already held, a gamepad binding, nothing to release) fails the command. A press's `warning`
+//! says why the hit entity takes no `PetDown` for the button, from its entries.
 
 use std::collections::HashSet;
 
@@ -27,7 +28,7 @@ use bevy::{
 };
 use bevy_console::ConsoleCommand;
 use common::{
-    inputs::{CommonInputAction, InputIdentifier, InputMap},
+    inputs::{InputIdentifier, InputMap},
     rpc::{RpcResultReceiver, RpcResultSender},
     sets::SceneSets,
 };
@@ -63,10 +64,8 @@ const FOREIGN_HIT: u32 = u32::MAX;
 
 /// The scene input action `/click_entity --button` presses: its SDK name in lowercase without
 /// the `IA_` prefix.
-fn button_action(name: &str) -> Option<CommonInputAction> {
-    pressable_actions()
-        .find(|action| button_name(*action) == name)
-        .map(|action| action.to_common())
+fn button_action(name: &str) -> Option<InputAction> {
+    pressable_actions().find(|action| button_name(*action) == name)
 }
 
 /// The names `--button` takes, in the SDK's order.
@@ -88,8 +87,8 @@ fn button_name(action: InputAction) -> String {
 
 mod machine;
 pub use machine::{
-    binding_error, check_hover_frames, refuse_while_held, ClickKind, ClickMachine, Effect,
-    Observed, TargetSeen,
+    binding_error, check_hover_frames, press_warning, refuse_while_held, ClickKind, ClickMachine,
+    Effect, Observed, TargetSeen,
 };
 use machine::{ENTITY_NOT_LIVE, HUD_HOLDS_INPUT};
 
@@ -156,6 +155,7 @@ struct Reply<'a> {
     entries: &'a [HoverEntryReport],
     events: &'a [EventReport],
     diagnosis: Option<String>,
+    warning: Option<String>,
 }
 
 fn reply_json(
@@ -163,12 +163,14 @@ fn reply_json(
     entries: &[HoverEntryReport],
     events: &[EventReport],
     diagnosis: Option<String>,
+    warning: Option<String>,
 ) -> String {
     serde_json::to_string(&Reply {
         hit,
         entries,
         events,
         diagnosis,
+        warning,
     })
     .unwrap_or_default()
 }
@@ -228,6 +230,8 @@ pub struct Job {
     reply: RpcResultSender<Result<String, String>>,
     /// the pressed binding; `None` for a hover
     binding: Option<InputIdentifier>,
+    /// the scene input action a click or down presses; `None` for a hover and an up
+    button: Option<InputAction>,
     scene: Entity,
     entity: SceneEntityId,
     target: Entity,
@@ -239,6 +243,8 @@ pub struct Job {
     seen_events: HashSet<(i32, i32, u32)>,
     /// the hit entity of the latest target, whose events count with the asked entity's
     hit_entity: Option<u32>,
+    /// the input script step number of the press the machine asked for
+    press_step: Option<u64>,
     /// the input script step number of the release the machine asked for
     release_step: Option<u64>,
 }
@@ -390,8 +396,10 @@ pub struct HoverEntityCommand {
 
 /// Click a scene entity of the active scene through the pointer pipeline, pressing the key or
 /// mouse button bound to the action, and answer, as JSON, with the hit, the hover entries, the
-/// pointer events the scene got and a diagnosis when the click did not land. `--event down` keeps
-/// the press held until `--event up` or /hover_entity --clear
+/// pointer events the scene got and a diagnosis when the click did not land. A press that brings
+/// no PetDown for the entity is released on the scene tick after it was played, with a warning
+/// when the entity has no enabled entry for the button. `--event down` keeps the press held until
+/// `--event up` or /hover_entity --clear
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/click_entity")]
 pub struct ClickEntityCommand {
@@ -433,7 +441,7 @@ fn answer<T: bevy_console::Command>(
 }
 
 fn diagnosed(diagnosis: &str) -> Answer {
-    Answer::Json(reply_json(None, &[], &[], Some(diagnosis.to_owned())))
+    Answer::Json(reply_json(None, &[], &[], Some(diagnosis.to_owned()), None))
 }
 
 /// What both commands share: the scene, the aim, the job and the input script.
@@ -468,6 +476,8 @@ struct Request<'a> {
     timeout: u32,
     /// the binding to press, `None` for a hover and an up (which releases the held one)
     binding: Option<InputIdentifier>,
+    /// the scene input action the binding presses, `None` with no binding
+    button: Option<InputAction>,
     /// the HUD holds the binding's input
     hud_holds: bool,
 }
@@ -550,6 +560,7 @@ impl PointerControl<'_, '_> {
             machine: ClickMachine::new(request.kind, requested, request.timeout, frame),
             reply,
             binding,
+            button: request.button,
             scene,
             entity: id,
             target,
@@ -559,6 +570,7 @@ impl PointerControl<'_, '_> {
             events: Vec::new(),
             seen_events: HashSet::new(),
             hit_entity: None,
+            press_step: None,
             release_step: None,
         });
         Answer::Pending(rx)
@@ -594,6 +606,7 @@ fn hover_entity_cmd(mut input: ConsoleCommand<HoverEntityCommand>, mut control: 
             bounds: command.bounds,
             timeout: command.timeout_frames,
             binding: None,
+            button: None,
             hud_holds: false,
         })
     } else {
@@ -637,7 +650,7 @@ fn click_request(
     let (binding, hud_holds) = if kind == ClickKind::Up {
         (None, false)
     } else {
-        let Some(binding) = input_map.get_input(action) else {
+        let Some(binding) = input_map.get_input(action.to_common()) else {
             return Answer::Failed(format!("{} has no binding", command.button));
         };
         if let Some(refusal) = binding_error(&command.button, &binding) {
@@ -653,6 +666,7 @@ fn click_request(
         bounds: command.bounds,
         timeout: command.timeout_frames,
         binding,
+        button: (kind != ClickKind::Up).then_some(action),
         hud_holds,
     })
 }
@@ -790,6 +804,7 @@ fn drive_pointer_job(
         scene_tick: ctx.map(|ctx| ctx.tick_number),
         down_logged: logged(PointerEventType::PetDown),
         up_logged: logged(PointerEventType::PetUp),
+        press_played: job.press_step.is_some_and(|step| script.played() >= step),
         release_played: job.release_step.is_some_and(|step| script.played() >= step),
         entity_live: ctx.and_then(|ctx| ctx.bevy_entity(job.entity)) == Some(job.target),
     };
@@ -807,9 +822,11 @@ fn drive_pointer_job(
                     .binding
                     .and_then(|binding| binding_step(&binding, state))
                 {
-                    let step = script.push(step);
+                    let step = Some(script.push(step));
                     if effect == Effect::Release {
-                        job.release_step = Some(step);
+                        job.release_step = step;
+                    } else {
+                        job.press_step = step;
                     }
                 }
             }
@@ -824,11 +841,18 @@ fn drive_pointer_job(
         return;
     };
     let diagnosis = result.err();
+    // a press that was made warns when the hit takes no PetDown for its button
+    let warning = job
+        .button
+        .filter(|_| job.press_step.is_some())
+        .zip(job.hit.as_ref())
+        .and_then(|(button, hit)| press_warning(hit.container, button, &job.entries));
     let reply = Ok(reply_json(
         job.hit.as_ref(),
         &job.entries,
         &job.events,
         diagnosis.clone(),
+        warning,
     ));
     match job.binding {
         // a down that landed keeps its press and its open aim
@@ -950,14 +974,8 @@ mod tests {
 
     #[test]
     fn button_takes_each_sdk_input_action_by_its_lowercase_name_but_any() {
-        assert_eq!(
-            button_action("action_3"),
-            Some(CommonInputAction::IaAction3)
-        );
-        assert_eq!(
-            button_action("modifier"),
-            Some(CommonInputAction::IaModifier)
-        );
+        assert_eq!(button_action("action_3"), Some(InputAction::IaAction3));
+        assert_eq!(button_action("modifier"), Some(InputAction::IaModifier));
         assert_eq!(button_action("any"), None);
         assert_eq!(button_action("JUMP"), None);
         assert_eq!(button_action("nope"), None);
