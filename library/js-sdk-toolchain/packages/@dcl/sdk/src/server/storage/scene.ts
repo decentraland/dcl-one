@@ -1,4 +1,4 @@
-import { storageRequest } from '../storage-request'
+import { deleteValue, getValue, listValues, setValue } from '../storage-request'
 import type { FetchResult } from '../utils'
 import { assertIsServer } from '../utils'
 import type { GetOptions, GetValuesOptions, GetValuesResult, SetOptions, StorageConfigState } from './constants'
@@ -86,12 +86,7 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
   async function executeSet(key: string, body: string): Promise<boolean> {
     let result: FetchResult<unknown>
     try {
-      result = await storageRequest({
-        method: 'PUT',
-        path: `/values/${encodeURIComponent(key)}`,
-        body,
-        contentType: 'application/json'
-      })
+      result = await setValue(key, body)
     } catch (error) {
       cache.delete(key)
       console.error(`Failed to set storage value '${key}': ${errorMessage(error)}`)
@@ -117,7 +112,7 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
   async function executeDelete(key: string): Promise<boolean> {
     let result: FetchResult<unknown>
     try {
-      result = await storageRequest({ method: 'DELETE', path: `/values/${encodeURIComponent(key)}` })
+      result = await deleteValue(key)
     } catch (error) {
       cache.delete(key)
       throw new Error(`Failed to delete storage value '${key}': ${errorMessage(error)}`)
@@ -166,7 +161,7 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
         try {
           let result: FetchResult<{ value: T }>
           try {
-            result = await storageRequest<{ value: T }>({ method: 'GET', path: `/values/${encodeURIComponent(key)}` })
+            result = await getValue<T>(key)
           } catch (error) {
             throw new Error(`Failed to get storage value '${key}': ${errorMessage(error)}`)
           }
@@ -183,7 +178,7 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
             throw new Error(`Failed to get storage value '${key}': ${errorMessage(error)}`)
           }
 
-          // wrapSignedFetch parses an empty 2xx body as {}: a missing value is a fault, not an absence.
+          // An empty 2xx body parses as {}: a missing value is a fault, not an absence.
           if (!data || data.value === undefined) {
             throw new Error(`Failed to get storage value '${key}': response carried no value`)
           }
@@ -237,26 +232,11 @@ export const createSceneStorage = (config: StorageConfigState = createStorageCon
       assertIsServer(MODULE_NAME)
 
       const { prefix, limit, offset } = options ?? {}
-      const parts: string[] = []
-
-      if (!!prefix) {
-        parts.push(`prefix=${encodeURIComponent(prefix)}`)
-      }
-
-      if (!!limit) {
-        parts.push(`limit=${limit}`)
-      }
-
-      if (!!offset) {
-        parts.push(`offset=${offset}`)
-      }
-
-      const query = parts.join('&')
 
       const watcher = cache.watch()
       let result: FetchResult<GetValuesResult>
       try {
-        result = await storageRequest<GetValuesResult>({ method: 'GET', path: '/values', query })
+        result = await listValues({ prefix, limit, offset })
       } catch (error) {
         throw new Error(`Failed to get storage values: ${errorMessage(error)}`)
       } finally {
