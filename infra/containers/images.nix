@@ -1,4 +1,4 @@
-{ pkgs, catalyst, cast-bot, message-router, sites, gateway, nginx, revision }:
+{ pkgs, catalyst, cast-bot, message-router, multiplayer, scene-insights, sites, gateway, nginx, revision }:
 let
   inherit (pkgs) lib;
   inherit (import ./layered.nix { inherit pkgs revision; }) labels image stream;
@@ -55,6 +55,19 @@ in {
     ];
     ExposedPorts."8080/tcp" = { };
     StopSignal = "SIGQUIT";
+  };
+  # Its own image: the controller runs in the cluster beside the scene pods, never from the APIs
+  # image (docs/adr/2026-11-28-multiplayer-pod-per-scene.md).
+  image-multiplayer = image "foundation-multiplayer" multiplayer {
+    Entrypoint = [ "${lib.getExe multiplayer}" ];
+    ExposedPorts = { "5213/tcp" = { }; "5009/tcp" = { }; };
+  };
+  # Its own image: the insights API scales apart from the node and holds only the telemetry
+  # store's reader password (docs/adr/2026-11-29-scene-insights-server.md).
+  image-scene-insights = image "foundation-scene-insights" scene-insights {
+    Entrypoint = [ "${lib.getExe scene-insights}" ];
+    # 5000 the API, 5001 its health probes.
+    ExposedPorts = { "5000/tcp" = { }; "5001/tcp" = { }; };
   };
   image-apis = apis image;
   image-sites = web image;

@@ -125,6 +125,14 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0112_shop_escrow_reclaim_retry",
             "0113_world_admission_redemption",
             "0115_job_projection_revisions",
+            "0116_rate_limit_buckets_unlogged",
+            "0117_land_authz_token_rank",
+            "0118_builder_terms_forward_claim",
+            "0119_shop_trade_item_contract",
+            "0121_shop_land_listing_map_mana",
+            "0122_shop_nft_autovacuum",
+            "0123_shop_land_listing_geography",
+            "0125_shop_land_listing_minted_at",
         ])
         .collect()
 }
@@ -964,6 +972,17 @@ async fn a_database_stamped_with_the_closure_base_upgrades_to_head_with_its_rows
             .is_empty(),
         "a second run applies nothing"
     );
+    // Storage parameters are tuning, never a gap serve refuses over; a step
+    // that sets them must still leave what the bootstrap's `WITH (...)` says.
+    let Some(fresh) = with_schema(catalyst::db::SCHEMA_SQL).await else {
+        return;
+    };
+    assert_eq!(
+        storage_parameters(pool).await,
+        storage_parameters(&fresh.pool).await,
+        "an upgraded database's storage parameters match a fresh one's"
+    );
+    fresh.drop().await;
     let photo_after_replay: (serde_json::Value, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT to_jsonb(image)-'original_filename'-'image_content_type', original_filename, image_content_type \
          FROM camera_reel.images image WHERE id=$1",
@@ -2305,6 +2324,19 @@ fn linked_publications_release() -> String {
         "/schemas/releases/builder-linked-publications-retired.sql"
     ))
     .replace("\\set ON_ERROR_STOP on\n", "")
+}
+
+/// Every relation's storage parameters (`reloptions`), by name.
+async fn storage_parameters(pool: &PgPool) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT c.oid::regclass::text, c.reloptions::text FROM pg_class c \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.reloptions IS NOT NULL AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' \
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 /// The columns, constraints and indexes of `tables`, as the catalog shows

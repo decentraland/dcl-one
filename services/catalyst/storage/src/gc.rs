@@ -346,11 +346,16 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "the entity hashes of the items a validator claim named: a record of what it judged",
     ),
     ("shop.items.image", "a URL"),
+    ("shop.item_offer.image", "a URL: its item's shop.items.image"),
     (
         "shop.items.content_hash",
         "the subgraph's copy of an item's entity hash",
     ),
     ("shop.trades.hashed_signature", "an order digest"),
+    (
+        "shop.account_listing_offer.hashed_signature",
+        "a copy of an order digest",
+    ),
     (
         "shop.trade_listing_legs.hashed_signature",
         "a copy of an order digest",
