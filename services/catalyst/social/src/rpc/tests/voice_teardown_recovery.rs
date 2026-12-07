@@ -11,6 +11,9 @@ use tokio::process::{Child, Command};
 use tokio::time::{Duration, timeout};
 use uuid::Uuid;
 
+#[path = "voice_provider_restart.rs"]
+mod provider_restart;
+
 fn state(pool: PgPool, endpoint: String) -> CommsState {
     let mut settings = gatekeeper::Settings::for_tests();
     let mut media = settings.livekit.clone();
@@ -33,6 +36,7 @@ fn worker(url: &str, endpoint: &str, stage: &str) -> Child {
     let test = module_path!().split_once("::").unwrap().1;
     Command::new(std::env::current_exe().unwrap())
         .args([
+            "--ignored",
             "--exact",
             &format!("{test}::teardown_worker_process"),
             "--nocapture",
@@ -46,10 +50,9 @@ fn worker(url: &str, endpoint: &str, stage: &str) -> Child {
 }
 
 #[tokio::test]
+#[ignore = "launched by the recovery test with an isolated worker database"]
 async fn teardown_worker_process() {
-    let Ok(url) = std::env::var("CATALYST_VOICE_TEST_WORKER_DB") else {
-        return;
-    };
+    let url = std::env::var("CATALYST_VOICE_TEST_WORKER_DB").expect("recovery fixture database");
     let pool = PgPool::connect(&url).await.unwrap();
     let s = state(pool, std::env::var("CATALYST_VOICE_TEST_MEDIA").unwrap());
     match std::env::var("CATALYST_VOICE_TEST_STAGE").unwrap().as_str() {

@@ -3083,6 +3083,10 @@ Gatekeeper reserves a row in `social.voice_rooms` for each media call. Its physi
 
 After provisioning a community room, grant issuance takes a shared lock on the community and reads the confirmed physical room and the wallet's current seat under shared row locks. A kick takes the community lock, locks the active room and removes the seat in one transaction. It then asks LiveKit to remove the wallet from that physical room. Provider requests run outside these transactions.
 
+For backfilled community calls, eviction targets the original single-ID room on the main LiveKit provider. These rooms stay closed to new grants during the drain.
+
+Each voice-expiration sweep checks one bounded batch of confirmed rooms on the dedicated provider. The partial index on `(retry_at, incarnation)` selects the oldest due rooms. The sweep captures their physical names and confirmed SIDs, schedules their next check a minute later and requests those names together from LiveKit. If a valid response omits a name, Gatekeeper retires that exact room under the call or community lock. A failed inventory request leaves the call active. This releases connected callers after a provider restart even when its finish callbacks were lost.
+
 The `comms-voice-expiration` lease owner drains retired rows, including on a sweep that finds no newly expired calls. To inspect pending work, run
 
 ```sql

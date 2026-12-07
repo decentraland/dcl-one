@@ -67,12 +67,21 @@ async fn provision_voice_room(state: &CommsState, mut room: String) -> Result<St
         return Err(super::errors::conflict("Legacy voice call is draining"));
     }
     let service = state.voice_room_service()?;
+    // A concurrent first create may finish after ListRooms takes its snapshot.
+    // Only retire a SID we had already confirmed before asking the provider.
+    let confirmed = state.voice_db.confirmed_room_sid(&room).await?;
     // If the server is already down, no create could have been sent. Preserve
     // that distinction so expiry can release an unused reservation on recovery.
     let unavailable = |e| service_unavailable(format!("Voice room provisioning unavailable: {e}"));
-    let info = match service.get_room_info(&room).await.map_err(unavailable)? {
-        Some(info) => info,
-        None => {
+    let observed = service.get_room_info(&room).await.map_err(unavailable)?;
+    let info = match (confirmed, observed) {
+        (_, Some(info)) => info,
+        (Some(sid), None) => {
+            lifecycle::finish_provider_room(state, &room, &sid).await?;
+            lifecycle::finish_after_end(state, &room).await;
+            return Err(super::errors::conflict("Voice call is ending"));
+        }
+        (None, None) => {
             if !state.voice_db.claim_room_provision(&room).await? {
                 room = state
                     .voice_db

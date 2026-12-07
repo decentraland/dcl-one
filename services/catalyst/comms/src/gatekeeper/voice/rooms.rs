@@ -332,9 +332,20 @@ async fn require_participant(
     room: &str,
     address_raw: &str,
 ) -> Result<(), VoiceUnavailable> {
-    match state
-        .voice_room_service()
-        .map_err(unavailable)?
+    participant_on(
+        &state.voice_room_service().map_err(unavailable)?,
+        room,
+        address_raw,
+    )
+    .await
+}
+
+async fn participant_on(
+    service: &super::super::livekit::RoomServiceClient<'_>,
+    room: &str,
+    address_raw: &str,
+) -> Result<(), VoiceUnavailable> {
+    match service
         .get_participant(room, &address_raw.to_lowercase())
         .await
     {
@@ -561,8 +572,9 @@ impl VoiceRooms for CommsState {
             .await
             .map_err(unavailable)?
             .ok_or(VoiceUnavailable::NotFound)?;
-        let present = require_participant(self, &room, &target).await;
-        super::community::remove_media_participant(self, &room, &target)
+        let service = super::community::eviction_room_service(self, &room).map_err(unavailable)?;
+        let present = participant_on(&service, &room, &target).await;
+        super::community::remove_media_participant(&service, &room, &target)
             .await
             .map_err(unavailable)?;
         present

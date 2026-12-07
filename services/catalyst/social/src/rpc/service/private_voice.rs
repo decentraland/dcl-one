@@ -288,17 +288,13 @@ pub(crate) async fn end_private_voice_chat_with_id(
         }
     }
 
-    let end = ctx
-        .voice()
-        .end_private_voice_chat(Some(id), me)
-        .await
-        .map_err(|error| {
-            if matches!(error, VoiceUnavailable::Ending) {
-                Refusal::Conflict(error.to_string())
-            } else {
-                Refusal::from(error)
-            }
-        })?;
+    let end = match ctx.voice().end_private_voice_chat(Some(id), me).await {
+        Ok(end) => end,
+        // The retiring row still binds this exact call to the two participants.
+        // Its first end already owns the notification and analytics event.
+        Err(VoiceUnavailable::Ending) => return Ok(()),
+        Err(error) => return Err(Refusal::from(error)),
+    };
     let (chat, accepted) = match end {
         Some(chat) => (chat, true),
         None => {

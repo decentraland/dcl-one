@@ -82,6 +82,84 @@ fn request(id: CommunityId, who: &Address) -> CommunityVoiceChatBody {
 }
 
 #[tokio::test]
+async fn backfilled_community_eviction_uses_the_main_provider_and_releases_the_seat() {
+    let Some(pool) = scratch().await else { return };
+    let (observed, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let failing = wallet();
+    let refuse = failing.clone();
+    let app = axum::Router::new().route(
+        "/twirp/livekit.RoomService/{method}",
+        axum::routing::post(
+            move |axum::extract::Path(method): axum::extract::Path<String>,
+                  Json(body): Json<serde_json::Value>| async move {
+                observed.send((method.clone(), body.clone())).unwrap();
+                if method == "RemoveParticipant" && body["identity"] == refuse.as_str() {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(serde_json::json!({"code":"unavailable"})),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({"identity":body["identity"]})),
+                    )
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = Settings::for_tests();
+    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    // Nothing listens at the dedicated endpoint. All observed work must use the main provider.
+    settings.voice_livekit = Some(voice_provider_at("http://127.0.0.1:1".to_owned()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = state_with(pool.clone(), settings);
+    for (who, rpc) in [(wallet(), true), (failing, false)] {
+        let id = seed_community(&pool).await;
+        state
+            .voice_db
+            .join_user_to_community_room(id, &who, false)
+            .await
+            .unwrap();
+        let legacy = crate::rooms::community_voice_chat_room_name(&id);
+        sqlx::query(
+            "UPDATE social.voice_rooms SET room_name=$2 WHERE kind='community' AND logical_id=$1",
+        )
+        .bind(id)
+        .bind(&legacy)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let admission = voice::community_voice_credentials_for(&state, request(id, &who)).await;
+        assert_eq!(admission.unwrap_err().code, 409);
+        if rpc {
+            state.kick_player(id.as_uuid(), who.as_str()).await.unwrap();
+            let (method, body) = calls.try_recv().unwrap();
+            assert_eq!(method, "GetParticipant");
+            assert_eq!(body["room"], legacy);
+            assert_eq!(body["identity"], who.as_str());
+        } else {
+            let result = voice::kick_from_community_room(&state, id, who.as_str()).await;
+            assert_eq!(result.unwrap_err().code, 500);
+        }
+        let (method, body) = calls.try_recv().unwrap();
+        assert_eq!(method, "RemoveParticipant");
+        assert_eq!(body["room"], legacy);
+        assert_eq!(body["identity"], who.as_str());
+        assert!(calls.try_recv().is_err());
+        assert!(
+            state
+                .voice_db
+                .community_users_in_room(id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn grant_rechecks_the_current_seat_and_speaker_rights_after_provisioning() {
     let Some(pool) = scratch().await else { return };
     let create = Arc::new(Pause::default());

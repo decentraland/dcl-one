@@ -56,13 +56,17 @@ pub(super) async fn stub_voice_service(
         .route(
             "/twirp/livekit.RoomService/ListRooms",
             axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                let name = body["names"][0].as_str().unwrap();
-                let rows = listed
-                    .lock()
+                let rooms = listed.lock().unwrap();
+                let rows = body["names"]
+                    .as_array()
                     .unwrap()
-                    .get(name)
-                    .map(|sid| serde_json::json!({"name": name, "sid": sid}))
-                    .into_iter()
+                    .iter()
+                    .filter_map(|name| {
+                        let name = name.as_str().unwrap();
+                        rooms
+                            .get(name)
+                            .map(|sid| serde_json::json!({"name": name, "sid": sid}))
+                    })
                     .collect::<Vec<_>>();
                 async move { axum::Json(serde_json::json!({"rooms": rows})) }
             }),
@@ -420,6 +424,14 @@ async fn a_failed_room_delete_still_removes_the_call() {
     );
     let answer = rig.end(&callee, call).await;
     let (kept, asked) = (call_exists(&rig.db, call).await, rig.room_deleted(call));
+    assert!(matches!(
+        rig.end(&caller, call).await,
+        Some(end_private_voice_chat_response::Response::Ok(_))
+    ));
+    assert!(matches!(
+        rig.end(&addr("unrelated"), call).await,
+        Some(end_private_voice_chat_response::Response::NotFound(_))
+    ));
     let ended = PrivateVoiceChatStatus::VoiceChatEnded as i32;
     let heard = (statuses(&mut to_caller), statuses(&mut to_callee));
     let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND retired_at IS NOT NULL AND NOT media_closed)")

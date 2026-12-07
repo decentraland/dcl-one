@@ -369,9 +369,12 @@ pub async fn end_private_voice_chat(
         .ok_or_else(|| ApiError::bad_request("Invalid request body, missing address"))?;
     let address = Address::parse(address)
         .map_err(|_| ApiError::bad_request("Invalid request body, invalid address"))?;
-    let users_in_room = end_private_voice_chat_by(&state, &id, &address)
-        .await?
-        .users;
+    let users_in_room = match end_private_voice_chat_by(&state, &id, &address).await {
+        Ok(ended) => ended.users,
+        // Only a participant of this exact retired call can get the ending conflict.
+        Err(error) if error.code == 409 => Vec::new(),
+        Err(error) => return Err(error),
+    };
     Ok(Json(
         serde_json::json!({ "users_in_voice_chat": users_in_room }),
     ))

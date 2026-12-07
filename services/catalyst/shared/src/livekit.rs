@@ -388,6 +388,14 @@ fn inventory<'a>(
 }
 
 fn room_inventory(body: &serde_json::Value) -> Result<&[serde_json::Value], RoomServiceError> {
+    // ProtoJSON omits an empty rooms array. Other successful JSON documents
+    // without the field do not establish that the requested rooms are gone.
+    if body
+        .as_object()
+        .is_some_and(|fields| !fields.is_empty() && !fields.contains_key("rooms"))
+    {
+        return Err(RoomServiceError::InvalidResponse);
+    }
     let rooms = inventory(body, "rooms")?;
     for room in rooms {
         let object = room.as_object().ok_or(RoomServiceError::InvalidResponse)?;
@@ -1257,6 +1265,30 @@ impl<'a> RoomServiceClient<'a> {
         Ok(rooms.first().cloned())
     }
 
+    /// Validate the whole filtered inventory before treating any requested name as absent.
+    pub async fn list_requested_rooms(
+        &self,
+        names: &[&str],
+    ) -> Result<std::collections::HashSet<String>, RoomServiceError> {
+        let mut found = std::collections::HashSet::new();
+        if names.is_empty() {
+            return Ok(found);
+        }
+        let body = self
+            .call("ListRooms", "", serde_json::json!({ "names": names }))
+            .await?;
+        let requested: std::collections::HashSet<_> = names.iter().copied().collect();
+        for room in room_inventory(&body)? {
+            let name = room["name"]
+                .as_str()
+                .ok_or(RoomServiceError::InvalidResponse)?;
+            if !requested.contains(name) || !found.insert(name.to_owned()) {
+                return Err(RoomServiceError::InvalidResponse);
+            }
+        }
+        Ok(found)
+    }
+
     async fn write_room_metadata(
         &self,
         room: &str,
@@ -1890,11 +1922,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn filtered_room_inventory_requires_a_complete_valid_reply_to_the_requested_names() {
+        let http = reqwest::Client::new();
+        let names = ["first", "second"];
+        for body in [
+            r#"{"status":"ok"}"#,
+            r#"{"rooms":[{"name":"other"}]}"#,
+            r#"{"rooms":[{"name":"first"},{"name":"first"}]}"#,
+            r#"{"rooms":[{"name":"second"},null]}"#,
+        ] {
+            let (url, _) = capture_once("200 OK", body).await;
+            assert!(matches!(
+                RoomServiceClient::new(&http, &url, "key", "secret")
+                    .list_requested_rooms(&names)
+                    .await,
+                Err(RoomServiceError::InvalidResponse)
+            ));
+        }
+        let (url, request) =
+            capture_once("200 OK", r#"{"rooms":[{"name":"second","sid":"RM_2"}]}"#).await;
+        let found = RoomServiceClient::new(&http, &url, "key", "secret")
+            .list_requested_rooms(&names)
+            .await
+            .unwrap();
+        assert_eq!(
+            found,
+            std::collections::HashSet::from(["second".to_owned()])
+        );
+        assert_eq!(
+            request.await.unwrap().body,
+            serde_json::json!({"names":names})
+        );
+    }
+
+    #[tokio::test]
     async fn terminal_inventory_rejects_malformed_success_and_preserves_proto_empty() {
         let http = reqwest::Client::new();
         for body in [
             "null",
             "[]",
+            r#"{"status":"ok"}"#,
             r#"{"rooms":null}"#,
             r#"{"rooms":false}"#,
             r#"{"rooms":[null]}"#,

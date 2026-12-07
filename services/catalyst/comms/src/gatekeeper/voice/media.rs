@@ -2,6 +2,32 @@
 use super::*;
 
 impl VoiceDb {
+    pub(in crate::gatekeeper::voice) async fn confirmed_room_sid(
+        &self,
+        name: &str,
+    ) -> sqlx::Result<Option<String>> {
+        sqlx::query_scalar("SELECT room_sid FROM social.voice_rooms WHERE room_name=$1 AND NOT media_closed AND retired_at IS NULL AND room_sid IS NOT NULL")
+            .bind(name).fetch_optional(&self.pool).await
+    }
+
+    pub(in crate::gatekeeper::voice) async fn claim_confirmed_rooms(
+        &self,
+    ) -> sqlx::Result<Vec<(String, String)>> {
+        // The retry time also bounds inventory checks while a confirmed room is active.
+        // Retirement resets it so an outstanding observation never delays teardown.
+        sqlx::query_as(
+            "WITH due AS (
+            SELECT incarnation FROM social.voice_rooms WHERE NOT media_closed AND retired_at IS NULL
+            AND room_sid IS NOT NULL AND position('.' IN room_name)>0 AND retry_at<=now()
+            ORDER BY retry_at,incarnation LIMIT $1 FOR UPDATE SKIP LOCKED)
+            UPDATE social.voice_rooms v SET retry_at=now()+interval '60 seconds'
+            FROM due WHERE v.incarnation=due.incarnation RETURNING v.room_name,v.room_sid",
+        )
+        .bind(self.config().expired_batch_size.clamp(0, 100))
+        .fetch_all(&self.pool)
+        .await
+    }
+
     pub async fn current_room(
         &self,
         kind: &str,

@@ -192,14 +192,39 @@ async fn voice_webhook_binds_signature_and_physical_room_to_its_provider() {
 }
 
 async fn webhook_voice_settings() -> (Settings, tokio::task::JoinHandle<()>) {
+    let rooms = Arc::new(parking_lot::Mutex::new(std::collections::BTreeMap::<
+        String,
+        serde_json::Value,
+    >::new()));
+    let created = rooms.clone();
+    let deleted = rooms.clone();
     let fixture = axum::Router::new()
         .route(
+            "/twirp/livekit.RoomService/CreateRoom",
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                let name = body["name"].as_str().unwrap();
+                let room = created.lock().entry(name.to_string()).or_insert_with(|| {
+                    serde_json::json!({"name": name, "sid": format!("RM_{}", Uuid::new_v4().simple())})
+                }).clone();
+                Json(room)
+            }),
+        )
+        .route(
             "/twirp/livekit.RoomService/DeleteRoom",
-            axum::routing::post(|| async { Json(serde_json::json!({})) }),
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                deleted.lock().remove(body["room"].as_str().unwrap());
+                Json(serde_json::json!({}))
+            }),
         )
         .route(
             "/twirp/livekit.RoomService/ListRooms",
-            axum::routing::post(|| async { Json(serde_json::json!({"rooms":[]})) }),
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| async move {
+                let rooms = rooms.lock();
+                let found: Vec<_> = body["names"].as_array().unwrap().iter()
+                    .filter_map(|name| rooms.get(name.as_str().unwrap()))
+                    .collect();
+                Json(serde_json::json!({"rooms":found}))
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut settings = Settings::for_tests();
@@ -4830,6 +4855,133 @@ async fn webhook_required_room_delete_retries_after_failure() {
     voice::delete_webhook_room(&state, &room).await.unwrap();
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     server.abort();
+}
+
+#[tokio::test]
+async fn delayed_voice_leave_and_room_finished_preserve_the_replacement_community_call() {
+    let Some(db) = OwnedDatabase::new("voice_late_callbacks", Schema::Full, 8).await else {
+        return;
+    };
+    let (settings, media) = webhook_voice_settings().await;
+    let signer = settings.voice_livekit.clone().unwrap();
+    let state = state_with(db.pool.clone(), settings);
+    let app = super::router(state.clone());
+    let community = seed_community(&db.pool).await;
+    let moderator = wallet();
+    let deliver = async |kind: &str,
+                         at: i64,
+                         room: &serde_json::Value,
+                         participant_sid: Option<&str>| {
+        let id = Uuid::new_v4().to_string();
+        let mut event = serde_json::json!({
+            "id":id, "event":kind, "createdAt":at, "room":room
+        });
+        if let Some(participant_sid) = participant_sid {
+            event["participant"] =
+                serde_json::json!({"identity":moderator.as_str(),"sid":participant_sid});
+            if kind == "participant_left" {
+                event["participant"]["disconnectReason"] = serde_json::json!("CLIENT_INITIATED");
+            }
+        }
+        let body = serde_json::to_vec(&event).unwrap();
+        let jwt =
+            super::webhook::test_support::webhook_jwt(&body, &signer.api_key, &signer.api_secret);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/voice-livekit-webhook")
+                    .header("content-type", "application/webhook+json")
+                    .header("authorization", jwt)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{kind}");
+        let completed: bool = sqlx::query_scalar(
+            "SELECT completed FROM social.livekit_webhook_events WHERE event_id=$1",
+        )
+        .bind(format!("voice:{id}"))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(completed, "the dedicated provider callback was processed");
+    };
+    let provider = state.voice_room_service().unwrap();
+    let start = async |participant_sid: &str, at: i64| {
+        let body = serde_json::from_value(serde_json::json!({
+            "community_id":community.to_string(), "user_address":moderator.as_str(),
+            "user_role":"moderator", "action":"create"
+        }))
+        .unwrap();
+        let url = voice::community_voice_credentials_for(&state, body)
+            .await
+            .unwrap();
+        let claims = super::livekit::decode_jwt_payload(url.split("access_token=").nth(1).unwrap());
+        let name = claims["video"]["room"].as_str().unwrap();
+        let room = provider.get_room_info(name).await.unwrap().unwrap();
+        deliver("participant_joined", at, &room, Some(participant_sid)).await;
+        room
+    };
+    let old = start("PA_old", 100).await;
+    voice::destroy_community_voice_chat(&state, community, "test")
+        .await
+        .unwrap();
+    let old_name = old["name"].as_str().unwrap();
+    assert!(provider.get_room_info(old_name).await.unwrap().is_none());
+    let new = start("PA_new", 104).await;
+    let new_name = new["name"].as_str().unwrap();
+    let new_sid = new["sid"].as_str().unwrap();
+    assert_ne!(old["name"], new["name"]);
+    assert_ne!(old["sid"], new["sid"]);
+
+    let members = async || {
+        sqlx::query_as::<_, (String, String, Option<String>, Uuid)>(
+            "SELECT address,status,sid,webhook_version FROM social.community_voice_chat_users
+             WHERE community_id=$1 ORDER BY address",
+        )
+        .bind(community)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = members().await;
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        (
+            before[0].0.as_str(),
+            before[0].1.as_str(),
+            before[0].2.as_deref()
+        ),
+        (moderator.as_str(), "connected", Some("PA_new"))
+    );
+    for (kind, at, participant_sid) in [
+        ("participant_left", 101, Some("PA_old")),
+        ("room_finished", 102, None),
+    ] {
+        deliver(kind, at, &old, participant_sid).await;
+        assert_eq!(
+            state
+                .voice_db
+                .current_room("community", community.as_uuid())
+                .await
+                .unwrap(),
+            Some((new_name.into(), Some(new_sid.into()))),
+            "{kind} changed the replacement room"
+        );
+        assert_eq!(
+            provider.get_room_info(new_name).await.unwrap().as_ref(),
+            Some(&new),
+            "{kind} changed the replacement provider room"
+        );
+        assert_eq!(
+            members().await,
+            before,
+            "{kind} changed the replacement presence"
+        );
+    }
+    media.abort();
+    db.drop().await;
 }
 
 #[tokio::test]

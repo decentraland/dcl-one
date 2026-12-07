@@ -2267,6 +2267,8 @@ CREATE TABLE social.voice_rooms (
     CHECK (NOT media_closed OR retired_at IS NOT NULL)
 );
 CREATE UNIQUE INDEX voice_rooms_open_idx ON social.voice_rooms(kind,logical_id) WHERE NOT media_closed;
+CREATE INDEX voice_rooms_confirmed_due_idx ON social.voice_rooms(retry_at,incarnation)
+    WHERE NOT media_closed AND retired_at IS NULL AND room_sid IS NOT NULL AND position('.' IN room_name)>0;
 CREATE INDEX voice_rooms_due_idx ON social.voice_rooms(kind,retry_at) WHERE retired_at IS NOT NULL AND NOT (media_closed AND accounted);
 CREATE INDEX voice_rooms_ending_parties_idx ON social.voice_rooms USING gin(participants) WHERE retired_at IS NOT NULL AND NOT media_closed;
 

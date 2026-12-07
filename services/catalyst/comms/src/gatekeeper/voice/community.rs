@@ -540,7 +540,7 @@ pub async fn kick_from_community_room(
     target: &str,
 ) -> Result<(), ApiError> {
     if let Some(room) = take_community_seat(state, community_id, target).await? {
-        remove_media_participant(state, &room, target).await?;
+        remove_media_participant(&eviction_room_service(state, &room)?, &room, target).await?;
     }
     Ok(())
 }
@@ -563,9 +563,12 @@ pub(super) async fn take_community_seat(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(name) = &room {
-        if !crate::rooms::is_voice_media_room(name) {
+        let legacy = name == &crate::rooms::community_voice_chat_room_name(&community_id);
+        let current = crate::rooms::is_voice_media_room(name)
+            && crate::rooms::community_id_from_room_name(name) == Some(community_id);
+        if !legacy && !current {
             return Err(super::super::errors::conflict(
-                "Legacy voice call is draining",
+                "Community voice room does not match the community",
             ));
         }
         sqlx::query(
@@ -580,12 +583,26 @@ pub(super) async fn take_community_seat(
     Ok(room)
 }
 
+/// The room name was validated and captured with the removal of its SQL seat.
+pub(super) fn eviction_room_service<'a>(
+    state: &'a CommsState,
+    room: &str,
+) -> Result<super::super::livekit::RoomServiceClient<'a>, ApiError> {
+    if crate::rooms::is_voice_media_room(room) {
+        state.voice_room_service()
+    } else if state.livekit.configured {
+        Ok(state.room_service())
+    } else {
+        Err(service_unavailable("Legacy room provider unavailable"))
+    }
+}
+
 pub(super) async fn remove_media_participant(
-    state: &CommsState,
+    service: &super::super::livekit::RoomServiceClient<'_>,
     room: &str,
     target: &str,
 ) -> Result<(), ApiError> {
-    state.voice_room_service()?.remove_participant(room, target).await.map_err(|error| {
+    service.remove_participant(room, target).await.map_err(|error| {
         tracing::warn!(%error, %room, addr=%target, "failed to remove community voice participant");
         ApiError::internal(format!("livekit remove participant: {error}"))
     })

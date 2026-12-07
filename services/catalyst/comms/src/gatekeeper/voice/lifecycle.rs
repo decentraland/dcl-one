@@ -364,11 +364,42 @@ pub async fn expire_community_voice_chats(state: &CommsState) -> Result<(), ApiE
 
 /// One sweep of both presence tables (the `comms-voice-expiration` job).
 pub async fn expire_voice_chats(state: &CommsState) -> anyhow::Result<()> {
+    // Busy preflight can refuse a redial before any credential request reaches
+    // the provider. Recover confirmed rooms even when their final webhook was lost.
+    if let Err(error) = reconcile_confirmed_rooms(state).await {
+        tracing::warn!(%error, "could not reconcile confirmed voice rooms");
+    }
     let (private, community) = tokio::join!(
         expire_private_voice_chats(state),
         expire_community_voice_chats(state)
     );
     private.map_err(|e| anyhow::anyhow!("private voice expiration: {e}"))?;
     community.map_err(|e| anyhow::anyhow!("community voice expiration: {e}"))?;
+    Ok(())
+}
+
+async fn reconcile_confirmed_rooms(state: &CommsState) -> Result<(), ApiError> {
+    let Ok(service) = state.voice_room_service() else {
+        return Ok(());
+    };
+    let snapshots = state.voice_db.claim_confirmed_rooms().await?;
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let names = snapshots
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    let found = service
+        .list_requested_rooms(&names)
+        .await
+        .map_err(|error| {
+            service_unavailable(format!("Voice room inventory unavailable: {error}"))
+        })?;
+    for (name, sid) in snapshots {
+        if !found.contains(&name) {
+            finish_provider_room(state, &name, &sid).await?;
+        }
+    }
     Ok(())
 }
