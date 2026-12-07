@@ -20,6 +20,7 @@ export {
   PLAZA_DISTANCE_MAX,
   PLAZA_DISTANCE_MIN,
   type ShopLandCategory,
+  type ShopLandChange,
   type ShopLandFilterValues,
   type ShopLandFiltersProps,
   type ShopLandStatus

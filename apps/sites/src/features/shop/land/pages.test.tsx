@@ -263,7 +263,7 @@ describe("/shop/lands", () => {
     expect(nftReads(client).at(-1)!.get("isOnRent")).toBe("true");
   });
 
-  it("lands a pending slider commit before a later filter change, which keeps both", async () => {
+  it("keeps a slider release and a filter changed right after it", async () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     const slider = screen.getByRole("slider", { name: "Minimum price" });
@@ -276,7 +276,7 @@ describe("/shop/lands", () => {
     expect([q.get("minPrice"), q.get("adjacentToRoad")]).toEqual(["1", "true"]);
   });
 
-  it("lets a typed minimum typed after a slider release win over it", async () => {
+  it("lets a minimum typed after a slider release win over it", async () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     const slider = screen.getByRole("slider", { name: "Minimum price" });
@@ -293,7 +293,7 @@ describe("/shop/lands", () => {
   it.each([
     ["price", "/shop/lands", "Minimum price", ["1", "3"], "minPrice", "3"],
     ["plaza", "/shop/lands?minDistanceToPlaza=1&maxDistanceToPlaza=10", "Maximum distance from a plaza", ["8", "6"], "maxDistanceToPlaza", "6"],
-  ])("sends the last release when a %s handle moves again before the first commit", async (_kind, path, name, [first, second], param, expected) => {
+  ])("sends the latest release when a %s handle moves again", async (_kind, path, name, [first, second], param, expected) => {
     const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     const slider = screen.getByRole("slider", { name });
@@ -303,19 +303,82 @@ describe("/shop/lands", () => {
     await new Promise((resolve) => setTimeout(resolve, 520));
     fireEvent.pointerUp(slider);
     await waitFor(() => expect(nftReads(client).at(-1)!.get(param)).toBe(expected));
-    expect(nftReads(client).some((q) => q.get(param) === first)).toBe(false);
   });
 
-  it("reads the list once for a run of keyboard steps on the price slider", async () => {
-    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+  it.each([
+    ["Clear all", () => fireEvent.click(screen.getByRole("button", { name: "Clear all" }))],
+    ["its chip", () => fireEvent.click(screen.getByRole("button", { name: "Remove From 3 MANA filter" }))],
+  ])("keeps a price removed with %s right after a slider release removed", async (_how, removeIt) => {
+    const client = renderLands("web3", "/shop/lands?minPrice=1", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
-    const reads = nftReads(client).length;
-    const slider = screen.getByRole("slider", { name: "Minimum price" }) as HTMLInputElement;
-    for (const step of [1, 2, 3]) {
-      fireEvent.change(slider, { target: { value: String(step) } });
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    removeIt();
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBeNull();
+  });
+
+  it("keeps a run of slider releases in one history entry, and Back leaves it for good", async () => {
+    function QueryAndBack() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minPrice=1" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryAndBack />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    for (const step of ["2", "3", "4"]) {
+      fireEvent.change(slider, { target: { value: step } });
       fireEvent.keyUp(slider, { key: "ArrowRight" });
     }
-    await waitFor(() => expect(nftReads(client).length).toBe(reads + 1));
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=4");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1");
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBe("1");
+  });
+
+  it("checks a typed maximum against a minimum just set by the slider", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    const max = screen.getByRole("textbox", { name: "Max price in MANA" });
+    fireEvent.change(max, { target: { value: "2" } });
+    fireEvent.keyDown(max, { key: "Enter" });
+    await waitFor(() => expect(max).toHaveValue(""));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual(["3", null]);
+  });
+
+  it("keeps a maximum being typed when the slider commits the minimum", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const max = screen.getByRole("textbox", { name: "Max price in MANA" });
+    fireEvent.change(max, { target: { value: "20" } });
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3"));
+    await new Promise((resolve) => setTimeout(resolve, 520));
+    expect(max).toHaveValue("20");
+    fireEvent.keyDown(max, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxPrice")).toBe("20"));
     expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3");
   });
 

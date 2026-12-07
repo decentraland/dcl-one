@@ -171,8 +171,10 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   // commits a moment after its release, from an older render's closure, and must not undo what came since.
   const latestParams = useRef(params);
   latestParams.current = params;
+  // The URL the last slider release navigated to, while it may still take the next one's place in history.
+  const lastSliderUrl = useRef<string | null>(null);
 
-  const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}) => {
+  const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}, how: { slider?: boolean } = {}) => {
     const current = latestParams.current;
     const next: LandFilters = { ...landsFiltersFromParams(current), ...patch, page: 1 };
     if (patch.status && !landSortsFor(next.status).includes(next.sort)) next.sort = landSortsFor(next.status)[0]!;
@@ -188,8 +190,12 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
       if (v === null) q.delete(k);
       else q.set(k, v);
     }
+    // A run of slider releases keeps one history entry: a release replaces the entry the previous one created while
+    // that entry is still the current URL. Back, or any other change, starts a new run.
+    const replace = !!how.slider && lastSliderUrl.current === current.toString();
+    lastSliderUrl.current = how.slider ? q.toString() : null;
     latestParams.current = q;
-    setParams(q, { replace: false });
+    setParams(q, { replace });
   };
 
   const setView = (map: boolean) => {
@@ -354,7 +360,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
               Done
             </button>
           </div>
-          <ShopLandFilters filters={filters} onChange={update} rentalPeriods={RENTAL_PERIODS} />
+          <ShopLandFilters filters={filters} onChange={(patch, how) => update(patch, {}, how)} rentalPeriods={RENTAL_PERIODS} />
           {wide ? <LandWalletNotice /> : null}
         </div>
         <section className="shop-lb__main" aria-label="LAND results" aria-busy={listing.status === "loading"}>

@@ -1,7 +1,7 @@
 // Figma `shop-filters` on the LAND browse (Land list · aviso MANA): filter-land-type, filter-status, filter-price,
 // filter-estate-size and filter-location, each a filter-section, stacked as on the Collectibles page.
 
-import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 
 import {
   LAND_PRICE_SLIDER_MAX,
@@ -54,10 +54,13 @@ export const PLAZA_DISTANCE_MAX = 10
 
 type RangeKey = 'minPrice' | 'maxPrice' | 'minEstateSize' | 'maxEstateSize'
 
+/** How a change came: `slider` is a slider's release, one of a run the page may keep in a single history entry. */
+export type ShopLandChange = { slider?: boolean }
+
 export type ShopLandFiltersProps = {
   filters: ShopLandFilterValues
-  /** A change to commit: the page writes it to the URL and reads the list again. */
-  onChange: (patch: Partial<ShopLandFilterValues>) => void
+  /** A change to commit, at once: the page writes it to the URL and reads the list again. */
+  onChange: (patch: Partial<ShopLandFilterValues>, how?: ShopLandChange) => void
   /** The rental periods to offer while For Rent is picked, as days and their label. */
   rentalPeriods: readonly { days: number; label: string }[]
 }
@@ -65,48 +68,6 @@ export type ShopLandFiltersProps = {
 /** The amounts the LAND URL keeps: a MANA price (`12`, `0.5`, `.5`) and an estate size (`12`, `12.5`). */
 const MANA_AMOUNT = /^(\d+(\.\d*)?|\.\d+)$/
 const WHOLE_OR_DECIMAL = /^\d+(\.\d+)?$/
-
-/** How long the handles rest before a slider commits: a run of arrow presses reads the list (and adds history) once. */
-export const SLIDER_SETTLE_MS = 400
-
-/** A slider's pending commit: `schedule` runs the latest after `SLIDER_SETTLE_MS`, `cancel` drops it (the handle
- * moves again), `flush` runs it now (another filter changes first). Nothing runs after unmount. */
-type Settle = { schedule: (run: () => void) => void; cancel: () => void; flush: () => void }
-
-function useSettle(): Settle {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pending = useRef<(() => void) | null>(null)
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current)
-    },
-    []
-  )
-  return useMemo(() => {
-    const stop = () => {
-      if (timer.current) clearTimeout(timer.current)
-      timer.current = null
-    }
-    const run = () => {
-      stop()
-      const commit = pending.current
-      pending.current = null
-      commit?.()
-    }
-    return {
-      schedule(commit) {
-        stop()
-        pending.current = commit
-        timer.current = setTimeout(run, SLIDER_SETTLE_MS)
-      },
-      cancel() {
-        stop()
-        pending.current = null
-      },
-      flush: run
-    }
-  }, [])
-}
 
 /** A non-negative decimal as an integer of 10^-18 units, so two amounts compare at the query's precision. */
 function scaled(v: string): bigint | null {
@@ -120,23 +81,29 @@ const amount = (v: string) => {
   return v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null
 }
 
-export function ShopLandFilters({ filters, onChange: commitNow, rentalPeriods }: ShopLandFiltersProps) {
-  const priceSettle = useSettle()
-  const plazaSettle = useSettle()
-  // Any other change lands after a slider's pending commit, so the later action wins and nothing is undone.
-  const onChange = (patch: Partial<ShopLandFilterValues>) => {
-    priceSettle.flush()
-    plazaSettle.flush()
-    commitNow(patch)
-  }
+const RANGE_KEYS: readonly RangeKey[] = ['minPrice', 'maxPrice', 'minEstateSize', 'maxEstateSize']
+const rangeValues = (f: ShopLandFilterValues) => ({ minPrice: f.minPrice, maxPrice: f.maxPrice, minEstateSize: f.minEstateSize, maxEstateSize: f.maxEstateSize })
+
+export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFiltersProps) {
   const [open, setOpen] = useState({ type: true, status: true, price: true, period: true, size: true, location: true })
   const toggle = (key: keyof typeof open) => () => setOpen((o) => ({ ...o, [key]: !o[key] }))
 
   // A typed bound waits for Enter or for the field to lose focus, so each keystroke does not read the list again.
-  const [draft, setDraft] = useState(filters)
-  const key = JSON.stringify([filters.minPrice, filters.maxPrice, filters.minEstateSize, filters.maxEstateSize])
-  // Only a new committed bound (a URL change, a cleared chip) replaces what is being typed.
-  useEffect(() => setDraft(filters), [key])
+  const [draft, setDraft] = useState(() => rangeValues(filters))
+  const committed = useRef(rangeValues(filters))
+  const key = JSON.stringify(rangeValues(filters))
+  // A newly committed bound (a URL change, a cleared chip, a slider) replaces its own field only: text typed in
+  // another field stays.
+  useEffect(() => {
+    const before = committed.current
+    const now = rangeValues(filters)
+    committed.current = now
+    setDraft((d) => {
+      let next = d
+      for (const k of RANGE_KEYS) if (before[k] !== now[k]) next = { ...next, [k]: now[k] }
+      return next
+    })
+  }, [key])
   // A bound the URL would drop (a negative or malformed amount), or one past the other bound, is not sent: the field
   // shows the committed one again. The fields are text, so a malformed amount reaches this check as typed.
   const commitField = (name: RangeKey) => {
@@ -194,8 +161,7 @@ export function ShopLandFilters({ filters, onChange: commitNow, rentalPeriods }:
                   <InputWebCreatorTools className={styles.filter_price_field} label="Max" type="text" inputMode="decimal" aria-label="Max price in MANA" placeholder={LAND_PRICE_SLIDER_MAX.toLocaleString('en-US')} {...field('maxPrice')} />
                 </div>
               }
-              settle={priceSettle}
-              onCommit={commitNow}
+              onCommit={(patch) => onChange(patch, { slider: true })}
             />
           </ShopFilterSection>
           <hr className={styles.filter_divider} />
@@ -246,7 +212,7 @@ export function ShopLandFilters({ filters, onChange: commitNow, rentalPeriods }:
               onChange(on ? { minDistanceToPlaza: String(PLAZA_DISTANCE_MIN), maxDistanceToPlaza: String(PLAZA_DISTANCE_MAX) } : { minDistanceToPlaza: '', maxDistanceToPlaza: '' })
             }
           />
-          {nearPlaza ? <PlazaDistance min={filters.minDistanceToPlaza} max={filters.maxDistanceToPlaza} settle={plazaSettle} onCommit={commitNow} /> : null}
+          {nearPlaza ? <PlazaDistance min={filters.minDistanceToPlaza} max={filters.maxDistanceToPlaza} onCommit={(patch) => onChange(patch, { slider: true })} /> : null}
         </div>
       </ShopFilterSection>
     </div>
@@ -276,13 +242,11 @@ function PriceRange({
   min,
   max,
   inputs,
-  settle,
   onCommit
 }: {
   min: string
   max: string
   inputs: ReactNode
-  settle: Settle
   onCommit: (patch: { minPrice?: string; maxPrice?: string }) => void
 }) {
   const committedLow = landPriceToSliderPos(amount(min) ?? 0)
@@ -312,10 +276,8 @@ function PriceRange({
     const patch: { minPrice?: string; maxPrice?: string } = {}
     if (drag.low !== undefined) patch.minPrice = low > 0 ? lowText : ''
     if (drag.high !== undefined) patch.maxPrice = high < LAND_PRICE_SLIDER_MAX ? highText : ''
-    settle.schedule(() => {
-      setDrag({})
-      onCommit(patch)
-    })
+    setDrag({})
+    onCommit(patch)
   }
   return (
     <>
@@ -329,11 +291,7 @@ function PriceRange({
           highLabel="Maximum price"
           lowValueText={`${low.toLocaleString('en-US')} MANA`}
           highValueText={`${high.toLocaleString('en-US')} MANA`}
-          // A handle moving again drops the pending commit: the next release sends everything moved since.
-          onChange={(handle, position) => {
-            settle.cancel()
-            setDrag((d) => (handle === 'low' ? { ...d, low: position } : { ...d, high: position }))
-          }}
+          onChange={(handle, position) => setDrag((d) => (handle === 'low' ? { ...d, low: position } : { ...d, high: position }))}
           onCommit={commit}
         />
         <div className={styles.filter_range}>
@@ -355,12 +313,10 @@ function PriceRange({
 function PlazaDistance({
   min,
   max,
-  settle,
   onCommit
 }: {
   min: string
   max: string
-  settle: Settle
   onCommit: (patch: { minDistanceToPlaza?: string; maxDistanceToPlaza?: string }) => void
 }) {
   const committedMin = amount(min) ?? PLAZA_DISTANCE_MIN
@@ -384,10 +340,7 @@ function PlazaDistance({
           highLabel="Maximum distance from a plaza"
           lowValueText={`${low} parcels`}
           highValueText={`${high} parcels`}
-          onChange={(handle, value) => {
-            settle.cancel()
-            setDrag((d) => (handle === 'low' ? { ...d, min: value } : { ...d, max: value }))
-          }}
+          onChange={(handle, value) => setDrag((d) => (handle === 'low' ? { ...d, min: value } : { ...d, max: value }))}
           // Only the bound that moved: a link with just a maximum gains no minimum.
           onCommit={() => {
             if (drag.min === undefined && drag.max === undefined) return
@@ -395,10 +348,8 @@ function PlazaDistance({
               ...(drag.min !== undefined ? { minDistanceToPlaza: String(drag.min) } : {}),
               ...(drag.max !== undefined ? { maxDistanceToPlaza: String(drag.max) } : {})
             }
-            settle.schedule(() => {
-              setDrag({})
-              onCommit(patch)
-            })
+            setDrag({})
+            onCommit(patch)
           }}
         />
         <div className={styles.filter_range}>
