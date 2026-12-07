@@ -63,14 +63,14 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Builder wearable and emote assets, draft and published, including accepted item videos. Authoritative. | `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | The Builder decides every read: a draft's files are readable by its signers and managers, and the files of a published or curated item by anyone, through `/v1/storage/contents/{hash}`. The content routes and gateway alias never read this tree. |
 | Badge images and models. Authoritative. | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
 | Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
-| Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `/shared/asset-bundles/<producer key>` | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
-| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `/shared/imposters/<level>/<x>,<y>.<crc>.zip` | Every replica serves the same archive for a tile. The CRC derives from the tile's scene entities, so a changed scene gets a new name. |
+| Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; `AB_CDN_CACHE_DIR` is unset | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
+| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`; `BVIMPOSTERS_STORE_ROOT` is unset | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
 | Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | `/shared/imposters/.quarantined/` | Setting an archive aside is a rename within one filesystem. |
 | Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
 | Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
 | Peer snapshot download in progress | `peer-snapshot.<token>.<seq>.tmp` in the CID's content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
 | Avatar render work, including the renderer's log and its XDG data, cache and config | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting to `.render-tmp` under `PROFILE_IMAGES_CACHE_DIR` (code default `/var/lib/catalyst/profile-images`) | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
-| Imposter render work: the staged ZIPs, log and engine XDG directories of one bake | `<BVIMPOSTERS_STORE_ROOT>/tmp/bake-<uuid>` | `/local/scratch/imposter-bakes/<uuid>` | The baker owns the in-flight render. It publishes a completed archive to `/shared/imposters`. |
+| Imposter render work: the staged ZIPs, log and engine XDG directories of one bake | `<BVIMPOSTERS_STORE_ROOT>/tmp/bake-<uuid>` | `IMPOSTER_BAKES_DIR=/local/scratch/imposter-bakes`, one `<uuid>` directory per bake | The baker owns the in-flight render. It publishes a completed archive to `/shared/imposters`. |
 | Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`: code default `data/pulse-replay.tsv` relative to the working directory, set to `/tmp/pulse-replay.tsv` in Kubernetes | `/local/state/pulse-replay/journal.tsv` and its siblings on the retained claim `comms-pulse-state` | Pulse refuses handshakes signed before it started. The journal covers handshakes signed after a restart within the clock-skew window, which only the previous journal remembers. |
 
 World permissions, player storage, catalog records and upload receipts stay in
@@ -138,10 +138,14 @@ MLS payload with its owner before assigning it to a restricted tree.
   [Bundle writer](https://github.com/decentraland/abgen/blob/2ffe9780367b51922de428f7395ca4d38950e960/crate/src/live.rs#L1133-L1166) ·
   [Node route](../../services/catalyst/explore/src/api/ab_cdn.rs)
 - **Imposters.** Give `/shared/imposters` its own durable mount, keyed
-  `<level>/<x>,<y>.<crc>.zip` as the node serves it today. The node's route
-  ignores the realm in the request, and the baker's own staging names a realm
-  directory after its internal address, which the harvest drops. A realm from
-  a request never becomes a path. Serve the spec from the verified ZIP.
+  `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`. The realm is
+  percent-encoded once on disk, and the remote URL escapes the literal percent
+  signs again. A realm directory comes only from configuration: the upstream's
+  realm (`BVIMPOSTERS_UPSTREAM_REALM`) for tiles read through from the
+  upstream, the realm the renderer loads (`BVIMPOSTERS_IMPOST_SERVER`) for
+  baked tiles, and the realm an operator names for a seed. A request reads
+  the archive of the realm it names and never creates a realm directory.
+  Serve the spec from the verified ZIP.
   - The bake queue moves to PostgreSQL: a miss on any replica records the
     tile, and the holder of the `imposters-bake` lease takes queued tiles.
     Only the lease holder bakes, so no tile is baked twice at once.
@@ -300,8 +304,10 @@ cleanup in the new layout.
 5. The pod-local caches are not migrated. The change that mounts the new
    paths replaces the API pod, which deletes its `/data` volume, including
    the asset-bundle cache and the imposter store. The shared bundle and
-   imposter mounts start empty and fill from the upstream CDN, conversions
-   and bakes. Move the imposter bake queue and bake failures to PostgreSQL in
+   imposter mounts start empty and fill from the upstream CDNs, conversions
+   and bakes. The cutover sets `ASSET_BUNDLES_DIR`, `IMPOSTERS_DIR` and
+   `IMPOSTER_BAKES_DIR` and removes `AB_CDN_CACHE_DIR` and
+   `BVIMPOSTERS_STORE_ROOT`. Move the imposter bake queue and bake failures to PostgreSQL in
    the same change; the old markers are lost with the volume.
 6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
    journal is on an `emptyDir` and is lost when the comms pod is replaced.
@@ -344,7 +350,8 @@ cleanup in the new layout.
 - Delete a blob on pod A and check for it on pod B within one second. Verify
   that pod B does not commit a reference to it.
 - Publish a bundle and an imposter archive on pod A and record their serving
-  keys and byte checksums. Replace A, disable upstream fetching and
+  keys and byte checksums. Include the same tile coordinates in two realms.
+  Replace A, disable upstream fetching and
   generation, then fetch both URLs and the imposter spec on pod B. Verify the
   expected bytes and that serving required no rebuild.
 - Rewrite a manifest at its source after pod A has served it. Verify that pod
