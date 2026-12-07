@@ -33,11 +33,14 @@ type LandAtlasProps = {
   chainId?: number;
   label?: string;
   className?: string;
+  /** How much larger than the base 7px a parcel draws (the preview's zoom buttons); 1 by default. */
+  zoom?: number;
 };
 
 type Hover = { tile: LandTile; left: number; top: number };
 
-export default function LandAtlas({ tiles, selection, isEstate = false, withPopup = true, withNavigation = true, chainId, label = "LAND map", className = "" }: LandAtlasProps) {
+export default function LandAtlas({ tiles, selection, isEstate = false, withPopup = true, withNavigation = true, chainId, label = "LAND map", className = "", zoom = 1 }: LandAtlasProps) {
+  const PX = PARCEL_PX * zoom;
   const navigate = useNavigate();
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -80,14 +83,14 @@ export default function LandAtlas({ tiles, selection, isEstate = false, withPopu
     return [...out.values()];
   }, [selection, selectionSet, tiles, isEstate]);
 
-  const stageLeft = size.w / 2 - (cellX(center.x) + 0.5) * PARCEL_PX;
-  const stageTop = size.h / 2 - (cellY(center.y) + 0.5) * PARCEL_PX;
+  const stageLeft = size.w / 2 - (cellX(center.x) + 0.5) * PX;
+  const stageTop = size.h / 2 - (cellY(center.y) + 0.5) * PX;
 
   const tileAt = (clientX: number, clientY: number): LandTile | undefined => {
     const shell = shellRef.current?.getBoundingClientRect();
     if (!shell || !tiles) return undefined;
-    const cx = Math.floor((clientX - shell.left - stageLeft) / PARCEL_PX);
-    const cy = Math.floor((clientY - shell.top - stageTop) / PARCEL_PX);
+    const cx = Math.floor((clientX - shell.left - stageLeft) / PX);
+    const cy = Math.floor((clientY - shell.top - stageTop) / PX);
     if (cx < 0 || cy < 0 || cx >= GRID_PARCELS || cy >= GRID_PARCELS) return undefined;
     return tiles[coordsId(GRID_MIN + cx, GRID_MAX - cy)];
   };
@@ -102,7 +105,7 @@ export default function LandAtlas({ tiles, selection, isEstate = false, withPopu
       const dy = e.clientY - d.y;
       if (Math.abs(dx) + Math.abs(dy) > 4) d.moved = true;
       if (d.moved) {
-        setCenter({ x: clampCoord(d.cx - dx / PARCEL_PX), y: clampCoord(d.cy + dy / PARCEL_PX) });
+        setCenter({ x: clampCoord(d.cx - dx / PX), y: clampCoord(d.cy + dy / PX) });
         setHover(null);
         return;
       }
@@ -135,6 +138,7 @@ export default function LandAtlas({ tiles, selection, isEstate = false, withPopu
         {
           "--atlas-x": `${stageLeft - 0.5}px`,
           "--atlas-y": `${stageTop - 0.5}px`,
+          "--atlas-px": `${PX}px`,
         } as CSSProperties
       }
       onPointerDown={onPointerDown}
@@ -146,7 +150,7 @@ export default function LandAtlas({ tiles, selection, isEstate = false, withPopu
       }}
     >
       {size.w > 0 ? (
-        <div className="shop-landatlas__stage" style={{ width: GRID_PARCELS * PARCEL_PX, height: GRID_PARCELS * PARCEL_PX, transform: `translate(${stageLeft}px, ${stageTop}px)` }}>
+        <div className="shop-landatlas__stage" style={{ width: GRID_PARCELS * PX, height: GRID_PARCELS * PX, transform: `translate(${stageLeft}px, ${stageTop}px)` }}>
           <ParcelAtlasImage className="shop-landatlas__image" mapBase={MAP_BASE} onSale={false} />
           <svg className="shop-landatlas__layer" viewBox={`0 0 ${GRID_PARCELS} ${GRID_PARCELS}`} preserveAspectRatio="none" aria-hidden="true">
             {picked.map((t) => (

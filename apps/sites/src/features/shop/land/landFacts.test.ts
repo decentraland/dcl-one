@@ -1,0 +1,59 @@
+// @vitest-environment jsdom
+import "../test-setup";
+import { describe, expect, it } from "vitest";
+
+import type { LandTile, Tiles } from "@shop/land/tiles";
+import { nearbyOnSale, nearestPlaza, nearText, roadAccessText, roadSides } from "./landFacts";
+
+const tile = (x: number, y: number, patch: Partial<LandTile> = {}): LandTile => ({
+  id: `${x},${y}`,
+  x,
+  y,
+  kind: "owned",
+  top: false,
+  left: false,
+  topLeft: false,
+  owner: null,
+  name: null,
+  estateId: null,
+  price: null,
+  rentalPricePerDay: null,
+  ...patch,
+});
+const grid = (...tiles: LandTile[]): Tiles => Object.fromEntries(tiles.map((t) => [t.id, t]));
+
+describe("landFacts", () => {
+  it("finds the nearest plaza by name and the parcels between, adjacent being 0, and none past ten parcels", () => {
+    const tiles = grid(tile(5, 0, { kind: "plaza", name: "Genesis Plaza" }), tile(40, 0, { kind: "plaza", name: "Far Plaza" }));
+    expect(nearestPlaza(tiles, [{ x: 2, y: 0 }])).toEqual({ name: "Genesis Plaza", distance: 2 });
+    expect(nearestPlaza(tiles, [{ x: 4, y: 0 }])).toEqual({ name: "Genesis Plaza", distance: 0 });
+    expect(nearestPlaza(tiles, [{ x: 20, y: 30 }])).toBeNull();
+    expect(nearText({ name: "Genesis Plaza", distance: 2 })).toBe("Genesis Plaza (≈ 2 parcels)");
+    expect(nearText({ name: null, distance: 0 })).toBe("A plaza (adjacent)");
+  });
+
+  it("names the sides a road touches, across an estate's parcels", () => {
+    const tiles = grid(tile(0, 1, { kind: "road" }), tile(2, 0, { kind: "road" }), tile(1, -1, { kind: "plaza" }));
+    expect(roadSides(tiles, [{ x: 0, y: 0 }, { x: 1, y: 0 }])).toEqual(["North", "East"]);
+    expect(roadAccessText(["North", "East"])).toBe("Yes (North & East)");
+    expect(roadAccessText(["North", "East", "South"])).toBe("Yes (North, East & South)");
+    expect(roadAccessText([])).toBe("No");
+  });
+
+  it("lists LAND on sale nearest first, one card per estate with its size, leaving this LAND and its estate out", () => {
+    const tiles = grid(
+      tile(0, 0, { price: 10, estateId: "7" }),
+      tile(1, 0, { price: 10, estateId: "7" }),
+      tile(3, 0, { price: 5 }),
+      tile(0, 5, { price: 1, estateId: "9" }),
+      tile(0, 6, { price: 1, estateId: "9" }),
+      tile(0, 7, { price: 1, estateId: "9" }),
+      tile(2, 0),
+    );
+    const nearby = nearbyOnSale(tiles, [{ x: 0, y: 0 }, { x: 1, y: 0 }], "7");
+    expect(nearby.map((n) => [n.tile.id, n.size, n.distance])).toEqual([
+      ["3,0", 1, 2],
+      ["0,5", 3, 5],
+    ]);
+  });
+});
