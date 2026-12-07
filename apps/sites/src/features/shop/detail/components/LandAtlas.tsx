@@ -28,7 +28,8 @@ const clampCoord = (v: number) => Math.max(GRID_MIN, Math.min(GRID_MAX, v));
 type LandAtlasProps = {
   tiles: Tiles | null;
   selection: readonly Coord[];
-  isEstate?: boolean;
+  /** The estate's token, whose atlas tiles are highlighted with the selection; null for a parcel. */
+  estateId?: string | null;
   withPopup?: boolean;
   withNavigation?: boolean;
   chainId?: number;
@@ -40,7 +41,7 @@ type LandAtlasProps = {
 
 type Hover = { tile: LandTile; left: number; top: number };
 
-export default function LandAtlas({ tiles, selection, isEstate = false, withPopup = true, withNavigation = true, chainId, label = "LAND map", className = "", zoom = 1 }: LandAtlasProps) {
+export default function LandAtlas({ tiles, selection, estateId = null, withPopup = true, withNavigation = true, chainId, label = "LAND map", className = "", zoom = 1 }: LandAtlasProps) {
   const PX = PARCEL_PX * zoom;
   const navigate = useNavigate();
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -73,7 +74,7 @@ export default function LandAtlas({ tiles, selection, isEstate = false, withPopu
   }, []);
 
   // the estate as the map knows it, which the page's Near, Road access and nearby cards read too
-  const picked = useMemo(() => landFootprint(tiles, selection, isEstate), [selection, tiles, isEstate]);
+  const picked = useMemo(() => landFootprint(tiles, selection, estateId), [selection, tiles, estateId]);
 
   const stageLeft = size.w / 2 - (cellX(center.x) + 0.5) * PX;
   const stageTop = size.h / 2 - (cellY(center.y) + 0.5) * PX;

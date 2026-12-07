@@ -60,17 +60,23 @@ describe("landFacts", () => {
     ]);
   });
 
-  it("reads an estate as the map draws it: the parcels its record lists plus the atlas tiles of the same estate", () => {
+  it("reads an estate as the map draws it: the parcels its record lists plus the atlas tiles of that estate", () => {
     // the record lists (0,0) only; the atlas also puts (1,0) in estate 7, with a road east of it and LAND on sale beyond
     const tiles = grid(tile(0, 0, { estateId: "7" }), tile(1, 0, { estateId: "7" }), tile(2, 0, { kind: "road" }), tile(4, 0, { price: 5 }), tile(9, 9, { estateId: "8" }));
-    const footprint = landFootprint(tiles, [{ x: 0, y: 0 }], true);
+    const footprint = landFootprint(tiles, [{ x: 0, y: 0 }], "7");
     expect(footprint.map((p) => `${p.x},${p.y}`).sort()).toEqual(["0,0", "1,0"]);
     expect(roadAccessText(roadSides(tiles, footprint))).toBe("Yes (East)");
     expect(roadAccessText(roadSides(tiles, [{ x: 0, y: 0 }]))).toBe("No");
     expect(nearbyOnSale(tiles, footprint, "7").map((n) => [n.tile.id, n.distance])).toEqual([["4,0", 3]]);
-    // a parcel, or an estate the atlas does not know, stays as listed
-    expect(landFootprint(tiles, [{ x: 1, y: 0 }], false)).toEqual([{ x: 1, y: 0 }]);
-    expect(landFootprint(tiles, [{ x: 5, y: 5 }], true)).toEqual([{ x: 5, y: 5 }]);
-    expect(landFootprint(null, [{ x: 0, y: 0 }], true)).toEqual([{ x: 0, y: 0 }]);
+    // a parcel, or no tiles, stays as listed
+    expect(landFootprint(tiles, [{ x: 1, y: 0 }], null)).toEqual([{ x: 1, y: 0 }]);
+    expect(landFootprint(null, [{ x: 0, y: 0 }], "7")).toEqual([{ x: 0, y: 0 }]);
+  });
+
+  it("expands by the open estate's own token, not by the estate the atlas gives its first listed parcel", () => {
+    // estate 7's record still lists (5,5), which the atlas already puts in estate 8 with (6,5); 7 also has (1,0)
+    const tiles = grid(tile(5, 5, { estateId: "8" }), tile(6, 5, { estateId: "8" }), tile(0, 0, { estateId: "7" }), tile(1, 0, { estateId: "7" }));
+    const footprint = landFootprint(tiles, [{ x: 5, y: 5 }, { x: 0, y: 0 }], "7");
+    expect(footprint.map((p) => `${p.x},${p.y}`).sort()).toEqual(["0,0", "1,0", "5,5"]);
   });
 });

@@ -176,12 +176,14 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
     return [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0] ?? null;
   }, [land, parcels]);
   const ownEstateId = land.kind === "estate" ? nft.tokenId : land.kind === "parcel" ? (land.estate?.tokenId ?? null) : null;
+  const estateId = isEstate ? nft.tokenId : null;
   // The estate as the map draws it, so the Near and Road access rows and the nearby cards describe what it highlights.
-  const footprint = useMemo(() => landFootprint(tiles, parcels, isEstate), [tiles, parcels, isEstate]);
-  const owner = useLandOwner(nft);
-  const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
-  // SaleRentBox's rule, and the lessor the page names while the Rentals contract holds the LAND.
-  const isOwner = isOwnedBy(asset, account, result.rental) || (!!owner && !!account && sameAddress(owner, account));
+  const footprint = useMemo(() => landFootprint(tiles, parcels, estateId), [tiles, parcels, estateId]);
+  // While the Rentals contract holds the LAND the page has no proof of whose it is, so it names nobody: the owner
+  // row says where it is, and the offers' empty state invites no one.
+  const heldByRentals = isHeldByRentals(nft);
+  const owner = heldByRentals ? null : nft.owner || null;
+  const isOwner = !!owner && !!account && sameAddress(owner, account);
 
   return (
     <div className={`shop-landtoken shop-landpdp${isEstate ? " shop-landtoken--estate" : ""}`} data-testid="land-branch" data-kind={land.kind}>
@@ -196,7 +198,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
         <LandPreview
           tiles={tiles}
           parcels={parcels}
-          isEstate={isEstate}
+          estateId={estateId}
           chainId={nft.chainId}
           name={nft.name}
           coordinates={dissolved ? null : coordinates}
@@ -219,7 +221,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
             </span>
           </div>
           {description?.trim() ? <Description text={description} /> : null}
-          <LandAttributes result={result} land={land} owner={owner} tiles={tiles} footprint={footprint} coordinates={coordinates} />
+          <LandAttributes result={result} land={land} owner={owner} heldByRentals={heldByRentals} tiles={tiles} footprint={footprint} coordinates={coordinates} />
           <hr className="shop-landpdp__divider" />
           <div className="shop-landtoken__action-box">
             <SaleRentBox result={result} land={land} account={account} onSignIn={onSignIn} onChanged={onChanged} />
@@ -233,27 +235,10 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} isOwner={isOwner} partOfEstate={land.kind === "parcel" && !!land.estate} />
+      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={land.kind === "parcel" && !!land.estate} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
-}
-
-/**
- * Who the page names as the LAND's owner: whoever holds it, or, while the Rentals contract holds it, the lessor of its
- * newest executed rental. The NFT read carries only open listings, which may be an earlier owner's, so the lessor is
- * read on its own; null until it is known.
- */
-function useLandOwner(nft: NftResult["nft"]): string | null {
-  const held = isHeldByRentals(nft);
-  const custody = useShopQuery(held ? ["land-custody-lessor", nft.contractAddress, nft.tokenId] : null, (signal) =>
-    fetchRentalListings(
-      { contractAddresses: [nft.contractAddress], tokenId: nft.tokenId, status: ["executed"], sortDirection: "desc", limit: 1 },
-      { client: shopClient(), signal },
-    ),
-  );
-  if (!held) return nft.owner || null;
-  return custody.data?.results[0]?.lessor ?? null;
 }
 
 /** Figma land-info's share button: the system share sheet where there is one, else the link copied. */
@@ -291,6 +276,7 @@ function LandAttributes({
   result,
   land,
   owner,
+  heldByRentals,
   tiles,
   footprint,
   coordinates,
@@ -298,6 +284,7 @@ function LandAttributes({
   result: NftResult;
   land: LandNftData;
   owner: string | null;
+  heldByRentals: boolean;
   tiles: Tiles | null;
   footprint: readonly { x: number; y: number }[];
   coordinates: { x: number; y: number } | null;
@@ -307,17 +294,21 @@ function LandAttributes({
   const road = useMemo(() => (tiles && footprint.length ? roadAccessText(roadSides(tiles, footprint)) : null), [tiles, footprint]);
   return (
     <dl className="shop-landpdp__attributes" data-testid="land-attributes">
-      {owner ? (
+      {owner || heldByRentals ? (
         <div className="shop-landpdp__attribute">
           <dt>
             <img src={userIcon} alt="" width={16} height={16} />
             Owner
           </dt>
           <dd>
-            <Link className="shop-landpdp__owner" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>
-              <Avatar address={owner} size={24} />
-              <ProfileName address={owner} />
-            </Link>
+            {owner ? (
+              <Link className="shop-landpdp__owner" to={`${SHOP_BASE}/accounts/${owner}`} title={owner}>
+                <Avatar address={owner} size={24} />
+                <ProfileName address={owner} />
+              </Link>
+            ) : (
+              "In the Rentals contract"
+            )}
           </dd>
         </div>
       ) : null}
@@ -370,22 +361,26 @@ function LandActivity({
   contractAddress,
   tokenId,
   account,
-  isOwner,
+  owner,
   partOfEstate,
 }: {
   contractAddress: string;
   tokenId: string;
   account: string | null;
-  isOwner: boolean;
+  /** Whose LAND it is to the visitor, as the owner row reads it: unknown while the Rentals contract holds it. */
+  owner: "you" | "someone-else" | "unknown";
   partOfEstate: boolean;
 }) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
+  const invite = !partOfEstate && owner === "someone-else";
   const offersLine = partOfEstate
     ? "This parcel is part of an Estate and can't receive offers on its own."
-    : isOwner
+    : owner === "you"
       ? "Offers made for your LAND will show here."
-      : "Be the first one to make an offer for this LAND.";
+      : owner === "unknown"
+        ? "Offers made for this LAND will show here."
+        : "Be the first one to make an offer for this LAND.";
   return (
     <section className="shop-landpdp__activity" aria-label="Activity" data-testid="land-activity">
       <TabsBar label="Activity" variant="compact" className="shop-landpdp__activity-tabs">
@@ -404,7 +399,7 @@ function LandActivity({
                 title="There are no offers yet"
                 subtitle={offersLine}
                 action={
-                  partOfEstate || isOwner ? null : (
+                  !invite ? null : (
                     <Link className="shop-landpdp__empty-action" to={shopPath("tokenBid", params)}>
                       Make an offer
                     </Link>
@@ -418,7 +413,7 @@ function LandActivity({
           <RentalHistory
             contractAddress={contractAddress}
             tokenId={tokenId}
-            empty={<ActivityEmpty icon={<GeneralCalendar size={32} aria-hidden="true" />} title="No rentals yet" subtitle="This LAND has not been rented." action={null} />}
+            empty={<ActivityEmpty icon={<GeneralCalendar size={32} aria-hidden="true" />} title="No rentals yet" subtitle="This LAND has no public rentals on record." action={null} />}
             failed={(retry) => <ActivityFailed what="rentals" onRetry={retry} />}
           />
         )}
@@ -522,7 +517,7 @@ export function LandTokenMap({ result, tiles }: { result: NftResult; tiles: Tile
           className="shop-landtoken__map"
           tiles={tiles}
           selection={parcels}
-          isEstate={land.kind === "estate"}
+          estateId={land.kind === "estate" ? result.nft.tokenId : null}
           chainId={result.nft.chainId}
           label={`Map of ${result.nft.name}`}
         />
@@ -1001,7 +996,8 @@ function RentalHistory({
     ["land-rental-history", contractAddress, tokenId, page],
     (signal) =>
       fetchRentalListings(
-        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], limit: RENTALS_PER_PAGE, page: (page - 1) * RENTALS_PER_PAGE },
+        // every rental of this LAND (`history`), paged by offset as the rentals service reads it
+        { contractAddresses: [contractAddress], tokenId, status: ["executed", "claimed"], history: true, limit: RENTALS_PER_PAGE, offset: (page - 1) * RENTALS_PER_PAGE },
         { client: shopClient(), signal },
       ),
     { keepPrevious: true },

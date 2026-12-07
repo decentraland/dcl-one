@@ -6,17 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
 import { landNetwork } from "@shop/land/contracts";
-import type { EvmAddress } from "@shop/model/address";
+import { evmAddress, type EvmAddress } from "@shop/model/address";
 import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import LandBranch from "./LandBranch";
 
 const RENTALS = landNetwork(1).rentals;
-const EARLIER_OWNER = "0x00000000000000000000000000000000000a11ce";
-const LESSOR = "0x0000000000000000000000000000000000001e55";
+const EARLIER_OWNER = evmAddress("0x00000000000000000000000000000000000a11ce");
+const LESSOR = evmAddress("0x0000000000000000000000000000000000001e55");
 
-const listing = (status: string, lessor: string) => ({
-  id: `rental-${status}`,
+const listing = (status: string, lessor: string, id = `rental-${status}`) => ({
+  id,
   nftId: `${BOOK.land}-77`,
   category: "parcel",
   searchText: "corner lot",
@@ -104,16 +104,11 @@ describe("the LAND page", () => {
       expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${RESELLER}`);
     });
 
-    it("names the lessor of the newest executed rental while the Rentals contract holds the LAND, never the contract", async () => {
-      const executedNewestFirst = (url: URL) =>
-        url.searchParams.get("status") === "executed" && url.searchParams.get("sortDirection") === "desc" && url.searchParams.get("limit") === "1";
-      const client = renderLand({
-        nft: parcel({ owner: RENTALS }),
-        answers: { ...NO_ACTIVITY, "/v1/rentals-listings": (url: URL) => ({ ok: true, data: executedNewestFirst(url) ? { results: [listing("executed", LESSOR)], total: 1 } : { results: [], total: 0 } }) },
-      });
-      expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${LESSOR}`);
-      expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${RENTALS}` })).toBeNull();
-      expect(client.calls.some((c) => c.url.includes("rentals-listings"))).toBe(true);
+    it("names nobody while the Rentals contract holds the LAND: it says where the LAND is, and never links the contract", async () => {
+      renderLand({ nft: parcel({ owner: RENTALS, rental: listing("open", LESSOR) }) });
+      const rows = await screen.findByTestId("land-attributes");
+      expect(await within(rows).findByText("In the Rentals contract")).toBeInTheDocument();
+      expect(within(rows).queryByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false })).toBeNull();
     });
   });
 
@@ -152,6 +147,43 @@ describe("the LAND page", () => {
       const activity = screen.getByTestId("land-activity");
       expect(within(activity).getByText("Offers made for your LAND will show here.")).toBeInTheDocument();
       expect(within(activity).queryByRole("link", { name: "Make an offer" })).toBeNull();
+    });
+
+    it("invites the earlier owner of a stale open listing to make an offer, as the owner row names someone else", async () => {
+      renderLand({ nft: parcel({ rental: listing("open", EARLIER_OWNER) }), account: EARLIER_OWNER });
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      const activity = screen.getByTestId("land-activity");
+      expect(within(activity).getByText("Be the first one to make an offer for this LAND.")).toBeInTheDocument();
+      expect(within(activity).getByRole("link", { name: "Make an offer" })).toBeInTheDocument();
+    });
+
+    it("keeps the offers' empty state neutral while the Rentals contract holds the LAND, for its lessor too", async () => {
+      renderLand({ nft: parcel({ owner: RENTALS, rental: listing("open", LESSOR) }), account: LESSOR });
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      const activity = screen.getByTestId("land-activity");
+      expect(within(activity).getByText("Offers made for this LAND will show here.")).toBeInTheDocument();
+      expect(within(activity).queryByRole("link", { name: "Make an offer" })).toBeNull();
+    });
+
+    it("lists every rental of the LAND, a page at a time by offset", async () => {
+      const rentals = Array.from({ length: 14 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+      const client = renderLand({
+        answers: {
+          ...NO_ACTIVITY,
+          // without `history` the service keeps only the newest rental of each LAND
+          "/v1/rentals-listings": (url: URL) => {
+            if (url.searchParams.get("history") !== "true") return { ok: true, data: { results: rentals.slice(0, 1), total: 1 } };
+            const offset = Number(url.searchParams.get("offset") ?? 0);
+            return { ok: true, data: { results: rentals.slice(offset, offset + 12), total: rentals.length } };
+          },
+        },
+      });
+      await screen.findByText("There are no offers yet");
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText(/Showing 1-12\s+of 14/)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      expect(await screen.findByText(/Showing 13-14\s+of 14/)).toBeInTheDocument();
+      expect(client.calls.some((c) => c.url.includes("rentals-listings") && c.url.includes("history=true") && c.url.includes("offset=12"))).toBe(true);
     });
 
     it("moves between Offers and Rentals with the arrow keys", async () => {

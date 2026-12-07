@@ -8,15 +8,13 @@ type Coord = { x: number; y: number };
 const manhattan = (a: Coord, b: Coord) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
 /**
- * The parcels the LAND covers as the map draws them. For an estate, the parcels its record lists plus every atlas
- * tile in the same estate as the first one, since the index's list can lag the map (the atlas highlights the same
- * set). A parcel is just its own coordinates.
+ * The parcels the LAND covers as the map draws them. For an estate (`estateId`, its token), the parcels its record
+ * lists plus every atlas tile the map puts in that estate, since the index's list can lag the map; the atlas
+ * highlights the same set. A parcel (`estateId` null) is just its own coordinates.
  */
-export function landFootprint(tiles: Tiles | null, parcels: readonly Coord[], isEstate: boolean): Coord[] {
+export function landFootprint(tiles: Tiles | null, parcels: readonly Coord[], estateId: string | null): Coord[] {
   const out = new Map<string, Coord>();
   for (const p of parcels) out.set(coordsId(p.x, p.y), p);
-  const first = parcels[0];
-  const estateId = tiles && isEstate && first ? tiles[coordsId(first.x, first.y)]?.estateId : null;
   if (tiles && estateId) {
     for (const tile of Object.values(tiles)) if (tile.estateId === estateId && !out.has(tile.id)) out.set(tile.id, tile);
   }

@@ -13,7 +13,8 @@ type Coord = { x: number; y: number };
 export type LandPreviewProps = {
   tiles: Tiles | null;
   parcels: readonly Coord[];
-  isEstate: boolean;
+  /** The estate's token, so the map highlights every parcel it puts in that estate; null for a parcel. */
+  estateId: string | null;
   chainId: number;
   name: string;
   /** "x, y" of the LAND (an estate's first parcel); none hides the tag. */
@@ -23,7 +24,7 @@ export type LandPreviewProps = {
   dissolved?: boolean;
 };
 
-export default function LandPreview({ tiles, parcels, isEstate, chainId, name, coordinates, jumpInHref, dissolved = false }: LandPreviewProps) {
+export default function LandPreview({ tiles, parcels, estateId, chainId, name, coordinates, jumpInHref, dissolved = false }: LandPreviewProps) {
   const frame = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.
@@ -50,7 +51,7 @@ export default function LandPreview({ tiles, parcels, isEstate, chainId, name, c
   return (
     <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview">
       {tiles ? (
-        <LandAtlas key={home} className="shop-landpdp__map" tiles={tiles} selection={parcels} isEstate={isEstate} chainId={chainId} label={`Map of ${name}`} zoom={ZOOMS[zoom]} />
+        <LandAtlas key={home} className="shop-landpdp__map" tiles={tiles} selection={parcels} estateId={estateId} chainId={chainId} label={`Map of ${name}`} zoom={ZOOMS[zoom]} />
       ) : (
         <div className="shop-landpdp__map" aria-busy="true" aria-label={`Map of ${name}`} />
       )}
