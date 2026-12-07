@@ -6859,6 +6859,52 @@ An older writer can advance past missing creations, or rewind and replay
 to the very same height and hash. On upgrade, a checkpoint or rewind-count
 mismatch automatically reopens the historical prefix through that tip.
 
+## Tip claims workload
+
+`shop.tip_claim` keeps signed tip forwards
+(`POST /events-notifier/forward-blockchain`) until the Polygon MANA transfer
+index (`shop.mana_transfer`, the `mana_transfers` cursor) can decide them
+(`shop/src/market/tips.rs`).
+
+- Input: one row per signed forward, stored only while that cursor is
+  walked near the head (bound, out of quarantine, not diverged, its head
+  under an hour old). Otherwise the forward is refused with a 503, so no row
+  is added during an outage or a lag of over an hour.
+- Bounds: at most 20 rows per signer and `MARKETPLACE_TIP_MAX_PENDING`
+  (2,000 by default) in all. Past the signer's bound, its own oldest
+  unmatched claim goes. Past the global bound, another signer's unmatched
+  claim goes only when it is over 5 minutes old and 5 minutes below the
+  index's newest block. That block counts only while the cursor is bound,
+  out of quarantine and not diverged. When nothing may go, the forward gets
+  a retryable 429. The global count is advisory under concurrent signers.
+- Settlement: the leased `tip-notifications` job runs every 15 s. With the
+  cursor published (`ready_sql`), it settles up to 500 claims that have a
+  transfer at or below the published block. A single transfer from the
+  signer that passes the amount and age checks notifies its recipient,
+  through `shared::notifications`, in the transaction that deletes the claim.
+  Any other shape is rejected and deleted. The notification id is a uuid v5
+  of the transaction hash, so a repeat never notifies twice, and its time is
+  the claim's, so a late settlement keeps the time the tip was forwarded. A
+  forward repeated after settlement is a new claim, judged at its own time;
+  it refreshes the existing notification's time and sends no second email.
+- Expiry: one statement deletes a claim only when the published head's block
+  time is at least an hour past the claim and no indexed transfer of that
+  signer is in its transaction. The statement checks the cursor's readiness
+  itself. While the cursor is unpublished, stale, rebound, in quarantine or
+  diverged, the job keeps every claim and reports how many wait and the
+  oldest one's age. A claim accepted before an outage is therefore settled
+  or expired by the recovered index, whatever the outage's length.
+- Age check: `MARKETPLACE_TIP_MAX_AGE_SECS` compares the transfer's block
+  time with the claim's time, never with the time it settles. A late
+  settlement judges the tip as an on-time one would have.
+- Reorgs: expiry follows the published chain window. A diverged cursor
+  withdraws its publication, which stops
+  both settlement and expiry until the recovery publishes again.
+- Retention: if the index never publishes again (its walk turned off
+  for good, or rebound to another chain), its claims stay under the
+  admission and eviction rules above until an operator deletes them.
+  No wall-clock ceiling applies: recovery may notify a tip days later.
+
 ## Shop trade verdicts
 
 Workload: each trade-events fold, every pass of the walk on each network.
