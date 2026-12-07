@@ -109,7 +109,7 @@ def resolve(changed, selection, impact, importers):
         else:
             inspector, reason = _inspector(path, selection, impact, importers)
             live = matches(path, selection['creator-hub-live'])
-            offline = live or matches(path, selection['creator-hub-offline'])
+            offline = live or reason == 'inspector bundle input' or matches(path, selection['creator-hub-offline'])
         if inspector:
             outcomes.append(f"inspector {'all' if inspector == ALL else ', '.join(sorted(inspector))} ({reason})")
             required.inspector = ALL if ALL in (inspector, required.inspector) else required.inspector | inspector
@@ -145,10 +145,20 @@ def _added_after(labelled_at, event_at):
     return moment(labelled_at) > moment(event_at)
 
 
-def plan(event, action, changed, labels, selection, impact, importers, labelled_at=None, event_at=None):
+def _read(read_labels):
+    try:
+        return read_labels()
+    except subprocess.CalledProcessError as error:
+        print(f'::warning::Could not read the pull request labels ({error}), so it counts as unlabelled.')
+        return [], None
+
+
+def plan(event, action, changed, read_labels, selection, impact, importers, event_at=None):
     """Outputs for the workflow: what to run and what the `Creator Hub e2e` status says.
 
-    A push or a reopen at `event_at` takes off a label added at `labelled_at` before it.
+    `read_labels()` returns the labels and when the e2e label was added; it is called only when
+    the Creator Hub changed, and a failed read counts as no label. A push or a reopen at
+    `event_at` takes off a label added before it.
     """
     label = selection['label']
     if event != 'pull_request':
@@ -156,6 +166,7 @@ def plan(event, action, changed, labels, selection, impact, importers, labelled_
                 'inspector-specs': '', 'creator-hub-offline': 'true', 'creator-hub-live': 'true',
                 'remove-label': 'false', 'state': 'pending', 'description': 'Running every suite', 'rows': []}
     required = resolve(changed, selection, impact, importers)
+    labels, labelled_at = _read(read_labels) if required.creator_hub else ([], None)
     stale = label in labels and action in ('synchronize', 'reopened') and not _added_after(labelled_at, event_at)
     labelled = label in labels and not stale
     needed = bool(required.inspector or required.offline or required.live)
@@ -207,12 +218,13 @@ def main():
     pull_request = event == 'pull_request'
     impact = json.loads(args.impact_map.read_text()) if args.impact_map and args.impact_map.is_file() else None
     selection = load_selection()
-    labels = _labels(env['GITHUB_REPOSITORY'], env['PR']) if pull_request else []
-    labelled_at = (_labelled_at(env['GITHUB_REPOSITORY'], env['PR'], selection['label'])
-                   if selection['label'] in labels else None)
+    def read_labels():
+        labels = _labels(env['GITHUB_REPOSITORY'], env['PR'])
+        label = selection['label']
+        return labels, _labelled_at(env['GITHUB_REPOSITORY'], env['PR'], label) if label in labels else None
+
     out = plan(event, env.get('ACTION', ''), _changed(env['BASE'], env['HEAD']) if pull_request else [],
-               labels, selection, impact, e2e_importers(selection),
-               labelled_at=labelled_at, event_at=env.get('EVENT_AT'))
+               read_labels, selection, impact, e2e_importers(selection), event_at=env.get('EVENT_AT'))
     rows = out.pop('rows')
     with open(env['GITHUB_OUTPUT'], 'a') as output:
         output.writelines(f'{key}={value}\n' for key, value in out.items())

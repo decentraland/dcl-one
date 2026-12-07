@@ -27,9 +27,18 @@ def resolve(*changed, impact=None):
 PUSHED_AT = '2026-11-24T12:00:00Z'
 
 
-def pull_request(*changed, labels=(), action='opened', labelled_at=None, event_at=PUSHED_AT, impact=None):
-    return ci.plan('pull_request', action, list(changed), list(labels), ci.load_selection(), impact,
-                   ci.e2e_importers(), labelled_at=labelled_at, event_at=event_at)
+def pull_request(*changed, labels=(), action='opened', labelled_at=None, event_at=PUSHED_AT, impact=None,
+                 read_labels=None):
+    return ci.plan('pull_request', action, list(changed), read_labels or (lambda: (list(labels), labelled_at)),
+                   ci.load_selection(), impact, ci.e2e_importers(), event_at=event_at)
+
+
+def unreadable_labels():
+    raise subprocess.CalledProcessError(1, ['gh', 'api'])
+
+
+def labels_never_read():
+    raise AssertionError('the labels were read')
 
 
 def tracked_files():
@@ -89,6 +98,12 @@ class SelectionTest(unittest.TestCase):
         for path in (INSPECTOR + 'build.js', INSPECTOR + 'package.json', 'apps/creator-hub/pnpm-lock.yaml'):
             with self.subTest(path=path):
                 self.assertEqual(resolve(path).inspector, ci.ALL)
+
+    def test_inspector_bundle_inputs_also_require_the_offline_suite(self):
+        for path in (INSPECTOR + 'build.js', INSPECTOR + 'package.json', INSPECTOR + 'bevy-agent-realm.js'):
+            with self.subTest(path=path):
+                got = resolve(path)
+                self.assertEqual((got.inspector, got.offline, got.live), (ci.ALL, True, False))
 
     def test_creator_hub_source_requires_only_the_offline_suite(self):
         got = resolve(CH + 'renderer/src/components/Home/Home.tsx')
@@ -199,8 +214,8 @@ class PlanTest(unittest.TestCase):
         for name in ('test/e2e/a;b.spec.ts', 'test/e2e/a b.spec.ts', 'test/e2e/$(id).spec.ts'):
             with self.subTest(name=name):
                 path = E2E + name.removeprefix('test/e2e/')
-                out = ci.plan('pull_request', 'opened', [path], ['ci:creator-hub-e2e'], ci.load_selection(),
-                              None, {path: {name}})
+                out = ci.plan('pull_request', 'opened', [path], lambda: (['ci:creator-hub-e2e'], None),
+                              ci.load_selection(), None, {path: {name}})
                 self.assertEqual((out['inspector'], out['inspector-specs']), ('true', ''))
 
     def test_no_output_carries_a_newline_from_a_file_name(self):
@@ -220,14 +235,19 @@ class PlanTest(unittest.TestCase):
     def test_main_runs_everything(self):
         for event in ('push', 'workflow_dispatch'):
             with self.subTest(event=event):
-                out = ci.plan(event, '', [], [], ci.load_selection(), None, ci.e2e_importers())
+                out = ci.plan(event, '', [], labels_never_read, ci.load_selection(), None, ci.e2e_importers())
                 self.assertEqual((out['creator-hub'], out['run'], out['inspector'], out['inspector-specs'],
                                   out['creator-hub-offline'], out['creator-hub-live']),
                                  ('true', 'true', 'true', '', 'true', 'true'))
 
-    def test_outside_the_creator_hub_the_status_passes(self):
-        out = pull_request('services/catalyst/src/main.rs')
+    def test_outside_the_creator_hub_the_status_passes_without_reading_the_labels(self):
+        out = pull_request('services/catalyst/src/main.rs', read_labels=labels_never_read)
         self.assertEqual((out['creator-hub'], out['state']), ('false', 'success'))
+
+    def test_labels_the_api_cannot_read_count_as_no_label(self):
+        out = pull_request(E2E + 'Transform.spec.ts', action='synchronize', read_labels=unreadable_labels)
+        self.assertEqual((out['required'], out['run'], out['state'], out['remove-label']),
+                         ('true', 'false', 'pending', 'false'))
 
 
 class SelectionFileTest(unittest.TestCase):
@@ -243,6 +263,34 @@ class SelectionFileTest(unittest.TestCase):
             with self.subTest(path=path):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.offline), (True, True))
+
+    def test_every_library_file_the_renderer_imports_is_in_its_library_project(self):
+        renderer = ROOT / CH / 'renderer'
+        tsconfig = json.loads((renderer / 'tsconfig.library.json').read_text())
+        project = {(renderer / include).resolve() for include in tsconfig['include']}
+        aliases = {'@shop/': ROOT / 'library/shop', '@web-core/': ROOT / 'library/web-core',
+                   '@dcl/one-ui': ROOT / 'library/ui/apps/creatorHub.ts'}
+        pending = [path for path in (renderer / 'src').rglob('*.ts*') if not re.search(r'\.(test|spec)\.', path.name)]
+        seen = set(pending)
+        while pending:
+            source = pending.pop()
+            for spec in re.findall(r"""(?:from|import)\s*\(?\s*['"]([^'"]+)['"]""", source.read_text()):
+                alias = next((prefix for prefix in aliases if spec == prefix or spec.startswith(prefix)), None)
+                if alias:
+                    base = aliases[alias] / spec[len(alias):]
+                elif spec.startswith('.'):
+                    base = source.parent / spec
+                else:
+                    continue
+                found = next((candidate.resolve() for candidate in
+                              (base, *(Path(f'{base}{suffix}') for suffix in
+                                       ('.ts', '.tsx', '/index.ts', '/index.tsx')))
+                              if candidate.is_file() and candidate.suffix in ('.ts', '.tsx')), None)
+                if found and found not in seen and ROOT / 'library' in found.parents:
+                    seen.add(found)
+                    pending.append(found)
+                    with self.subTest(imported=found.relative_to(ROOT).as_posix(), by=source.name):
+                        self.assertIn(found, project)
 
     def test_the_push_filter_lists_exactly_the_creator_hub_paths(self):
         workflow = (ROOT / '.github/workflows/creator-hub-ci.yml').read_text()

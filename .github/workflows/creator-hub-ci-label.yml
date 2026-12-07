@@ -39,5 +39,9 @@ jobs:
             gh run cancel "$id" || true
             gh run watch "$id" --interval 10 > /dev/null || true
           fi
+          if [ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" != "$HEAD" ]; then
+            echo "::notice::A push replaced $HEAD while its run stopped; that push takes the label off, so add it again."
+            exit 0
+          fi
           gh run rerun "$id"
           echo "::notice::Started Creator Hub / CI run $id again with the ci:creator-hub-e2e label."

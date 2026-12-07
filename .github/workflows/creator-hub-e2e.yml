@@ -120,11 +120,6 @@ jobs:
     if: inputs.creator-hub-offline
     timeout-minutes: 45
     runs-on: macos-latest
-    concurrency:
-      group: ${{ inputs.creator-hub-live && 'creator-hub-e2e-live' || format('creator-hub-e2e-offline-{0}', github.run_id) }}
-      cancel-in-progress: false
-    env:
-      HAS_LIVE_SECRETS: ${{ secrets.CREATOR_HUB_E2E_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/creator-hub-setup
@@ -150,8 +145,30 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           E2E_CONTENT_URL: https://builder-items.decentraland.zone
 
+      - name: upload e2e diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: creator-hub-e2e-diagnostics
+          path: |
+            apps/creator-hub/packages/creator-hub/test-results
+            apps/creator-hub/packages/creator-hub/playwright-report
+          if-no-files-found: ignore
+          retention-days: 3
+
+  e2e-creator-hub-live:
+    if: inputs.creator-hub-live
+    timeout-minutes: 30
+    runs-on: macos-latest
+    concurrency:
+      group: creator-hub-e2e-live
+      cancel-in-progress: false
+    env:
+      HAS_LIVE_SECRETS: ${{ secrets.CREATOR_HUB_E2E_PRIVATE_KEY != '' }}
+    steps:
       - name: No live secrets
-        if: inputs.creator-hub-live && env.HAS_LIVE_SECRETS != 'true'
+        if: env.HAS_LIVE_SECRETS != 'true'
+        working-directory: .
         run: |
           if [ "$GITHUB_ACTOR" = 'dependabot[bot]' ]; then
             echo "::warning::Dependabot runs get no CREATOR_HUB_E2E_PRIVATE_KEY, so the @live specs did not run."
@@ -159,11 +176,33 @@ jobs:
             echo "::error::CREATOR_HUB_E2E_PRIVATE_KEY is not set in this repository, so the @live specs cannot run."
             exit 1
           fi
-      - name: e2e live tier (reuses the app packaged above)
-        if: inputs.creator-hub-live && env.HAS_LIVE_SECRETS == 'true'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_LIVE_SECRETS == 'true'
+      - uses: ./.github/actions/creator-hub-setup
+        if: env.HAS_LIVE_SECRETS == 'true'
+        id: setup
+
+      - name: install
+        if: env.HAS_LIVE_SECRETS == 'true' && steps.setup.outputs.node-modules-cache-hit != 'true'
+        run: make install
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+      - uses: ./.github/actions/creator-hub-download-build
+        if: env.HAS_LIVE_SECRETS == 'true'
+        with:
+          include-creator-hub: 'true'
+
+      - name: install playwright chromium
+        if: env.HAS_LIVE_SECRETS == 'true'
+        run: pnpm exec playwright install chromium
+
+      - name: e2e live tier
+        if: env.HAS_LIVE_SECRETS == 'true'
         run: make test-creator-hub-e2e-ci-live
         env:
           NODE_OPTIONS: "--max-old-space-size=8192"
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           E2E_CONTENT_URL: https://builder-items.decentraland.zone
           E2E_PRIVATE_KEY: ${{ secrets.CREATOR_HUB_E2E_PRIVATE_KEY }}
           E2E_NAME: ${{ secrets.CREATOR_HUB_E2E_NAME }}
@@ -173,7 +212,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: creator-hub-e2e-diagnostics
+          name: creator-hub-e2e-live-diagnostics
           path: |
             apps/creator-hub/packages/creator-hub/test-results
             apps/creator-hub/packages/creator-hub/playwright-report
