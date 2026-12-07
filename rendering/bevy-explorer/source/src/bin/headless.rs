@@ -416,11 +416,9 @@ fn tune_for_server(args: &Args) {
             eprintln!("[headless] could not start the malloc trim thread: {e}");
         }
     }
-    // the JS sidecar keeps mimalloc (it is the desktop client's too): it hands freed pages back
-    // at once instead of after a delay
-    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
-        std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
-    }
+    // the JS sidecar's mimalloc keeps its 10 ms purge delay: purging at once cost the sidecar
+    // half a point of one core and saved about 6 MiB
+
     // V8's native allocations in the sidecar are glibc's: limited arenas, and freed memory
     // returned as the engine's own is
     if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
