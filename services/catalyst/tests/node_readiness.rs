@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
-fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String) {
+pub(crate) fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String) {
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
@@ -41,7 +41,7 @@ fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String
     (cmd, format!("http://127.0.0.1:{port}"))
 }
 
-async fn wait_for(
+pub(crate) async fn wait_for(
     child: &mut Child,
     client: &reqwest::Client,
     url: &str,
@@ -84,6 +84,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         let (mut cmd, base) = serve_command(&db, &root);
         let url = format!("{base}/health");
         cmd.env("SERVE_STANDALONE", "true")
+            .env("FLEET_API_PROCESSES", "3")
             .env("SERVE_UNSYNCED", standalone.to_string());
         if !standalone {
             cmd.env("COMMS_FIXED_ADAPTER", "archipelago:ws://127.0.0.1/ws");
@@ -91,6 +92,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         let mut child = cmd.spawn().unwrap();
         let mut expected = json!({
             "status": "pass",
+            "apiProcesses": 3,
             "details": {
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},
@@ -151,12 +153,13 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         .timeout(Duration::from_secs(3))
         .build()
         .unwrap();
-    let start = |primary: bool| {
-        let path = root.join(if primary { "primary" } else { "standby" });
+    let start = |role: &str| {
+        let primary = role == "primary";
+        let path = root.join(role);
         std::fs::create_dir_all(&path).unwrap();
         let (mut cmd, url) = serve_command(&db, &path);
         cmd.env("FLEET_JOBS_ENABLED", primary.to_string())
-            .env("COMMS_CLEANUP_STANDBY", (!primary).to_string())
+            .env("COMMS_CLEANUP_STANDBY", (role == "standby").to_string())
             .env("JOBS_FIRST_PASS_NOW", (!primary).to_string())
             .env("NATS_URL", &nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "cleanup-fixture")
@@ -172,16 +175,17 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         "comms-livekit-ban-removal",
         "comms-voice-expiration",
         "comms-streaming-cleanup",
+        "comms-webhook-compaction",
     ];
     let holder = || async {
         sqlx::query_scalar::<_, i32>(
             "SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=2
              AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
              AND classid=hashtext($1)::oid AND objid IN (SELECT hashtext(job)::oid FROM unnest($2::text[]) job)
-             GROUP BY pid HAVING count(*)=4",
+             GROUP BY pid HAVING count(*)=cardinality($2::text[])",
         ).bind(db.name()).bind(&jobs[..]).fetch_optional(&db.pool).await.unwrap()
     };
-    let (mut primary, primary_url) = start(true);
+    let (mut primary, primary_url) = start("primary");
     wait_for(
         &mut primary,
         &client,
@@ -198,7 +202,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         }
     })
     .await
-    .expect("primary holds the four cleanup leases");
+    .expect("primary holds all cleanup leases");
     // A primary running bundled maintenance needs this lock even when a
     // newer worker owns the place-removal lease.
     let mut bundled = db.pool.begin().await.unwrap();
@@ -213,7 +217,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
         available,
         "the bundled primary can still run its room sweep"
     );
-    let (mut standby, standby_url) = start(false);
+    let (mut standby, standby_url) = start("standby");
     wait_for(
         &mut standby,
         &client,
@@ -279,7 +283,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     .await
     .expect("standby took the cleanup leases and completed the same event");
     eprintln!(
-        "successor held the four leases in {:?} and completed place removal {event} in {:?}",
+        "successor held the cleanup leases in {:?} and completed place removal {event} in {:?}",
         acquired_after.unwrap(),
         completed_after.unwrap()
     );
@@ -289,9 +293,27 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
     );
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted AND classid=hashtext($2)::oid")
         .bind(successor).bind(db.name()).fetch_one(&db.pool).await.unwrap();
-    assert_eq!(held, 4, "only the cleanup leases run on the standby");
+    assert_eq!(
+        held,
+        i64::try_from(jobs.len()).unwrap(),
+        "only the cleanup leases run on the standby"
+    );
     bundled.rollback().await.unwrap();
     standby.kill().await.unwrap();
+    let (mut api, api_url) = start("api");
+    wait_for(&mut api, &client, &format!("{api_url}/health"), None).await;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let locks: Vec<bool> = sqlx::query_scalar("SELECT objid=hashtext('comms-webhook-compaction')::oid FROM pg_locks WHERE locktype='advisory' AND granted AND classid=hashtext($1)::oid AND objsubid=2 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
+                .bind(db.name()).fetch_all(&db.pool).await.unwrap();
+            if !locks.is_empty() {
+                assert_eq!(locks, [true], "plain API replica owns only webhook compaction");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("plain API replica acquires webhook compaction");
+    api.kill().await.unwrap();
     db.drop().await;
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -17,12 +17,16 @@ shared = 3
 # conformance fixtures the tests share; depends on nothing in the app
 testing = 3
 config = 4
+# the scene insights API: its own process over shared, reading the telemetry store and the node's public routes
+scene_insights = 4
 storage = 4
 price = 4
 chain_index = 4
 land_authz = 5
 # the community chat message router: its own process over db, shared and config
 message_router = 5
+# the scene pod supervisor: its own process in each scene pod, using no application module
+scene_supervisor = 5
 content = 6
 explore = 7
 # comms: pulse, the archipelago connector, the gatekeeper and live presence; worlds and social call it
@@ -32,6 +36,8 @@ social = 10
 builder = 11
 camera_reel = 12
 shop = 13
+# the multiplayer controller: its own process over comms' bus, room and identity vocabulary
+multiplayer = 14
 presence = 15
 ops = 16
 # the asset-bundle conversion queue: its job reads the content and worlds tables by shared SQL

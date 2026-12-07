@@ -26,7 +26,7 @@ import { genderIcon } from "../lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { detailRouteFor } from "@shop/discovery/lib/routes";
-import { saleDiscountPct, saleUnitsHint } from "@shop/discovery/lib/sale";
+import { saleDiscountPct } from "@shop/discovery/lib/sale";
 import Icon from "./Icon";
 import CategoryFlap from "./CategoryFlap";
 import PriceTag, { formatCredits, formatCreditsFull } from "./PriceTag";
@@ -180,7 +180,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
   const viewPath = buyable ? null : detailPath;
   const genderIco = genderIcon(item.gender);
 
-  const unitsLeft = showSale ? saleUnitsHint(item.saleUnitsLeft) : null;
   const network = item.chainId === 1 || item.chainId === 11155111 ? "ethereum" : "polygon";
 
   const add = (e: MouseEvent) => {
@@ -354,7 +353,6 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
             <CardViewLink to={viewPath} state={{ item }} />
           ) : null
         }
-        footer={unitsLeft != null ? <p className={styles.units}>{t("assetCard.unitsLeftAtThisPrice", { count: unitsLeft })}</p> : null}
       />
     </DetailItem.Provider>
   );

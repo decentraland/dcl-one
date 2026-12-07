@@ -437,8 +437,8 @@ fn next_nft_cursor(data: &Value, previous: &str) -> Result<Option<String>, Strin
     }
 }
 
-/// Whether a collections subgraph is configured: the builder's on-chain
-/// catalogue and the lambdas catalogue fallback read it (never ownership).
+/// Whether a collections subgraph is configured: the lambdas catalogue
+/// falls back to it (never ownership).
 pub fn any_collections_reader(state: &ChainIndex) -> bool {
     state.settings.eth_collections_subgraph_url.is_some()
         || state.settings.matic_collections_subgraph_url.is_some()

@@ -88,6 +88,13 @@
 .favourite:disabled {
   cursor: default;
 }
+.favourite:not(:disabled):hover {
+  background: var(--panel);
+}
+/* Saved: the filled heart in the brand's ruby, as a saved card's. */
+.favourite[data-on] {
+  color: var(--brand);
+}
 .close {
   right: 16px;
   width: 40px;
@@ -107,7 +114,7 @@
   margin: 24px auto 0;
 }
 
-.image img {
+.image > img {
   width: 100%;
   height: 100%;
   object-fit: contain;
