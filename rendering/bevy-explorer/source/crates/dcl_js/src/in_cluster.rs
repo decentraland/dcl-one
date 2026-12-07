@@ -17,8 +17,8 @@ use anyhow::{anyhow, bail, Error};
 use dcl_types::interface::crdt_context::CrdtContext;
 
 use crate::{
-    fetch_transport::{read_body, scene_client_base, scene_request},
-    http::{HttpClient, HttpRequest, HttpResponse},
+    fetch_transport::{scene_client_base, send_buffered},
+    http::{HttpClient, HttpRequest},
     State,
 };
 
@@ -50,9 +50,6 @@ impl Default for StorageLookup {
 pub struct InClusterTarget {
     pub host: String,
     lookup: Lookup,
-    /// Dials this address in place of the checked answer.
-    #[cfg(test)]
-    dial: Option<IpAddr>,
 }
 
 impl InClusterTarget {
@@ -65,18 +62,13 @@ impl InClusterTarget {
                 .cloned()
                 .unwrap_or_default()
                 .0,
-            #[cfg(test)]
-            dial: None,
         }
     }
 
-    /// The scene's in-cluster storage service, if its storage service is one, on a server.
+    /// The scene's in-cluster storage service, if the engine's route has one.
     fn of_scene(state: &impl State) -> Option<Self> {
         let context = state.try_borrow::<CrdtContext>()?;
-        let storage = context
-            .storage_service
-            .as_deref()
-            .filter(|_| context.is_server)?;
+        let storage = context.storage_route.as_ref()?.service.as_deref()?;
         let service = common::storage_route::parse(storage).ok()??;
         let host = service
             .host_str()
@@ -123,98 +115,69 @@ pub async fn assert_in_cluster_url(url: &str, target: &InClusterTarget) -> Resul
     Ok(())
 }
 
-struct InClusterResolver(InClusterTarget);
+/// The connect-time resolver of the in-cluster client: the target's host only, and only to
+/// private addresses ([`assert_in_cluster_url`]'s rule), so the address checked is the address
+/// dialled.
+pub struct InClusterResolver(InClusterTarget);
+
+impl InClusterResolver {
+    pub fn new(target: InClusterTarget) -> Self {
+        Self(target)
+    }
+}
 
 impl reqwest::dns::Resolve for InClusterResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let target = self.0.clone();
         let host = name.as_str().to_owned();
         Box::pin(async move {
-            #[allow(unused_mut)]
-            let mut addrs = resolve(&target, &host).await.map_err(
+            let addrs = resolve(&target, &host).await.map_err(
                 |e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() },
             )?;
-            #[cfg(test)]
-            if let Some(ip) = target.dial {
-                addrs.iter_mut().for_each(|addr| addr.set_ip(ip));
-            }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
 
-/// The client for requests to the target: the scene client's settings, no redirects, and its
-/// own resolver and connection pool.
-pub fn client(target: InClusterTarget) -> reqwest::Client {
+/// The client for requests to the in-cluster storage service: the scene client's settings, no
+/// redirects, and its own connection pool, resolved by `resolver` (an [`InClusterResolver`]).
+pub fn client<R: reqwest::dns::Resolve + 'static>(resolver: Arc<R>) -> reqwest::Client {
     scene_client_base()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(InClusterResolver(target)))
+        .dns_resolver(resolver)
         .build()
         .unwrap()
 }
 
 /// What sends a scene's requests the route rewrote to its in-cluster storage service, for a
-/// scene in a guest (`request_policy::StorageNetwork`); `None` unless the scene's server has
+/// scene in a guest (`request_policy::StorageNetwork`); `None` unless the engine's route has
 /// one.
 pub fn network(state: &impl State) -> Option<HttpClient> {
-    network_to(InClusterTarget::of_scene(state)?, state)
+    let target = InClusterTarget::of_scene(state)?;
+    let resolver = Arc::new(InClusterResolver::new(target.clone()));
+    Some(network_with(target, resolver, state))
 }
 
-fn network_to(target: InClusterTarget, state: &impl State) -> Option<HttpClient> {
+/// [`network`] to `target`, its connections resolved by `resolver`.
+pub fn network_with<R: reqwest::dns::Resolve + 'static>(
+    target: InClusterTarget,
+    resolver: Arc<R>,
+    state: &impl State,
+) -> HttpClient {
     let is_server = state.borrow::<CrdtContext>().is_server;
     // built at the first request
     let client = OnceCell::new();
-    Some(HttpClient::new(move |request: HttpRequest| {
-        let client = client.get_or_init(|| self::client(target.clone())).clone();
+    HttpClient::new(move |request: HttpRequest| {
+        let client = client
+            .get_or_init(|| self::client(resolver.clone()))
+            .clone();
         let target = target.clone();
+        let check = move |url: String| async move { assert_in_cluster_url(&url, &target).await };
         async move {
-            send(&client, &target, request, is_server)
+            send_buffered(&client, request, is_server, check, false)
                 .await
                 .map_err(|error| error.to_string())
         }
-    }))
-}
-
-async fn send(
-    client: &reqwest::Client,
-    target: &InClusterTarget,
-    request: HttpRequest,
-    is_server: bool,
-) -> Result<HttpResponse, Error> {
-    let (builder, range_request) = scene_request(
-        client,
-        &request.method,
-        &request.url,
-        request.headers,
-        request.body.is_some(),
-        None,
-    )?;
-    assert_in_cluster_url(&request.url, target).await?;
-    let builder = match request.body {
-        Some(body) => builder.body(body),
-        None => builder,
-    };
-    let res = builder
-        .send()
-        .await
-        .map_err(|err| anyhow!(err.without_url().to_string()))?;
-    let status = res.status();
-    // header values are bytes; a JavaScript scene gets them a byte to a character
-    let headers = res
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            let value = value.as_bytes().iter().map(|&byte| byte as char).collect();
-            (name.as_str().to_owned(), value)
-        })
-        .collect();
-    let body = read_body(res, is_server, range_request, "storage service").await?;
-    Ok(HttpResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_owned(),
-        headers,
-        url: request.url,
-        body: body.to_vec(),
     })
 }
 

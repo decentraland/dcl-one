@@ -42,7 +42,7 @@ use common::{
         PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
         SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
-    util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
+    util::{AsH160, TaskCompat, TaskExt},
 };
 use comms::{
     global_crdt::{CrdtContexts, ForeignPlayer},
@@ -2458,7 +2458,7 @@ fn validate_signed_fetch(
     uri: &str,
     body_hash: Option<&str>,
     preview: bool,
-) -> Result<(Uri, Option<String>), String> {
+) -> Result<(Uri, Option<String>, bool), String> {
     validate_routed_signed_fetch(
         uri,
         body_hash,
@@ -2470,56 +2470,39 @@ fn validate_signed_fetch(
     )
 }
 
-/// The final request URI, after the storage route the scene runtime applies when it sends, for
-/// a server (`server`) whose storage service is `storage`, so the signed path and the delegation
-/// check are those of the request that leaves.
+/// The final request URI ([`common::storage_route::signed_fetch_target`]), after the storage route
+/// the scene runtime applies when it sends, for a server (`server`) whose storage service is
+/// `storage`, so the signed path and the delegation check are those of the request that leaves;
+/// and whether the route rewrote it.
 fn validate_routed_signed_fetch(
     uri: &str,
     body_hash: Option<&str>,
     preview: bool,
     storage: Option<&str>,
     server: bool,
-) -> Result<(Uri, Option<String>), String> {
-    if let Some(hash) = body_hash {
-        if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err("expected a 64-character lowercase hexadecimal body hash".to_owned());
-        }
-    }
-    let mut parsed = url::Url::parse(uri).map_err(|e| format!("invalid signed fetch URL: {e}"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("signed fetch URLs cannot contain credentials".to_owned());
-    }
-    if !(preview || ["https", "wss"].contains(&parsed.scheme()) || parsed.is_loopback()) {
-        return Err("signed fetch requires HTTPS or WSS outside preview or loopback".to_owned());
-    }
-    // Fetch applies WHATWG path normalization and strips fragments before transmission.
-    parsed.set_fragment(None);
-    match common::storage_route::route_with(storage, server, &parsed) {
-        common::storage_route::Route::Unchanged => {}
-        common::storage_route::Route::Rewritten(target) => parsed = target,
-        common::storage_route::Route::Refused(why) => {
-            return Err(format!("storage request refused: {why}"))
-        }
-    }
+) -> Result<(Uri, Option<String>, bool), String> {
+    let (parsed, rewritten) =
+        common::storage_route::signed_fetch_target(uri, body_hash, preview, storage, server)?;
     let uri =
         Uri::try_from(parsed.as_str()).map_err(|e| format!("invalid signed fetch URL: {e}"))?;
-    Ok((uri, body_hash.map(str::to_owned)))
+    Ok((uri, body_hash.map(str::to_owned), rewritten))
 }
 
 /// The storage delegation a scene's signed fetch to `uri` is signed with, for a server
 /// (`server`) whose storage service is `storage`: a storage request
-/// ([`common::storage_route::is_storage_request_with`]) from a scene holding an unexpired one.
-/// Anything else is signed with the engine wallet.
+/// ([`common::storage_route::is_storage_request_with`], `rewritten` by the route or not) from a
+/// scene holding an unexpired one. Anything else is signed with the engine wallet.
 fn storage_delegation<'a>(
     delegations: &'a wallet::delegation::StorageDelegations,
     scene: &str,
     uri: &Uri,
+    rewritten: bool,
     storage: &str,
     server: bool,
     now_millis: i64,
 ) -> Option<&'a wallet::delegation::StorageDelegation> {
     let url = url::Url::parse(&uri.to_string()).ok()?;
-    if !common::storage_route::is_storage_request_with(storage, server, &url) {
+    if !common::storage_route::is_storage_request_with(storage, server, &url, rewritten) {
         return None;
     }
     delegations
@@ -2593,7 +2576,7 @@ fn handle_sign_request(
             }),
         ) = (&ev.origin, &ev.call)
         {
-            let (uri, hash_payload) =
+            let (uri, hash_payload, rewritten) =
                 match validate_signed_fetch(uri, body_hash.as_deref(), preview_mode.is_preview) {
                     Ok(inputs) => inputs,
                     Err(error) => {
@@ -2609,6 +2592,7 @@ fn handle_sign_request(
                     delegations,
                     scene,
                     &uri,
+                    rewritten,
                     &common::base_domain::service(common::base_domain::Service::Storage),
                     common::storage_route::native_server(),
                     web_time::SystemTime::now()
@@ -3669,7 +3653,7 @@ mod signed_fetch_body_tests {
     fn ordinary_metadata_distinguishes_an_absent_body_from_an_empty_body() {
         let empty_body = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         for hash in [None, Some(empty_body)] {
-            let (_, hash_payload) =
+            let (_, hash_payload, _) =
                 validate_signed_fetch("https://example.org", hash, false).unwrap();
             let meta = serde_json::to_value(SignedFetchMeta {
                 hash_payload,
@@ -3682,7 +3666,7 @@ mod signed_fetch_body_tests {
 
     #[test]
     fn normalizes_fetch_url_before_signing() {
-        let (uri, _) = validate_signed_fetch(
+        let (uri, _, _) = validate_signed_fetch(
             "https://Example.org/assets/../API/Mixed?Q=Yes#fragment",
             None,
             false,
@@ -3725,9 +3709,11 @@ mod signed_fetch_body_tests {
 
     const STORAGE: &str = "https://storage.example";
 
-    /// A signed fetch's URI on a server whose storage service is `storage`.
-    fn routed(uri: &str, preview: bool, storage: &str) -> Result<(Uri, Option<String>), String> {
+    /// A signed fetch's URI on a server whose storage service is `storage`, and whether the route
+    /// rewrote it.
+    fn routed(uri: &str, preview: bool, storage: &str) -> Result<(Uri, bool), String> {
         validate_routed_signed_fetch(uri, None, preview, Some(storage), true)
+            .map(|(uri, _, rewritten)| (uri, rewritten))
     }
 
     #[test]
@@ -3750,21 +3736,25 @@ mod signed_fetch_body_tests {
             fallback: None,
         };
 
-        let (uri, _) = routed(
+        let (uri, rewritten) = routed(
             "https://storage.decentraland.org/values/k?x=1#f",
             false,
             STORAGE,
         )
         .unwrap();
+        assert!(rewritten);
         assert_eq!(uri.host(), Some("storage.example"));
         assert_eq!(uri.to_string(), "https://storage.example/values/k?x=1");
-        let delegation = storage_delegation(&delegations, "scene", &uri, STORAGE, true, 0)
+        let delegation = storage_delegation(&delegations, "scene", &uri, true, STORAGE, true, 0)
             .expect("the rerouted request carries the delegation");
         // the hardcoded host is never delegated while the server reroutes it
         let hardcoded: Uri = "https://storage.decentraland.org/values/k?x=1"
             .parse()
             .unwrap();
-        assert!(storage_delegation(&delegations, "scene", &hardcoded, STORAGE, true, 0).is_none());
+        assert!(
+            storage_delegation(&delegations, "scene", &hardcoded, false, STORAGE, true, 0)
+                .is_none()
+        );
 
         let headers = bevy::tasks::block_on(wallet::delegation::sign_delegated(
             "GET",
@@ -3803,19 +3793,31 @@ mod signed_fetch_body_tests {
             )]),
             fallback: None,
         };
-        let (uri, _) = routed(
+        let (uri, rewritten) = routed(
             "https://storage.decentraland.org/values/k?x=1",
             false,
             internal,
         )
         .unwrap();
+        assert!(rewritten);
         assert_eq!(uri.to_string(), format!("{internal}/values/k?x=1"));
-        assert!(storage_delegation(&delegations, "scene", &uri, internal, true, 0).is_some());
+        assert!(
+            storage_delegation(&delegations, "scene", &uri, rewritten, internal, true, 0).is_some()
+        );
         // asked for directly, the internal service is refused outside preview
         let error = routed(&format!("{internal}/values/k"), false, internal).unwrap_err();
         assert!(error.contains("HTTPS"), "{error}");
+        // in preview it is signed, never with the delegation
+        let (direct, rewritten) = routed(&format!("{internal}/values/k"), true, internal).unwrap();
+        assert!(!rewritten);
+        assert!(
+            storage_delegation(&delegations, "scene", &direct, rewritten, internal, true, 0)
+                .is_none()
+        );
         // a client never delegates over http
-        assert!(storage_delegation(&delegations, "scene", &uri, internal, false, 0).is_none());
+        assert!(
+            storage_delegation(&delegations, "scene", &uri, true, internal, false, 0).is_none()
+        );
     }
 
     #[test]

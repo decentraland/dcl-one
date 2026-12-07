@@ -239,7 +239,8 @@ unique-local). Loopback, link-local, shared, IPv4-mapped and public answers are 
 the request and again at connect. Every other request, including one the scene addresses to the
 in-cluster URL itself, uses the public-only client, and in the V8 runtime a scene's own
 `createHttpClient` client never carries a rewritten request. The error text the scene receives
-names the URL it requested. Clients and servers on the hardcoded hosts delegate over https only.
+names the URL it requested. The delegation goes over plain HTTP only on a request the route
+rewrote. Clients and servers on the hardcoded hosts delegate over https only.
 
 A service that relies on a signed body must require `hashPayload` and compare it
 with the SHA-256 of the bytes it receives before it processes the request.

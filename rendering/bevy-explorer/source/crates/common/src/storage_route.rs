@@ -10,7 +10,10 @@
 
 use url::Url;
 
-use crate::base_domain::{self, Service};
+use crate::{
+    base_domain::{self, Service},
+    util::UrlLoopbackExt,
+};
 
 const STORAGE_HOSTS: [&str; 2] = ["storage.decentraland.org", "storage.decentraland.zone"];
 
@@ -165,7 +168,7 @@ impl Reroute {
 
     /// Whether a request to `url` may carry the storage delegation, `storage` being the storage
     /// service this reroute was read from.
-    fn delegated(&self, storage: Option<&str>, url: &Url) -> bool {
+    fn delegated(&self, storage: Option<&str>, url: &Url, rewritten: bool) -> bool {
         let at = |service: &Url| {
             service.scheme() == url.scheme()
                 && service.host_str() == url.host_str()
@@ -181,8 +184,9 @@ impl Reroute {
                             .and_then(|storage| Url::parse(storage).ok())
                             .is_some_and(|service| service.scheme() == "https" && at(&service)))
             }
-            // `parse` gives an https origin or an in-cluster http service
-            Self::To(origin) => at(origin),
+            // `parse` gives an https origin or an in-cluster http service, which only a request
+            // the route rewrote reaches with the delegation
+            Self::To(origin) => at(origin) && (origin.scheme() == "https" || rewritten),
             Self::Refused(_) => false,
         }
     }
@@ -198,8 +202,40 @@ pub fn route_with(storage: Option<&str>, server: bool, url: &Url) -> Route {
 /// storage service is `storage`: exactly the storage service's scheme, host and port, which is
 /// https or, while a server reroutes, an in-cluster http service. Without an active reroute (a
 /// client, or a hardcoded storage service) only https matches, and the hardcoded hosts too.
-pub fn is_storage_request_with(storage: &str, server: bool, url: &Url) -> bool {
-    Reroute::of(Some(storage), server).delegated(Some(storage), url)
+pub fn is_storage_request_with(storage: &str, server: bool, url: &Url, rewritten: bool) -> bool {
+    Reroute::of(Some(storage), server).delegated(Some(storage), url, rewritten)
+}
+
+/// The final URL of a scene's signed fetch to `uri` as the engine signs it, for a server
+/// (`server`) whose storage service is `storage`, and whether the route rewrote it: a body hash
+/// is 64 lowercase hex characters, the URL has no credentials and is https or wss outside preview
+/// and loopback, its fragment is dropped, then the storage route applies. Or why it is refused.
+pub fn signed_fetch_target(
+    uri: &str,
+    body_hash: Option<&str>,
+    preview: bool,
+    storage: Option<&str>,
+    server: bool,
+) -> Result<(Url, bool), String> {
+    if let Some(hash) = body_hash {
+        if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err("expected a 64-character lowercase hexadecimal body hash".to_owned());
+        }
+    }
+    let mut parsed = Url::parse(uri).map_err(|e| format!("invalid signed fetch URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("signed fetch URLs cannot contain credentials".to_owned());
+    }
+    if !(preview || ["https", "wss"].contains(&parsed.scheme()) || parsed.is_loopback()) {
+        return Err("signed fetch requires HTTPS or WSS outside preview or loopback".to_owned());
+    }
+    // Fetch applies WHATWG path normalization and strips fragments before transmission.
+    parsed.set_fragment(None);
+    match route_with(storage, server, &parsed) {
+        Route::Unchanged => Ok((parsed, false)),
+        Route::Rewritten(target) => Ok((target, true)),
+        Route::Refused(why) => Err(format!("storage request refused: {why}")),
+    }
 }
 
 /// A scene request after the route.
@@ -238,7 +274,11 @@ pub fn route_scene_request(
             host.strip_prefix("storage.decentraland.")
                 .is_some_and(|tld| !tld.contains('.'))
         }),
-        _ => reroute.delegated(storage, rewritten.as_ref().unwrap_or(url)),
+        _ => reroute.delegated(
+            storage,
+            rewritten.as_ref().unwrap_or(url),
+            rewritten.is_some(),
+        ),
     };
     Ok(SceneRequest {
         rewritten,
@@ -338,7 +378,10 @@ mod tests {
                 Route::Unchanged,
                 "{raw}"
             );
-            assert!(!is_storage_request_with(STORAGE, true, &url(raw)), "{raw}");
+            assert!(
+                !is_storage_request_with(STORAGE, true, &url(raw), false),
+                "{raw}"
+            );
         }
     }
 
@@ -404,12 +447,14 @@ mod tests {
         assert!(is_storage_request_with(
             STORAGE,
             true,
-            &url("https://storage.example/values/k")
+            &url("https://storage.example/values/k"),
+            false
         ));
         assert!(is_storage_request_with(
             STORAGE,
             true,
-            &url("https://STORAGE.example:443/values/k")
+            &url("https://STORAGE.example:443/values/k"),
+            false
         ));
         for raw in [
             "https://storage.decentraland.org/values/k",
@@ -418,7 +463,10 @@ mod tests {
             "https://storage.example:8443/values/k",
             "http://storage.example/values/k",
         ] {
-            assert!(!is_storage_request_with(STORAGE, true, &url(raw)), "{raw}");
+            assert!(
+                !is_storage_request_with(STORAGE, true, &url(raw), false),
+                "{raw}"
+            );
         }
         // a rewritten request carries it
         let Route::Rewritten(target) = route_with(
@@ -428,7 +476,7 @@ mod tests {
         ) else {
             panic!("not rewritten");
         };
-        assert!(is_storage_request_with(STORAGE, true, &target));
+        assert!(is_storage_request_with(STORAGE, true, &target, true));
     }
 
     #[test]
@@ -450,7 +498,7 @@ mod tests {
             ),
         ] {
             assert!(
-                !is_storage_request_with(storage, true, &url(raw)),
+                !is_storage_request_with(storage, true, &url(raw), false),
                 "{storage} {raw}"
             );
         }
@@ -465,31 +513,45 @@ mod tests {
                 "https://storage.decentraland.org",
                 "https://storage.decentraland.zone",
             ] {
-                assert!(is_storage_request_with(storage, server, &url(hardcoded)));
                 assert!(is_storage_request_with(
                     storage,
                     server,
-                    &url("https://storage.decentraland.zone/values/k")
+                    &url(hardcoded),
+                    false
+                ));
+                assert!(is_storage_request_with(
+                    storage,
+                    server,
+                    &url("https://storage.decentraland.zone/values/k"),
+                    false
                 ));
                 assert!(!is_storage_request_with(
                     storage,
                     server,
-                    &url("http://storage.decentraland.org/values/k")
+                    &url("http://storage.decentraland.org/values/k"),
+                    false
                 ));
                 assert!(!is_storage_request_with(
                     storage,
                     server,
-                    &url("https://storage.decentraland.org.evil.example/values/k")
+                    &url("https://storage.decentraland.org.evil.example/values/k"),
+                    false
                 ));
             }
         }
         // a client keeps the hardcoded hosts beside its storage origin, path ignored
         for storage in [STORAGE, "https://storage.example/world-storage"] {
-            assert!(is_storage_request_with(storage, false, &url(hardcoded)));
             assert!(is_storage_request_with(
                 storage,
                 false,
-                &url("https://storage.example/values/k")
+                &url(hardcoded),
+                false
+            ));
+            assert!(is_storage_request_with(
+                storage,
+                false,
+                &url("https://storage.example/values/k"),
+                false
             ));
         }
         // the port is part of the origin, and https is not negotiable
@@ -497,13 +559,17 @@ mod tests {
         assert!(is_storage_request_with(
             storage,
             false,
-            &url("https://storage.example:8443/values/k")
+            &url("https://storage.example:8443/values/k"),
+            false
         ));
         for raw in [
             "https://storage.example/values/k",
             "http://storage.example:8443/values/k",
         ] {
-            assert!(!is_storage_request_with(storage, false, &url(raw)), "{raw}");
+            assert!(
+                !is_storage_request_with(storage, false, &url(raw), false),
+                "{raw}"
+            );
         }
     }
 
@@ -694,7 +760,26 @@ mod tests {
     #[test]
     fn http_is_delegated_only_to_the_in_cluster_service_while_rerouting() {
         let internal = "http://gateway-storage.catalyst.svc.cluster.local:8081/values/k";
-        assert!(is_storage_request_with(INTERNAL, true, &url(internal)));
+        // only a request the route rewrote, never one addressed to the service itself
+        assert!(is_storage_request_with(
+            INTERNAL,
+            true,
+            &url(internal),
+            true
+        ));
+        assert!(!is_storage_request_with(
+            INTERNAL,
+            true,
+            &url(internal),
+            false
+        ));
+        // over https the storage origin keeps it either way
+        assert!(is_storage_request_with(
+            STORAGE,
+            true,
+            &url("https://storage.example/values/k"),
+            false
+        ));
         for raw in [
             "https://gateway-storage.catalyst.svc.cluster.local:8081/values/k",
             "http://gateway-storage.catalyst.svc.cluster.local/values/k",
@@ -703,14 +788,25 @@ mod tests {
             "http://storage.decentraland.org/values/k",
             "https://storage.decentraland.org/values/k",
         ] {
-            assert!(!is_storage_request_with(INTERNAL, true, &url(raw)), "{raw}");
+            for rewritten in [false, true] {
+                assert!(
+                    !is_storage_request_with(INTERNAL, true, &url(raw), rewritten),
+                    "{raw}"
+                );
+            }
         }
         // a client never delegates over http, whatever its storage service
-        assert!(!is_storage_request_with(INTERNAL, false, &url(internal)));
+        assert!(!is_storage_request_with(
+            INTERNAL,
+            false,
+            &url(internal),
+            true
+        ));
         assert!(is_storage_request_with(
             INTERNAL,
             false,
-            &url("https://storage.decentraland.org/values/k")
+            &url("https://storage.decentraland.org/values/k"),
+            false
         ));
         // a hardcoded storage service keeps https only
         for storage in [
@@ -720,7 +816,8 @@ mod tests {
             assert!(!is_storage_request_with(
                 storage,
                 true,
-                &url("http://storage.decentraland.org/values/k")
+                &url("http://storage.decentraland.org/values/k"),
+                false
             ));
         }
         // the rewritten request carries it
@@ -731,7 +828,7 @@ mod tests {
         ) else {
             panic!("not rewritten");
         };
-        assert!(is_storage_request_with(INTERNAL, true, &target));
+        assert!(is_storage_request_with(INTERNAL, true, &target, true));
     }
 
     #[test]
@@ -756,6 +853,7 @@ mod tests {
         .unwrap();
         assert_eq!(direct.rewritten, None);
         assert_eq!(direct.in_cluster, None);
+        assert!(!direct.storage);
         // an https rewrite is not in-cluster
         let https = route_scene_request(
             Some(STORAGE),

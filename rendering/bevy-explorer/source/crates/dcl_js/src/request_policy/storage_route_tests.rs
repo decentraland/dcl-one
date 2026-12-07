@@ -19,20 +19,26 @@ use crate::{
 
 const STORAGE: &str = "https://storage.example";
 
-/// The URI the engine signs for a scene's signed fetch to `uri`, as `restricted_actions` does:
-/// https only, then the storage route of the scene's server; or why it refuses.
-pub(crate) fn engine_signs(context: &CrdtContext, uri: &str) -> Result<String, String> {
-    use common::storage_route::{route_with, Route};
-    let mut url = url::Url::parse(uri).map_err(|e| e.to_string())?;
-    if url.scheme() != "https" {
-        return Err("signed fetch URL must use HTTPS".to_owned());
+/// What the engine answers a scene asking it to sign `uri`, through the check
+/// `restricted_actions` signs with: the URI it signs and the headers, with the storage scope
+/// when the storage delegation signs it; or why it refuses.
+pub(crate) fn engine_signs(
+    context: &CrdtContext,
+    uri: &str,
+) -> Result<(String, Vec<(String, String)>), String> {
+    let (storage, server) = context
+        .storage_route
+        .as_ref()
+        .map_or((None, false), |route| (route.service.as_deref(), true));
+    let (url, rewritten) =
+        common::storage_route::signed_fetch_target(uri, None, context.preview, storage, server)?;
+    let mut headers = vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())];
+    if storage.is_some_and(|storage| {
+        common::storage_route::is_storage_request_with(storage, server, &url, rewritten)
+    }) {
+        headers.push(("x-authoritative-scope".to_owned(), "scope".to_owned()));
     }
-    url.set_fragment(None);
-    match route_with(context.storage_service.as_deref(), context.is_server, &url) {
-        Route::Unchanged => Ok(url.to_string()),
-        Route::Rewritten(target) => Ok(target.to_string()),
-        Route::Refused(why) => Err(format!("storage request refused: {why}")),
-    }
+    Ok((url.to_string(), headers))
 }
 
 /// What reached the engine and the network.
@@ -123,12 +129,10 @@ impl Scene {
                         self.seen.borrow_mut().asked.push(request.uri.clone());
                         let signed =
                             engine_signs(self.state.borrow().borrow::<CrdtContext>(), &request.uri);
-                        if let Ok(uri) = &signed {
+                        if let Ok((uri, _)) = &signed {
                             self.seen.borrow_mut().signed.push(uri.clone());
                         }
-                        request.response.send(signed.map(|_| {
-                            vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())]
-                        }));
+                        request.response.send(signed.map(|(_, headers)| headers));
                     }
                     _ => {}
                 }

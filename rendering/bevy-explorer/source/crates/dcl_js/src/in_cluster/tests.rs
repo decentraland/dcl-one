@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::{
     guest_api,
-    http::Redirect,
+    http::{HttpResponse, Redirect},
     request_policy::{client, StorageNetwork},
     test_state::TestState,
 };
@@ -36,7 +36,22 @@ fn target(answer: &[&str]) -> InClusterTarget {
             let answer = answer.clone();
             Box::pin(async move { Ok(answer) })
         }),
-        dial: None,
+    }
+}
+
+/// The real resolver, its checked answer then dialled at loopback, where the test listener is.
+struct DialLoopback(InClusterResolver);
+
+impl Resolve for DialLoopback {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let checked = self.0.resolve(name);
+        Box::pin(async move {
+            let addrs = checked.await?.map(|mut addr| {
+                addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+                addr
+            });
+            Ok(Box::new(addrs.collect::<Vec<_>>().into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -166,30 +181,37 @@ async fn storage_listener() -> (u16, Arc<Mutex<Vec<String>>>) {
 }
 
 /// A server scene whose storage service is the in-cluster service on `port`, its lookup
-/// answering `answer` and the answer dialled at loopback. Its public network only records.
+/// answering `answer` and the answer dialled at loopback. Its public network only records, and
+/// the engine records the signatures it makes.
 struct Scene {
     state: Rc<RefCell<TestState>>,
     public: Rc<RefCell<Vec<String>>>,
-    signed: Rc<RefCell<Vec<String>>>,
+    signed: Rc<RefCell<Vec<(String, Vec<(String, String)>)>>>,
 }
 
 fn scene(port: u16, answer: &[&str]) -> Scene {
+    scene_in(false, port, answer)
+}
+
+fn scene_in(preview: bool, port: u16, answer: &[&str]) -> Scene {
     let mut state = TestState::default();
     let mut context = CrdtContext::new(
         SceneId(bevy::prelude::Entity::from_raw(0)),
         "hash".into(),
         "title".into(),
         false,
-        false,
+        preview,
         true,
     );
-    context.storage_service = Some(format!("http://{HOST}:{port}"));
+    context.storage_route = Some(common::storage_route::StorageRoute {
+        service: Some(format!("http://{HOST}:{port}")),
+    });
     state.put(context);
     state.put(SceneResourceCounters::default());
     state.put(RpcCalls::default());
-    let mut target = target(answer);
-    target.dial = Some("127.0.0.1".parse().unwrap());
-    let storage = network_to(target, &state).unwrap();
+    let target = target(answer);
+    let resolver = Arc::new(DialLoopback(InClusterResolver::new(target.clone())));
+    let storage = network_with(target, resolver, &state);
     state.put(StorageNetwork(storage));
     let state = Rc::new(RefCell::new(state));
     let public = Rc::new(RefCell::new(Vec::new()));
@@ -230,13 +252,11 @@ impl Scene {
                             self.state.borrow().borrow::<CrdtContext>(),
                             &request.uri,
                         );
-                        if let Ok(uri) = &signed {
-                            self.signed.borrow_mut().push(uri.clone());
+                        if let Ok(signed) = &signed {
+                            self.signed.borrow_mut().push(signed.clone());
                         }
                         tokio::task::spawn_blocking(move || {
-                            request.response.send(signed.map(|_| {
-                                vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())]
-                            }))
+                            request.response.send(signed.map(|(_, headers)| headers))
                         });
                     }
                     _ => {}
@@ -283,11 +303,11 @@ async fn a_rerouted_signed_fetch_reaches_the_in_cluster_service_over_http() {
         dcl_component::proto_components::kernel::apis::FlatFetchResponse::decode(&reply[..])
             .unwrap();
     assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
-    // what the engine signed is where the request went
-    assert_eq!(
-        *scene.signed.borrow(),
-        [format!("http://{HOST}:{port}/values/k?x=1")]
-    );
+    // what the engine signed, with the storage delegation, is where the request went
+    let signed = scene.signed.borrow().clone();
+    assert_eq!(signed.len(), 1);
+    assert_eq!(signed[0].0, format!("http://{HOST}:{port}/values/k?x=1"));
+    assert!(signed[0].1.contains(&scope()));
     let received = received.lock_ignore_poison().clone();
     assert_eq!(received.len(), 1);
     // plain HTTP at the in-cluster host, the path and query kept, with the signature
@@ -304,6 +324,10 @@ async fn a_rerouted_signed_fetch_reaches_the_in_cluster_service_over_http() {
         request.contains("\r\nx-identity-auth-chain-0: signer\r\n"),
         "{request}"
     );
+    assert!(
+        request.contains("\r\nx-authoritative-scope: scope\r\n"),
+        "{request}"
+    );
     assert!(scene.public.borrow().is_empty());
     let counters = scene
         .state
@@ -313,6 +337,42 @@ async fn a_rerouted_signed_fetch_reaches_the_in_cluster_service_over_http() {
     assert_eq!(
         (counters.storage_requests, counters.storage_completed),
         (1, 1)
+    );
+}
+
+fn scope() -> (String, String) {
+    ("x-authoritative-scope".to_owned(), "scope".to_owned())
+}
+
+#[tokio::test]
+async fn in_preview_only_a_rerouted_signed_fetch_carries_the_delegation() {
+    let (port, received) = storage_listener().await;
+    // addressed to the internal service itself: signed without the delegation, and sent through
+    // the public client
+    let scene = scene_in(true, port, &["10.0.0.5"]);
+    let direct = format!("http://{HOST}:{port}/values/k");
+    assert!(scene.signed_fetch(&direct).await.is_err());
+    let signed = scene.signed.borrow().clone();
+    assert_eq!(signed.len(), 1);
+    assert_eq!(signed[0].0, direct);
+    assert!(!signed[0].1.contains(&scope()));
+    assert_eq!(*scene.public.borrow(), [direct]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(received.lock_ignore_poison().is_empty());
+
+    // rewritten by the route: with the delegation, to the in-cluster service
+    let scene = scene_in(true, port, &["10.0.0.5"]);
+    scene
+        .signed_fetch("https://storage.decentraland.org/values/k")
+        .await
+        .unwrap();
+    assert!(scene.signed.borrow()[0].1.contains(&scope()));
+    let received = received.lock_ignore_poison().clone();
+    assert_eq!(received.len(), 1);
+    assert!(
+        received[0].contains("x-authoritative-scope: scope\r\n"),
+        "{}",
+        received[0]
     );
 }
 
@@ -392,7 +452,9 @@ fn a_scene_without_an_in_cluster_storage_service_has_no_storage_network() {
             false,
             server,
         );
-        context.storage_service = storage.map(str::to_owned);
+        context.storage_route = server.then(|| common::storage_route::StorageRoute {
+            service: storage.map(str::to_owned),
+        });
         state.put(context);
         assert!(network(&state).is_none(), "{server} {storage:?}");
     }
@@ -405,7 +467,9 @@ fn a_scene_without_an_in_cluster_storage_service_has_no_storage_network() {
         false,
         true,
     );
-    context.storage_service = Some(format!("http://{HOST}:8081"));
+    context.storage_route = Some(common::storage_route::StorageRoute {
+        service: Some(format!("http://{HOST}:8081")),
+    });
     state.put(context);
     assert_eq!(InClusterTarget::of_scene(&state).unwrap().host, HOST);
 }

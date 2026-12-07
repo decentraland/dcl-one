@@ -132,7 +132,8 @@ pub fn op_fetch(
         match state.try_borrow::<StorageHttpClient>() {
             Some(client) => client.0.clone(),
             None => {
-                let client = in_cluster::client(target.clone());
+                let resolver = in_cluster::InClusterResolver::new(target.clone());
+                let client = in_cluster::client(std::sync::Arc::new(resolver));
                 state.put(StorageHttpClient(client.clone()));
                 client
             }
@@ -302,7 +303,7 @@ async fn send_request(
     }
 
     let content_length = res.content_length();
-    let chunk = read_body(res, is_server, range_request, &requested_url).await?;
+    let chunk = read_body(res, is_server, range_request, Some(&requested_url)).await?;
 
     state
         .borrow_mut()

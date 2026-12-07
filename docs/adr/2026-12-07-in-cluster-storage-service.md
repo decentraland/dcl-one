@@ -40,8 +40,15 @@ private (RFC 1918 or IPv6 unique-local; never loopback, link-local, shared, IPv4
 public). Every other scene request, including one a scene addresses to the internal service name
 itself, keeps the public-only client.
 
-The scene pods' network policy allows egress to that gateway on its storage port alone, beside
-the egress they already have. The gateway answers only the storage paths a scene's SDK sends.
+The deployment must hold two requirements, which the engine does not check:
+
+- The internal gateway runs in its scene-storage mode (`GATEWAY_MODE=scene-storage`, rendered
+  by `infra/gateway/gateway.py`): it serves only the storage paths a scene's SDK sends
+  (`/values`, `/players`, `/env`), forwards them to the API process, and answers 404 to
+  everything else.
+- The scene pods' network policy allows egress to that gateway's pods on its storage port
+  alone, beside the egress the pods already have, so the in-cluster client reaches nothing else
+  inside the cluster.
 
 The reasons are the ones above: the internal service needs no public host or certificate, the
 gateway can apply its storage limits per pod instead of per shared public address, and the
