@@ -15,7 +15,8 @@ has how each is built).
 
 A guest exports `dcl_abi_version`, `dcl_on_start`, `dcl_on_update(dt)` and `dcl_resume`, and
 imports `dcl`. A scene whose `main` is a wasm module is its own guest. That is not a supported
-scene format yet: the imports and the method ids may change without notice.
+scene format yet: the imports and the method ids may change without notice. Its module has to
+declare one memory with a maximum of at most 512 MiB (8,192 pages), or it never starts.
 
 A JavaScript scene runs in the interpreter guest (`../scene-runtime/js-guest`: QuickJS built
 to wasm), which also imports `dcl_engine`, through which the host hands it the scene's

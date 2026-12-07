@@ -24,14 +24,14 @@ const EVENT_ITEM = 2;
 
 // the same bound a javascript scene's heap has on native
 const MAX_GUEST_MEMORY_BYTES = 512 * 1024 * 1024;
+const MAX_GUEST_MEMORY_PAGES = MAX_GUEST_MEMORY_BYTES / 65536;
 
 // what a guest may hand the host to compile, as the native host has it
 const MAX_JIT_MODULE_BYTES = 4 * 1024 * 1024;
 const MAX_JIT_MODULES = 1024;
 
-// Whether a module brings a memory of its own. One the guest has had compiled is given the
-// guest's, so a memory section (id 5) is not what the guest's compiler writes.
-function definesMemory(bytes) {
+// Where a module's memory section (id 5) starts, or -1 for a module without one.
+function memorySection(bytes) {
   for (let at = 8; at < bytes.length; ) {
     const id = bytes[at++];
     let size = 0;
@@ -40,10 +40,34 @@ function definesMemory(bytes) {
       size |= (byte & 0x7f) << shift;
       if (!(byte & 0x80)) break;
     }
-    if (id === 5) return true;
+    if (id === 5) return at;
     at += size >>> 0;
   }
-  return false;
+  return -1;
+}
+
+// Whether a module brings a memory of its own. One the guest has had compiled is given the
+// guest's, so a memory section is not what the guest's compiler writes.
+const definesMemory = (bytes) => memorySection(bytes) >= 0;
+
+// The pages a module lets its memory grow to: what its memory section declares, where that is
+// one memory with a maximum and nothing else (not shared, not 64-bit). A browser refuses a
+// guest more memory only past this, so it is what holds a scene's own module to the limit.
+function memoryMaximum(bytes) {
+  let at = memorySection(bytes);
+  if (at < 0 || bytes[at++] !== 1 || bytes[at++] !== 1) return undefined;
+  const number = () => {
+    let value = 0;
+    for (let shift = 0; shift < 35; shift += 7) {
+      const byte = bytes[at++];
+      value += (byte & 0x7f) * 2 ** shift;
+      if (!(byte & 0x80)) return value;
+    }
+    return undefined;
+  };
+  // the minimum, then the maximum
+  number();
+  return number();
 }
 
 // kept from before a scene's scope is made: the host's turns come over one (`nextTurn`)
@@ -348,6 +372,12 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
     };
   }
 
+  // The interpreter guest is linked with the limit, which its build checks; a scene's own
+  // module has to declare it.
+  if (!(code instanceof WebAssembly.Module) && !(memoryMaximum(code) <= MAX_GUEST_MEMORY_PAGES)) {
+    throw new GuestFatal("a scene's module must declare one memory with a maximum of at most 512 MiB");
+  }
+
   // an import outside `dcl`, or one this host does not have, fails here
   const instantiated = await WebAssembly.instantiate(code, imports);
   // bytes answer with { module, instance }, a compiled module with the instance itself
@@ -380,7 +410,8 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
     let status = enter(entry);
     for (;;) {
       firstMessage();
-      // the browser cannot cap a module's own memory, so it is checked as it is observed
+      // a guest is refused more than its module declares, so this is met only by a guest
+      // that was not built with the limit
       if (memory.buffer.byteLength > MAX_GUEST_MEMORY_BYTES) {
         throw new GuestFatal("the scene exceeded its memory limit");
       }

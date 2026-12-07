@@ -46,6 +46,9 @@ WEB = {'js_guest.wasm': 'deploy/web/engine/pkg-guest/js_guest.wasm',
        'tables.txt': 'deploy/web/engine/pkg-rewrite/tables.txt',
        'library.js': 'deploy/web/engine/pkg-rewrite/library.js'}
 WASM = b'\0asm\x01\0\0\0'
+# 512 MiB: what the hosts hold a guest's memory to (crates/dcl_wasmtime, deploy/web/engine/scene_guest.js).
+# A browser refuses the interpreter guest more only past what its module declares.
+GUEST_MEMORY_PAGES = 8192
 
 
 def run(*args, cwd, env=None):
@@ -70,6 +73,33 @@ def key(root=ROOT):
     return hashlib.sha256(json.dumps(blobs, sort_keys=True).encode()).hexdigest()
 
 
+def memory_maximum(module):
+    """The pages a module lets its memory grow to: None unless its memory section declares one
+    memory with a maximum and nothing else (not shared, not 64-bit)."""
+    def number(at):
+        value = shift = 0
+        while True:
+            value |= (module[at] & 0x7f) << shift
+            shift += 7
+            at += 1
+            if not module[at - 1] & 0x80:
+                return value, at
+    try:
+        at = len(WASM)
+        while at < len(module):
+            section = module[at]
+            size, at = number(at + 1)
+            if section == 5:
+                if module[at:at + 2] != b'\x01\x01':
+                    return None
+                _, at = number(at + 2)
+                return number(at)[0]
+            at += size
+    except IndexError:
+        pass
+    return None
+
+
 def inventory(directory):
     files = {}
     for name in FILES:
@@ -79,6 +109,8 @@ def inventory(directory):
         data = path.read_bytes()
         if name.endswith('.wasm') and data[:8] != WASM:
             raise ValueError(f'Invalid WASM module: {name}')
+        if name == 'js_guest.wasm' and not 0 < (memory_maximum(data) or 0) <= GUEST_MEMORY_PAGES:
+            raise ValueError(f'{name} does not declare a memory maximum within 512 MiB')
         files[name] = hashlib.sha256(data).hexdigest()
     return files
 

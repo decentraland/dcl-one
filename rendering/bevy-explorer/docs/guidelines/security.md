@@ -32,9 +32,11 @@ The native sidecar is one trust domain: the engine trusts it as a whole and reli
 isolation between the guests inside it, which is wasmtime's of one store from another. A build
 that runs scenes in V8 relies on V8's isolation between isolates instead.
 
-A scene's fault is to end that scene and no other. Natively a guest's memory stops at 512 MiB,
-where a script is refused more as an error it can catch, and its wasm stack at 4 MiB; a trap,
-or a panic on the scene's thread, ends the scene; and a
+A scene's fault is to end that scene and no other. A guest's memory stops at 512 MiB, where a
+script is refused more as an error it can catch: natively the store holds it to that, and on
+web the guest's module declares it as its maximum, which the interpreter guest's build checks
+and a scene's own module has to do to start on either platform. Natively its wasm stack stops
+at 4 MiB; a trap, or a panic on the scene's thread, ends the scene; and a
 scene that does not answer within the engine's limit is killed at the next check of its kill
 flag, which a running guest meets every 100 ms (`crates/dcl_wasmtime/src/wasm_guest.rs`,
 `crates/dcl_wasmtime/src/lib.rs`). On web the worker is terminated. Nothing bounds what the

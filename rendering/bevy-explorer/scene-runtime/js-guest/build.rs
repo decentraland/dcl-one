@@ -30,6 +30,8 @@ const HOST_APIS: [&str; 4] = ["http", "web_socket", "intl", "local_storage"];
 fn main() {
     // the interpreter recurses on this module's own stack
     println!("cargo:rustc-link-arg-cdylib=-zstack-size=4194304");
+    // the guest's memory stops at 512 MiB on both hosts: past it the allocator is refused more
+    println!("cargo:rustc-link-arg-cdylib=--max-memory=536870912");
     // export a growable indirect function table for the runtime bytecode-to-wasm JIT
     println!("cargo:rustc-link-arg-cdylib=--export-table");
     println!("cargo:rustc-link-arg-cdylib=--growable-table");

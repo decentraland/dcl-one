@@ -128,6 +128,21 @@ static ENGINE: Lazy<Engine> = Lazy::new(|| {
     engine
 });
 
+/// Whether a module declares that its memory stops within the limit. The store holds any guest
+/// to it here; a browser refuses a guest more only past what its module declares, so a scene's
+/// own module has to declare it to start on either host.
+fn memory_is_bounded(module: &Module) -> bool {
+    module.exports().any(|export| {
+        export.name() == "memory"
+            && export.ty().memory().is_some_and(|memory| {
+                memory
+                    .maximum()
+                    .and_then(|pages| pages.checked_mul(memory.page_size()))
+                    .is_some_and(|bytes| bytes <= MAX_GUEST_MEMORY_BYTES as u64)
+            })
+    })
+}
+
 /// What a scene thread runs.
 pub(crate) enum Code {
     /// The scene itself is a wasm module.
@@ -799,7 +814,13 @@ impl Guest {
         let mut linker = Linker::new(&ENGINE);
         imports(&mut linker)?;
         let (module, is_interpreter) = match code {
-            Code::Scene(wasm) => (Module::new(&ENGINE, wasm)?, false),
+            Code::Scene(wasm) => {
+                let module = Module::new(&ENGINE, wasm)?;
+                if !memory_is_bounded(&module) {
+                    bail!("a scene's module must declare one memory with a maximum of at most 512 MiB");
+                }
+                (module, false)
+            }
             Code::Interpreter(module) => {
                 engine_imports(&mut linker)?;
                 (module, true)
@@ -2523,7 +2544,7 @@ mod tests {
     }
 
     const EXPORTS: &str = r#"
-        (memory (export "memory") 1)
+        (memory (export "memory") 1 8192)
         (func (export "dcl_abi_version") (result i32) (i32.const 1))
         (func (export "dcl_resume") (result i32) (i32.const 0))
     "#;
@@ -2610,6 +2631,23 @@ mod tests {
         ));
         // not the trap: the scene ran on, and ended as one that does nothing is
         assert!(error.contains("no renderer interaction"), "{error}");
+    }
+
+    // A scene's own module declares where its memory stops, which is what a browser holds it
+    // to: one that declares no maximum, or one past the limit, never starts.
+    #[test]
+    fn a_scene_module_without_the_memory_limit_never_starts() {
+        for memory in ["1", "1 8193"] {
+            let error = run_guest(&format!(
+                r#"(module
+                    (memory (export "memory") {memory})
+                    (func (export "dcl_abi_version") (result i32) (i32.const 1))
+                    (func (export "dcl_resume") (result i32) (i32.const 0))
+                    (func (export "dcl_on_start") (result i32) (i32.const 0))
+                    (func (export "dcl_on_update") (param f64) (result i32) (i32.const 0)))"#
+            ));
+            assert!(error.contains("a maximum of at most 512 MiB"), "{error}");
+        }
     }
 
     // What a guest hands the host to compile is bounded: a module over the size limit is not
