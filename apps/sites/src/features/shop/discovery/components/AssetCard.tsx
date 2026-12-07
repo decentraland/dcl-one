@@ -233,7 +233,7 @@ export default function AssetCard({ item, mode = "shop", source = "grid", positi
         linkComponent={CardLink}
         favorite={<CardFav item={item} />}
         // The design system's item-card flap (size=large), in the rarity's colour, with the category's glyph.
-        categoryIcon={flapIco ? <Icon name={flapIco} size={26} data-testid="card-flap-icon" /> : <span />}
+        categoryIcon={flapIco ? <Icon name={flapIco} data-testid="card-flap-icon" /> : <span />}
         mediaBadges={
           <>
             {showSale && price.kind === "credits" && price.compareAt ? (

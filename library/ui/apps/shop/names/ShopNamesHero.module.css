@@ -53,15 +53,15 @@
     background:
       radial-gradient(
         48% 30% at 50% 95%,
-        rgba(255, 75, 237, 0.25) 0%,
-        rgba(255, 75, 237, 0.14) 45%,
-        rgba(255, 75, 237, 0) 100%
+        color-mix(in srgb, var(--dcl-rarities-mythic) 25%, transparent) 0%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 14%, transparent) 45%,
+        transparent 100%
       ),
       radial-gradient(
         45% 50% at 50% 42%,
-        rgba(198, 64, 205, 0.35) 0%,
-        rgba(198, 64, 205, 0.19) 45%,
-        rgba(198, 64, 205, 0) 100%
+        color-mix(in srgb, var(--dcl-brand-lavender) 35%, transparent) 0%,
+        color-mix(in srgb, var(--dcl-brand-lavender) 19%, transparent) 45%,
+        transparent 100%
       );
     pointer-events: none;
   }

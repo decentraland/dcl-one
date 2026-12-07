@@ -490,23 +490,28 @@
     pointer-events: none;
   }
 
-  /* The web shop-card's category flap is the design's size=large one: about 74px, its glyph 26px at 6.7px from
-     the corner (the in-world card keeps the 45px flap). */
-  .catalogue .flap {
-    width: 74.47px;
-    height: 74.2px;
-    padding: 6.7px 0 0 6.7px;
-  }
-
-  .catalogue .flapIcon {
-    width: 26px;
-    height: 26px;
-  }
-
-  .catalogue .flapIcon > svg {
+  /* The flap's glyph fills its box, whichever size the flap is. */
+  .flapIcon > * {
     width: 100%;
     height: 100%;
   }
+
+  /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at
+     6.7px from the corner. Up to 720px wide it keeps the regular 45px flap with a 16px glyph, as the thumbnails
+     shrink (the in-world card always does). */
+  @media (min-width: 721px) {
+    .catalogue .flap {
+      width: 74.47px;
+      height: 74.2px;
+      padding: 6.7px 0 0 6.7px;
+    }
+
+    .catalogue .flapIcon {
+      width: 26px;
+      height: 26px;
+    }
+  }
+
 
   /* The web shop-card's info (type=item): 16px by 12px insets; the creator in body/xs at its 1.5 line; the tags
      4px apart, the rarity tag (rarity-tag, semi-transparent) 26px high in label/sm-caps, its rarity at 40%

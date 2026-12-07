@@ -3,13 +3,13 @@
 // with the On Sale switch. The price is applied when Enter is pressed, the focus leaves it or a handle is let go; the
 // page says whether a typed bound is valid.
 
-import { useId, useState, type ComponentType, type FormEvent, type ReactNode } from 'react'
+import { useState, type ComponentType, type FormEvent } from 'react'
 
-import { InputWebCreatorTools } from '../../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { MaskIcon } from '../../../components/MaskIcon/MaskIcon'
-import { RangeSlider } from '../../../components/RangeSlider/RangeSlider'
 import type { ShopCardLinkProps } from '../../../components/ShopCard/ShopCard'
 import { Switch } from '../../../components/Switch/Switch'
+import { ShopFilterSection } from '../ShopCategoryFilter'
+import { ShopPriceRange } from '../ShopPriceRange'
 import chevronIcon from '../assets/names/web/filter-down-chevron.svg'
 import wearablesIcon from '../assets/names/web/filter-wearables.svg'
 import emotesIcon from '../assets/names/web/filter-emotes.svg'
@@ -71,7 +71,13 @@ export function ShopNamesFilters({
   const Anchor = linkComponent ?? 'a'
   return (
     <div className={styles.filters} data-testid="names-filters">
-      <Section title="Shop All" open={openCategories} onToggle={() => setOpenCategories((o) => !o)} divider>
+      <ShopFilterSection
+        variant="filterSection"
+        title="Shop All"
+        open={openCategories}
+        onToggle={() => setOpenCategories((o) => !o)}
+      >
+        <div className={styles.content}>
         <Anchor className={styles.collapsed} href={hrefs.wearables}>
           <span className={styles.collapsedTitle}>
             <MaskIcon src={wearablesIcon} size={16} />
@@ -96,8 +102,15 @@ export function ShopNamesFilters({
           </span>
           <span className={styles.itemLabel}>Lands</span>
         </Anchor>
-      </Section>
-      <Section title="Price" open={openPrice} onToggle={() => setOpenPrice((o) => !o)} divider>
+        </div>
+      </ShopFilterSection>
+      <hr className={styles.divider} />
+      <ShopFilterSection
+        variant="filterSection"
+        title="Price"
+        open={openPrice}
+        onToggle={() => setOpenPrice((o) => !o)}
+      >
         <PriceRange
           minPrice={minPrice}
           maxPrice={maxPrice}
@@ -105,7 +118,8 @@ export function ShopNamesFilters({
           priceProblem={priceProblem}
           normalizePrice={normalizePrice}
         />
-      </Section>
+      </ShopFilterSection>
+      <hr className={styles.divider} />
       <section className={styles.section}>
         <div className={styles.content}>
           <div className={styles.item}>
@@ -126,35 +140,6 @@ export function ShopNamesFilters({
   )
 }
 
-/** filter-section: a header (body/sm-strong and a 16px chevron) over its content, a border/subtle line under it. */
-function Section({
-  title,
-  open,
-  onToggle,
-  divider = false,
-  children
-}: {
-  title: string
-  open: boolean
-  onToggle: () => void
-  divider?: boolean
-  children: ReactNode
-}) {
-  const id = useId()
-  return (
-    <section className={styles.section}>
-      <button type="button" className={styles.head} aria-expanded={open} aria-controls={id} onClick={onToggle}>
-        <span>{title}</span>
-        <MaskIcon className={styles.chevron} src={chevronIcon} size={16} />
-      </button>
-      <div id={id} className={styles.content} hidden={!open}>
-        {children}
-      </div>
-      {divider ? <hr className={styles.divider} /> : null}
-    </section>
-  )
-}
-
 /**
  * price-range (product=web): Min and Max over the range slider and its two ends, in MANA. The boxes hold a draft;
  * it is applied as a whole when Enter is pressed, the focus leaves the range or a handle is let go. The form stays
@@ -169,17 +154,22 @@ function PriceRange({
 }: Pick<ShopNamesFiltersProps, 'minPrice' | 'maxPrice' | 'onPrice' | 'priceProblem' | 'normalizePrice'>) {
   const [draft, setDraft] = useState({ minPrice, maxPrice })
   const [applied, setApplied] = useState({ minPrice, maxPrice })
+  // The range this form last applied: when the bounds come back as that range, the boxes keep what was typed since.
+  const [sent, setSent] = useState<{ minPrice: string; maxPrice: string } | null>(null)
   if (applied.minPrice !== minPrice || applied.maxPrice !== maxPrice) {
-    // The bounds moved (this range applied, Back, a cleared chip): the boxes follow them.
+    // The bounds moved from outside (Back, a cleared chip): the boxes follow them.
     setApplied({ minPrice, maxPrice })
-    setDraft({ minPrice, maxPrice })
+    if (sent?.minPrice === minPrice && sent?.maxPrice === maxPrice) setSent(null)
+    else setDraft({ minPrice, maxPrice })
   }
   const problem = priceProblem(draft)
   const apply = () => {
     if (problem) return
     const next = normalizePrice(draft)
     setDraft(next)
-    if (next.minPrice !== minPrice || next.maxPrice !== maxPrice) onPrice(next)
+    if (next.minPrice === minPrice && next.maxPrice === maxPrice) return
+    setSent(next)
+    onPrice(next)
   }
   const amount = (text: string, fallback: number) => {
     const n = Number(text.trim().replaceAll(',', ''))
@@ -188,6 +178,12 @@ function PriceRange({
   const low = amount(draft.minPrice, 0)
   const high = amount(draft.maxPrice, NAME_PRICE_SLIDER_MAX)
   const shown = (n: number) => Math.min(n, NAME_PRICE_SLIDER_MAX).toLocaleString('en-US')
+  const end = (n: number) => (
+    <>
+      <MaskIcon className={styles.mana} src={manaIcon} size={16} />
+      {shown(n)}
+    </>
+  )
   return (
     <form
       className={styles.price}
@@ -203,29 +199,44 @@ function PriceRange({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) apply()
       }}
     >
-      <div className={styles.inputs}>
-        <InputWebCreatorTools
-          className={styles.field}
-          label="Min"
-          inputMode="decimal"
-          aria-label="Minimum price in MANA"
-          placeholder="0"
-          value={draft.minPrice}
-          aria-invalid={!!problem || undefined}
-          onChange={(e) => setDraft({ ...draft, minPrice: e.target.value })}
-        />
-        <span className={styles.to}>to</span>
-        <InputWebCreatorTools
-          className={styles.field}
-          label="Max"
-          inputMode="decimal"
-          aria-label="Maximum price in MANA"
-          placeholder={NAME_PRICE_SLIDER_MAX.toLocaleString('en-US')}
-          value={draft.maxPrice}
-          aria-invalid={!!problem || undefined}
-          onChange={(e) => setDraft({ ...draft, maxPrice: e.target.value })}
-        />
-      </div>
+      <ShopPriceRange
+        min={{
+          label: 'Min',
+          'aria-label': 'Minimum price in MANA',
+          value: draft.minPrice,
+          onChange: (value) => setDraft((d) => ({ ...d, minPrice: value }))
+        }}
+        max={{
+          label: 'Max',
+          'aria-label': 'Maximum price in MANA',
+          value: draft.maxPrice,
+          placeholder: NAME_PRICE_SLIDER_MAX.toLocaleString('en-US'),
+          onChange: (value) => setDraft((d) => ({ ...d, maxPrice: value }))
+        }}
+        to="to"
+        inputType="text"
+        inputMode="decimal"
+        invalid={!!problem}
+        slider={{
+          low: namePricePosition(low),
+          high: namePricePosition(high),
+          max: STEPS,
+          lowLabel: 'Minimum price',
+          highLabel: 'Maximum price',
+          lowValueText: `${shown(low)} MANA`,
+          highValueText: `${shown(high)} MANA`,
+          onChange: (handle, position) => {
+            const price = namePriceAt(position)
+            setDraft((d) =>
+              handle === 'low'
+                ? { ...d, minPrice: price <= 0 ? '' : String(Math.min(price, high)) }
+                : { ...d, maxPrice: price >= NAME_PRICE_SLIDER_MAX ? '' : String(Math.max(price, low)) }
+            )
+          },
+          onCommit: () => apply()
+        }}
+        ends={[end(low), end(high)]}
+      />
       {/* Enter submits the form; the button stays out of sight and out of the tab order. */}
       <button type="submit" hidden />
       {problem ? (
@@ -233,36 +244,6 @@ function PriceRange({
           {problem}
         </p>
       ) : null}
-      <div className={styles.slider}>
-        <RangeSlider
-          low={namePricePosition(low)}
-          high={namePricePosition(high)}
-          max={STEPS}
-          lowLabel="Minimum price"
-          highLabel="Maximum price"
-          lowValueText={`${shown(low)} MANA`}
-          highValueText={`${shown(high)} MANA`}
-          onChange={(handle, position) => {
-            const price = namePriceAt(position)
-            setDraft((d) =>
-              handle === 'low'
-                ? { ...d, minPrice: price <= 0 ? '' : String(Math.min(price, high)) }
-                : { ...d, maxPrice: price >= NAME_PRICE_SLIDER_MAX ? '' : String(Math.max(price, low)) }
-            )
-          }}
-          onCommit={() => apply()}
-        />
-        <div className={styles.ends}>
-          <span>
-            <MaskIcon className={styles.mana} src={manaIcon} size={16} />
-            {shown(low)}
-          </span>
-          <span>
-            <MaskIcon className={styles.mana} src={manaIcon} size={16} />
-            {shown(high)}
-          </span>
-        </div>
-      </div>
     </form>
   )
 }

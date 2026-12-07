@@ -61,15 +61,6 @@
   text-decoration: underline;
   text-transform: uppercase;
 }
-/* The resale browse is the collectibles grid with the design's 291px filter-names column. */
-.shop-names-browse [data-shop-browse="root"] {
-  grid-template-columns: 291px minmax(0, 1fr);
-}
-@media (max-width: 900px) {
-  .shop-names-browse [data-shop-browse="root"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 /* The NAMEs shop-card's second line: body/xs in text/secondary. */
 .shop-name-card__kind {
   color: var(--dcl-text-secondary);
@@ -79,26 +70,6 @@
 }
 .shop-names-browse__search {
   display: contents;
-}
-/* shop-results-bar's search: searchbar-semi-transparent (product=web), 48px high, White 5% in a 1px White 40 border
-   at radius/md, the 30px search icon space/12 in and the text 10px after it, body/md. */
-.shop-names-browse__search-input {
-  height: 48px;
-  padding-block: 0;
-  padding-inline-start: calc(var(--dcl-space-12) + 30px + 10px);
-  border: 1px solid var(--dcl-transparencies-white-40);
-  border-radius: var(--dcl-radius-md);
-  background-color: rgba(255, 255, 255, 0.05);
-  color: var(--dcl-text-primary);
-  font-family: "Inter", sans-serif;
-  font-size: var(--dcl-font-size-body-md);
-}
-/* The search icon is general/search in Neutrals/Snow. */
-.shop-names-browse__search span[aria-hidden="true"] {
-  color: var(--dcl-text-primary);
-}
-.shop-names-browse__search-input::placeholder {
-  color: var(--dcl-neutrals-silver);
 }
 @media (max-width: 720px) {
   .shop-names {

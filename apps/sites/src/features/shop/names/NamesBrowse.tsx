@@ -67,11 +67,13 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const results = useResource((signal) => fetchNameResales(query, { client: client ?? shopClient(), signal }), [nameResaleQueryToSearch(query), client]);
 
-  const update = (patch: Partial<NameResaleQuery>) => {
+  // A price applied from the range (a handle moved step by step, a typed bound) replaces the entry: Back leaves the
+  // range rather than stepping back through it.
+  const update = (patch: Partial<NameResaleQuery>, options?: { replace?: boolean }) => {
     const next = { ...query, ...patch, page: patch.page ?? 1 };
     const q = new URLSearchParams(nameResaleQueryToSearch(next));
     q.set("section", "resale");
-    setParams(q);
+    setParams(q, options);
   };
 
   const outage = results.status === "error" ? indexOutage(results.error) : null;
@@ -90,13 +92,14 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
         open={filtersOpen}
         onClose={() => setFiltersOpen(false)}
         testId="names-browse-layout"
+        sidebarWidth={291}
         sidebar={
           <ShopNamesFilters
             hrefs={CATEGORY_HREFS}
             linkComponent={ChromeLink}
             minPrice={query.minPrice}
             maxPrice={query.maxPrice}
-            onPrice={(range) => update(range)}
+            onPrice={(range) => update(range, { replace: true })}
             priceProblem={namePriceProblem}
             normalizePrice={normalizeNamePrice}
             onSale={query.onlyOnSale}
@@ -132,8 +135,8 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
                   setDraft("");
                   if (query.search) update({ search: "" });
                 }}
+                appearance="semiTransparent"
                 leading={<GeneralSearch size={30} />}
-                inputClassName="shop-names-browse__search-input"
               />
             </form>
           }

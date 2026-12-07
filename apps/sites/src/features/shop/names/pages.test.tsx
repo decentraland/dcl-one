@@ -105,21 +105,22 @@ describe("the NAMEs page's pills and nametag", () => {
   it("offers RESALE NAME only to a web3 session with the Marketplace, and switches the section in the URL", async () => {
     onTestFinished(marketplaceOn());
     setup({ session: "web3", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
-    const pills = screen.getByRole("group", { name: "NAMEs" });
-    expect(within(pills).getByRole("button", { name: "Unique NAME" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(within(pills).getByRole("button", { name: "Resale NAME" }));
+    const pills = screen.getByRole("tablist", { name: "NAMEs" });
+    expect(within(pills).getByRole("tab", { name: "Unique NAME" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(within(pills).getByRole("tab", { name: "Resale NAME" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
     expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("group", { name: "NAMEs" })).getByRole("button", { name: "Unique NAME" }));
+    fireEvent.click(within(screen.getByRole("tablist", { name: "NAMEs" })).getByRole("tab", { name: "Unique NAME" }));
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
   });
 
-  it("without the Marketplace shows UNIQUE NAME alone, and a resale link lands on it", () => {
+  it("without the Marketplace shows UNIQUE NAME alone, and a resale link lands on it with the section dropped", async () => {
     onTestFinished(marketplaceOn());
     setup({ session: "web2", path: "/shop/names?section=resale" });
-    const pills = screen.getByRole("group", { name: "NAMEs" });
-    expect(within(pills).getAllByRole("button").map((b) => b.textContent)).toEqual(["Unique NAME"]);
+    const pills = screen.getByRole("tablist", { name: "NAMEs" });
+    expect(within(pills).getAllByRole("tab").map((b) => b.textContent)).toEqual(["Unique NAME"]);
     expect(screen.getByTestId("names-hero")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/));
   });
 
   it("mirrors the typed NAME in the nametag over the avatar, and reads the placeholder while it is empty", async () => {

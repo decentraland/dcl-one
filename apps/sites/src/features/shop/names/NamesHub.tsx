@@ -4,6 +4,7 @@
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 // The NAMEs page: the breadcrumb and the UNIQUE NAME / RESALE NAME pills over the section picked. RESALE NAME is the
 // Marketplace's (market/access.tsx), so its pill shows only with it, and a resale link without it lands on UNIQUE NAME.
+import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import { ShopNamesTabs, useChromeAuth, type ShopNamesSection } from "@dcl/one-ui";
@@ -32,6 +33,19 @@ export default function NamesHub(props: NamesHubProps) {
   const section: ShopNamesSection = access === "on" && asked ? "resale" : "unique";
   const iapMode = props.modal?.iapMode ?? isIapMode();
   useSeo(section === "resale" || (asked && access === "pending") ? {} : CLAIM_SEO);
+  // A resale link without the Marketplace shows UNIQUE NAME: the URL drops the section, so a later pending answer
+  // (a sign-in resolving) can't swap the claim page, and what was typed in it, for the waiting state.
+  useEffect(() => {
+    if (!asked || access !== "off") return;
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete("section");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [asked, access, setParams]);
   if (asked && access === "pending") return <div className="shop-names" data-testid="names-pending" aria-busy="true" />;
   const pick = (next: ShopNamesSection) => {
     if (next !== section) setParams(next === "resale" ? { section: "resale" } : {});
