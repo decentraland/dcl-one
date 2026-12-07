@@ -100,8 +100,9 @@ export function landFiltersFromSearch(search: string): LandFilters {
     category,
     sort: sort && landSortsFor(status).includes(sort) ? sort : landSortsFor(status)[0]!,
     search: q.get("search") ?? "",
-    minPrice: price(q.get("minPrice")),
-    maxPrice: price(q.get("maxPrice")),
+    // LAND not for sale has no price: a bound in its URL is dropped, so leaving Not for Sale does not bring it back.
+    minPrice: status === "unlisted" ? "" : price(q.get("minPrice")),
+    maxPrice: status === "unlisted" ? "" : price(q.get("maxPrice")),
     minEstateSize: num(q.get("minEstateSize")),
     maxEstateSize: num(q.get("maxEstateSize")),
     adjacentToRoad: q.get("adjacentToRoad") === "true",

@@ -170,6 +170,11 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}) => {
     const next: LandFilters = { ...filters, ...patch, page: 1 };
     if (patch.status && !landSortsFor(next.status).includes(next.sort)) next.sort = landSortsFor(next.status)[0]!;
+    // Not for Sale has no price filter: its bounds go, so picking another status does not reapply them unseen.
+    if (next.status === "unlisted") {
+      next.minPrice = "";
+      next.maxPrice = "";
+    }
     const q = landsSearch(next);
     if (isMap) q.set("isMap", "true");
     if (params.has("owned")) q.set("owned", params.get("owned")!);

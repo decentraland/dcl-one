@@ -1,7 +1,7 @@
 // Figma `shop-filters` on the LAND browse (Land list · aviso MANA): filter-land-type, filter-status, filter-price,
 // filter-estate-size and filter-location, each a filter-section, stacked as on the Collectibles page.
 
-import { useEffect, useId, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react'
 
 import {
   LAND_PRICE_SLIDER_MAX,
@@ -66,6 +66,27 @@ export type ShopLandFiltersProps = {
 const MANA_AMOUNT = /^(\d+(\.\d*)?|\.\d+)$/
 const WHOLE_OR_DECIMAL = /^\d+(\.\d+)?$/
 
+/** How long the handles rest before a slider commits: a run of arrow presses reads the list (and adds history) once. */
+export const SLIDER_SETTLE_MS = 400
+
+/** Runs the latest of a run of commits once they stop coming for `SLIDER_SETTLE_MS`; nothing after unmount. */
+function useSettle() {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current)
+    },
+    []
+  )
+  return (run: () => void) => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      timer.current = null
+      run()
+    }, SLIDER_SETTLE_MS)
+  }
+}
+
 const amount = (v: string) => {
   const n = Number(v)
   return v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null
@@ -80,11 +101,17 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
   const key = JSON.stringify([filters.minPrice, filters.maxPrice, filters.minEstateSize, filters.maxEstateSize])
   // Only a new committed bound (a URL change, a cleared chip) replaces what is being typed.
   useEffect(() => setDraft(filters), [key])
-  // A bound the URL would drop (a negative or malformed amount) is not sent: the field shows the committed one again.
+  // A bound the URL would drop (a negative or malformed amount), or one past the other bound, is not sent: the field
+  // shows the committed one again. The fields are text, so a malformed amount reaches this check as typed.
   const commitField = (name: RangeKey) => {
     const typed = draft[name].trim()
     if (typed === filters[name]) return
-    if (typed !== '' && !(name === 'minPrice' || name === 'maxPrice' ? MANA_AMOUNT : WHOLE_OR_DECIMAL).test(typed)) {
+    const price = name === 'minPrice' || name === 'maxPrice'
+    const other = { minPrice: 'maxPrice', maxPrice: 'minPrice', minEstateSize: 'maxEstateSize', maxEstateSize: 'minEstateSize' }[name] as RangeKey
+    const lowSide = name === 'minPrice' || name === 'minEstateSize'
+    const bound = amount(filters[other])
+    const inverted = typed !== '' && bound !== null && (lowSide ? Number(typed) > bound : Number(typed) < bound)
+    if ((typed !== '' && !(price ? MANA_AMOUNT : WHOLE_OR_DECIMAL).test(typed)) || inverted) {
       setDraft((d) => ({ ...d, [name]: filters[name] }))
       return
     }
@@ -125,9 +152,9 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
               max={filters.maxPrice}
               inputs={
                 <div className={styles.filter_prices}>
-                  <InputWebCreatorTools className={styles.filter_price_field} label="Min" type="number" min="0" inputMode="decimal" aria-label="Min price in MANA" placeholder="0" {...field('minPrice')} />
+                  <InputWebCreatorTools className={styles.filter_price_field} label="Min" type="text" inputMode="decimal" aria-label="Min price in MANA" placeholder="0" {...field('minPrice')} />
                   <span className={styles.filter_to}>to</span>
-                  <InputWebCreatorTools className={styles.filter_price_field} label="Max" type="number" min="0" inputMode="decimal" aria-label="Max price in MANA" placeholder={LAND_PRICE_SLIDER_MAX.toLocaleString('en-US')} {...field('maxPrice')} />
+                  <InputWebCreatorTools className={styles.filter_price_field} label="Max" type="text" inputMode="decimal" aria-label="Max price in MANA" placeholder={LAND_PRICE_SLIDER_MAX.toLocaleString('en-US')} {...field('maxPrice')} />
                 </div>
               }
               onCommit={onChange}
@@ -162,8 +189,8 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
         <>
           <ShopFilterSection title="Estate size" open={open.size} onToggle={toggle('size')} testId="land-filter-size">
             <div className={landStyles.sizes}>
-              <InputWebCreatorTools className={styles.filter_price_field} label="Min (parcels)" type="number" min="0" inputMode="numeric" aria-label="Min estate size in parcels" placeholder="0" {...field('minEstateSize')} />
-              <InputWebCreatorTools className={styles.filter_price_field} label="Max (parcels)" type="number" min="0" inputMode="numeric" aria-label="Max estate size in parcels" placeholder="1000" {...field('maxEstateSize')} />
+              <InputWebCreatorTools className={styles.filter_price_field} label="Min (parcels)" type="text" inputMode="decimal" aria-label="Min estate size in parcels" placeholder="0" {...field('minEstateSize')} />
+              <InputWebCreatorTools className={styles.filter_price_field} label="Max (parcels)" type="text" inputMode="decimal" aria-label="Max estate size in parcels" placeholder="1000" {...field('maxEstateSize')} />
             </div>
           </ShopFilterSection>
           <hr className={styles.filter_divider} />
@@ -240,13 +267,16 @@ function PriceRange({
       lowText = highText || String(high)
     }
   }
+  const settle = useSettle()
   const commit = () => {
     if (drag.low === undefined && drag.high === undefined) return
     const patch: { minPrice?: string; maxPrice?: string } = {}
     if (drag.low !== undefined) patch.minPrice = low > 0 ? lowText : ''
     if (drag.high !== undefined) patch.maxPrice = high < LAND_PRICE_SLIDER_MAX ? highText : ''
-    setDrag({})
-    onCommit(patch)
+    settle(() => {
+      setDrag({})
+      onCommit(patch)
+    })
   }
   return (
     <>
@@ -294,6 +324,7 @@ function PlazaDistance({
   const low = drag.min ?? committedMin
   const high = drag.max ?? committedMax
   const labelId = useId()
+  const settle = useSettle()
   return (
     <div className={landStyles.distance} role="group" aria-labelledby={labelId}>
       <span id={labelId} className={landStyles.distanceLabel}>
@@ -313,10 +344,13 @@ function PlazaDistance({
           // Only the bound that moved: a link with just a maximum gains no minimum.
           onCommit={() => {
             if (drag.min === undefined && drag.max === undefined) return
-            setDrag({})
-            onCommit({
+            const patch = {
               ...(drag.min !== undefined ? { minDistanceToPlaza: String(drag.min) } : {}),
               ...(drag.max !== undefined ? { maxDistanceToPlaza: String(drag.max) } : {})
+            }
+            settle(() => {
+              setDrag({})
+              onCommit(patch)
             })
           }}
         />

@@ -173,7 +173,7 @@ describe("/shop/lands", () => {
     await screen.findByText("No LAND matches these filters");
     expect(screen.getByRole("slider", { name: "Minimum price" })).toHaveAttribute("aria-valuetext", "0 MANA");
     expect(screen.getByRole("slider", { name: "Maximum price" })).toHaveAttribute("aria-valuetext", "4,000,000 MANA");
-    const min = screen.getByRole("spinbutton", { name: "Min price in MANA" });
+    const min = screen.getByRole("textbox", { name: "Min price in MANA" });
     fireEvent.change(min, { target: { value: "2500" } });
     fireEvent.keyDown(min, { key: "Enter" });
     await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("2500"));
@@ -226,17 +226,53 @@ describe("/shop/lands", () => {
   });
 
   it.each([
-    ["on Enter", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" })],
-    ["on leaving the field", (el: HTMLElement) => fireEvent.blur(el)],
-  ])("refuses a negative minimum price %s and shows the committed one again", async (_how, leave) => {
+    ["a negative amount on Enter", "/shop/lands", "-1", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
+    ["a negative amount on leaving the field", "/shop/lands", "-1", (el: HTMLElement) => fireEvent.blur(el), ""],
+    ["a malformed amount on leaving the field", "/shop/lands", "1.2.3", (el: HTMLElement) => fireEvent.blur(el), ""],
+    ["a malformed amount on Enter", "/shop/lands", "1e", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
+    ["a minimum above the maximum", "/shop/lands?minPrice=10&maxPrice=100", "5000", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), "10"],
+  ])("refuses %s and shows the committed minimum again", async (_case, path, typed, leave, committed) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const reads = nftReads(client).length;
+    const min = screen.getByRole("textbox", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: typed } });
+    leave(min);
+    await waitFor(() => expect(min).toHaveValue(committed));
+    expect(nftReads(client)).toHaveLength(reads);
+  });
+
+  it("drops the price bounds on Not for Sale, so picking On Sale again does not bring them back unseen", async () => {
+    const client = renderLands("web3", "/shop/lands?minPrice=100&maxPrice=900", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("radio", { name: "Not for Sale" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("isOnSale")).toBe("false"));
+    fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("isOnSale")).toBe("true"));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual([null, null]);
+    expect(screen.queryByRole("button", { name: /Remove .*MANA filter/ })).toBeNull();
+  });
+
+  it("removes one rental period chip and keeps the others", async () => {
+    const client = renderLands("web3", "/shop/lands?onlyOnRent=true&rentalDays=7&rentalDays=30", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    fireEvent.click(screen.getByRole("button", { name: "Remove 30 days filter" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.getAll("rentalDays")).toEqual(["7"]));
+    expect(nftReads(client).at(-1)!.get("isOnRent")).toBe("true");
+  });
+
+  it("reads the list once for a run of keyboard steps on the price slider", async () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
     const reads = nftReads(client).length;
-    const min = screen.getByRole("spinbutton", { name: "Min price in MANA" });
-    fireEvent.change(min, { target: { value: "-1" } });
-    leave(min);
-    await waitFor(() => expect(min).toHaveValue(null));
-    expect(nftReads(client)).toHaveLength(reads);
+    const slider = screen.getByRole("slider", { name: "Minimum price" }) as HTMLInputElement;
+    for (const step of [1, 2, 3]) {
+      fireEvent.change(slider, { target: { value: String(step) } });
+      fireEvent.keyUp(slider, { key: "ArrowRight" });
+    }
+    await waitFor(() => expect(nftReads(client).length).toBe(reads + 1));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3");
   });
 
   it("clears only the chips' filters on Clear all, keeping the search, the sort and the owner scope", async () => {
