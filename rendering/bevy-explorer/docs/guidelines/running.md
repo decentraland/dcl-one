@@ -95,7 +95,7 @@ Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private 
 are the headless server's alone, so only the headless binary takes their flags. Storage
 delegates authorize an origin, so select the intended storage origin explicitly with
 `--storage https://storage.example.org`, over HTTPS only: a server sends its scenes' storage
-requests there itself, and does not start with another storage value. A server that pays scene Credits signs its Credits
+requests there itself, and does not start with a storage value that is not HTTPS. A server that pays scene Credits signs its Credits
 requests the same way: set `--credits https://credits.example.org` when it is not the base
 domain's, over HTTPS only. The authentication page and public Reels links
 also keep their configured destinations, set with `--auth-page https://example.org/auth`
