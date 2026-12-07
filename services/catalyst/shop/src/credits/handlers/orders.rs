@@ -169,6 +169,25 @@ pub async fn create_checkout(
         auth_ts,
     );
 
+    let profile_first = if state.settings.new_account_card_age_days == 0 {
+        None
+    } else {
+        state.card_profiles.first_profile_at(signer.as_str()).await
+    };
+    let reservation = state
+        .credits
+        .reserve_card(
+            signer.as_str(),
+            &order,
+            &idempotency_key,
+            Some(&order_id),
+            &state.settings,
+            profile_first,
+        )
+        .await?;
+    let order_id = reservation
+        .order_id
+        .ok_or_else(|| ApiError::Internal("checkout reservation has no order id".into()))?;
     let (success_url, cancel_url) = state.settings.checkout_session_urls(source, &order_id);
     let session = stripe
         .create_checkout_session(
@@ -179,11 +198,20 @@ pub async fn create_checkout(
             &cancel_url,
             &idempotency_key,
         )
-        .await?;
-
+        .await;
+    let session = match session {
+        Ok(session) => session,
+        Err(error) => {
+            state
+                .credits
+                .retire_card_failure(reservation.id, &error)
+                .await?;
+            return Err(error);
+        }
+    };
     state
         .credits
-        .insert_pending_order(&order_id, signer.as_str(), &order, &session.id)
+        .attach_card_provider(reservation.id, &session.id, true)
         .await?;
 
     Ok(Json(CheckoutSessionOut {

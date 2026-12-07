@@ -328,6 +328,8 @@ CREATE TABLE credits.purchases (
     stripe_payment_intent text,
     stripe_checkout_session text,
     stripe_event_id text,
+    card_request_key text,
+    card_checkout boolean,
     refunded_cents bigint NOT NULL DEFAULT 0,
     revoked_credits numeric NOT NULL DEFAULT 0,
     failure_reason text,
@@ -352,6 +354,8 @@ CREATE UNIQUE INDEX purchases_checkout_session_uidx ON credits.purchases (stripe
 CREATE UNIQUE INDEX purchases_order_id_uidx ON credits.purchases (order_id) WHERE order_id IS NOT NULL;
 -- The reconciler's paid-vs-granted sums per wallet and /admin/credits/purchases?address=.
 CREATE INDEX purchases_address_idx ON credits.purchases (address, id DESC);
+CREATE UNIQUE INDEX purchases_card_request_uidx ON credits.purchases (card_request_key)
+    WHERE card_request_key IS NOT NULL;
 
 -- The purchase receipt email: one row per Stripe purchase, written in the
 -- transaction that grants it (`credits/receipts.rs`), so a grant that rolls

@@ -221,6 +221,8 @@ class FinancialMigrationCases:
         row = (f"'order-1', '{address}', 'pack', 10, 100, 1, 'website', 'complete', true, 'cs', 'pi', 0, 0, NULL, "
                "'2026-01-01', '2026-01-02'")
         self.credits_load(db, 'purchase', [row])
+        self.assertEqual(self.sql(db, 'SELECT card_request_key IS NULL, card_checkout IS NULL FROM credits.purchases').strip(), 't\tt')
+        self.sql(db, "UPDATE credits.purchases SET card_request_key='local-request', card_checkout=true")
         self.sql(db, "UPDATE credits.purchases SET status = 'refunded', refunded_cents = 100, revoked_credits = 10, "
                      "updated_at = '2026-02-01';\n")
         self.credits_load(db, 'purchase', [row])
@@ -228,6 +230,7 @@ class FinancialMigrationCases:
                          'refunded\t100')
         self.credits_load(db, 'purchase', [row.replace("'2026-01-02'", "'2026-03-01'")])
         self.assertEqual(self.sql(db, 'SELECT status, refunded_cents FROM credits.purchases;\n').strip(), 'paid\t0')
+        self.assertEqual(self.sql(db, 'SELECT card_request_key, card_checkout FROM credits.purchases').strip(), 'local-request\tt')
 
     # ── credits-server: studios, operators and budgets ──
 

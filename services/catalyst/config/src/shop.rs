@@ -615,6 +615,21 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_CURRENCY", default_value = "usd")]
     pub credits_currency: String,
 
+    #[arg(long, env = "NEW_ACCOUNT_CARD_AGE_DAYS", default_value_t = 7)]
+    pub new_account_card_age_days: u32,
+    #[arg(
+        long,
+        env = "NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS",
+        default_value_t = 3000
+    )]
+    pub new_account_card_daily_limit_usd_cents: u32,
+    #[arg(
+        long,
+        env = "NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS",
+        default_value_t = 10000
+    )]
+    pub new_account_card_weekly_limit_usd_cents: u32,
+
     #[arg(long, env = "MARKETPLACE_MARKUP_BPS", default_value_t = 2500)]
     pub marketplace_markup_bps: i64,
 

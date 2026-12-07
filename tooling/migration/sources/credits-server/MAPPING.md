@@ -211,3 +211,7 @@ or money that still needs reconciliation.
   `usage_index_cursor`.
 
 No watermarks; every run re-scans and is idempotent.
+
+Card admission: imported purchases have `card_request_key` and `card_checkout` NULL.
+Re-imports preserve these local reservation fields. Pending imported orders remain
+abandoned under the cutover guard; card limits count their settled amounts by `updated_at`.

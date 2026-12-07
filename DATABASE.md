@@ -4710,6 +4710,60 @@ change for longer than the reconnect. The bootstrap defines the functions and
 the triggers; an existing database gains them from the object pass, so no
 step exists.
 
+## Credits card admission workload
+
+Both Checkout Session and PaymentIntent creation reserve one `credits.purchases`
+row before any Stripe request, including the canonical route aliases. The input
+is the signer, immutable pack totals and the Stripe idempotency key. Requests
+serialize under a transaction-scoped advisory lock of the wallet address, across
+processes. The transaction reads the wallet's purchases through
+`purchases_address_idx`, their PaymentIntent reversals and matching dispute wins
+through their primary keys, and its enrollment date from `credits.wallets`.
+It inserts the reservation with a unique nullable `card_request_key` and a
+`card_checkout` discriminator. The unique index answers retries, which retain
+one order id and consume spending once. Provider identifiers attach to that
+same row after Stripe returns. No network call holds a database connection.
+
+A disputed purchase or a disputed reversal blocks card admission until a win
+for the same PaymentIntent is recorded; a known reversal identity requires its
+matching win. An unidentified reversal can be cleared for admission by a win
+without restoring unidentified credits. Claims retain their operator-controlled
+restriction. An inquiry never records a disputed reversal.
+
+The earliest known date among the canonical peer's first profile deployment
+`localTimestamp`, credits enrollment and the first settled card purchase's
+creation decides account age. The profile read targets
+`https://peer.decentraland.org/content/deployments`, ascending local timestamp,
+profile type, signer pointer, limit one, with a three-second deadline. Missing
+or failed profile evidence supplies no age; no age evidence means new. This
+node's pruned profile history supplies no age evidence. Enrollment counts only
+wallets that started the program.
+
+For accounts younger than `NEW_ACCOUNT_CARD_AGE_DAYS` (7 by default), admission
+counts paid, refunded and disputed card purchases by `updated_at` over rolling
+24-hour and seven-day windows, plus pending Checkout Sessions created in the
+last 24 hours and all pending direct PaymentIntents. A Checkout reservation is
+identifiable before its session exists. Existing rows with no discriminator
+infer it from their session id. Pending payments count in both windows, and a
+settled row replaces its own pending reservation. The defaults are 3000 and
+10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
+`NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS`); zero age days disables the cap.
+New-account non-USD purchases refuse because no USD conversion is authoritative.
+The 403 refusal carries `NEW_ACCOUNT_CARD_LIMIT`, both limits and the smaller
+remaining allowance, floored at zero. Both checkout clients display these amounts.
+
+A definite Stripe client rejection retires the pending row. Transport failures,
+server failures and malformed replies retain it because a payment may exist;
+retrying the same request resumes Stripe's idempotent creation. Requests older
+than 23 hours refuse resubmission to stay within Stripe's 24-hour guarantee.
+Pending direct intents remain reserved until their lifecycle ends; reservation
+state is durable across process crashes. Additive step
+`0126_credits_card_admission` adds two nullable columns without changing existing
+purchase facts; the object pass adds their unique request-key index. The import
+leaves those fields NULL and preserves local values on re-import. Tests cover
+upgrade, re-import, concurrent admission, retries, age, rolling windows, disputes
+and both route families. No performance improvement is claimed or measured.
+
 ## Credits purchase receipts
 
 `credits.purchase_receipts` (`schemas/60_ops.sql`) is the outbox of the

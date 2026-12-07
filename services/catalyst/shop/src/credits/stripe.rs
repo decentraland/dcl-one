@@ -101,6 +101,9 @@ impl StripeClient {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             tracing::error!(status, error = %stripe_error(&body), "stripe {what} create failed");
+            if (400..500).contains(&status) && !matches!(status, 409 | 429) {
+                return Err(ApiError::CardProviderRejected);
+            }
             return Err(fail(format!("stripe returned status {status}")));
         }
 

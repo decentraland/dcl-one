@@ -1,3 +1,4 @@
+-- Imported orders have no local card request key; updates retain local reservations.
 -- credits.purchases keyed by the upstream order id (order_id; the bigint id
 -- is the node's identity). A credited order is 'paid' until its reversals
 -- cover the charge, then 'refunded', the way the node's webhook moves it, so
@@ -5,7 +6,7 @@
 INSERT INTO credits.purchases AS p
     (address, sku, credits, amount_cents, quantity, source, currency, method, status,
      order_id, stripe_payment_intent, stripe_checkout_session, refunded_cents,
-     revoked_credits, failure_reason, created_at, updated_at)
+     revoked_credits, failure_reason, created_at, updated_at, card_request_key, card_checkout)
 SELECT s.address, s.sku, s.credits, s.amount_cents, s.quantity, s.source, 'usd', 'card',
        CASE
            WHEN s.credited AND LEAST(s.refunded_cents, s.amount_cents) >= s.amount_cents THEN 'refunded'
@@ -17,7 +18,7 @@ SELECT s.address, s.sku, s.credits, s.amount_cents, s.quantity, s.source, 'usd',
        LEAST(s.refunded_cents, s.amount_cents),
        LEAST(s.revoked_credits, s.credits),
        s.failure_reason,
-       s.created_at AT TIME ZONE 'UTC', s.updated_at AT TIME ZONE 'UTC'
+       s.created_at AT TIME ZONE 'UTC', s.updated_at AT TIME ZONE 'UTC', NULL, NULL
 FROM stage s
 ON CONFLICT (order_id) WHERE order_id IS NOT NULL DO UPDATE SET
     address = EXCLUDED.address,

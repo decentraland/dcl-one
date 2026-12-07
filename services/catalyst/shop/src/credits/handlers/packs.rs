@@ -157,6 +157,25 @@ pub async fn create_intent(
 
     let idempotency_key = intent_idempotency_key(signer.as_str(), &pack, auth_ts);
 
+    let order = pack
+        .order(1)
+        .ok_or_else(|| ApiError::bad_request("the order total is out of range"))?;
+    let profile_first = if state.settings.new_account_card_age_days == 0 {
+        None
+    } else {
+        state.card_profiles.first_profile_at(signer.as_str()).await
+    };
+    let reservation = state
+        .credits
+        .reserve_card(
+            signer.as_str(),
+            &order,
+            &idempotency_key,
+            None,
+            &state.settings,
+            profile_first,
+        )
+        .await?;
     let pi = stripe
         .create_payment_intent(
             pack.price_cents,
@@ -166,11 +185,20 @@ pub async fn create_intent(
             &pack.credits,
             &idempotency_key,
         )
-        .await?;
-
+        .await;
+    let pi = match pi {
+        Ok(pi) => pi,
+        Err(error) => {
+            state
+                .credits
+                .retire_card_failure(reservation.id, &error)
+                .await?;
+            return Err(error);
+        }
+    };
     state
         .credits
-        .insert_pending_purchase(signer.as_str(), &pack, &pi.id)
+        .attach_card_provider(reservation.id, &pi.id, false)
         .await?;
 
     Ok(Json(PackIntentOut {

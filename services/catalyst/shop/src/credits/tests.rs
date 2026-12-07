@@ -12517,6 +12517,7 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     let stripe_task = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
     let mut settings = Settings::parse(RawSettings {
         writes_enabled: true,
+        new_account_card_age_days: 0,
         mock_card: true,
         usage_chain_id: super::usage::CHAIN_AMOY,
         stripe_webhook_secret: Some(WEBHOOK_SECRET.into()),
@@ -12772,4 +12773,451 @@ async fn credits_attach_the_maintenance_tick_and_no_fulfilment_or_escrow_job() {
         assert!(names.iter().all(|n| n != retired), "{retired}: {names:?}");
     }
     jobs.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
+mod card_admission_tests {
+    use super::super::card_admission::{ProfileHistory, Reservation};
+    use super::*;
+    use chrono::{Duration, NaiveDateTime};
+
+    fn card_app(state: SharedState) -> Router {
+        app(state.clone()).nest("/shop-api", super::super::shop_router(state))
+    }
+
+    struct Profile(Option<NaiveDateTime>);
+    #[async_trait]
+    impl ProfileHistory for Profile {
+        async fn first_profile_at(&self, _: &str) -> Option<NaiveDateTime> {
+            self.0
+        }
+    }
+
+    fn settings() -> Settings {
+        Settings::parse(RawSettings::default()).unwrap()
+    }
+    fn pack(cents: i64) -> super::super::packs::PackRow {
+        super::super::packs::PackRow {
+            sku: "admission".into(),
+            title: "Admission".into(),
+            credits: "100".into(),
+            price_cents: cents,
+            currency: "usd".into(),
+            sort_order: 1,
+        }
+    }
+    async fn reserve(
+        credits: &Credits,
+        address: &str,
+        cents: i64,
+        key: &str,
+        checkout: bool,
+        profile: Option<NaiveDateTime>,
+        cfg: &Settings,
+    ) -> Result<Reservation, ApiError> {
+        credits
+            .reserve_card(
+                address,
+                &pack(cents).order(1).unwrap(),
+                key,
+                checkout.then_some(key),
+                cfg,
+                profile,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn card_dispute_guard_distinguishes_wins_inquiries_and_wallets() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_disputes",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let credits = Credits::new(db.pool.clone());
+        let addr = scratch_wallet().address;
+        let other = scratch_wallet().address;
+        let cfg = settings();
+        let mut seq = 0;
+        for (status, reversed, identity, won, allowed) in [
+            ("paid", false, Some("dp_inquiry"), false, true),
+            ("disputed", false, None, false, false),
+            ("disputed", true, Some("dp_open"), false, false),
+            ("paid", true, Some("dp_lost"), false, false),
+            ("disputed", true, None, true, true),
+            ("disputed", true, Some("dp_won"), true, true),
+        ] {
+            sqlx::query("DELETE FROM credits.purchases WHERE address = $1")
+                .bind(&addr)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            seq += 1;
+            let pi = format!("pi_admission_{seq}");
+            sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,stripe_payment_intent) VALUES ($1,'test',50,500,'usd',$2,$3)")
+                .bind(&addr).bind(status).bind(&pi).execute(&db.pool).await.unwrap();
+            sqlx::query("INSERT INTO credits.payment_reversals(payment_intent,disputed,dispute_id) VALUES ($1,$2,$3)")
+                .bind(&pi).bind(reversed).bind(identity).execute(&db.pool).await.unwrap();
+            if won {
+                sqlx::query("INSERT INTO credits.dispute_wins(payment_intent,dispute_id,event_id) VALUES ($1,$2,'evt_stub')")
+                    .bind(&pi).bind(identity.unwrap_or("dp_legacy_won")).execute(&db.pool).await.unwrap();
+            }
+            let result = reserve(
+                &credits,
+                &addr,
+                500,
+                &format!("request_{seq}"),
+                true,
+                None,
+                &cfg,
+            )
+            .await;
+            assert_eq!(
+                result.is_ok(),
+                allowed,
+                "{status}, {reversed}, {identity:?}, {won}: {}",
+                result.err().map(|e| e.to_string()).unwrap_or_default()
+            );
+            assert!(
+                reserve(
+                    &credits,
+                    &other,
+                    0,
+                    &format!("other_{seq}"),
+                    false,
+                    None,
+                    &cfg
+                )
+                .await
+                .is_ok()
+            );
+        }
+        sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,stripe_payment_intent) VALUES ($1,'test',50,500,'usd','disputed','pi_second_open')")
+            .bind(&addr).execute(&db.pool).await.unwrap();
+        assert!(matches!(
+            reserve(&credits, &addr, 500, "two_disputes", true, None, &cfg).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        // A win for an earlier identity does not clear a newer dispute.
+        sqlx::query("DELETE FROM credits.purchases WHERE stripe_payment_intent = 'pi_second_open'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE credits.payment_reversals SET dispute_id = 'dp_new' WHERE payment_intent = 'pi_admission_6'").execute(&db.pool).await.unwrap();
+        assert!(matches!(
+            reserve(&credits, &addr, 500, "new_dispute", true, None, &cfg).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn card_limits_reserve_parallel_purchases_once_and_reuse_requests() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_parallel",
+            crate::db::scratch::Schema::Full,
+            8,
+        )
+        .await
+        else {
+            return;
+        };
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+        let reservation_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(options.options([("default_transaction_isolation", "repeatable read")]))
+            .await
+            .unwrap();
+        let credits = Credits::new(reservation_pool.clone());
+        let addr = scratch_wallet().address;
+        let cfg = settings();
+        let mut held = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7316))")
+            .bind(&addr)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let first = {
+            let (credits, addr, cfg) = (credits.clone(), addr.clone(), cfg.clone());
+            tokio::spawn(async move {
+                reserve(&credits, &addr, 2000, "parallel_checkout", true, None, &cfg).await
+            })
+        };
+        let second = {
+            let (credits, addr, cfg) = (credits.clone(), addr.clone(), cfg.clone());
+            tokio::spawn(async move {
+                reserve(&credits, &addr, 2000, "parallel_intent", false, None, &cfg).await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !first.is_finished() && !second.is_finished(),
+            "parallel admission waits for the wallet's in-flight reservation"
+        );
+        held.commit().await.unwrap();
+        let (one, two) = tokio::join!(first, second);
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_eq!(usize::from(one.is_ok()) + usize::from(two.is_ok()), 1);
+        let (key, checkout, original) = if let Ok(r) = one {
+            ("parallel_checkout", true, r.id)
+        } else {
+            ("parallel_intent", false, two.unwrap().id)
+        };
+        let retry = reserve(&credits, &addr, 2000, key, checkout, None, &cfg)
+            .await
+            .unwrap();
+        assert_eq!(retry.id, original);
+        assert!(matches!(
+            reserve(&credits, &addr, 1001, "too_much", true, None, &cfg).await,
+            Err(ApiError::NewAccountCardLimit {
+                remaining: 1000,
+                ..
+            })
+        ));
+        credits
+            .retire_card_failure(original, &ApiError::bad_gateway("timeout"))
+            .await
+            .unwrap();
+        assert!(
+            reserve(&credits, &addr, 1001, "still_held", true, None, &cfg)
+                .await
+                .is_err()
+        );
+        credits
+            .retire_card_failure(original, &ApiError::CardProviderRejected)
+            .await
+            .unwrap();
+        assert!(
+            reserve(&credits, &addr, 3000, "after_failure", true, None, &cfg)
+                .await
+                .is_ok()
+        );
+        reservation_pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn card_limits_use_age_and_rolling_paid_and_pending_spend() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_windows",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let credits = Credits::new(db.pool.clone());
+        let cfg = settings();
+        let now = super::super::store::now();
+        for (profile, expected) in [
+            (None, false),
+            (Some(now - Duration::days(2)), false),
+            (Some(now - Duration::days(8)), true),
+        ] {
+            let addr = scratch_wallet().address;
+            assert_eq!(
+                reserve(&credits, &addr, 5000, &unique("age"), true, profile, &cfg)
+                    .await
+                    .is_ok(),
+                expected
+            );
+        }
+        for source in ["enrolment", "paid"] {
+            let addr = scratch_wallet().address;
+            if source == "enrolment" {
+                sqlx::query("INSERT INTO credits.wallets(address,created_at) VALUES ($1,timezone('UTC',now())-interval '8 days')").bind(&addr).execute(&db.pool).await.unwrap();
+            } else {
+                sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,created_at) VALUES ($1,'old',50,500,'usd','paid',timezone('UTC',now())-interval '8 days')").bind(&addr).execute(&db.pool).await.unwrap();
+            }
+            assert!(
+                reserve(
+                    &credits,
+                    &addr,
+                    5000,
+                    &unique("established"),
+                    true,
+                    Some(now),
+                    &cfg
+                )
+                .await
+                .is_ok()
+            );
+        }
+        for (status, checkout, age, expected_remaining) in [
+            ("paid", true, "23 hours", 1000),
+            ("refunded", true, "23 hours", 1000),
+            ("paid", true, "25 hours", 3000),
+            ("paid", true, "8 days", 3000),
+            ("pending", true, "23 hours", 1000),
+            ("pending", true, "25 hours", 3000),
+            ("pending", false, "25 hours", 1000),
+            ("pending", false, "8 days", 1000),
+            ("failed", false, "1 hour", 3000),
+            ("abandoned", false, "1 hour", 3000),
+        ] {
+            let addr = scratch_wallet().address;
+            sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,card_checkout,created_at,updated_at) VALUES ($1,'recent',50,2000,'usd',$2,$3,timezone('UTC',now())- $4::interval,timezone('UTC',now())- $4::interval)")
+                .bind(&addr).bind(status).bind(checkout).bind(age).execute(&db.pool).await.unwrap();
+            // Keep the first paid evidence recent while testing updated_at windows.
+            sqlx::query("UPDATE credits.purchases SET created_at=timezone('UTC',now()) WHERE address=$1 AND status IN ('paid','refunded')").bind(&addr).execute(&db.pool).await.unwrap();
+            assert!(
+                matches!(reserve(&credits,&addr,5000,&unique("window"),true,None,&cfg).await,Err(ApiError::NewAccountCardLimit{remaining,..}) if remaining==expected_remaining),
+                "{status} {checkout} {age}"
+            );
+        }
+        let addr = scratch_wallet().address;
+        sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status,updated_at) VALUES ($1,'weekly',50,9000,'usd','refunded',timezone('UTC',now())-interval '2 days')").bind(&addr).execute(&db.pool).await.unwrap();
+        assert!(matches!(
+            reserve(&credits, &addr, 1001, "weekly", true, None, &cfg).await,
+            Err(ApiError::NewAccountCardLimit {
+                remaining: 1000,
+                ..
+            })
+        ));
+        let mut disabled = settings();
+        disabled.new_account_card_age_days = 0;
+        assert!(
+            reserve(&credits, &addr, 5000, "disabled", true, None, &disabled)
+                .await
+                .is_ok()
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn card_checkout_retry_keeps_the_session_and_counts_one_purchase() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_retry",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let captured = seen.clone();
+        let stripe = Router::new().route(
+            "/v1/checkout/sessions",
+            axum::routing::post(move |headers: HeaderMap, body: String| {
+                let captured = captured.clone();
+                async move {
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push((headers["Idempotency-Key"].to_str().unwrap().into(), body));
+                    axum::Json(json!({"id":"cs_retry_stub","url":"https://example.com/checkout"}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
+        let mut state = test_state(db.pool.clone(), StateCfg::default());
+        let mutable = Arc::get_mut(&mut state).unwrap();
+        mutable.card_profiles = Arc::new(Profile(None));
+        mutable.settings.checkout_success_url = "https://example.com/success".into();
+        mutable.settings.checkout_cancel_url = "https://example.com/cancel".into();
+        mutable.stripe = Some(super::super::stripe::StripeClient::new(
+            "placeholder".into(),
+            base,
+            Outbound::for_tests(),
+        ));
+        let api = card_app(state);
+        let wallet = scratch_wallet();
+        let path = "/shop-api/v1/pack-orders";
+        let headers = signed_headers(&wallet, "post", path).await;
+        let body = Some(json!({"packId":"credits_usd_5"}));
+        let (status, _, one) = send(&api, "POST", path, headers.clone(), body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{one}");
+        let (status, _, two) = send(&api, "POST", path, headers, body).await;
+        assert_eq!(status, StatusCode::OK, "{two}");
+        assert_eq!(one, two);
+        {
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(
+                calls[0], calls[1],
+                "Stripe receives identical parameters and key"
+            );
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.purchases")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        server.abort();
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn card_admission_covers_both_handlers_and_all_aliases_before_stripe() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_routes",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        let mut state = test_state(db.pool.clone(), StateCfg::default());
+        let state_mut = Arc::get_mut(&mut state).unwrap();
+        state_mut.card_profiles = Arc::new(Profile(None));
+        state_mut.stripe = Some(super::super::stripe::StripeClient::new(
+            "placeholder".into(),
+            "http://127.0.0.1:1".into(),
+            Outbound::for_tests(),
+        ));
+        state_mut.settings.checkout_success_url = "https://example.com/success".into();
+        state_mut.settings.checkout_cancel_url = "https://example.com/cancel".into();
+        let api = card_app(state.clone());
+        let wallet = scratch_wallet();
+        for (path, body) in [
+            (
+                "/credits/credits/checkout",
+                Some(json!({"packId":"credits_usd_50"})),
+            ),
+            (
+                "/shop-api/v1/pack-orders",
+                Some(json!({"packId":"credits_usd_50"})),
+            ),
+            ("/credits/packs/credits_usd_50/intent", None),
+            ("/shop-api/v1/packs/credits_usd_50/payment-intents", None),
+        ] {
+            let (status, out) = call(&api, &wallet, "post", path, &[], body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {out}");
+            assert_eq!(out["code"], "NEW_ACCOUNT_CARD_LIMIT");
+            assert_eq!(out["dailyLimitUsdCents"], 3000);
+            assert_eq!(out["weeklyLimitUsdCents"], 10000);
+            assert_eq!(out["remainingUsdCents"], 3000);
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.purchases")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("INSERT INTO credits.purchases(address,sku,credits,amount_cents,currency,status) VALUES ($1,'dispute',50,500,'usd','disputed')").bind(&wallet.address).execute(&db.pool).await.unwrap();
+        for (path, body) in [
+            (
+                "/credits/credits/checkout",
+                Some(json!({"packId":"credits_usd_5"})),
+            ),
+            (
+                "/shop-api/v1/pack-orders",
+                Some(json!({"packId":"credits_usd_5"})),
+            ),
+            ("/credits/packs/credits_usd_5/intent", None),
+            ("/shop-api/v1/packs/credits_usd_5/payment-intents", None),
+        ] {
+            let (status, out) = call(&api, &wallet, "post", path, &[], body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {out}");
+            assert!(out["message"].as_str().unwrap().contains("dispute"));
+        }
+        db.drop().await;
+    }
 }
