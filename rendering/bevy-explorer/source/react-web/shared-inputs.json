@@ -1438,6 +1438,10 @@
           "kind": "regular"
         },
         {
+          "name": "priceSlider.ts",
+          "kind": "regular"
+        },
+        {
           "name": "proximity.ts",
           "kind": "regular"
         },
@@ -6693,6 +6697,14 @@
         },
         {
           "name": "ShopItems.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandFilters.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopLandFilters.tsx",
           "kind": "regular"
         },
         {
@@ -13497,6 +13509,10 @@
       "sha256": "2743134a66b324e67300d4827807cbfc3012d07cd2b7424cd7d70cec7e2d75c3"
     },
     {
+      "path": "library/shop/land/priceSlider.ts",
+      "sha256": "59ea7e0a4163d466825ab42702077267b9c7cb2b496617039d43ad5c0236c624"
+    },
+    {
       "path": "library/shop/land/tiles.ts",
       "sha256": "053acf28305bcb8202909291360f33591c5a99d89847ccd4ea03b04b5feea177"
     },
@@ -17661,6 +17677,14 @@
       "sha256": "eee9ceab5dcf7f2891cd48dd65187a2adb711ca1df4fb064ec4b7381b9604d5b"
     },
     {
+      "path": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "sha256": "2a32285b59ddaf19e539247ea977a94a91a84f3425bfef2c7d678dce61b58499"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "sha256": "ba9e3097deb12c5e9a6956df2a37b7618d77a28d7963e82a6a4c212be4043f7a"
+    },
+    {
       "path": "library/ui/apps/shop/ShopLoadMore.module.css",
       "sha256": "c031e675fd024de083a4c2dd265c15a6173e4ba65161be116c6395b66b04e89d"
     },
@@ -17954,7 +17978,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "5330d85afcb452a2d0e0153ff71a6d380dfca447003701b563c94830e64c4cf2"
+      "sha256": "b1e28c8b55428baee580eabccf8eb07c7fc729a426920c0d0bfae8a78870b3a3"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -19066,11 +19090,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.module.css",
-      "sha256": "6599567bcfa8a2b575c61d112ac647b6b43788307922e534070eb9c91e5a0648"
+      "sha256": "c85d85975f7fed354667f47b2a440395f0e28ecd88ec5c8657f9b2908b7bc9e7"
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
-      "sha256": "1a8ccbb8ef102c908ad07ab23e6f754efacf9d348824d0082eb6328feed49ac1"
+      "sha256": "7982f4df8408d0bb8606ed02f5f053c60c9c9591cbdcf2d1c14ad682ec74d273"
     },
     {
       "path": "library/ui/apps/sites/events/MyEvents.module.css",
@@ -19142,7 +19166,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "04e8cc235423bcd36be22f883c0e28157640b9edb43ef46ceca4cf1cd9c5292b"
+      "sha256": "23c171a84e11e1ffc23624984ccbfdaa4b63f9aa920d1bf3c7520941edab1b0d"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -19154,11 +19178,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "e90ee43e1b9a9012bd037e956c3179d984d8bbdb00e4c281858e8d377e10e044"
+      "sha256": "af546874cc01f75d854457b4dcae41cae61c82dbd2456ff35bc95c4f9443fc2d"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
-      "sha256": "38109a7f7250b19ed327d767263c22a526232ed496eec49963ef2d0506c05690"
+      "sha256": "06e0ea31854f5dfb10822abbe5a9aee4a81c740dbfe1422d59cc40af3fdce748"
     },
     {
       "path": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
@@ -19262,7 +19286,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "855379798c430268dd7d72a24ce1c8ff87c797fac945457ed231fad663ce6f75"
+      "sha256": "ac727123954ef2fbc7803b99ea1dc86d00f08a81028df2577666e3e2117bef12"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -19878,11 +19902,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "055f7a1ab97a2849d413717ea21ca6e209133a0aeeff864e979bf035f1b868c8"
+      "sha256": "2f1f78340c081c334a843b731faaebd921547f49a879f6aac3212cac7d9eadc3"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "91122252ddceadea328caa1d81d75fdb10eca2011715e077be56c06497d3f9b1"
+      "sha256": "99181e77572847f1c3da66f88ecee0708bdd036d7e52eed7aaf4d8547f011c53"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
@@ -20122,7 +20146,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "408bac7dd05eb0657b71543b635bc729f9b8fa3c3055e3370b266e582f99204c"
+      "sha256": "3af268ae819bbea96db2db49283fa99e8c33a56a098c6a3bf990c569ca70d6e1"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -61873,6 +61897,156 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/shop/land/priceSlider.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/shop/land/priceSlider.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/shop/land/priceSlider.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopCategoryFilter.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopCategoryFilter.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopCategoryFilter.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopLandFilters.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/Switch/Switch.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/Switch/Switch.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/Switch/Switch.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopLoadMore.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -63400,6 +63574,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopInventory.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopLandFilters.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68785,21 +68974,6 @@
     {
       "from": "library/ui/apps/sites/events/cards.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -80824,6 +80998,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/shop/land/priceSlider.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/shop/land/tiles.ts",
       "kind": "type"
     },
@@ -83365,6 +83544,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopInventory.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopLandFilters.tsx",
       "kind": "type"
     },
     {
