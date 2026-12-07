@@ -19043,11 +19043,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.module.css",
-      "sha256": "6599567bcfa8a2b575c61d112ac647b6b43788307922e534070eb9c91e5a0648"
+      "sha256": "c85d85975f7fed354667f47b2a440395f0e28ecd88ec5c8657f9b2908b7bc9e7"
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
-      "sha256": "1a8ccbb8ef102c908ad07ab23e6f754efacf9d348824d0082eb6328feed49ac1"
+      "sha256": "7982f4df8408d0bb8606ed02f5f053c60c9c9591cbdcf2d1c14ad682ec74d273"
     },
     {
       "path": "library/ui/apps/sites/events/MyEvents.module.css",
@@ -19119,7 +19119,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "04e8cc235423bcd36be22f883c0e28157640b9edb43ef46ceca4cf1cd9c5292b"
+      "sha256": "23c171a84e11e1ffc23624984ccbfdaa4b63f9aa920d1bf3c7520941edab1b0d"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -19131,11 +19131,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "e90ee43e1b9a9012bd037e956c3179d984d8bbdb00e4c281858e8d377e10e044"
+      "sha256": "af546874cc01f75d854457b4dcae41cae61c82dbd2456ff35bc95c4f9443fc2d"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
-      "sha256": "38109a7f7250b19ed327d767263c22a526232ed496eec49963ef2d0506c05690"
+      "sha256": "06e0ea31854f5dfb10822abbe5a9aee4a81c740dbfe1422d59cc40af3fdce748"
     },
     {
       "path": "library/ui/apps/sites/flow-map/ExFlowMapPage.tsx",
@@ -19239,7 +19239,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "855379798c430268dd7d72a24ce1c8ff87c797fac945457ed231fad663ce6f75"
+      "sha256": "ac727123954ef2fbc7803b99ea1dc86d00f08a81028df2577666e3e2117bef12"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -19855,11 +19855,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "055f7a1ab97a2849d413717ea21ca6e209133a0aeeff864e979bf035f1b868c8"
+      "sha256": "2f1f78340c081c334a843b731faaebd921547f49a879f6aac3212cac7d9eadc3"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "91122252ddceadea328caa1d81d75fdb10eca2011715e077be56c06497d3f9b1"
+      "sha256": "99181e77572847f1c3da66f88ecee0708bdd036d7e52eed7aaf4d8547f011c53"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
@@ -68852,21 +68852,6 @@
     {
       "from": "library/ui/apps/sites/events/cards.tsx",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/events/cards.tsx",
-      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "test:runtime"
     },
     {
