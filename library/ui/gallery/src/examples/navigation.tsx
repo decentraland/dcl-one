@@ -10,11 +10,15 @@ import {
   MenusTranslate,
   NavBar,
   NavCreditsBalance,
+  NavManaBalance,
   NavMenuItem,
+  NavArrow,
   NavMenuTab,
   NavNotificationsButton,
   NavProfileButton,
   SearchBar,
+  SectionSubnav,
+  sectionField,
   ShopCart,
   Tabs,
   TabsBar,
@@ -241,6 +245,28 @@ function TabsVariantDemo({ variant }: { variant: 'underline' | 'compact' | 'pill
   )
 }
 
+function PillIconTabsDemo() {
+  const [selected, setSelected] = useState('unique')
+  return (
+    <TabsBar label="NAMEs" variant="pillIcon">
+      <Tabs
+        variant="pillIcon"
+        icon={<GeneralFilters size={24} aria-hidden="true" />}
+        label="Unique NAME"
+        selected={selected === 'unique'}
+        onClick={() => setSelected('unique')}
+      />
+      <Tabs
+        variant="pillIcon"
+        icon={<GeneralGraphics size={24} aria-hidden="true" />}
+        label="Resale NAME"
+        selected={selected === 'resale'}
+        onClick={() => setSelected('resale')}
+      />
+    </TabsBar>
+  )
+}
+
 function TabsDeviceDemo({ device }: { device: 'mobile' | 'desktop' }) {
   const [selected, setSelected] = useState('button')
   return (
@@ -299,6 +325,24 @@ function RouteTabsBarDemo({
       ) : (
         <TabsBar mode="navigation" {...common} />
       )}
+    </div>
+  )
+}
+
+function SectionSubnavDemo({ washed }: { washed: boolean }) {
+  const [activeId, setActiveId] = useState('collections')
+  return (
+    <div className={`${layout.sectionField} ${sectionField}`} onClick={stay}>
+      <SectionSubnav pageField={false} washed={washed}>
+        <TabsBar
+          mode="navigation"
+          page="create"
+          label="Section tabs"
+          items={routeItems}
+          activeId={activeId}
+          onSelect={setActiveId}
+        />
+      </SectionSubnav>
     </div>
   )
 }
@@ -403,6 +447,35 @@ export const navigationEntries: GalleryEntry[] = [
             <NavCreditsBalance label="7.78" href="#credits" />
             <NavCreditsBalance label="0" href="#credits" />
             <NavCreditsBalance label="1,250" as="span" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'NavManaBalance',
+    group: 'Navigation',
+    summary: 'A MANA balance shown in the header, with its network in a tooltip.',
+    components: ['NavManaBalance'],
+    examples: [
+      {
+        id: 'networks',
+        title: 'Ethereum and Polygon',
+        render: () => (
+          <div className={layout.row}>
+            <NavManaBalance
+              network="ethereum"
+              label="125.5"
+              href="#wallets"
+              tooltip="MANA on Ethereum"
+            />
+            <NavManaBalance
+              network="polygon"
+              label="42"
+              href="#wallets"
+              tooltip="MANA on Polygon"
+            />
+            <NavManaBalance network="polygon" label="0" as="span" />
           </div>
         )
       }
@@ -523,6 +596,12 @@ export const navigationEntries: GalleryEntry[] = [
       { id: 'compact', title: 'Panel, compact', render: () => <PanelTabsDemo variant="compact" /> },
       { id: 'pill', title: 'Panel, pill', render: () => <PanelTabsDemo variant="pill" /> },
       {
+        id: 'pill-icon',
+        title: 'Panel, pill with an icon',
+        note: "The design system's pill-icon-text (product=web, md), as the Shop's NAMEs pills draw it.",
+        render: () => <PillIconTabsDemo />
+      },
+      {
         id: 'vertical',
         title: 'Panel, pill, vertical',
         note: 'A column from 1024px, where Up and Down also move between the tabs; narrower, the tabs wrap onto rows that keep Left and Right only.',
@@ -551,6 +630,22 @@ export const navigationEntries: GalleryEntry[] = [
           />
         )
       }
+    ]
+  },
+  {
+    name: 'SectionSubnav',
+    group: 'Navigation',
+    summary:
+      "A section's sub nav under the Sites top bar, shared by the Shop and Create, over the section's violet field.",
+    components: ['SectionSubnav'],
+    examples: [
+      {
+        id: 'washed',
+        title: 'Washed, at rest',
+        note: 'The wash deepens once the page scrolls past 24px. On a page, pageField paints the field behind the whole layout.',
+        render: () => <SectionSubnavDemo washed />
+      },
+      { id: 'plain', title: 'Without the wash', render: () => <SectionSubnavDemo washed={false} /> }
     ]
   },
   {
@@ -786,6 +881,21 @@ export const navigationEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'NavArrow',
+    group: 'Navigation',
+    summary:
+      'The round previous and next arrow a carousel or a rail draws over or beside its cards.',
+    components: ['NavArrow'],
+    examples: [
+      {
+        id: 'variants',
+        title: 'Filled and transparent, on desktop, on mobile and responsive',
+        note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior. The responsive row is the mobile arrow below 768px and the desktop one from 768px up: change the canvas width to see it.',
+        render: () => <NavArrowExample />
+      }
+    ]
+  },
+  {
     name: 'Pager',
     group: 'Navigation',
     summary: 'Previous and next arrows around a window of page numbers.',
@@ -849,6 +959,39 @@ function PaginationDotsExample() {
           label="Yellow pages"
         />
       </div>
+    </div>
+  )
+}
+
+function NavArrowExample() {
+  return (
+    <div className={layout.rows}>
+      {(['desktop', 'mobile', 'responsive'] as const).map((viewport) => (
+        <div key={viewport} className={layout.strip}>
+          {(['filled', 'none'] as const).map((appearance) => (
+            <span key={appearance} style={{ display: 'inline-flex', gap: 8 }}>
+              <NavArrow
+                direction="left"
+                appearance={appearance}
+                viewport={viewport}
+                aria-label={`Previous, ${appearance}, ${viewport}`}
+              />
+              <NavArrow
+                direction="right"
+                appearance={appearance}
+                viewport={viewport}
+                aria-label={`Next, ${appearance}, ${viewport}`}
+              />
+            </span>
+          ))}
+          <NavArrow
+            direction="right"
+            viewport={viewport}
+            disabled
+            aria-label={`Next, disabled, ${viewport}`}
+          />
+        </div>
+      ))}
     </div>
   )
 }

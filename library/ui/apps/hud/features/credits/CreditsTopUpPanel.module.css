@@ -66,7 +66,7 @@
   list-style: none;
 }
 /* A pack (Figma credits-card, explorer, md): 176 wide, the amount and the picture on top and the price's button at
-   the bottom, on a 20% black that turns 10% white under the pointer (state=hover). */
+   the bottom, on a 20% black that turns 10% white under the pointer (state=hover). The whole card buys it. */
 .pack {
   position: relative;
   display: flex;
@@ -83,6 +83,7 @@
   /* Transparencies/Black 20, which has no HUD alias. */
   background: var(--dcl-transparencies-black-20);
   backdrop-filter: blur(12.5px);
+  cursor: pointer;
   transition: background-color var(--dur-fast) ease;
 }
 .pack:hover {

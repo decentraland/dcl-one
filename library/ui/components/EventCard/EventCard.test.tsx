@@ -12,13 +12,14 @@ import {
   type EventCardProps
 } from './EventCard'
 
-const event: EventCardProps = {
+const event = {
   title: 'Poker Night',
   href: '/events?id=poker',
   image: 'https://example.org/poker.png',
   time: { label: 'Tomorrow at noon', dateTime: '2026-11-13T12:00:00Z' }
-}
-const setup = (props: Partial<EventCardProps> = {}) => render(<EventCard {...event} {...props} />)
+} satisfies EventCardProps
+const setup = (props: Partial<Omit<EventCardProps, 'appearance'>> = {}) =>
+  render(<EventCard {...event} {...props} />)
 
 describe('EventCard', () => {
   afterEach(() => {
@@ -532,8 +533,9 @@ describe('EventCard motion', () => {
     })
 
     it("should run every hover change on the design's 250ms ease-out", () => {
+      expect(blockOf(css, '.card')).toContain('--event-card-motion-duration: 250ms')
       expect(blockOf(css, '.card')).toContain(
-        '--event-card-motion: 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94)'
+        '--event-card-motion: var(--event-card-motion-duration) cubic-bezier(0.25, 0.46, 0.45, 0.94)'
       )
       expect(blockOf(css, '.action')).toMatch(
         /transition:\s*background-color var\(--event-card-motion\),\s*color var\(--event-card-motion\)/
@@ -747,6 +749,19 @@ describe('EventCard motion', () => {
       expect(time).toContain('padding: 0 var(--dcl-space-8)')
       expect(time).toContain('border-radius: var(--dcl-radius-sm)')
       expect(blockOf(mediaOf('(min-width: 768px)'), '.smallTime')).toContain('height: 26px')
+    })
+  })
+})
+
+describe('EventCard Live Now appearance', () => {
+  describe('when the day card renders a place with the live appearance', () => {
+    beforeEach(() => {
+      render(<EventCard title="Genesis Plaza" href="/places/0,0" variant="day" appearance="live" />)
+    })
+
+    it('should draw the live surface without identifying the place as a live event', () => {
+      expect(screen.getByRole('article')).toHaveClass('isLive')
+      expect(screen.queryByText('LIVE', { exact: true })).toBeNull()
     })
   })
 })

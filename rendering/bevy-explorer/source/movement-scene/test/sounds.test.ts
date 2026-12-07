@@ -4,9 +4,8 @@ import { test } from 'node:test'
 import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { GlideProp } from '../src/glide-prop'
 import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
-import { DT, Player } from './player'
+import { DT, model, Player } from './player'
 
 const name = (src: string) => src.replace(/^.*\//, '')
 const frames = (n: number) => n / 60
@@ -22,11 +21,6 @@ const LIGHT = /^avatar_footstep_light0[1-4]\.wav$/
 const RUN = /^avatar_footstep_run0[1-8]\.wav$/
 const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 const DOUBLE_JUMP = 'avatar_double_jump.mp3'
-
-const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
-})
 
 // `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
 // `start`: the playback time the tick published for its clip, when it started the clip part way.
@@ -55,6 +49,7 @@ class Scene {
     const sounds = this.sounds.update({
       time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
+      glideProp: m.glideProp,
     })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,

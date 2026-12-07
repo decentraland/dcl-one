@@ -140,6 +140,14 @@ class UiStandardsTest(unittest.TestCase):
             'import { Page } from "./Page"\n'
             'import { NavBar } from "@dcl/one-ui"\n')), [])
 
+    def test_relative_shared_imports_allow_only_the_listed_build_helper(self):
+        config = 'apps/creator-hub/packages/creator-hub/renderer/vite.config.js'
+        self.assertEqual(ui_standards.relative_shared_imports(config, (
+            "import { dropUnusedSharedAssets } from '../../../../../library/ui/vite-assets.ts'\n")), [])
+        self.assertEqual(ui_standards.relative_shared_imports(config, (
+            "import { helper } from '../../../../../library/ui/vite-helpers.ts'\n")),
+            ['../../../../../library/ui/vite-helpers.ts'])
+
     def test_relative_shared_imports_resolve_against_the_file(self):
         specifier = 'import { x } from "../../library/ui/index.ts"\n'
         self.assertEqual(ui_standards.relative_shared_imports('apps/sites/check.mts', specifier),

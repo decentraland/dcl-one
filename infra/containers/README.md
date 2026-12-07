@@ -89,10 +89,15 @@ are external. Explorer images: pipeline.
   record that points to the gateway and a certificate that covers it. Post-deploy check:
   `curl -s -o /dev/null -w '%{http_code}\n' https://cast-presenter-service.<base domain>/presentations/x/slides/x.png`
   prints `404`, the API's answer for an unknown slide; a DNS or TLS error or a `502` means that
-  the host does not reach the API. Open gap: the slide picture route reads the session memory of
-  one `serve` process, and the gateway spreads API requests over the replicas. Client
-  composition needs one API replica, or `/cast-presenter-service` routed to one. With more
-  replicas, most slide requests answer `404` and the Unity Explorer draws a black slide.
+  the host does not reach the API. The Cast presenter's sessions live in the memory of one
+  `serve` process, so only the primary (`FLEET_JOBS_ENABLED=true`) mounts
+  `/cast-presenter-service`; an API replica answers `404` there. With more than one API
+  process, set `GATEWAY_PRIMARY_UPSTREAMS` on the gateway to the primary's address: it then
+  sends `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to it. The setting
+  takes one address, and the gateway warns at start when `GATEWAY_APIS_UPSTREAMS` lists
+  several servers and no primary is named. Without it, most slide requests answer
+  `404` and a client that composes the slides draws a black one. Presentations stop while
+  the primary is down, as `/ws` does.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
@@ -163,7 +168,8 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   community federation calls and community post content uploads; Shop's trade posts,
   studio grants, federation calls, tip forwards and Wert signing requests;
   Explore's place reports and poster uploads; the player report evidence budgets per
-  client address. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
+  client address; content deployments per pointer, for an entity of at most 1,000
+  pointers. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
   own in-memory budget of the same size, so a slow database loosens these limits toward
   once per process and never blocks a request. `fleet_rate_limit_store_unavailable_total`
@@ -172,8 +178,9 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   client address and upload bytes in flight per client address ("API process count"
   above).
 - **Once per process.** Each process applies the whole limit, so the node admits it times
-  the process count. Among them: the tip route's loose budgets per client source, content
-  deployments per pointer, Social's sockets per account and subscription rate (the gateway
+  the process count. Among them: the tip route's loose budgets per client source, the cap
+  on distinct pointers deployed inside a type's window, the pointers of an entity that
+  names more than 1,000, Social's sockets per account and subscription rate (the gateway
   sends one client address to one process for `/social-rpc`, so a client on one address
   meets one process's limits), the
   builder's request budgets per wallet and per source address, its video uploads and its
@@ -182,6 +189,42 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
 `services/catalyst/tests/fleet_limits_two_serve.rs` starts two `serve` processes on one
 database and checks three limits of the first kind (direct messages, trade posts, report
 evidence slots) and one of the second (charge lookups).
+
+## PostgreSQL connections
+
+Every process opens its own connections, so the server must admit their sum. The most each
+holds at once:
+
+| Process | Connections |
+| --- | --- |
+| `catalyst serve`, primary (`FLEET_JOBS_ENABLED=true`) | `PG_POOL_SIZE` (60) + 4, plus the sync pool with `SYNC_ENABLED=true`: `SYNC_PG_POOL_SIZE`, or a third of `PG_POOL_SIZE` between 2 and 16 |
+| `catalyst serve`, API replica (`FLEET_JOBS_ENABLED=false`) | `PG_POOL_SIZE` + 4; it never holds the `sync` lease, so it opens no sync pool |
+| `catalyst index` | `PG_POOL_SIZE` + 4 |
+| `catalyst pulse` with a deployment audience | 2 |
+| `catalyst-message-router`, each replica | `MESSAGE_ROUTER_DB_MAX_CONNECTIONS` (4) |
+
+The 4 are the connections a process holds beside its pool: the job lease session, the credits
+balance listener (two while a stalled one closes) and the lock session of an index build. A pool
+opens connections as requests need them and closes one idle for 60 s, so the table is a ceiling,
+not what an idle node holds.
+
+With the defaults, one primary that syncs, three API replicas and an indexer can hold
+80 + 3 × 64 + 64 = 336 connections, beside Pulse and the message router. A PostgreSQL left at
+`max_connections = 100` admits 97 of them. Set `PG_POOL_SIZE` on each process and
+`max_connections` on the server so the sum fits, with room for migrations, `psql` and monitoring.
+`PG_POOL_SIZE` has no measured value for a replica yet; the pool's use under production load is
+what to size it from.
+
+At startup `serve` logs what it can open and what the server admits to its role (the server's
+`max_connections` less its reserved slots, lowered by the role's or the database's
+`CONNECTION LIMIT`). It warns when its own ceiling plus `PG_POOL_SIZE` + 4 for each of the other
+`FLEET_API_PROCESSES` is more than that; `catalyst index` warns about its own ceiling. Neither
+refuses to start: the check cannot see the other processes' settings, or the limit of a pooler in
+front of the server.
+
+Past the server's limit PostgreSQL refuses the new connection. The pool keeps trying for its
+acquire timeout, 10 s, and the request then fails as it does while the database is unreachable.
+A request also waits those 10 s when every connection of its own pool is in use.
 
 ## Magic account deletion
 

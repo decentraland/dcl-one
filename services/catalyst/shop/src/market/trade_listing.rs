@@ -65,8 +65,13 @@ const LEG_COLUMNS: &str = "trade_id, sent_asset_id, received_asset_id, network, 
 /// startup, so a change needs a restart. Off by default: the item-keyed
 /// feeds' plans over the legs are not yet within their bounds. Off, every
 /// read is today's live `unified_trades`; the drain keeps the legs either
-/// way. On in tests, which compare both paths.
+/// way. On in tests, which compare both paths, unless a test sets
+/// [`test_support::reads_on`] on its thread.
 pub fn reads_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = test_support::READS.with(std::cell::Cell::get) {
+        return on;
+    }
     static ON: LazyLock<bool> = LazyLock::new(|| {
         match std::env::var("TRADE_LISTING_LEGS_READS")
             .map(|v| v.trim().to_ascii_lowercase())
@@ -684,7 +689,33 @@ fn spawn_with(
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use std::cell::Cell;
+
     use sqlx::PgPool;
+
+    thread_local! {
+        pub(super) static READS: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// Restores this thread's [`super::reads_enabled`] when dropped.
+    pub(crate) struct ReadsGuard(Option<bool>);
+
+    impl Drop for ReadsGuard {
+        fn drop(&mut self) {
+            READS.with(|reads| reads.set(self.0));
+        }
+    }
+
+    /// [`super::reads_enabled`] answers `on` on this thread until the guard
+    /// drops. A single-threaded test builds its statements on it, so it can
+    /// compare the statements of both settings in one process. Only on this
+    /// thread: a statement built in a spawned task (`tokio::spawn`, which on
+    /// the `multi_thread` flavour can run on another worker) reads the
+    /// environment's setting instead, and the comparison quietly runs one
+    /// setting twice. Build the statements in the test's own body.
+    pub(crate) fn reads_on(on: bool) -> ReadsGuard {
+        ReadsGuard(READS.with(|reads| reads.replace(Some(on))))
+    }
 
     /// `unified_trades`' rows from `cte` (CTE items defining it), each as
     /// its row text, sorted: two reads are equal as multisets (`EXCEPT ALL`
