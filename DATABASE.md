@@ -1478,22 +1478,32 @@ one row is active: the newest.
   never on the order rows were written or resolved in. Setting one row's
   deleter changes no other row's answer, so the drain's chunks may run in any
   order. (A chain of active rows alone would not have this property. Once the
-  newer of two racing rows is superseded on another pointer, the older one
-  finds no active successor and stays active.)
+  newer of two rows on a pointer is superseded on another pointer, the older
+  one finds no active successor and stays active.)
 - The rule needs the newer row to exist when the drain resolves the older
   one. The history prune keeps a superseded row for
   `CONTENT_HISTORY_PRUNE_GRACE_HOURS` (24 h by default) after it was
   superseded. The queue alerts when its oldest entry is 10 minutes old
   (METRICS.md, "Deleter queue drain").
 
-What breaks it:
-- two flushes racing (`SYNC_FLUSH_CONCURRENCY` of them run at once, with no
-  per-pointer lock);
-- a flush racing a local deploy, which takes per-pointer advisory locks that
-  the flush does not take.
+What could break it:
+- No writer in this tree. The sync flush (`lock_deployment_pointers`), the
+  local deploy functions and the unpublish function each take
+  `pg_advisory_xact_lock(hashtext(pointer))` on every pointer they store, in
+  one order, before their first `content.deployments` statement.
+  PostgreSQL makes a commit visible before it releases the committing
+  transaction's locks, so a writer that waited on a pointer reads the other
+  writer's row in its later statements (READ COMMITTED).
+- A writer that skipped those locks could miss another's uncommitted row and
+  leave two active rows on a pointer.
+- Rows a database already held could break it: the whole-table pass that ran
+  at every start before the queue followed a chain of active rows only.
 
-Either can miss the other's uncommitted row and leave two active rows on a
-pointer.
+The queue and its drain are the guard for these cases, now that no pass runs
+at every start. A drain that supersedes a queued row
+(`content_deleter_superseded_total{source="queue"}` above 0) means a writer
+skipped the pointer locks. The one-time repair of older rows
+(`source="older_rows"`) checks what the old pass left.
 
 `content.deleter_pending` (`deployment` primary key, `queued_at`) names
 every row that may break the rule. It is filled by two triggers on
@@ -1569,7 +1579,13 @@ loop walks the active rows by `id` up to `W0`:
 - rows above `W0` are the queue's.
 
 The triggers are the database's, so during a rolling deploy rows written by
-an older binary are queued like any other.
+an older binary are queued like any other. After a rollback to a binary
+without the drain, that binary's every-start pass resolves the rows and
+nothing drains the queue; the next binary with the drain works through what
+it holds. The stuck-queue alert is silent while nobody drains, because only
+the draining process sets its gauges: after such a rollback, or while a
+leader never finishes its bootstrap (the sync status then stays
+`Bootstrapping`).
 
 `content_deleter_pending_rows` and `content_deleter_pending_oldest_age_seconds`
 report the queue, and `content_deleter_superseded_total` reports the rows it

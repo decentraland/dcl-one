@@ -395,14 +395,13 @@ CREATE TRIGGER deployment_notify_trigger
 -- The deployment rows whose overwrites the deleter drain has not checked yet
 -- (content/src/sync/deleter_drain.rs, DATABASE.md "The deleter queue"). The
 -- sync flush and the local deploy function each resolve their own rows'
--- overwrites, but two flushes, or a flush and a local deploy, that commit
--- rows on one pointer at the same time cannot see each other, and both rows
--- stay active. Every row inserted active is queued here, in the same
--- transaction as the row; the drain resolves each queued row's chains
--- against every row committed before it, then deletes the entry. No foreign
--- key: the history prune deletes deployment rows, and the drain drops an
--- entry whose row is gone. Workload (dev, 2026-12-07): ~2k rows a day, each
--- drained within a minute of its commit.
+-- overwrites under per-pointer advisory locks; the queue is the guard for a
+-- writer that would skip them. Every row inserted active is queued here, in
+-- the same transaction as the row; the drain resolves each queued row's
+-- chains against every row committed before it, then deletes the entry. No
+-- foreign key: the history prune deletes deployment rows, and the drain drops
+-- an entry whose row is gone. Workload (dev, 2026-12-07): ~2k rows a day,
+-- each drained within a minute of its commit.
 CREATE TABLE content.deleter_pending (
     deployment integer NOT NULL,
     queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),

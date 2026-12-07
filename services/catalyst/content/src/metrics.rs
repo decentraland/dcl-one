@@ -55,8 +55,8 @@ pub(crate) const DELETER_CHECKED: CounterFamily<1> = CounterFamily::new(
 );
 pub(crate) const DELETER_SUPERSEDED: CounterFamily<1> = CounterFamily::new(
     "content_deleter_superseded_total",
-    "Active deployment rows the deleter drain gave a deleter, by source: rows two writers left \
-     active on one pointer.",
+    "Active deployment rows the deleter drain gave a deleter, by source (queue: a writer that \
+     skipped the pointer locks left them active; older_rows: the old whole-table pass did).",
     None,
     &["source"],
 );

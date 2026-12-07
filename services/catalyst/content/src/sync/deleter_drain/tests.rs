@@ -1,7 +1,8 @@
-//! The deleter drain against the whole-table repair (T1), racing writers
-//! (T2), the queue's triggers (T3), the chain read's plan (T4) and the jobs
-//! that run it (T5). Each test owns a database: the queue is the whole
-//! table's.
+//! The deleter drain against the whole-table repair (T1), rows written
+//! around a drain (T2), the queue's triggers (T3), the chain read's plan (T4)
+//! and the jobs that run it (T5). Each test owns a database: the queue is the
+//! whole table's. The tests insert rows directly, without the pointer locks
+//! every writer takes: they stand in for a writer that skips them.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,7 +78,7 @@ fn row(entity_type: &'static str, entity_id: &str, ts: f64, pointers: &[&str]) -
 /// Inserts `rows` active in ONE statement (as a flush does, so each is
 /// queued), then sets the deleters the fixture names, the local tombstones,
 /// and `owners`: which row each pointer's `active_pointers` entry names (a
-/// racing pair leaves either).
+/// writer that skipped the pointer locks could leave either).
 async fn load(pool: &PgPool, rows: &[Row], owners: &[(String, usize)]) {
     let types: Vec<&str> = rows.iter().map(|r| r.entity_type).collect();
     let ids: Vec<&str> = rows.iter().map(|r| r.entity_id.as_str()).collect();
@@ -430,9 +431,9 @@ async fn insert_uncommitted(
     tx
 }
 
-/// T2. Two writers commit rows on one pointer, in both orders, with a drain
-/// between the commits: the entry not yet visible stays queued, and the next
-/// drain resolves the pair.
+/// T2. Two transactions commit rows on one pointer without the pointer
+/// locks, in both orders, with a drain between the commits: the entry not yet
+/// visible stays queued, and the next drain resolves the pair.
 #[tokio::test]
 async fn a_pair_committed_around_a_drain_is_resolved_by_the_next_one() {
     for first_is_newer in [false, true] {
@@ -523,12 +524,13 @@ async fn a_chunk_deletes_only_the_entries_it_read() {
 }
 
 /// T2. A superseded row still succeeds the rows older than it: two scenes
-/// left active on 0,0 by racing flushes, the newer one superseded on 0,1 (by
+/// left active on 0,0 (inserted directly, as a writer skipping the pointer
+/// locks would), the newer one superseded on 0,1 (by
 /// a later flush, or by an earlier chunk) before the older one's entry is
 /// drained. A chain of active rows alone finds no successor on 0,0 and
 /// leaves the older scene active, holding a parcel a newer scene took.
 #[tokio::test]
-async fn a_row_superseded_first_still_supersedes_its_older_racer() {
+async fn a_row_superseded_first_still_supersedes_the_older_row() {
     for superseded_by in ["a flush", "an earlier chunk"] {
         let Some(db) = Db::new().await else {
             return;
@@ -581,7 +583,7 @@ async fn a_row_superseded_first_still_supersedes_its_older_racer() {
     }
 }
 
-/// T2. Two rows racing on one pointer with one timestamp, the oldest the
+/// T2. Two rows on one pointer with one timestamp, the oldest the
 /// chunk holds: the tie is ordered by lower(entity_id), and both rows stay in
 /// the chain read's window (it keeps the rows at the oldest active row's
 /// timestamp, not only those after it).
@@ -1196,7 +1198,10 @@ async fn the_leader_drains_from_the_end_of_its_bootstrap_then_every_tick() {
     wait_resolved(&db.pool, "a later pair was never drained", "bafyc", "bafyd").await;
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while property(&db.pool, OLDER_ROWS_W0_KEY).await.is_none() {
-        assert!(std::time::Instant::now() < deadline, "the repair of older rows never started");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the repair of older rows never started"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
@@ -1205,7 +1210,10 @@ async fn the_leader_drains_from_the_end_of_its_bootstrap_then_every_tick() {
         bootstrap_done.elapsed()
     );
     while !repair_done(&db.pool).await.unwrap() {
-        assert!(std::time::Instant::now() < deadline, "the repair of older rows never ended");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the repair of older rows never ended"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     jobs.shutdown(Duration::from_secs(5)).await;

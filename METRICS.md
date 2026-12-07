@@ -2799,7 +2799,7 @@ leaves out the ones older than the oldest active row it found.
   - scenes: 1.33 on average, 21 at p99, 84 at most.
 
 The chain of active rows was dropped: it depends on the order chunks run in.
-Once the newer of two rows racing on a pointer is superseded on another
+Once the newer of two rows on a pointer is superseded on another
 pointer, the older one finds no active successor and stays active. A test
 pins the case. On dev, no active row has a newer row on a shared pointer
 under either rule, so the change supersedes nothing there today.
@@ -2825,8 +2825,10 @@ inserted active. That is about 2,000 rows a day, deleted by the drain.
 [sync metrics](services/catalyst/docs/metrics/sync.md)):
 - `content_deleter_checked_total{source}`: queue rows (`queue`) and older
   rows (`older_rows`) whose chains a chunk read;
-- `content_deleter_superseded_total{source}`: rows a chunk gave a deleter,
-  meaning two writers had left them active on one pointer;
+- `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
+  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
+  "The deleter queue"); under `older_rows`, a row the old whole-table pass
+  left active;
 - `content_deleter_pending_rows` and
   `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
   process draining it before and after every pass. They are `NaN` in a
@@ -2842,7 +2844,10 @@ inserted active. That is about 2,000 rows a day, deleted by the drain.
 
 **Alert.** The queue's oldest entry is more than 10 minutes old, and no chunk
 was read for 10 minutes. The age alone would fire while a bootstrapping node
-works through its queue.
+works through its queue. The alert is silent while no process drains, because
+the gauges are `NaN` then: a leader that never finishes its bootstrap (the
+sync status stays `Bootstrapping`), or a rollback to a binary without the
+drain.
 
 ```yaml
 - alert: ContentDeleterQueueStuck
@@ -2859,14 +2864,18 @@ works through its queue.
 **After the deploy, on dev:**
 - The migrate log creates both triggers (`trigger created`) and reports how
   long their lock was held at the commit. No run fails on the trigger lock.
+- The first sync flush and the first local deploy after the migration
+  succeed: the triggers insert into `content.deleter_pending` as the writing
+  role.
 - The start's log no longer shows "Resolving deleter_deployment".
   "Bootstrap complete" follows the catch-up directly, about 58 s earlier than
   before measured from Phase 1.
 - After the bootstrap, `content_deleter_checked_total{source="queue"}` rises,
   and `content_deleter_pending_rows` returns to near 0 within minutes.
-- `content_deleter_superseded_total` after the first drains is the deployed
-  node's own count of rows racing writers had left active. Dev's 0 says
-  nothing about another node.
+- `content_deleter_superseded_total{source="queue"}` stays 0: every writer
+  takes the pointer locks, so a non-zero value is a writer that skipped them.
+  `source="older_rows"` is the deployed node's own count of rows the old
+  whole-table pass left active; dev's 0 says nothing about another node.
 - The repair of older rows (dev's marker is 2) starts no earlier than
   15 minutes after "Bootstrap complete":
   - `deleter_repair_v3_w0` appears then, not before;

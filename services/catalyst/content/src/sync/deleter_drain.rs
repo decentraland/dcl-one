@@ -1,15 +1,16 @@
 //! The deleter queue's drain (DATABASE.md "The deleter queue").
 //!
 //! The sync flush and the local deploy function resolve their own rows'
-//! overwrites, but two writers that commit rows on one pointer at the same
-//! time cannot see each other's rows, and both stay active. Every row inserted
+//! overwrites under per-pointer advisory locks, so this is a guard: it catches
+//! a writer that skipped those locks, now that no whole-table pass runs at
+//! every start. Every row inserted
 //! active is queued in `content.deleter_pending` by a trigger, in the row's own
 //! transaction. The drain reads up to [`CHUNK_IDS`] entries, resolves each
 //! entry's chains against every row committed before the statement (a row's
 //! deleter is its nearest newer row, whatever that row's status), then
 //! deletes exactly the entries it read. An entry committed after the
 //! read is left for a later chunk, so no pair is lost: the entry of whichever
-//! row of a racing pair commits last is read from a snapshot that sees both.
+//! row of a pair commits last is read from a snapshot that sees both.
 //!
 //! The rows a database held before the triggers existed were never queued.
 //! The one-time repair walks them by id instead ([`DeleterDrain::step`] with
@@ -63,7 +64,7 @@ const OLDER_ROWS_CURSOR_KEY: &str = "deleter_repair_v3_cursor";
 /// The newer row may itself be superseded: the rule of the sync flush and of
 /// the local deploy, under which a pointer never moves back to an older
 /// entity. A chain of active rows alone would depend on the order the rows
-/// are resolved in: once the newer of two racing rows is superseded on
+/// are resolved in: once the newer of two rows on a pointer is superseded on
 /// another pointer, the older one would find no successor and stay active,
 /// holding a pointer a newer entity took.
 ///
