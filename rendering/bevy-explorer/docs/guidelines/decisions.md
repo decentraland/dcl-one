@@ -1776,10 +1776,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   realm; the realm provider, worlds server and catalyst the session resolved are trusted without the
   lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
   asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
-  trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs with
-  nobody to answer (`--autopilot`, `--testing`, `--system-scene`). On web no link parameter exempts
-  a realm, `preview` included, because a link can set it; a preview served from loopback passes
-  anyway.
+  trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`, and
+  `--content-server`, whose override is given to the realm the engine boots on and would not
+  follow the player from the held home realm): runs with nobody to answer (`--autopilot`,
+  `--testing`, `--system-scene`). On web no link parameter exempts a realm, `preview` included,
+  because a link can set it; a preview served from loopback passes anyway. The web page reads the
+  server list only when the link leaves the session's catalyst where the gate does not ask about
+  it: with an untrusted `baseDomain`, `gateway` or `catalyst` the lookup is skipped and the realm
+  is asked about, so no server a link chose is contacted before the player answers.
 - **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
   ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
   client here yet, and the permission prompt belongs to a scene, so the command that stands in

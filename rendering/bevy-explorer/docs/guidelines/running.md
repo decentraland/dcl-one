@@ -32,9 +32,11 @@ Continue travels to the realm and Exit quits. Trusted without asking: a world na
 scheme; over https only, the three named `decentraland.org` hosts, any host under
 `decentraland.zone` and a host under a custom `--base-domain`; and the realm provider, worlds server
 and catalyst the client resolved (`common::trusted_realm`); the HUD also looks the realm up in the
-catalyst server list before it asks. `--preview` and `--editor` never ask, and neither does a run
-with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). The web page applies the same
-rule to `?realm=` before the engine loads, with no exemption a link could set.
+catalyst server list before it asks. `--preview`, `--editor` and `--content-server` never ask, and
+neither does a run with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). The web page
+applies the same rule to `?realm=` before the engine loads, with no exemption a link could set. It
+reads the server list only from a catalyst the gate does not ask about itself: with an untrusted
+`baseDomain`, `gateway` or `catalyst` in the link nothing is fetched before the player answers.
 
 For an isolated native session, set `DCL_PROFILE_DIR` to an absolute directory before launching.
 Config, logs and content cache use that directory instead of the OS profile. Temporary
