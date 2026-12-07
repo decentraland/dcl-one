@@ -2881,6 +2881,8 @@ pub struct AudioEmitter {
     pub global: bool,
     pub seek_time: Option<f32>,
     pub ty: AudioType,
+    /// How the sound fades with its distance to the listener, unless `global`.
+    pub rolloff: Rolloff,
 }
 
 impl Default for AudioEmitter {
@@ -2894,7 +2896,70 @@ impl Default for AudioEmitter {
             global: false,
             seek_time: None,
             ty: AudioType::System,
+            rolloff: Rolloff::default(),
         }
+    }
+}
+
+impl AudioEmitter {
+    /// The sound's gain before its distance falloff and panning: its bus's slider times its own
+    /// volume (voices take the slider alone). A scene's sound plays only while the player is in
+    /// that scene.
+    pub fn source_volume(&self, settings: &AudioSettings, in_player_scene: bool) -> f32 {
+        match self.ty {
+            AudioType::Voice => settings.voice(),
+            AudioType::System => self.volume * settings.system(),
+            AudioType::Avatar => self.volume * settings.avatar(),
+            AudioType::Scene if in_player_scene => self.volume * settings.scene(),
+            AudioType::Scene => 0.0,
+        }
+    }
+}
+
+/// How a positioned sound's gain falls with its distance (metres) to the listener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rolloff {
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds, voices and streams.
+    #[default]
+    Quadratic,
+    /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
+    /// smooth fade to silence at 50 m.
+    InverseDistance,
+}
+
+impl Rolloff {
+    /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
+    const MIN_DISTANCE: f32 = 1.0;
+    /// Metres from which [`Rolloff::InverseDistance`] fades from `1 / d` to silence.
+    const FADE_DISTANCE: f32 = 32.0;
+    /// Metres from which [`Rolloff::InverseDistance`] is silent.
+    const MAX_DISTANCE: f32 = 50.0;
+
+    pub(crate) fn gain(self, distance: f32) -> f32 {
+        match self {
+            Rolloff::Quadratic => (1. - distance / 75.0).clamp(0., 1.).powi(2),
+            Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
+            Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
+            Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
+        }
+    }
+
+    /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
+    /// slopes in gain per unit of `d / 50`. `START_SLOPE` is the slope of `1 / d` at 32 m
+    /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
+    /// curve's end at 50 m in the same units (about -0.002 gain per metre): the gain reaches zero
+    /// at 50 m still falling, so the sound ends there instead of lingering just above silence.
+    fn fade(distance: f32) -> f32 {
+        const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
+            / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
+        const END_SLOPE: f32 = -0.098_127_85;
+        let span = Self::MAX_DISTANCE - Self::FADE_DISTANCE;
+        let tangent_scale = span / Self::MAX_DISTANCE;
+        let s = (distance - Self::FADE_DISTANCE) / span;
+        let (s2, s3) = (s * s, s * s * s);
+        (2. * s3 - 3. * s2 + 1.) * (Self::MIN_DISTANCE / Self::FADE_DISTANCE)
+            + (s3 - 2. * s2 + s) * tangent_scale * START_SLOPE
+            + (s3 - s2) * tangent_scale * END_SLOPE
     }
 }
 
@@ -3491,6 +3556,69 @@ pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPas
 mod tests {
     use super::*;
     use crate::inputs::CommonInputAction;
+
+    /// An avatar sound at the default volume keeps its level: the Avatar slider alone.
+    #[test]
+    fn an_avatar_sound_at_the_default_volume_plays_at_the_slider() {
+        let settings = AudioSettings {
+            avatar: 50,
+            ..Default::default()
+        };
+        let emitter = AudioEmitter {
+            ty: AudioType::Avatar,
+            ..Default::default()
+        };
+        assert_eq!(emitter.source_volume(&settings, false), 0.5);
+    }
+
+    #[test]
+    fn scene_sounds_keep_the_quadratic_rolloff() {
+        assert_eq!(AudioEmitter::default().rolloff, Rolloff::Quadratic);
+        for (distance, expected) in [(0.0, 1.0), (5.27, 0.864_404), (37.5, 0.25), (75.0, 0.0)] {
+            let gain = Rolloff::Quadratic.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-5,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// A movement sound plays at full volume within 1 m, fades as 1/d to 32 m, then smoothly to
+    /// silence at 50 m; 5.27 m is the default third-person camera's distance to the avatar's feet.
+    #[test]
+    fn a_movement_sound_fades_as_one_over_distance_to_silence_at_50_m() {
+        for (distance, expected) in [
+            (5.27, 1.0 / 5.27),
+            (0.5, 1.0),
+            (1.0, 1.0),
+            (25.0, 0.04),
+            (32.0, 0.031_25),
+            (40.0, 0.019_683_8),
+            (48.0, 0.003_980_1),
+            (50.0, 0.0),
+            (60.0, 0.0),
+        ] {
+            let gain = Rolloff::InverseDistance.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: gain {gain}, expected {expected}"
+            );
+        }
+    }
+
+    /// The movement curve's fade leaves `1 / d` at 32 m on the same slope, `-1 / 32²` per metre.
+    /// The fade is a cubic in distance, so four samples 6 m apart fix it, and its slope at 32 m
+    /// is `(-11 f(32) + 18 f(38) - 9 f(44) + 2 f(50)) / 36`.
+    #[test]
+    fn the_movement_fade_leaves_one_over_distance_on_its_slope() {
+        let [at32, at38, at44, at50] = [32.0, 38.0, 44.0, 50.0].map(Rolloff::fade);
+        let slope = (-11. * at32 + 18. * at38 - 9. * at44 + 2. * at50) / 36.;
+        let expected = -Rolloff::MIN_DISTANCE / (32. * 32.);
+        assert!(
+            ((slope - expected) / expected).abs() < 5e-5,
+            "slope {slope} per metre at 32 m, expected {expected}"
+        );
+    }
 
     /// `--autopilot-walk-to` fails the run on these instead of standing still
     #[test]
