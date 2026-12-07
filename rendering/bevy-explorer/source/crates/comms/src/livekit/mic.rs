@@ -249,14 +249,13 @@ impl MicrophonePublication {
         (!state.revoked && state.retry.ready(elapsed)).then(|| state.retry.clone())
     }
 
+    /// Runs from `Drop`, outside the livekit runtime, so it only signals: the capture stops
+    /// feeding samples, and the task mutes, disables and unpublishes the track.
     pub(crate) fn revoke(&self) {
         self.revoked.store(true, Ordering::SeqCst);
         let mut state = self.state.lock_ignore_poison();
         state.revoked = true;
         state.transmitting = false;
-        if let Some(track) = &state.track {
-            mute_local_track(track, true);
-        }
         if state.stopped_at.is_none() && !state.draining {
             state.draining = true;
             self.drain.0.fetch_add(1, Ordering::SeqCst);
@@ -1400,7 +1399,7 @@ mod routing_tests {
     }
 
     #[test]
-    fn revocation_disables_a_muted_native_track_reenabled_by_publish() {
+    fn stopping_disables_a_muted_native_track_reenabled_by_publish() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -1419,8 +1418,12 @@ mod routing_tests {
         track.enable();
         assert!(track.is_muted() && track.is_enabled());
 
+        // Revocation runs outside the runtime and leaves the track to the task: muting a
+        // published track there would spawn with no runtime entered.
         publication.revoke();
+        assert!(track.is_enabled());
 
+        mute_local_track(&track, true);
         assert!(!track.is_enabled());
         drop(source);
         runtime.block_on(capture).unwrap();
