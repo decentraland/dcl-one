@@ -2954,3 +2954,28 @@ The live winners of the sold-out keys plan in 7–9 ms. Their first run read 300
 - **A request sent live** (`mana_price`, a gate clause) pays W. W reads the same tables as the cold bound in "Items grid winners (2026-12-07)", less `trade_chain_state`, which only the listing-legs reads use: about 1.5–1.75 s cold once the grouped reads no longer keep its pages cached.
 
 **After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. Its denominator is only the requests that read winners. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.
+
+## Sync start without the deployed-entity seed (2026-12-07)
+
+Before, the process taking the `sync` lease read every deployed entity id into an in-memory filter before it built the orchestrator: 62 keyset pages of 20,000 ids on the development deployment (1.18M rows). A filter miss scheduled the record with no database probe; a hit was probed anyway. Now the filter and its seed are gone, and every record in scope is probed against `content.deployments`. Duplicate rows are still refused by `ON CONFLICT (entity_id) DO NOTHING` in the flush.
+
+**Before** (`pg_stat_statements` on the development deployment, read-only):
+
+- The seed page: 25,047 calls since 10-19, 584.5 ms and about 19 k buffers each, 13.6 M blocks read in total. About 36 s of database time per start, spent before the orchestrator existed. In one 6 h window: 744 calls (12 starts × 62 pages), 270 s, 443 k blocks read.
+- The per-record probe (`is_entity_deployed`): 203,796 calls, 0.4 ms each. The batched probe (`deployed_entity_ids`): 12,664 calls, 762 ms each. These were the filter's hits and do not change.
+- A probe of an id the table does not hold, the only probe the filter saved: 0.04 ms and 4 buffers for one id; 6.6 ms for 1,000 ids in one batched probe.
+
+**What a node now probes that it did not before:** one absent-key probe per new entity, the first time any peer offers it. On the development deployment that is the rows landing a day: 1,580–2,342 a day since 11-18.
+
+- **Snapshot batches** keep one batched probe per batch. Bootstrapping from empty, about 1.18 M absent-key probes in batches of about 1,000: about 1,200 × 6.6 ms ≈ 8 s across the whole bootstrap.
+- **Pointer-changes** probe one record at a time. Bootstrapping, each peer replays from 20 min before the end of its newest snapshot window, a UTC day boundary in the development deployment's own snapshots: at 22:42Z on 12-07, 2,220 entities (2,106 profiles); in the worst two days since 11-18, 4,577. Each peer replays its own copy, and every copy after the first was already probed before.
+- That window's ids a minute later (2,221), one probe statement each in a read-only server-side loop: 1,408 ms on the first pass, which read the index leaf pages cold, and 44–45 ms on later passes, whether the ids were absent or present. Each also costs one pooled round trip. As one batched probe, warm: 2,221 index lookups, 8,884 buffers, about 24 ms.
+
+**`dcl_deployed_entities_bloom_filter_checks_total`** keeps its upstream name. `hit="false"` now means the table does not hold the entity at that timestamp; it used to also mean "not in the filter, not probed". For the same traffic the counts per label do not move, except for an entity another writer committed after the filter was filled: it counted `false` and now counts `true`.
+
+**After the deploy:**
+
+- The seed page statement (`SELECT entity_id FROM content.deployments WHERE entity_id > $1 ORDER BY entity_id LIMIT $2`) gets no new calls.
+- The time from the leader's "Sync memory limits" log to "Sync orchestrator ready" drops from the seed's duration to milliseconds.
+- `is_entity_deployed` calls grow by about the new entities offered; `deployed_entity_ids` calls per snapshot batch do not change.
+- `BLOOM_FILTER_EXPECTED_ELEMENTS`, if an environment still sets it, is ignored.
