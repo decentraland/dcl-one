@@ -179,33 +179,10 @@ pub struct CreatorProfile {
     pub claimed: bool,
 }
 
-/// How long the creators ranking's profile seek waits for its page.
+/// How long a page's profile seek waits for its page ([`ranked_profiles`]).
 const DIRECTORY_WAIT: Duration = Duration::from_millis(500);
-/// How old a kept directory the creators ranking still serves when its profile seek fails.
+/// How old a kept directory a page still serves when its profile seek fails.
 const DIRECTORY_STALE_FOR: Duration = Duration::from_secs(3600);
-
-/// The profiles of a page's creators (`addresses`, lowercase), for its rows' inline
-/// `creatorProfile`, read on the page's own snapshot (`conn`) with the creators ranking's seek
-/// (`ranked_profiles.sql`): a few index probes per creator, whatever the catalogue holds. The
-/// fields are the directory's: the trimmed profile name, the face, whether a NAME spelled as the
-/// deployed name is held. A creator with no active profile is left out, so its card asks
-/// `/lambdas/profiles`; a denylisted profile answers empty.
-pub(super) async fn page_profiles(
-    state: &MarketplaceState,
-    conn: &mut sqlx::PgConnection,
-    addresses: &HashSet<String>,
-) -> Result<HashMap<String, CreatorProfile>, sqlx::Error> {
-    if addresses.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let mut wanted: Vec<&str> = addresses.iter().map(String::as_str).collect();
-    wanted.sort_unstable();
-    let rows: Vec<RankedProfile> = sqlx::query_as(include_str!("ranked_profiles.sql"))
-        .bind(&wanted)
-        .fetch_all(conn)
-        .await?;
-    Ok(profiles_of(state, &rows))
-}
 
 /// The inline profiles of `rows` ([`inline_profile`]), with their faces warmed.
 fn profiles_of(
@@ -307,9 +284,14 @@ pub(super) struct RankedProfilePage {
 pub(super) type RankedProfilePages =
     crate::shared::cache::TtlMap<(String, Vec<String>), Arc<RankedProfilePage>>;
 
-/// Profiles for the addresses already selected by the creators ranking.
-/// Concurrent reads of the same source and page share the raw rows. Apply the
-/// denylist on every response, even when the previous caller filled the page.
+/// Profiles for the addresses of a page: the creators ranking's, or the
+/// creators of a feed's rows. The fresh directory when creator search filled
+/// it; else one bounded seek of the page (`ranked_profiles.sql`, at most
+/// [`DIRECTORY_WAIT`], one reader per node, a stalled connection discarded);
+/// else the kept directory; else `None`, and the page answers without inline
+/// profiles. Concurrent reads of the same source and page share the raw rows.
+/// Apply the denylist on every response, even when the previous caller filled
+/// the page.
 pub(super) async fn ranked_profiles(
     state: &SharedState,
     sources: &str,

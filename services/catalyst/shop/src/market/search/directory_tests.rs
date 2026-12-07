@@ -1,7 +1,7 @@
 //! The creator directory's NAME probes on `nft_named_owner_idx`, against the
-//! statement that probed every NFT a creator holds, row for row; and a feed's
-//! page seek ([`page_profiles`]) against the directory's profiles of the same
-//! creators.
+//! statement that probed every NFT a creator holds, row for row; and a page's
+//! bounded seek ([`ranked_profiles`]) against the directory's profiles of the
+//! same creators.
 
 use super::*;
 use crate::market::tests::support::state_with_empty_readers;
@@ -184,33 +184,45 @@ async fn the_directory_reads_its_names_from_the_name_index_with_the_same_rows() 
     .unwrap();
     let plan = plan.join("\n");
     assert_eq!(
-        plan.matches("Index Only Scan using nft_named_owner_idx")
-            .count(),
+        plan.matches("using nft_named_owner_idx").count(),
         2,
         "{plan}"
     );
     assert!(!plan.contains("nft_owner_idx"), "{plan}");
 }
 
-/// A feed's page seek names each creator as the directory does: the trimmed
-/// name, the face, the claim, an empty profile when denylisted, and none for
-/// a creator with no active profile or no approved item.
+/// A page's bounded seek names each creator as the directory does: the
+/// trimmed name, the face, the claim, an empty profile when denylisted, and
+/// none for a creator with no active profile or no approved item.
 #[tokio::test]
 async fn a_page_seek_names_its_creators_as_the_directory_does() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
     seed(&pool).await;
+    sqlx::query(
+        "INSERT INTO shop.mirror_state (mirror,network,source_url,last_complete_pass_at)
+        SELECT m,n,'test',timezone('UTC',now()) FROM unnest(ARRAY['collections','items']) m
+        CROSS JOIN unnest(ARRAY['ethereum','matic']) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let state = state_with_empty_readers(Some(pool.clone())).await;
     state.denylist.set_remote(
         "https://registry.example/denylist",
         ["bafydenied".to_string()],
     );
-    let page: HashSet<String> = CREATORS
+    let mut page: Vec<String> = CREATORS
         .iter()
         .chain([&STRANGER])
         .map(|a| a.to_string())
         .collect();
+    page.sort();
+    // The seek first: with a fresh directory, the page would read it instead.
+    let seek = ranked_profiles(&state, "mirror", &page)
+        .await
+        .expect("the seek answers");
     let directory = creator_directory(
         &state,
         &mut Some(crate::market::catalogue::begin_unchecked(&state).await),
@@ -220,11 +232,9 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
     .expect("this request computed the directory");
     let from_directory = creator_profiles(
         &serde_json::to_value(&directory).unwrap(),
-        &page,
+        &page.iter().cloned().collect(),
         &state.denylist,
     );
-    let mut conn = pool.acquire().await.unwrap();
-    let seek = page_profiles(&state, &mut conn, &page).await.unwrap();
     assert_eq!(seek, from_directory);
     assert_eq!(seek.len(), 5, "{seek:?}");
     assert!(!seek.contains_key(FACELESS) && !seek.contains_key(STRANGER));

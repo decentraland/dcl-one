@@ -8303,12 +8303,18 @@ network: an ownership change files it anew.
   row. `minted_block` is indexed through `INCLUDE`, but the nft fold's upsert
   writes the value a row already holds, so its updates stay HOT.
 
-No feed reads the directory. The grouped unified feeds and the trending rail
-name their rows' creators with the top-creators rail's seek
-(`ranked_profiles.sql`), for the page's creators only and on the page's own
-snapshot. That costs about 14 buffers per creator. A creator with no active
-profile gets none, and its card asks `/lambdas/profiles`. The content denylist
-applies to every response.
+No feed starts a directory read. The grouped unified feeds and the trending
+rail name their rows' creators the way the top-creators rail names its page
+(`search::ranked_profiles`), for the page's creators only, after releasing the
+page's read:
+- the fresh directory, when creator search has filled it;
+- else the bounded seek below (`ranked_profiles.sql`), about 14 buffers per
+  creator;
+- else the kept directory;
+- else no inline profiles: the cards ask `/lambdas/profiles`.
+
+A creator with no active profile gets none. The content denylist applies to
+every response.
 
 The top-creators rail enriches up to 60 ranked addresses. With no fresh
 directory it seeks active profile pointers, approved items through

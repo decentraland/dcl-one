@@ -2158,8 +2158,9 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     assert_eq!(cache, "no-cache");
     selling.denylist.set_remote(listed, Vec::<String>::new());
 
-    // Block only profile lookup. The ranking still answers, and the same page
-    // can include profiles again as soon as the database releases the lock.
+    // Block only profile lookup. The ranking and the feeds still answer, within the profile
+    // seek's bound and without profiles, and the same page can include profiles again as soon
+    // as the database releases the lock.
     selling.readers.clear();
     let mut lock = pool.begin().await.unwrap();
     sqlx::query("LOCK TABLE content.active_pointers IN ACCESS EXCLUSIVE MODE")
@@ -2169,6 +2170,17 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     let (body, cache) = get_cached(app(), creators_uri).await;
     assert_eq!(creator_profile(&body), Value::Null);
     assert_eq!(cache, "public,max-age=60,s-maxage=60");
+    for uri in &feeds[..2] {
+        let started = std::time::Instant::now();
+        let (body, cache) = get_cached(app(), uri).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{uri} waited {:?} on the locked profiles",
+            started.elapsed()
+        );
+        assert_eq!(creator_profile(&body), Value::Null, "{uri}: {body}");
+        assert_eq!(cache, "no-cache", "{uri}");
+    }
     lock.rollback().await.unwrap();
     let (body, cache) = get_cached(app(), creators_uri).await;
     assert_eq!(creator_profile(&body)["name"], "Creatorname");

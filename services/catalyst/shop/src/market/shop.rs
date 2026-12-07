@@ -55,8 +55,6 @@ use recommendations::{
 use recommendations::{MIN_PERSONAL_ROWS, personal_rows};
 pub use recommendations::{aggregate_sales, rank_trending};
 
-#[cfg(test)]
-use crate::content::Denylist;
 use crate::types::{ASSET_TYPE_ERC20, ASSET_TYPE_USD_PEGGED_MANA, ManaUsdRate};
 use std::collections::{HashMap, HashSet};
 
@@ -80,8 +78,6 @@ use super::items::{
 };
 use super::readers::{self, Ttl, memoized_holding};
 use super::search::CreatorProfile;
-#[cfg(test)]
-use super::search::creator_profiles;
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
     ApiError, ChainId, DataTotal, Network, Params, body_shapes_for_genders, emote_play_mode_clause,
@@ -1566,8 +1562,9 @@ fn body_of(v: impl Serialize) -> Result<Value, ApiError> {
     serde_json::to_value(v).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
-/// A grouped browse read carries its creators' profiles, read on the
-/// listing snapshot for the page's creators only ([`page_creator_profiles`]).
+/// A grouped browse read carries its creators' profiles, read after the
+/// listing snapshot is released, for the page's creators only
+/// ([`page_creator_profiles`]).
 pub async fn get_unified_catalog(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,
@@ -1593,11 +1590,12 @@ pub async fn get_unified_catalog(
             .await
             .and_then(|(data, total)| body_of(DataTotal { data, total })),
     };
+    let sources = read.sources();
+    drop(read);
     let profiles = match (&result, with_profiles) {
-        (Ok(body), true) => page_creator_profiles(&state, &mut read, body).await,
+        (Ok(body), true) => page_creator_profiles(&state, &sources, body).await,
         _ => None,
     };
-    drop(read);
     match result {
         Ok(body) => with_creator_profiles(body, profiles.as_ref()),
         Err(e) => readers::index_api_error(e),
@@ -1728,8 +1726,9 @@ pub async fn get_trending_catalog(
         Ok(body) => body,
         Err(e) => return e.into_response(),
     };
-    let profiles = page_creator_profiles(&state, &mut read, &body).await;
+    let sources = read.sources();
     drop(read);
+    let profiles = page_creator_profiles(&state, &sources, &body).await;
     // The page answers only while the sales it ranked are still published.
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
@@ -1737,21 +1736,18 @@ pub async fn get_trending_catalog(
     with_creator_profiles(body, profiles.as_ref())
 }
 
-/// The profiles of the creators of `body`'s rows, read on the page's snapshot
-/// (`search::page_profiles`). `None` when that read fails: the page then answers
-/// without inline profiles, and its cards ask `/lambdas/profiles`.
+/// The profiles of the creators of `body`'s rows, read by `sources`' bounded
+/// page seek (`search::ranked_profiles`) with no connection of the page held.
+/// `None` when it can't answer in time: the page then answers without inline
+/// profiles, and its cards ask `/lambdas/profiles`.
 async fn page_creator_profiles(
-    state: &MarketplaceState,
-    read: &mut CatalogueRead,
+    state: &SharedState,
+    sources: &str,
     body: &Value,
 ) -> Option<HashMap<String, CreatorProfile>> {
-    match super::search::page_profiles(state, &mut read.tx, &page_creators(body)).await {
-        Ok(profiles) => Some(profiles),
-        Err(error) => {
-            tracing::warn!(%error, "creator profiles unavailable; the page answers without them");
-            None
-        }
-    }
+    let mut creators: Vec<String> = page_creators(body).into_iter().collect();
+    creators.sort_unstable();
+    super::search::ranked_profiles(state, sources, &creators).await
 }
 
 /// The creators of `body`'s rows, lowercase.
@@ -2822,8 +2818,6 @@ mod tests {
             total: 2,
         })
         .unwrap();
-        let directory = json!([{ "address": "0xaa", "entity_id": "bafyquack", "name": "Quack", "face": null, "claimed": true, "names": ["Quack"], "items": 2, "collections": 1 }]);
-        let denylist = Denylist::default();
         assert!(
             page["data"]
                 .as_array()
@@ -2832,29 +2826,25 @@ mod tests {
                 .all(|r| r.get("creatorProfile").is_none()),
             "a memoized page carries no profile"
         );
-        let wanted: HashSet<String> = ["0xaa", "0xcc"].map(String::from).into();
+        let profiles = HashMap::from([(
+            "0xaa".to_string(),
+            CreatorProfile {
+                name: "Quack".into(),
+                face: None,
+                claimed: true,
+            },
+        )]);
         let mut body = page.clone();
-        name_creators(&mut body, &creator_profiles(&directory, &wanted, &denylist));
+        name_creators(&mut body, &profiles);
         assert_eq!(
             body["data"][0]["creatorProfile"],
-            json!({ "name": "Quack", "face": null, "claimed": true })
+            json!({ "name": "Quack", "face": null, "claimed": true }),
+            "a row's creator is matched in lowercase"
         );
         assert!(
             body["data"][1].get("creatorProfile").is_none(),
             "an unknown creator is left to the client: {}",
             body["data"][1]
-        );
-        // A profile denylisted since the page was memoized leaves the next response, as
-        // /lambdas/profiles leaves it out.
-        denylist.set_remote(
-            "https://registry.example/denylist",
-            ["bafyquack".to_string()],
-        );
-        let mut body = page.clone();
-        name_creators(&mut body, &creator_profiles(&directory, &wanted, &denylist));
-        assert_eq!(
-            body["data"][0]["creatorProfile"],
-            json!({ "name": "", "face": null, "claimed": false })
         );
     }
 
