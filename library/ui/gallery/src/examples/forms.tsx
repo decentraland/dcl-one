@@ -40,6 +40,22 @@ function SearchBarDemo({ initial }: { initial: string }) {
   )
 }
 
+function WebSearchBarDemo({ initial }: { initial: string }) {
+  const [value, setValue] = useState(initial)
+  return (
+    <SearchBar
+      appearance="web"
+      role="searchbox"
+      label="Search places"
+      placeholder="Search places"
+      value={value}
+      onValueChange={setValue}
+      onClear={() => setValue('')}
+      leading={<GeneralSearch />}
+    />
+  )
+}
+
 function HudSearchBarDemo({
   variant,
   fieldSize,
@@ -582,6 +598,16 @@ export const formEntries: GalleryEntry[] = [
         id: 'value',
         title: 'With a value and the clear button',
         render: () => <SearchBarDemo initial="Genesis" />
+      },
+      {
+        id: 'web',
+        title: 'Web (Figma searchbar-semi-transparent): empty and with a value',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <WebSearchBarDemo initial="" />
+            <WebSearchBarDemo initial="Genesis" />
+          </div>
+        )
       },
       {
         id: 'hud',

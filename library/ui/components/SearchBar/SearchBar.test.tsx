@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -133,5 +133,110 @@ describe('when a default SearchBar gets a leading visual', () => {
     expect(root).not.toHaveAttribute('data-variant')
     expect(root).not.toHaveAttribute('data-size')
     expect(screen.getByRole('button', { name: 'Clear search' })).toHaveTextContent('×')
+  })
+})
+
+function Web({ initial = '', onOuterKeyDown }: { initial?: string; onOuterKeyDown?: (key: string) => void }) {
+  const [value, setValue] = useState(initial)
+  return (
+    <div onKeyDown={(event) => onOuterKeyDown?.(event.key)}>
+      <SearchBar
+        appearance="web"
+        role="searchbox"
+        label="Search places"
+        placeholder="Search places"
+        value={value}
+        onValueChange={setValue}
+        onClear={() => setValue('')}
+        leading={<svg data-testid="magnifier" />}
+      />
+    </div>
+  )
+}
+
+describe('when a SearchBar takes the web appearance', () => {
+  it('should wrap a named search field in a label, with the leading visual hidden from assistive technology', () => {
+    render(<Web />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    expect(field.parentElement!.tagName).toBe('LABEL')
+    expect(field).toHaveAttribute('placeholder', 'Search places')
+    expect(screen.getByTestId('magnifier').parentElement).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it("should draw Figma's clear disc only while the field has a value", async () => {
+    render(<Web />)
+    expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument()
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search places' }), 'plaza')
+    const clear = screen.getByRole('button', { name: 'Clear search' })
+    expect(clear.querySelector('svg circle')).not.toBeNull()
+    expect(clear).not.toHaveTextContent('×')
+  })
+
+  it('should empty the field from the clear button and keep the caret in it', async () => {
+    render(<Web initial="plaza" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    expect(field).toHaveValue('')
+    expect(field).toHaveFocus()
+  })
+
+  it('should empty a field with a value on Escape and keep that Escape from the page', async () => {
+    const outer = vi.fn()
+    render(<Web initial="plaza" onOuterKeyDown={outer} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    field.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(field).toHaveValue('')
+    expect(outer).not.toHaveBeenCalledWith('Escape')
+  })
+
+  it.each([
+    ['isComposing', { isComposing: true }],
+    ['keyCode 229', { keyCode: 229 }]
+  ])('should leave an Escape of an IME composition (%s) to the composition', (_name, init) => {
+    const outer = vi.fn()
+    render(<Web initial="にほ" onOuterKeyDown={outer} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    const notCancelled = fireEvent.keyDown(field, { key: 'Escape', code: 'Escape', ...init })
+    expect(field).toHaveValue('にほ')
+    expect(notCancelled).toBe(true)
+    expect(outer).toHaveBeenCalledWith('Escape')
+  })
+
+  it('should leave Escape to the page when the field is empty', async () => {
+    const outer = vi.fn()
+    render(<Web onOuterKeyDown={outer} />)
+    screen.getByRole('searchbox', { name: 'Search places' }).focus()
+    await userEvent.keyboard('{Escape}')
+    expect(outer).toHaveBeenCalledWith('Escape')
+  })
+
+  it('should keep typing whitespace as the value and Enter as a plain key', async () => {
+    const outer = vi.fn()
+    render(<Web onOuterKeyDown={outer} />)
+    const field = screen.getByRole('searchbox', { name: 'Search places' })
+    await userEvent.type(field, '   {Enter}')
+    expect(field).toHaveValue('   ')
+    expect(outer).toHaveBeenCalledWith('Enter')
+  })
+})
+
+describe('when a hud SearchBar with a value takes Escape', () => {
+  it('should keep its value: the HUD session owns Escape', async () => {
+    const outer = vi.fn()
+    const Demo = () => {
+      const [value, setValue] = useState('moj')
+      return (
+        <div onKeyDown={(event) => outer(event.key)}>
+          <SearchBar appearance="hud" label="Search friends" value={value} onValueChange={setValue} onClear={() => setValue('')} />
+        </div>
+      )
+    }
+    render(<Demo />)
+    const field = screen.getByRole('textbox', { name: 'Search friends' })
+    field.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(field).toHaveValue('moj')
+    expect(outer).toHaveBeenCalledWith('Escape')
   })
 })

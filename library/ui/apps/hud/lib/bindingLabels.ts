@@ -161,9 +161,16 @@ export const isEditableTarget = (t: EventTarget | null | undefined): boolean =>
 export const isSliderTarget = (t: EventTarget | null | undefined): boolean =>
   t instanceof HTMLInputElement && t.type === 'range'
 
+/** Is this keydown part of an IME composition? Shortcuts in a text field skip it. */
+export const isComposingKey = (e: Partial<Pick<KeyboardEvent, 'isComposing' | 'keyCode'>>): boolean =>
+  e.isComposing === true || e.keyCode === 229
+
 /** Does this keydown mean cancel? Matches the physical `code`; the `key` fallback keeps
  *  synthetic events that only set `key` (tests) working while Escape is the cancel key. */
-export function isCancelKey(e: Pick<KeyboardEvent, 'key' | 'code'> & { target?: EventTarget | null }): boolean {
+export function isCancelKey(e: Pick<KeyboardEvent, 'key' | 'code'> & Partial<Pick<KeyboardEvent, 'isComposing' | 'keyCode'>> & { target?: EventTarget | null }): boolean {
+  // A key of an IME composition (Chromium reports its last keydown as keyCode 229) belongs to the
+  // composition: Escape there cancels the candidate, never the field or a layer.
+  if (isComposingKey(e)) return false
   // Inside a text field a printable key is typing, never cancel — only a non-printing
   // cancel key (Escape, an F-key…) may close/blur from within one. A slider types nothing.
   if (e.key.length === 1 && isEditableTarget(e.target) && !isSliderTarget(e.target)) return false

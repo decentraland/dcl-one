@@ -14988,7 +14988,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/SearchField.tsx",
-      "sha256": "113469a30019aa9bfffb781d443aa8ea969a2bc61c47d29dbee9298852dc3f73"
+      "sha256": "ed4ef8dd577d7831ff5c48c531612aa2076a23379815ccb6146e269da5c93859"
     },
     {
       "path": "library/ui/apps/hud/design/Select.tsx",
@@ -16012,11 +16012,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "49000cf2ad6f629637d10dd55056bf9636a8caf003ddc1a33f9b8a782fffe802"
+      "sha256": "207686eecbd327498cdfbba483028a479cce6b36c4384c2bb713d00c925f759d"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
-      "sha256": "5b43853ba52bf2d3615be0d59c0edf9d56a0910c19489e63f8fea96b1924628e"
+      "sha256": "705ac5dd21ad14ce74396b8c94a71a1b42d3b0ccb5b79b158ebadb1ae4af6aef"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.tsx",
@@ -16404,7 +16404,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "d122b8b2238cd04f391667a79b31eb2f574ff8be6c409cd0d2a94db1cafc2909"
+      "sha256": "df915d33c56420dddd1e9c349567b13d5953c2b67718ba6454b7085fd96e2211"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -16484,7 +16484,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/cancelKey.test.ts",
-      "sha256": "0ff4076d5e415178ab088270681186aeb6ae90979fb6756f0bbaac62256e3de5"
+      "sha256": "6e475b23d5b93c696b94a19aab8117c79220ea8e08433b9682b1e1e1c3d5dfbe"
     },
     {
       "path": "library/ui/apps/hud/test/chatMessageText.test.tsx",
@@ -17144,7 +17144,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "6aba624ac08de5d1b0ae53ae2cdde550629c5b07d8c54256452d875c9b91254c"
+      "sha256": "96815ace97662af069e414e45b892b46896adf32b5639ecc0eef921a6b296f71"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
@@ -17204,7 +17204,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/searchField.test.tsx",
-      "sha256": "6f41d23d7c4d842bea4b8ce04faf5be6a8e0997c8a88d2bf2f169e2f44434f19"
+      "sha256": "ee4a853ca490618cad18dc8ea07ba0ac670a738ea8630104607927d9336cec40"
     },
     {
       "path": "library/ui/apps/hud/test/select.test.tsx",
@@ -18956,7 +18956,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "sha256": "2dda3dbb050799161c4a433ce67819d1e02d543c130d61c833524d77648f0ac4"
+      "sha256": "eafec23ecf7123831f73b0ae03f1d828facb160ed0a5795a7c71948250c71b33"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
@@ -19804,11 +19804,11 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.module.css",
-      "sha256": "27e3c82954274c5c804da991f7c39cc737f779a62208abe95db2848c246dd540"
+      "sha256": "f54339dd0205da878d6a2d5ca408107f5b57106484cd4aee99a582f14f63eceb"
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "f15fba57d074c9e6bf22cd084ff8b29e681713bddc6aeb6a09248c3af212ba4c"
+      "sha256": "e2030a3132a258af4d2bc73a61e2acb09c7c5228be3301b236915dc8091ba251"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
@@ -25050,6 +25050,21 @@
     },
     {
       "from": "library/ui/apps/hud/design/SearchField.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/SearchField.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/SearchField.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/SearchField.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -58889,6 +58904,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/placesBrowser.test.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/popupLayers.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -70920,32 +70950,32 @@
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
       "kind": "test:runtime"
     },
     {
