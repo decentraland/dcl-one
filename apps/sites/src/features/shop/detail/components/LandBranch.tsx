@@ -70,6 +70,7 @@ import plazaIcon from "./landbranch-assets/plaza.svg";
 import roadIcon from "./landbranch-assets/road.svg";
 import districtIcon from "./landbranch-assets/district.svg";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import "./landbranch.css";
 import "./landpdp.css";
 
@@ -949,30 +950,36 @@ function HistoryTable({ title, columns, rows, page, total, perPage, onPage, test
 const SALES_PER_PAGE = 5;
 const SALE_TYPE: Record<string, string> = { order: "Listing", bid: "Bid", mint: "Mint" };
 
+/** The cache prefix of every page of one history: its query key without the page. */
+const historyPrefix = (key: readonly unknown[]) => `${JSON.stringify(key).slice(0, -1)},`;
+
 /**
- * A later page of a history that came back empty while the history still has rows (its total shrank under it):
- * back to the last page that holds rows, read afresh (`setRound` keys a new read), so the table never says there is
- * nothing left.
+ * A page of a history that came back empty while the history still has rows before it (its total shrank under it):
+ * every cached page of that history is dropped, so no later mount reads the old total either, and the table goes
+ * back to the last page that holds rows, read afresh. Only the current page's own answer counts, never the previous
+ * page's that `keepPrevious` shows meanwhile.
  */
-function useStayInRange(answered: boolean, rows: number, total: number, page: number, perPage: number, setPage: (page: number) => void, setRound: (bump: (round: number) => number) => void) {
+function useStayInRange(read: { data: unknown; isPlaceholder?: boolean }, rows: number, total: number, page: number, perPage: number, history: readonly unknown[], setPage: (page: number) => void) {
+  const answered = read.data !== undefined && !read.isPlaceholder;
+  const last = Math.max(1, Math.ceil(total / perPage));
+  const prefix = historyPrefix(history);
   useEffect(() => {
-    if (!answered || rows > 0 || total <= 0 || page <= 1) return;
-    setPage(Math.max(1, Math.ceil(total / perPage)));
-    setRound((round) => round + 1);
-  }, [answered, rows, total, page, perPage, setPage, setRound]);
+    if (!answered || rows > 0 || total <= 0 || last >= page) return;
+    setPage(last);
+    invalidateShopQueries(prefix);
+  }, [answered, rows, total, last, page, prefix, setPage]);
 }
 
 function TransactionHistory({ contractAddress, tokenId }: { contractAddress: string; tokenId: string }) {
   const [page, setPage] = useState(1);
-  const [round, setRound] = useState(0);
   const sales = useShopQuery(
-    ["land-sales", contractAddress, tokenId, page, round],
+    ["land-sales", contractAddress, tokenId, page],
     (signal) => shopClient().market.sales<{ data?: Sale[]; total?: number }>({ contractAddress, tokenId, first: SALES_PER_PAGE, skip: (page - 1) * SALES_PER_PAGE }, { signal }),
     { keepPrevious: true },
   );
   const rows = sales.data?.data ?? [];
   const total = sales.data?.total ?? 0;
-  useStayInRange(!!sales.data, rows.length, total, page, SALES_PER_PAGE, setPage, setRound);
+  useStayInRange(sales, rows.length, total, page, SALES_PER_PAGE, ["land-sales", contractAddress, tokenId], setPage);
   // Figma's pdp-sales-table stands under the activity for every LAND: once read, a history with no sales at all says so.
   if (!rows.length) {
     if (!sales.error && (!sales.data || total > 0)) return null;
@@ -1030,9 +1037,8 @@ function RentalHistory({
   failed?: (retry: () => void) => ReactNode;
 }) {
   const [page, setPage] = useState(1);
-  const [round, setRound] = useState(0);
   const history = useShopQuery(
-    ["land-rental-history", contractAddress, tokenId, page, round],
+    ["land-rental-history", contractAddress, tokenId, page],
     (signal) =>
       fetchRentalListings(
         // every rental of this LAND (`history`), newest first, paged by offset as the rentals service reads it
@@ -1043,7 +1049,7 @@ function RentalHistory({
   );
   const rows = history.data?.results ?? [];
   const total = history.data?.total ?? 0;
-  useStayInRange(!!history.data, rows.length, total, page, RENTALS_PER_PAGE, setPage, setRound);
+  useStayInRange(history, rows.length, total, page, RENTALS_PER_PAGE, ["land-rental-history", contractAddress, tokenId], setPage);
   if (!rows.length) {
     if (history.error) return failed ? <>{failed(history.refetch)}</> : null;
     return history.data && total === 0 ? <>{empty}</> : null;

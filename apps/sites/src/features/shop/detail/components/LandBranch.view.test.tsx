@@ -206,6 +206,35 @@ describe("the LAND page", () => {
       await waitFor(() => expect(firstPageReads).toBe(2));
       await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
       expect(screen.queryByText("No rentals yet")).toBeNull();
+      // the shrunk history stays shrunk: back on Rentals after Offers, the old total is not read from the cache
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      await waitFor(() => expect(within(screen.getByTestId("land-rentals")).getAllByRole("row")).toHaveLength(6));
+      expect(screen.queryByText(/of 6/)).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Latest rentals pages" })).toBeNull();
+    });
+
+    it("reads the page it goes back to once, when that page is not the first", async () => {
+      const rentals = Array.from({ length: 11 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+      const offsets: string[] = [];
+      renderLand({
+        answers: {
+          ...NO_ACTIVITY,
+          // eleven rentals until page 3 is read, which finds ten
+          "/v1/rentals-listings": (url: URL) => {
+            const offset = url.searchParams.get("offset") ?? "0";
+            offsets.push(offset);
+            if (offset === "10") return { ok: true, data: { results: [], total: 10 } };
+            return { ok: true, data: { results: rentals.slice(Number(offset), Number(offset) + 5), total: offset === "0" ? 11 : 10 } };
+          },
+        },
+      });
+      await screen.findByText("There are no offers yet");
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText(/Showing 1-5\s+of 11/)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "3" }));
+      expect(await screen.findByText(/Showing 6-10\s+of 10/)).toBeInTheDocument();
+      expect(offsets).toEqual(["0", "10", "5"]);
     });
 
     it("lists every rental of the LAND, newest first, a page at a time by offset", async () => {
