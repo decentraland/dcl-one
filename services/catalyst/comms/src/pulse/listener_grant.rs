@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn clip_cuts_dedupes_and_reports() {
+    fn clip_cuts_and_reports() {
         let s = scope(vec![rect(0, 0, 1, 1), rect(2, 0, 3, 0)]);
         let (inside, cut) = s.clip(&aoi(vec![rect(0, 0, 1, 1)]));
         assert!(!cut);

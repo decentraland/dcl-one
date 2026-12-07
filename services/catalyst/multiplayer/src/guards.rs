@@ -4,8 +4,8 @@
 //! so neither fresh joins nor retries starve), a cap on scene pods, a cap on a scene's parcels
 //! (the largest scene this controller hosts), the caches of entities known not to be
 //! multiplayer or too large (an entity hash's metadata never changes), and the scenes whose pod
-//! failed since their room last emptied. The failure cooldown itself is held in the cluster: a failed pod is kept,
-//! stamped `failed-at`, until it ends (`controller`).
+//! failed since their room last emptied. The failure cooldown itself is held in the cluster: a
+//! failed pod is kept, stamped `failed-at`, until it ends (`controller`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};

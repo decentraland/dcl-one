@@ -898,8 +898,38 @@ async fn granted_updates_are_bounded_by_the_grant_not_the_budget() {
     );
     assert_eq!(observed(&srv).len(), 4);
 
+    let (action, _) = update(
+        &mut srv,
+        aoi(REALM, vec![rect(0, 0, 0, 1), rect(1, 0, 1, 1)]),
+        3_000,
+    );
+    assert_eq!(
+        action,
+        Action::Applied,
+        "disjoint rects naming the whole grant over the budget"
+    );
+    assert_eq!(observed(&srv).len(), 4);
+
+    let mut area = aoi(REALM, vec![rect(0, 0, 1, 1)]);
+    area.push(SceneListenerAoi {
+        realm: "other.dcl.eth".into(),
+        parcel_rects: vec![rect(0, 0, 9, 9)],
+    });
+    let (action, metrics) = update(&mut srv, area, 4_000);
+    assert_eq!(
+        action,
+        Action::Applied,
+        "another realm with the budget waived"
+    );
+    assert!(observed(&srv).iter().all(|(realm, _)| realm == REALM));
+    assert_eq!(observed(&srv).len(), 4);
+    assert!(
+        metrics.contains("pulse_scene_listener_aoi_clipped_total 1"),
+        "{metrics}"
+    );
+
     let repeats = |n| aoi(REALM, (0..n).map(|_| rect(0, 0, 0, 0)).collect());
-    let (action, _) = update(&mut srv, repeats(4), 3_000);
+    let (action, _) = update(&mut srv, repeats(4), 5_000);
     assert_eq!(action, Action::Applied, "repeats up to the grant's area");
     assert_eq!(observed(&srv).len(), 1);
 
