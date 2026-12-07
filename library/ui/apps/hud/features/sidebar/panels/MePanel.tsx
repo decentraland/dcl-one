@@ -1,5 +1,5 @@
 // MePanel — the panel the Me button opens: the player's name, the wallet address and the invite link to
-// copy, the player's own pages, and the ways out, as unity-explorer's ProfileMenu draws them (no picture). The bar places it and closes it; every action comes in
+// copy, the player's own pages, and the ways out, as unity-explorer's profile menu draws them (no picture). The bar places it and closes it; every action comes in
 // by props, and a row whose action the bar does not pass is not drawn.
 
 import { useEffect, useRef, useState } from 'react'

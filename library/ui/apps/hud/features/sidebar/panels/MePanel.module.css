@@ -1,4 +1,4 @@
-/* unity-explorer's ProfileMenu: 8px between the head, the dividers and the row groups, where the other
+/* As unity-explorer's profile menu: 8px between the head, the dividers and the row groups, where the other
    navigation panels keep 16px. The class is doubled to outrank the MenuPanel's own `div.root`. */
 .root.root {
   gap: 8px;

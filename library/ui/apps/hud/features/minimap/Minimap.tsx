@@ -389,10 +389,21 @@ export const Minimap = memo(function Minimap({
         <span className={styles.title}>{sceneTitle || 'Empty parcel'}</span>
         <div className={styles.actions}>
           {(minimap.restrictions.length > 0 || minimap.sceneBan != null) && <SceneRestrictions restrictions={minimap.restrictions} ban={minimap.sceneBan} />}
+          {donate.visible && (
+            <button
+              type="button"
+              className={`${styles.iconButton} ${styles.favourite}`}
+              onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}
+              aria-label="Tip this scene's creator"
+              title="Tip this scene's creator"
+            >
+              <img className={styles.tipIcon} src={tipIcon} alt="" />
+            </button>
+          )}
           {linkRealm != null && (
             <button
               type="button"
-              className={styles.iconButton}
+              className={`${styles.iconButton} ${styles.favourite}`}
               onClick={toggleFavourite}
               disabled={currentPlace == null}
               aria-label="Favorite"
@@ -404,26 +415,15 @@ export const Minimap = memo(function Minimap({
               />
             </button>
           )}
-          {donate.visible && (
-            <button
-              type="button"
-              className={styles.iconButton}
-              onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}
-              aria-label="Tip this scene's creator"
-              title="Tip this scene's creator"
-            >
-              <img className={styles.tipIcon} src={tipIcon} alt="" />
-            </button>
-          )}
           <div className={styles.settings} ref={settingsRef}>
             <button
               type="button"
-              className={styles.iconButton}
+              className={`${styles.iconButton} ${styles.menuButton}`}
               onClick={() => setSettingsOpen((v) => !v)}
               aria-label="Minimap settings"
               aria-expanded={settingsOpen}
             >
-              <Kebab size={16} r={1.8} vertical />
+              <Kebab size={19} r={2.4} vertical />
             </button>
             {settingsOpen && (
               <MinimapSettings

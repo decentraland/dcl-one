@@ -1,5 +1,5 @@
 // explorer-automation `SkyboxTests` (2): the Night/Day footer of the minimap, as unity-explorer's
-// minimap draws it (`SkyboxTimePresenter`): the time of day beside a Night/Day button, which shows
+// minimap draws it: the time of day beside a Night/Day button, which shows
 // and hides the Auto switch and the time slider.
 //
 // | Unity test                 | Here                                                              | Class   |

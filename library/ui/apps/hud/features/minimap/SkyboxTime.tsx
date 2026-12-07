@@ -1,4 +1,4 @@
-// SkyboxTime — the minimap's Night/Day footer, as unity-explorer's SkyboxTimePresenter draws it: the
+// SkyboxTime — the minimap's Night/Day footer, as unity-explorer's minimap draws it: the
 // time of day beside its button; the button shows or hides the Auto switch and the time slider.
 // Auto lets the engine's day cycle run and locks the slider; where the scene holds the time of day
 // both are off.

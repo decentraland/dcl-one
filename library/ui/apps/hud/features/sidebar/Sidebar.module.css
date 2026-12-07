@@ -18,7 +18,7 @@
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-start;
-  padding: 13px 0 18.5px 10px; /* the bottom group's last button 18.5px from the bottom, measured on Unity's captures */
+  padding: 13px 0 18.5px 10px; /* the bottom group's last button 18.5px from the bottom */
   box-sizing: border-box;
   /* the world between the two groups takes the pointer */
   pointer-events: none;

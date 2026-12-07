@@ -1,5 +1,5 @@
-/* The HUD minimap: a 270px panel beside the navigation bar, laid out as unity-explorer's Minimap
-   prefab: a header row 16.5px from the top, the parcel row 13px under it, the 240x238 map 22.5px
+/* The HUD minimap: a 270px panel beside the navigation bar, laid out as unity-explorer's
+   minimap: a header row 16.5px from the top, the parcel row 13px under it, the 240x238 map 22.5px
    under that, then a rule and the Night/Day footer 12px apart, 12px from the bottom. Collapsed,
    the map is left out.
 
@@ -121,10 +121,17 @@
   border-radius: var(--r-xs);
 }
 
-.iconButton:hover::before,
-/* The menu's button is lit while its menu is open. */
-.settings > .iconButton[aria-expanded='true']::before {
+.iconButton:hover::before {
   background: var(--fill-5);
+}
+
+/* Right of the place name, 4px apart: the tip and the favourite 18px wide, the menu's button 16px. */
+.favourite {
+  width: 18px;
+}
+
+.menuButton {
+  width: 16px;
 }
 
 .collapse {
