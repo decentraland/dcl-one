@@ -5,7 +5,7 @@ import { beginTick } from '../src/clock'
 import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_ASK_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
 import { GroundHit, nextSteepContact, rayGroundHeight, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
-import { replyVelocity, resyncMove } from '../src/horizontal'
+import { replyVelocity, resyncMove, sentSlideOf } from '../src/horizontal'
 import { alongFace, intoFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
 import { DT, nextSlopeFacingX, on, Player } from './player'
@@ -578,17 +578,35 @@ test('after the engine takes the move over as the avatar leaves a steep face, th
   }
 })
 
-test('after the engine takes the move over, the move loses only the part of what the avatar moved at along the last slide, up to that slide', () => {
+test('after the engine takes the move over, the move loses only the part of what the avatar moved at along the last slide, up to that slide, and none while the avatar rises', () => {
   // the last slide: 5 m/s along (0.6, 0.8); across it, (-0.8, 0.6)
   const slide = { x: 3, z: 4 }
-  const moved = (along: number, across: number) => ({ x: 0.6 * along - 0.8 * across, z: 0.8 * along + 0.6 * across })
-  const is = (along: number, across: number, left: { x: number, z: number }, name: string) => {
-    const move = resyncMove(moved(along, across), slide)
+  const moved = (along: number, across: number, y = 0) => Vector3.create(0.6 * along - 0.8 * across, y, 0.8 * along + 0.6 * across)
+  const is = (along: number, across: number, left: { x: number, z: number }, name: string, y = 0) => {
+    const move = resyncMove(moved(along, across, y), slide)
     assert.ok(nearXZ(move, left.x, left.z), `${name}: move (${move.x}, ${move.z}), not (${left.x}, ${left.z})`)
   }
   is(2, 1, moved(0, 1), 'a blocked slide: only its 2 m/s go')
   is(-1, 1, moved(-1, 1), 'a move against the slide: nothing goes')
   is(7, 1, moved(2, 1), 'faster than the slide: its 5 m/s go')
+  is(2, 1, moved(0, 1), 'descending', -3)
+  // a reply with a slide never rises, so a rise holds none of it
+  is(2, 1, moved(2, 1), 'rising: nothing goes', 0.5)
+})
+
+test('a published reply sends its slide scaled as its horizontal velocity was on the way out', () => {
+  // the slide (3, 4) in a reply composed at (6, 8)
+  const slide = { x: 3, z: 4 }
+  const composed = { x: 6, z: 8 }
+  const is = (published: Vector3, x: number, z: number, name: string, from = composed) => {
+    const p = sentSlideOf(slide, from, published)
+    assert.ok(nearXZ(p, x, z), `${name}: slide (${p.x}, ${p.z}), not (${x}, ${z})`)
+  }
+  is(Vector3.create(6, -2, 8), 3, 4, 'no cap: all of the slide')
+  is(Vector3.create(4.8, -1.6, 6.4), 2.4, 3.2, 'the speed cap scales the horizontal by 0.8: so does the slide')
+  is(Vector3.create(0, 0, 0), 0, 0, 'the zero snap: no slide')
+  is(Vector3.create(1e-9, 0, 0), 0, 0, 'a composed velocity of about zero: no slide', { x: 1e-9, z: 0 })
+  is(Vector3.create(0, 0, 0), 0, 0, 'a composed velocity that is not a number: no slide', { x: NaN, z: 0 })
 })
 
 test('the ground, or the engine taking the move over, ends a slide: the next face starts from the speed the avatar has', () => {

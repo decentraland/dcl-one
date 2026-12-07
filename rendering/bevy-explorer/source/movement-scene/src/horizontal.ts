@@ -294,27 +294,38 @@ export function replyVelocity(
 // The horizontal velocity down a steep face that the last published reply sent (recordSentSlide).
 const sentSlide: HorizontalVelocity = { x: 0, z: 0 };
 
-// Records the slide's part of the published velocity `v`: this tick's slide (slideVelocity), cut as the reply's
-// horizontal velocity was on its way out (capSpeed, the zero snap).
+// Records the slide's part of the published velocity `v` (sentSlideOf).
 export function recordSentSlide(v: Vector3) {
-  const composed = Math.hypot(horizontalVelocity.x, horizontalVelocity.z);
-  const f = composed > 0 ? Math.hypot(v.x, v.z) / composed : 0;
-  const slide = slideVelocity();
-  sentSlide.x = slide.x * f;
-  sentSlide.z = slide.z * f;
+  sentSlideOf(slideVelocity(), horizontalVelocity, v, sentSlide);
+}
+
+// Below this horizontal speed the composed reply gives no scale for its slide (m/s).
+const COMPOSED_MIN = 1e-6;
+
+// The slide's part of a published reply, into `out`: the slide `slide` scaled as the reply's composed horizontal velocity
+// `composed` was on its way out to the published velocity `published` (capSpeed, the zero snap). A composed velocity of
+// about zero, or one that is not a number, gives none.
+export function sentSlideOf(
+  slide: HorizontalVelocity, composed: HorizontalVelocity, published: HorizontalVelocity,
+  out: HorizontalVelocity = { x: 0, z: 0 },
+): HorizontalVelocity {
+  const size = Math.hypot(composed.x, composed.z);
+  const f = size > COMPOSED_MIN ? Math.hypot(published.x, published.z) / size : 0;
+  out.x = slide.x * f;
+  out.z = slide.z * f;
+  return out;
 }
 
 // The move velocity the horizontal model goes on from after the engine took the move over (horizontalResync): the
-// horizontal velocity the avatar moved at, `actual`, less the slide the last reply sent, `sent` (recordSentSlide),
-// which the engine applied with it. The vertical model takes the slide's speed from `actual.y` (resyncVertical,
-// slideResync), and this tick's reply sends its own slide, so the move keeps none of the last one. What goes is the
-// part of `actual` along `sent`, from none to all of `sent`: a blocked slide takes off less, and a reply that sent no
-// slide (from the air, or while an air jump holds the height) leaves the move all of `actual`.
-export function resyncMove(actual: HorizontalVelocity, sent: HorizontalVelocity): HorizontalVelocity {
+// velocity the avatar moved at, `actual`, less the slide the last reply sent, `sent` (recordSentSlide); the vertical
+// model takes the slide's speed from `actual.y` (slideResync) and this tick's reply sends its own. An approximation: the
+// engine applied a request other than the last reply, so only the part of `actual` along `sent` goes, at most the speed
+// of `sent`, and none while the avatar rises, as a reply with a slide never rises.
+export function resyncMove(actual: Vector3, sent: HorizontalVelocity): HorizontalVelocity {
   resynced.x = actual.x;
   resynced.z = actual.z;
   const size = Math.hypot(sent.x, sent.z);
-  if (size > 0) {
+  if (size > 0 && actual.y <= 0) {
     const along = Math.min(size, Math.max(0, (actual.x * sent.x + actual.z * sent.z) / size));
     resynced.x -= along * sent.x / size;
     resynced.z -= along * sent.z / size;

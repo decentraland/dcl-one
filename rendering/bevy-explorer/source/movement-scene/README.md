@@ -71,10 +71,11 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   the avatar off it or an air jump holds the height. Each tick takes the speed the avatar moved
   at short of what the reply moves it at, so a move up, down or along the face gives the slide
   no speed. When the engine takes the move over, the move goes on from the speed the avatar
-  moved at less the slide the last reply sent, which the engine applied: only the part of that
-  speed along the slide goes, up to the slide's speed, so the move carries none of that slide,
-  on the face or off it. After a reply with no slide, such as one from the air or one while an
-  air jump holds the height, the move keeps all of that speed. A slide that leaves a face and
+  moved at less the slide the last reply sent. This is an approximation, since the engine
+  applied a request other than that reply: only the part of that speed along the slide goes,
+  at most the slide's speed, and none while the avatar rises. After a reply with no slide,
+  such as one from the air or one while an air jump holds the height, the move keeps all of
+  that speed. A slide that leaves a face and
   reaches one again within 0.14s, before the ground, a jump or the glider, keeps its speed.
   Sliding, it is in the air for the jump (the coyote time, then the air jump), and the glider
   stays closed. On a face the ground for the air jump is the walkable floor under the centre; a
