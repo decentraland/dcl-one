@@ -231,6 +231,7 @@ describe("/shop/lands", () => {
     ["a malformed amount on leaving the field", "/shop/lands", "1.2.3", (el: HTMLElement) => fireEvent.blur(el), ""],
     ["a malformed amount on Enter", "/shop/lands", "1e", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
     ["a minimum above the maximum", "/shop/lands?minPrice=10&maxPrice=100", "5000", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), "10"],
+    ["a minimum a hair above an 18-decimal maximum", "/shop/lands?maxPrice=2400.999999999999999999", "2401", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" }), ""],
   ])("refuses %s and shows the committed minimum again", async (_case, path, typed, leave, committed) => {
     const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
@@ -260,6 +261,49 @@ describe("/shop/lands", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove 30 days filter" }));
     await waitFor(() => expect(nftReads(client).at(-1)!.getAll("rentalDays")).toEqual(["7"]));
     expect(nftReads(client).at(-1)!.get("isOnRent")).toBe("true");
+  });
+
+  it("lands a pending slider commit before a later filter change, which keeps both", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.pointerUp(slider);
+    fireEvent.click(screen.getByRole("switch", { name: "Adjacent to road" }));
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("adjacentToRoad")).toBe("true"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("adjacentToRoad")]).toEqual(["1", "true"]);
+  });
+
+  it("lets a typed minimum typed after a slider release win over it", async () => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.pointerUp(slider);
+    const min = screen.getByRole("textbox", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: "50" } });
+    fireEvent.keyDown(min, { key: "Enter" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("50"));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(nftReads(client).at(-1)!.get("minPrice")).toBe("50");
+  });
+
+  it.each([
+    ["price", "/shop/lands", "Minimum price", ["1", "3"], "minPrice", "3"],
+    ["plaza", "/shop/lands?minDistanceToPlaza=1&maxDistanceToPlaza=10", "Maximum distance from a plaza", ["8", "6"], "maxDistanceToPlaza", "6"],
+  ])("sends the last release when a %s handle moves again before the first commit", async (_kind, path, name, [first, second], param, expected) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name });
+    fireEvent.change(slider, { target: { value: first } });
+    fireEvent.pointerUp(slider);
+    fireEvent.change(slider, { target: { value: second } });
+    await new Promise((resolve) => setTimeout(resolve, 520));
+    fireEvent.pointerUp(slider);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get(param)).toBe(expected));
+    expect(nftReads(client).some((q) => q.get(param) === first)).toBe(false);
   });
 
   it("reads the list once for a run of keyboard steps on the price slider", async () => {

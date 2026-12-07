@@ -167,8 +167,14 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
     setParams(new URLSearchParams(), { replace: false });
   };
 
+  // The URL every update builds on: the latest one, including an update this render has not seen yet. A slider
+  // commits a moment after its release, from an older render's closure, and must not undo what came since.
+  const latestParams = useRef(params);
+  latestParams.current = params;
+
   const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}) => {
-    const next: LandFilters = { ...filters, ...patch, page: 1 };
+    const current = latestParams.current;
+    const next: LandFilters = { ...landsFiltersFromParams(current), ...patch, page: 1 };
     if (patch.status && !landSortsFor(next.status).includes(next.sort)) next.sort = landSortsFor(next.status)[0]!;
     // Not for Sale has no price filter: its bounds go, so picking another status does not reapply them unseen.
     if (next.status === "unlisted") {
@@ -176,12 +182,13 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
       next.maxPrice = "";
     }
     const q = landsSearch(next);
-    if (isMap) q.set("isMap", "true");
-    if (params.has("owned")) q.set("owned", params.get("owned")!);
+    if (current.get("isMap") === "true") q.set("isMap", "true");
+    if (current.has("owned")) q.set("owned", current.get("owned")!);
     for (const [k, v] of Object.entries(extra)) {
       if (v === null) q.delete(k);
       else q.set(k, v);
     }
+    latestParams.current = q;
     setParams(q, { replace: false });
   };
 
