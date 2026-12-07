@@ -11,8 +11,11 @@
   min-height: 0;
 }
 /* In the lobby's modal (`fit`): the hero and the banner take the content's width, short of 1282 there, and the column
-   scrolls for what doesn't fit under the header; its edge clips the art the banner spills. */
+   scrolls for what doesn't fit under the header; its edge clips the art the banner spills. It reaches 12px left of the
+   content, taken back in padding, so the RESALE NAME grid's left column keeps the ring its scroller bleeds for. */
 .fit {
+  margin-left: -12px;
+  padding-left: 12px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;

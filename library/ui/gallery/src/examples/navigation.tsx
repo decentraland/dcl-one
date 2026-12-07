@@ -842,8 +842,9 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'appearances',
-        title: 'The two appearances, on the second of four pages',
-        note: 'Press a dot to move the current page. The plain look is the one decentraland.org draws under its carousels.',
+        title:
+          'The default and plain appearances, and the yellow tone, on the second of four pages',
+        note: "Press a dot to move the current page. The plain look is the one decentraland.org draws under its carousels. The yellow tone is the Explorer loading screen's.",
         render: () => <PaginationDotsExample />
       }
     ]
@@ -872,6 +873,16 @@ function PaginationDotsExample() {
           current={page}
           onSelect={setPage}
           label="Plain pages"
+        />
+      </div>
+      <div className={layout.strip}>
+        <PaginationDots
+          appearance="lobby"
+          tone="yellow"
+          count={4}
+          current={page}
+          onSelect={setPage}
+          label="Yellow pages"
         />
       </div>
     </div>

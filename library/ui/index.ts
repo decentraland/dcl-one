@@ -169,6 +169,8 @@ export { Panel } from './components/Panel/Panel'
 export type { PanelProps } from './components/Panel/Panel'
 export { RailButton } from './components/RailButton/RailButton'
 export type { RailButtonProps } from './components/RailButton/RailButton'
+export { RangeSlider } from './components/RangeSlider/RangeSlider'
+export type { RangeSliderHandle, RangeSliderProps } from './components/RangeSlider/RangeSlider'
 export { ScrollThumb } from './components/ScrollThumb/ScrollThumb'
 export type { ScrollThumbProps } from './components/ScrollThumb/ScrollThumb'
 export { Slider } from './components/Slider/Slider'
@@ -187,6 +189,8 @@ export type {
   FriendCTAStatus
 } from './components/FriendCTA/FriendCTA'
 
+export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { Modal } from './components/Modal/Modal'

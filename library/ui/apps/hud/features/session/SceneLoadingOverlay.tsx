@@ -2,6 +2,7 @@
 // Driven by the bridge scene's getSceneLoadingUIStream relay. Layout follows unity-explorer's
 // SceneLoadingScreenView: a top bar with LOADING N% over a progress line, and a tips carousel.
 
+import { PaginationDots } from '@dcl/one-ui'
 import { useEffect, useState } from 'react'
 import type { SceneLoadingState } from '@explorer-core/engine/protocol'
 import { keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
@@ -105,19 +106,16 @@ function TipsCarousel({ flagged }: { flagged: LoadingTipAudiences | null }): Rea
           {tip.action != null && <TipAction action={tip.action} snap={snap} />}
         </div>
       </div>
-      <div className={styles.dots} role="tablist" aria-label="Choose a tip">
-          {tips.map((t, i) => (
-            <button
-              key={`${i}:${t.key}`}
-              type="button"
-              role="tab"
-              aria-label={t.title}
-              aria-selected={i === current}
-              className={`${styles.dot} ${i === current ? styles.dotActive : ''}`.trim()}
-              onClick={() => setIndex(i)}
-            />
-          ))}
-      </div>
+      <PaginationDots
+        appearance="lobby"
+        tone="yellow"
+        className={styles.dots}
+        label="Choose a tip"
+        count={count}
+        current={current}
+        onSelect={setIndex}
+        pageLabel={(page) => tips[page - 1].title}
+      />
       <button type="button" className={`${styles.arrow} ${styles.arrowPrev}`} aria-label="Previous tip" onClick={() => step(-1)}>
         <img src={prevTip} alt="" />
       </button>

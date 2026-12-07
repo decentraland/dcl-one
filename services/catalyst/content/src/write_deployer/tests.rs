@@ -1716,7 +1716,6 @@ fn deployer_over_chain(
         ..Default::default()
     };
     let sources = crate::validator::Sources::new(
-        pool.clone(),
         storage.clone(),
         crate::http::Outbound::for_tests(),
         None,
@@ -1949,7 +1948,6 @@ async fn the_signature_check_asks_a_contract_wallet_at_the_entity_time_block() {
     let (storage, tmp) = crate::sync_test_support::temp_storage("deployer-eip1654").await;
     let wallet = Arc::new(SignedInThePast::default());
     let sources = crate::validator::Sources::new(
-        lazy_pool(),
         storage.clone(),
         crate::http::Outbound::for_tests(),
         Some(wallet.clone()),
@@ -1987,7 +1985,6 @@ fn deployer_with_wallet(
     l1_rpc_url: &str,
 ) -> WriteDeployer {
     let sources = crate::validator::Sources::new(
-        lazy_pool(),
         storage.clone(),
         crate::http::Outbound::for_tests(),
         Some(wallet.clone()),

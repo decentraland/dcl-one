@@ -574,6 +574,42 @@ async fn ungated_routes_are_untouched_by_the_fail_closed_gate() {
 }
 
 #[tokio::test]
+async fn scene_bans_with_equal_timestamps_page_by_address() {
+    let Some(pool) = scratch().await else { return };
+    let moderation = super::Moderation::with_social(
+        pool.clone(),
+        Arc::new(crate::interfaces::test_support::StubDirectory::default()),
+    );
+    let scene = tag();
+    sqlx::query(
+        "INSERT INTO social.scene_bans(place_id, banned_address, banned_by, banned_at)
+         SELECT $1, '0x' || lpad(to_hex(i), 40, '0'), 'moderator',
+                timestamp '2026-01-01' + (i % 3) * interval '1 second'
+         FROM generate_series(1, 20) AS i ORDER BY i DESC",
+    )
+    .bind(&scene)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut expected: Vec<u32> = (1..=20).collect();
+    expected.sort_by_key(|&i| (std::cmp::Reverse(i % 3), i));
+    for (page_index, expected_page) in expected.chunks(5).enumerate() {
+        let (addresses, total) = moderation
+            .list_scene_ban_addresses(&scene, 5, i64::try_from(page_index * 5).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(total, 20);
+        assert_eq!(
+            addresses,
+            expected_page
+                .iter()
+                .map(|i| format!("0x{i:040x}"))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test]
 async fn world_ban_keys_on_resolved_scene_id_not_world_name() {
     let Some(pool) = scratch().await else { return };
     let m = super::Moderation::with_social(

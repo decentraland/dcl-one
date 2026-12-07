@@ -53,7 +53,10 @@ use scene_material::{
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
-use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
+use scene_runner::{
+    asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
+    permissions::Permission,
+};
 
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
@@ -84,7 +87,16 @@ static URN_GLIDE: std::sync::LazyLock<EmoteUrn> =
 pub struct AvatarAnimState {
     damped_velocity: Vec3,
     current_emote_min_velocity: f32,
+    /// The timestamp of the local player's full-body emote command that a non-idle movement
+    /// animation holds, with the time (`Time::elapsed_secs_f64`) the hold began.
+    held_emote: Option<(i64, f64)>,
 }
+
+/// Game (virtual) seconds, from the frame the hold starts, that a non-idle movement animation may
+/// hold the local player's requested full-body emote.
+/// A request not taken by then ends unplayed: the player has moved on from the moment it was
+/// asked for. Only taken emotes are broadcast, so remote players never see it.
+const EMOTE_HOLD_LIMIT_SECS: f64 = 1.5;
 
 /// The avatar graph's mask group holding the hips and legs: an upper-body emote clip is added
 /// with this group masked so those bones stay with locomotion.
@@ -798,6 +810,7 @@ pub(crate) fn animate(
             Option<&ForeignAvatar>,
             Option<&mut LastEmoteCommand>,
             Option<Ref<SceneDrivenAnim>>,
+            Has<PrimaryUser>,
         ),
         Without<FrozenPose>,
     >,
@@ -822,6 +835,7 @@ pub(crate) fn animate(
         maybe_foreign,
         last_emote,
         maybe_scene_anim,
+        is_player,
     ) in avatars.iter_mut()
     {
         let Some((mut active_emote, mut anim_state, mut masked)) = active_emote else {
@@ -930,11 +944,29 @@ pub(crate) fn animate(
             requested_emote = None;
         }
 
-        // If the current animation is a non-overridable scene-driven one, silently drop
-        // any triggerSceneEmote request so the movement scene retains control.
+        // A non-overridable movement animation holds a full-body request, the local player's for
+        // at most `EMOTE_HOLD_LIMIT_SECS`, after which it is recorded in `LastEmoteCommand` so it
+        // is never taken.
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
+            let now = time.elapsed_secs_f64();
+            let request = emote.filter(|_| is_player && emote_changed && requested_emote.is_some());
+            let request_timestamp = request.map(|command| command.timestamp);
+            if anim_state.held_emote.map(|(timestamp, _)| timestamp) != request_timestamp {
+                anim_state.held_emote = request_timestamp.map(|timestamp| (timestamp, now));
+            }
+            let expired = anim_state
+                .held_emote
+                .take_if(|(_, since)| now - *since >= EMOTE_HOLD_LIMIT_SECS);
+            if let (Some(command), Some(_)) = (request, expired) {
+                debug!("held emote not taken in time {:?}", command.urn);
+                commands
+                    .entity(avatar_ent)
+                    .try_insert(LastEmoteCommand(command.clone()));
+            }
             requested_emote = None;
+        } else {
+            anim_state.held_emote = None;
         }
 
         // check / cancel requested emote
@@ -2555,12 +2587,18 @@ fn emote_console_command(
 // the same list across frames doesn't re-fire sounds — a new play is triggered
 // only when the list transitions to a different value (including the scene clearing
 // and re-asserting it on a later frame). Emitters are `OneShotAudio`, so the audio
-// backend despawns them once they finish.
+// backend despawns them once they finish. A clip the scene's `AssetLoad` holds
+// (`PreloadedAudio`) plays from there; any other clip is loaded for the play and held
+// only by its emitter, so a clip that loads goes when its sound ends and the next play
+// loads it again. A clip whose load fails does not play then: the audio backend keeps
+// retrying its emitter, which holds the clip and plays it late if a later load of the
+// clip succeeds.
 fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,
     mut last_sounds: Local<HashMap<Entity, Vec<String>>>,
+    #[cfg(feature = "explorer")] preloaded_audio: Query<&PreloadedAudio>,
 ) {
     let mut seen: HashSet<Entity> = HashSet::default();
     for (entity, scene_anim) in avatars.iter() {
@@ -2574,10 +2612,19 @@ fn play_scene_driven_sounds(
             continue;
         }
         for content_hash in &active.sounds {
-            let handle = ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
-                &active.scene_hash,
-                content_hash,
-            );
+            #[cfg(feature = "explorer")]
+            let preloaded = preloaded_audio
+                .iter()
+                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
+                .map(|p| p.handle.clone());
+            #[cfg(not(feature = "explorer"))]
+            let preloaded = None;
+            let handle = preloaded.unwrap_or_else(|| {
+                ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
+                    &active.scene_hash,
+                    content_hash,
+                )
+            });
             let audio_entity = commands
                 .spawn((
                     Transform::default(),
@@ -2788,6 +2835,433 @@ mod stop_tests {
         assert!(ends_with_stop(&one_shot(
             comms::PULSE_MAX_EMOTE_DURATION_MS + 1
         )));
+    }
+}
+
+#[cfg(all(test, feature = "explorer"))]
+mod scene_sound_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bevy::asset::{
+        io::memory::{Dir, MemoryAssetReader},
+        LoadState,
+    };
+    use bevy::platform::time::Instant;
+    use common::structs::SceneDrivenAnimationRequest;
+    use ipfs::{IpfsIo, IpfsResource};
+
+    use super::*;
+
+    type Clip = AssetId<bevy_kira_audio::AudioSource>;
+
+    const SCENE: &str = "bafymovementscene";
+    const STEP: &str = "bafystep";
+
+    /// Bounds a wait for a load against the in-memory reader, which settles within a few frames;
+    /// generous so a slow runner does not fail the test.
+    const LOAD_SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+    fn app_playing_scene_sounds() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy_kira_audio::AudioSource>()
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .add_systems(Update, play_scene_driven_sounds);
+        app
+    }
+
+    /// The scene's `AssetLoad` holds the step sound: the entity of that hold and its clip.
+    fn preload_step(app: &mut App) -> (Entity, Clip) {
+        let handle = app
+            .world()
+            .resource::<Assets<bevy_kira_audio::AudioSource>>()
+            .reserve_handle();
+        let clip = handle.id();
+        let preloaded = app
+            .world_mut()
+            .spawn(PreloadedAudio {
+                scene_hash: SCENE.to_owned(),
+                content_hash: STEP.to_owned(),
+                handle,
+            })
+            .id();
+        (preloaded, clip)
+    }
+
+    /// The avatar's scene animation lists `sounds` this frame.
+    fn list_sounds(app: &mut App, avatar: Entity, sounds: &[&str]) {
+        app.world_mut().entity_mut(avatar).insert(SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                scene_hash: SCENE.to_owned(),
+                sounds: sounds.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            }),
+        });
+        app.update();
+    }
+
+    /// The avatar plays the step: the clip of the one emitter playing it.
+    fn play_step(app: &mut App, avatar: Entity) -> Clip {
+        list_sounds(app, avatar, &[]);
+        list_sounds(app, avatar, &[STEP]);
+        let [(_, clip)] = emitters(app)[..] else {
+            panic!("one emitter plays the step");
+        };
+        clip
+    }
+
+    /// The one-shot emitters playing, by entity and clip.
+    fn emitters(app: &mut App) -> Vec<(Entity, Clip)> {
+        let mut query = app.world_mut().query::<(Entity, &AudioEmitter)>();
+        query
+            .iter(app.world())
+            .map(|(entity, emitter)| (entity, emitter.handle.id()))
+            .collect()
+    }
+
+    fn load_state(app: &App, clip: Clip) -> Option<LoadState> {
+        app.world().resource::<AssetServer>().get_load_state(clip)
+    }
+
+    /// The step's clip is still loaded (or loading) under the path a play loads it by.
+    fn step_held(app: &App) -> bool {
+        app.world()
+            .resource::<AssetServer>()
+            .get_handle::<bevy_kira_audio::AudioSource>(IpfsAssetServer::scene_content_hash_path::<
+                bevy_kira_audio::AudioSource,
+            >(SCENE, STEP))
+            .is_some()
+    }
+
+    /// The sounds playing end: the test despawns their one-shot emitters, as the audio backend
+    /// does once a loaded clip ends. Each clip's load settles first (a play's load fails here:
+    /// the test serves no files), so no load task holds it.
+    fn end_sounds(app: &mut App) {
+        let deadline = Instant::now() + LOAD_SETTLE_DEADLINE;
+        while emitters(app).iter().any(|(_, clip)| {
+            matches!(
+                load_state(app, *clip),
+                Some(LoadState::NotLoaded | LoadState::Loading)
+            )
+        }) {
+            assert!(Instant::now() < deadline, "the clip's load never settled");
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+        for (emitter, _) in emitters(app) {
+            app.world_mut().entity_mut(emitter).despawn();
+        }
+        app.update();
+    }
+
+    #[test]
+    fn a_second_play_of_a_preloaded_movement_sound_reuses_the_preloaded_clip() {
+        let mut app = app_playing_scene_sounds();
+        let (_, preloaded) = preload_step(&mut app);
+        let avatar = app.world_mut().spawn_empty().id();
+        // another avatar playing the same scene, as a remote player's does
+        let other = app.world_mut().spawn_empty().id();
+
+        assert_eq!(play_step(&mut app, avatar), preloaded);
+        end_sounds(&mut app);
+        assert_eq!(
+            play_step(&mut app, other),
+            preloaded,
+            "the second step plays the preloaded clip"
+        );
+        assert!(!step_held(&app), "no play loads the step by itself");
+    }
+
+    #[test]
+    fn a_movement_sound_the_scene_did_not_preload_goes_when_it_ends() {
+        let mut app = app_playing_scene_sounds();
+        let remote = app.world_mut().spawn_empty().id();
+
+        play_step(&mut app, remote);
+        assert!(step_held(&app), "the playing step's clip is loaded");
+        end_sounds(&mut app);
+        // the remote avatar keeps playing the scene's animation
+        list_sounds(&mut app, remote, &[]);
+        assert!(
+            !step_held(&app),
+            "a sound named over the network is held only by its emitter"
+        );
+    }
+
+    #[test]
+    fn a_movement_sound_whose_load_failed_loads_again_on_its_next_play() {
+        let mut app = app_playing_scene_sounds();
+        let avatar = app.world_mut().spawn_empty().id();
+
+        let first = play_step(&mut app, avatar);
+        end_sounds(&mut app);
+        assert!(
+            matches!(load_state(&app, first), None | Some(LoadState::Failed(_))),
+            "the first play's load failed"
+        );
+        let second = play_step(&mut app, avatar);
+        let state = load_state(&app, second);
+        assert!(
+            matches!(state, Some(LoadState::Loading)),
+            "the next play loads the clip again: {state:?}"
+        );
+    }
+
+    #[test]
+    fn a_movement_sound_whose_preload_failed_loads_on_its_next_play() {
+        let mut app = app_playing_scene_sounds();
+        let (preload, preloaded) = preload_step(&mut app);
+        let avatar = app.world_mut().spawn_empty().id();
+
+        assert_eq!(play_step(&mut app, avatar), preloaded);
+        end_sounds(&mut app);
+        // the preload failed: its `AssetLoad` drops the `PreloadedAudio`
+        app.world_mut().entity_mut(preload).despawn();
+        let second = play_step(&mut app, avatar);
+        assert_ne!(second, preloaded, "the failed preload's clip is not played");
+        let state = load_state(&app, second);
+        assert!(
+            matches!(state, Some(LoadState::Loading)),
+            "the next play loads the clip: {state:?}"
+        );
+    }
+}
+
+/// How long a non-idle movement animation holds a requested full-body emote, through `animate`
+/// with a movement animation set as the movement scene sets it, in frames of `FRAME` seconds.
+#[cfg(test)]
+mod emote_hold_tests {
+    use super::*;
+    use bevy::ecs::event::EventCursor;
+    use common::structs::SceneDrivenAnimationRequest;
+
+    const FRAME: f64 = 0.02;
+    const WAVE: &str = "wave";
+    const CLAP: &str = "clap";
+
+    /// The movement scene's animation: a jump, a landing or a move are not idle.
+    fn movement(idle: bool) -> SceneDrivenAnim {
+        SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                urn: "run".to_owned(),
+                r#loop: true,
+                speed: 1.0,
+                idle,
+                ..Default::default()
+            }),
+        }
+    }
+
+    struct Harness {
+        app: App,
+        avatar: Entity,
+        timestamp: i64,
+        lifecycle: EventCursor<EmoteLifecycleEvent>,
+        /// The urns of every `EmoteLifecycle::Started` the avatar reported.
+        started: Vec<String>,
+    }
+
+    impl Harness {
+        /// The local player, or a remote one, under a non-idle movement animation.
+        fn new(local: bool) -> Self {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_event::<EmoteLifecycleEvent>()
+                .add_systems(Update, animate);
+            let mut avatar = app.world_mut().spawn((
+                AvatarDynamicState::default(),
+                GlobalTransform::default(),
+                movement(false),
+            ));
+            if local {
+                avatar.insert(PrimaryUser::default());
+            } else {
+                avatar.insert(ForeignAvatar);
+            }
+            let avatar = avatar.id();
+            let mut harness = Self {
+                app,
+                avatar,
+                timestamp: 0,
+                lifecycle: EventCursor::default(),
+                started: Vec::new(),
+            };
+            harness.run_for(2.0 * FRAME);
+            assert_eq!(harness.playing(), None);
+            harness
+        }
+
+        fn run_for(&mut self, secs: f64) {
+            assert!(secs.is_finite() && secs > 0.0 && secs <= 10.0, "{secs} s");
+            for _ in 0..(secs / FRAME).round() as usize {
+                self.app
+                    .world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f64(FRAME));
+                self.app.update();
+                let events = self.app.world().resource::<Events<EmoteLifecycleEvent>>();
+                for event in self.lifecycle.read(events) {
+                    if let EmoteLifecycle::Started { urn, .. } = &event.event {
+                        self.started.push(urn.clone());
+                    }
+                }
+            }
+        }
+
+        fn request(&mut self, urn: &str) -> EmoteCommand {
+            self.timestamp += 1;
+            let command = EmoteCommand {
+                urn: urn.to_owned(),
+                timestamp: self.timestamp,
+                r#loop: true,
+                mask: EmoteMask::FullBody,
+            };
+            self.app
+                .world_mut()
+                .entity_mut(self.avatar)
+                .insert(command.clone());
+            command
+        }
+
+        /// The command `animate` last took, or ended unplayed.
+        fn last_command(&self) -> Option<&EmoteCommand> {
+            Some(&self.app.world().get::<LastEmoteCommand>(self.avatar)?.0)
+        }
+
+        /// The request ended unplayed: recorded as taken, never started, and not started once the
+        /// movement animation is idle.
+        fn assert_ended_unplayed(&mut self, request: &EmoteCommand) {
+            assert_eq!(self.last_command(), Some(request));
+            assert_eq!(self.started, Vec::<String>::new());
+            assert_eq!(self.stand_still(), None);
+            assert_eq!(self.started, Vec::<String>::new());
+        }
+
+        fn idle(&mut self, idle: bool) {
+            self.app
+                .world_mut()
+                .entity_mut(self.avatar)
+                .insert(movement(idle));
+        }
+
+        /// The triggered emote the avatar plays.
+        fn playing(&self) -> Option<String> {
+            let active = self.app.world().get::<ActiveEmote>(self.avatar)?;
+            (active.source == ActiveEmoteSource::TriggeredEmote).then(|| active.urn.to_string())
+        }
+
+        /// Lets the movement animation go idle and runs a second: `animate` takes a request on the
+        /// frame after the one that sets the idle animation.
+        fn stand_still(&mut self) -> Option<String> {
+            self.idle(true);
+            self.run_for(2.0 * FRAME);
+            let started = self.playing();
+            self.run_for(1.0);
+            assert_eq!(self.playing(), started, "nothing starts later");
+            started
+        }
+    }
+
+    fn wave() -> Option<String> {
+        Some(EmoteUrn::new(WAVE).unwrap().to_string())
+    }
+
+    fn clap() -> Option<String> {
+        Some(EmoteUrn::new(CLAP).unwrap().to_string())
+    }
+
+    /// A request held 1.6 s, past the 1.5 s limit, ends unplayed.
+    #[test]
+    fn a_request_held_past_the_limit_ends_unplayed() {
+        let mut harness = Harness::new(true);
+        let request = harness.request(WAVE);
+        harness.run_for(1.6);
+        harness.assert_ended_unplayed(&request);
+    }
+
+    /// A request held 1.4 s, within the limit, plays once the animation is idle.
+    #[test]
+    fn a_request_taken_within_the_limit_plays() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(1.4);
+        assert_eq!(harness.stand_still(), wave());
+        assert_eq!(harness.started, vec![wave().unwrap()]);
+    }
+
+    /// The movement scene keeps its animation non-idle from a jump's take-off until the landing
+    /// has blended into locomotion: 0.95 s for a jump key released on its first frame, 1.07 s for
+    /// one held 0.1 s, 1.37 s for one held to the full height. A request at the take-off plays
+    /// after the landing.
+    #[test]
+    fn a_request_at_a_jumps_take_off_plays_after_the_landing() {
+        for jump in [0.95, 1.07, 1.37] {
+            let mut harness = Harness::new(true);
+            harness.request(WAVE);
+            harness.run_for(jump);
+            assert_eq!(harness.stand_still(), wave(), "{jump} s");
+        }
+    }
+
+    /// A new request starts its own hold: one replacing a request held 1 s plays 1 s later, past
+    /// the first request's limit.
+    #[test]
+    fn a_new_request_is_held_for_its_own_limit() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(1.0);
+        harness.request(CLAP);
+        harness.run_for(1.0);
+        assert_eq!(harness.stand_still(), clap());
+        assert_eq!(harness.started, vec![clap().unwrap()]);
+    }
+
+    /// A stop (`stopEmote`, an empty urn) while a request is held ends it: past the request's
+    /// limit, the stop is still the last command and nothing started.
+    #[test]
+    fn a_stop_ends_a_held_request() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(0.5);
+        let stop = harness.request("");
+        harness.run_for(1.2);
+        harness.assert_ended_unplayed(&stop);
+    }
+
+    /// The same emote requested again (a new timestamp) is a new request, held for its own limit:
+    /// past the first request's limit nothing ended, and past its own the second request ended
+    /// unplayed.
+    #[test]
+    fn the_same_emote_requested_again_is_held_for_its_own_limit() {
+        let mut harness = Harness::new(true);
+        let first = harness.request(WAVE);
+        harness.run_for(1.0);
+        let second = harness.request(WAVE);
+        harness.run_for(0.6);
+        assert_ne!(harness.last_command(), Some(&first));
+        harness.run_for(1.0);
+        harness.assert_ended_unplayed(&second);
+    }
+
+    /// A remote player's request is held with no limit.
+    #[test]
+    fn a_remote_players_request_waits_without_a_limit() {
+        let mut harness = Harness::new(false);
+        harness.request(WAVE);
+        harness.run_for(4.5);
+        assert_eq!(harness.stand_still(), wave());
     }
 }
 
