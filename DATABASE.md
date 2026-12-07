@@ -330,14 +330,20 @@ Shop mirrors and the fence:
   leaves a fresh table alone. A build that left a network out, whether found
   at a restart or just made, is looked at again after at most 10 min, with no
   jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
-  publish marker alone (a fresh `folded_block`, as the owned-items reads of
-  the nft index do), and hands the same answer to the rebuild: the schedule
-  and the rebuild cannot disagree on which networks are published. Each pass
-  is one keyed read of `shop.item_neighbors_meta` and the two cursor rows,
-  plus a second meta read after a rebuild. A pass that fails (a database
-  error, or the fence refusing the swap after a lease handoff) waits the
-  interval, doubled for each failure in a row and capped at 6 h: 6 h at the
-  default.
+  publish marker alone: a fresh `folded_block` on the chain the catalogue
+  serves on that network, mainnet or testnet, as the owned-items reads
+  check it. It hands the same answer to the rebuild, so the schedule and the
+  rebuild cannot disagree on which networks are published. Unlike those
+  reads, the rebuild reads the holdings in a later transaction: while a walk
+  is ahead of its fold, a build can take the rows of the next fold,
+  committed but not yet published, while `source_folded_block_*` names the
+  published block (harmless for statistical neighbours; the blocks are only
+  checked for NULL). Each pass is one keyed read of
+  `shop.item_neighbors_meta` and the two cursor rows, plus a second meta read
+  after a rebuild. A pass that fails (a database error, the cursors' read
+  included, or the fence refusing the swap after a lease handoff) builds
+  nothing and waits the interval, doubled for each failure in a row and
+  capped at 6 h: 6 h at the default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
@@ -3216,9 +3222,10 @@ contract ("Builder chain state workload"). The feature switch reads, never
 writes, `explore_api.feature_flags` (`app`, `document`) and
 `explore_api.feature_flags_local` (`app`, `name`, `value`) for app
 `builder` on the caller's connection, each by its primary key (or its
-prefix), once per publication, submission and validator call, and decides
-with `shared::feature_flags` (on only for the boolean `true`); Explore's
-flags mirror writes the `builder` document.
+prefix), once per publication, submission and validator call, through
+`shared::feature_flags::stored`, which holds both statements, and decides
+on its snapshot (on only for the boolean `true`); Explore's flags mirror
+writes the `builder` document.
 
 Invariants:
 
@@ -4143,7 +4150,9 @@ removed during maintenance. Authority errors remain undecided.
 
 Access edits commit a unique revision and database-clock cutoff to
 `social.world_access_rechecks` in the same transaction. Community closures persist
-retry intent before their advisory wakeups. The primary's `comms-room-maintenance`
+retry intent before their advisory wakeups: Worlds reads the allow-list worlds
+listing the community, and one statement makes their rows due. Both writes are
+functions of `comms::gatekeeper::revocation`, which Worlds calls. The primary's `comms-room-maintenance`
 pass shares one room inventory between 16 due edits and a rotating batch of 16
 live worlds. Cutoffs stay after success so an old token cannot regain access by
 reconnecting. World tokens carry
@@ -5688,8 +5697,10 @@ databases, without resetting wallet, photo or notification data.
 Credits keeps its own in-memory feature-flag snapshots, fetched with the
 configured Credits audience outside SQL transactions. Social's persisted
 `dapps` answer and Explorer's site answer cannot authorize these rewards.
-Local flag overrides remain in `explore_api.feature_flags_local`; missing
-remote policy is retryable rather than a completed photo decision.
+Local flag overrides remain in `explore_api.feature_flags_local`, read for
+both apps in one statement by `shared::feature_flags::local_overrides_of` on
+the gate's connection; missing remote policy is retryable rather than a
+completed photo decision.
 
 `credits.captcha_attempts` holds a wallet's failure count and most recent
 failure time. Three failures block claims for 24 hours from the last failure;
@@ -8511,8 +8522,9 @@ builder (`market::items::build_items_query`).
   them for 10 rows.
 
   The page and the total run with nested loops off (`SET LOCAL
-  enable_nestloop = off`), set back to the default after each
-  (`items::fetch_items`). A page that walks an index to its LIMIT expects
+  enable_nestloop = off`). After each, the transaction's own value is put
+  back, whatever the caller set (`items::fetch_items`). A page that walks
+  an index to its LIMIT expects
   to stop early. Custom plan or generic, the planner then puts the winners
   on a Nested Loop's inner side and scans all of them again for each item
   it walks. Under a price range few items meet, that is every item times
@@ -11684,6 +11696,53 @@ with no category 7 to 8 s. A statement
 repeated on one connection is planned generically from its sixth run: that
 plan took 1.0 s for the 78 ms page and 1.3 to 1.6 s for the price-sorted one.
 
+An owner's read that looks each candidate's orders up (`isOnSale=false`,
+page and total, or a sort by price or listing time without `isOnSale`)
+reads the owner's listings once. `owner_v3`, a MATERIALIZED CTE, holds the
+tokens of the unexpired NFT orders the owner signed: `shop.trades` by
+signer, each trade's sent token looked up by its trade
+(`idx_trade_assets_trade`; `OFFSET 0` keeps the lookup per trade, which a
+join would turn into a hash of every sent asset for an owner with thousands
+of expired listings). Each candidate's listing lookup is gated by
+`b.owner <> <owner> OR <token> IN owner_v3`, which the planner evaluates as
+a one-time filter over a hashed subplan: a token of the owner's outside the
+set skips the lookup. Every `unified_trades` row, composed live or copied
+into the listing legs, takes its signer, kind, expiry, network, contract
+and token from one such trade and its sent asset, and trades are only
+inserted, so the set holds every key the lookup can find for a candidate
+the owner holds; a candidate held by another wallet (a lessor's LAND, held
+by the rentals venue) is looked up as before. The set is only read through
+`IN`: a MATERIALIZED CTE is estimated at one row, and joined it would drive
+a nested loop over the candidates. These reads also put `OFFSET 0` on the
+legacy order lookup: without it a generic plan pulls the lookup up into a
+join on the owner's open orders, materializes them and scans them again
+for every candidate (1.01 million rows removed, 235 ms, on a seller with
+1,400 open orders). A large owner's page sorted by price reads its listed
+part from `on_sale` and its unlisted part through the gate, whose CTE joins
+the statement's prefix.
+
+Measured on the development deployment's data (PostgreSQL 18, warm cache,
+`first=48`, wearables newest `isOnSale=false`, page and total of four
+owners, each pair before and after on one snapshot with identical rows; ms
+and shared buffers):
+
+| Owner | Total before | Total after | Page before | Page after |
+|---|---|---|---|---|
+| 1,400 open legacy orders | 130 ms, 29 k | 37 ms, 16 k | 137 ms, 35 k | 48 ms, 21 k |
+| 2,300 live v3 listings, 5,700 signed | 791 ms, 113 k | 68 ms, 20 k | 785 ms, 117 k | 69 ms, 24 k |
+| 400 tokens | 366 ms, 34 k | 12 ms, 4 k | 408 ms, 35 k | 15 ms, 6 k |
+| 8,200 tokens | 368 ms, 122 k | 175 ms, 72 k | 73 ms, 5 k | 68 ms, 5 k |
+
+The generic plans match these within noise, except the 8,200-token owner's
+page (243 ms, 114 k: per-token work, no order lookup). The worst first load (total
+and page) of these owners over seven not-for-sale shapes went from 1.86 s
+to 0.41 s. The NAMEs page of the listings' signer went from 4 to 6–13 ms
+(`owner_v3` reads its 5,700 signed trades).
+`the_owner_gate_reads_what_the_per_candidate_lookup_reads` compares both
+forms row for row and
+`an_owners_listings_gate_each_candidate_lookup_in_both_plans` checks the
+custom and generic plans.
+
 The earlier seed (3.0M Polygon tokens, 3,500 legacy orders, no v3 listing)
 gave, before and after the per-source windows: newest wearables 1,605 ms to
 15 ms, newest with no category 5,138 ms to 282 ms. `sold_at` of the LAND
@@ -12147,6 +12206,8 @@ Where the Account listing guards are installed, the reset also needs Account cap
 ### LAND fold statistics and plans
 
 The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
+
+Until a rebuild is published, `folded_block` stays NULL, so each pass rebuilds and analyzes the whole log again. A pass does not publish while `LAND_AUTHZ_STOP_BLOCK` holds the index short of the confirmed head, when the head moves more than `HEAD_LAG_BLOCKS` during the pass, or before a full replay is recorded. A network held or lagging before its rebuild is published therefore shows the ANALYZE once per pass in `pg_stat_statements`: the old per-pass cost, limited to those states. Once published, a held or lagging pass keeps the previous `folded_block` and folds without it, so a published network shows none.
 
 An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
 
