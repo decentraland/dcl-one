@@ -55,7 +55,6 @@ use recommendations::{
 use recommendations::{MIN_PERSONAL_ROWS, personal_rows};
 pub use recommendations::{aggregate_sales, rank_trending};
 
-use crate::content::Denylist;
 use crate::types::{ASSET_TYPE_ERC20, ASSET_TYPE_USD_PEGGED_MANA, ManaUsdRate};
 use std::collections::{HashMap, HashSet};
 
@@ -78,7 +77,7 @@ use super::items::{
     USD_WEI_PER_CREDIT, mana_usd_rate, priced_preflight, priced_read, rate_to_numeric_string,
 };
 use super::readers::{self, Ttl, memoized_holding};
-use super::search::{CreatorProfile, creator_profiles, directory_snapshot};
+use super::search::CreatorProfile;
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
     ApiError, ChainId, DataTotal, Network, Params, body_shapes_for_genders, emote_play_mode_clause,
@@ -1563,8 +1562,9 @@ fn body_of(v: impl Serialize) -> Result<Value, ApiError> {
     serde_json::to_value(v).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
-/// A grouped browse read carries creator profiles, added after the
-/// listing snapshot is released.
+/// A grouped browse read carries its creators' profiles, read after the
+/// listing snapshot is released, for the page's creators only
+/// ([`page_creator_profiles`]).
 pub async fn get_unified_catalog(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,
@@ -1582,7 +1582,6 @@ pub async fn get_unified_catalog(
         Ok(read) => read,
         Err(r) => return r,
     };
-    let sources = read.sources();
     let result = match group_by {
         UnifiedGroupBy::Item => unified_items(&state, &mut read, &filters, rate)
             .await
@@ -1591,13 +1590,14 @@ pub async fn get_unified_catalog(
             .await
             .and_then(|(data, total)| body_of(DataTotal { data, total })),
     };
+    let sources = read.sources();
     drop(read);
-    let directory = match with_profiles && result.is_ok() {
-        true => directory_snapshot(&state, &sources).await,
-        false => None,
+    let profiles = match (&result, with_profiles) {
+        (Ok(body), true) => page_creator_profiles(&state, &sources, body).await,
+        _ => None,
     };
     match result {
-        Ok(body) => with_creator_profiles(&state, body, directory.as_deref()),
+        Ok(body) => with_creator_profiles(body, profiles.as_ref()),
         Err(e) => readers::index_api_error(e),
     }
 }
@@ -1720,30 +1720,60 @@ pub async fn get_trending_catalog(
         },
     };
     let data = trending_items(&state, &mut read, Some(first), &sales, &req.filters, rate).await;
-    let sources = read.sources();
-    drop(read);
     let body = match data.and_then(|data| {
         body_of(TrendingResponseBody { data }).map_err(IntoResponse::into_response)
     }) {
         Ok(body) => body,
         Err(e) => return e.into_response(),
     };
-    let directory = directory_snapshot(&state, &sources).await;
+    let sources = read.sources();
+    drop(read);
+    let profiles = page_creator_profiles(&state, &sources, &body).await;
     // The page answers only while the sales it ranked are still published.
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
     }
-    with_creator_profiles(&state, body, directory.as_deref())
+    with_creator_profiles(body, profiles.as_ref())
 }
 
-/// Apply the current profile denylist and revalidate every listing page.
+/// The profiles of the creators of `body`'s rows, read by `sources`' bounded
+/// page seek (`search::ranked_profiles`) with no connection of the page held.
+/// `None` when it can't answer in time: the page then answers without inline
+/// profiles, and its cards ask `/lambdas/profiles`.
+async fn page_creator_profiles(
+    state: &SharedState,
+    sources: &str,
+    body: &Value,
+) -> Option<HashMap<String, CreatorProfile>> {
+    let mut creators: Vec<String> = page_creators(body).into_iter().collect();
+    creators.sort_unstable();
+    super::search::ranked_profiles(state, sources, &creators).await
+}
+
+/// The creators of `body`'s rows, lowercase.
+fn page_creators(body: &Value) -> HashSet<String> {
+    body.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(creator_of)
+        .collect()
+}
+
+/// A row's creator, lowercase.
+fn creator_of(row: &Value) -> Option<String> {
+    row.get("creator")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase)
+}
+
+/// Name the page's creators, and revalidate every listing page.
 fn with_creator_profiles(
-    state: &MarketplaceState,
     mut body: Value,
-    directory: Option<&Value>,
+    profiles: Option<&HashMap<String, CreatorProfile>>,
 ) -> Response {
-    if let Some(directory) = directory {
-        name_creators(&mut body, directory, &state.denylist);
+    if let Some(profiles) = profiles {
+        name_creators(&mut body, profiles);
     }
     (profiles_revalidate(), Json(body)).into_response()
 }
@@ -1766,19 +1796,12 @@ fn profiles_revalidate() -> HeaderMap {
     headers
 }
 
-/// Sets each row's `creatorProfile` from the creator directory (rows of creators it does not hold
-/// get none, and the cards ask `/lambdas/profiles`), so the overview's cards need no request.
-fn name_creators(body: &mut Value, directory: &Value, denylist: &Denylist) {
+/// Sets each row's `creatorProfile` from its creator's profile (rows of creators with none get
+/// none, and the cards ask `/lambdas/profiles`), so the overview's cards need no request.
+fn name_creators(body: &mut Value, profiles: &HashMap<String, CreatorProfile>) {
     let Some(rows) = body.get_mut("data").and_then(Value::as_array_mut) else {
         return;
     };
-    let creator_of = |row: &Value| {
-        row.get("creator")
-            .and_then(Value::as_str)
-            .map(str::to_lowercase)
-    };
-    let wanted: HashSet<String> = rows.iter().filter_map(creator_of).collect();
-    let profiles = creator_profiles(directory, &wanted, denylist);
     for row in rows.iter_mut() {
         let profile = creator_of(row).and_then(|c| profiles.get(&c));
         let Some(fields) = row.as_object_mut() else {
@@ -2799,8 +2822,6 @@ mod tests {
             total: 2,
         })
         .unwrap();
-        let directory = json!([{ "address": "0xaa", "entity_id": "bafyquack", "name": "Quack", "face": null, "claimed": true, "names": ["Quack"], "items": 2, "collections": 1 }]);
-        let denylist = Denylist::default();
         assert!(
             page["data"]
                 .as_array()
@@ -2809,28 +2830,25 @@ mod tests {
                 .all(|r| r.get("creatorProfile").is_none()),
             "a memoized page carries no profile"
         );
+        let profiles = HashMap::from([(
+            "0xaa".to_string(),
+            CreatorProfile {
+                name: "Quack".into(),
+                face: None,
+                claimed: true,
+            },
+        )]);
         let mut body = page.clone();
-        name_creators(&mut body, &directory, &denylist);
+        name_creators(&mut body, &profiles);
         assert_eq!(
             body["data"][0]["creatorProfile"],
-            json!({ "name": "Quack", "face": null, "claimed": true })
+            json!({ "name": "Quack", "face": null, "claimed": true }),
+            "a row's creator is matched in lowercase"
         );
         assert!(
             body["data"][1].get("creatorProfile").is_none(),
             "an unknown creator is left to the client: {}",
             body["data"][1]
-        );
-        // A profile denylisted since the page was memoized leaves the next response, as
-        // /lambdas/profiles leaves it out.
-        denylist.set_remote(
-            "https://registry.example/denylist",
-            ["bafyquack".to_string()],
-        );
-        let mut body = page.clone();
-        name_creators(&mut body, &directory, &denylist);
-        assert_eq!(
-            body["data"][0]["creatorProfile"],
-            json!({ "name": "", "face": null, "claimed": false })
         );
     }
 

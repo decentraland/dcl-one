@@ -1026,6 +1026,13 @@ CREATE INDEX nft_sold_order_idx ON shop.nft (network, sold_at DESC, contract_add
 -- read: worlds' owner and admission, the Admin Toolkit, the lambdas name
 -- owner): WHERE lower(ens_subdomain) = ANY($1).
 CREATE INDEX nft_ens_label_idx ON shop.nft (lower(ens_subdomain)) WHERE ens_subdomain IS NOT NULL;
+-- A holder's NAMEs, in mint order (the creator directory's NAMEs and its
+-- claimed-name check): WHERE owner = $1 AND ens_subdomain IS NOT NULL, read
+-- index-only. NAMEs are a few tens of thousands of `shop.nft`'s millions, so a
+-- creator who holds thousands of NFTs reads only its NAMEs. Built
+-- concurrently on an existing database (`schema_migrate::CONCURRENT_INDEXES`).
+CREATE INDEX nft_named_owner_idx ON shop.nft (owner) INCLUDE (ens_subdomain, minted_block)
+    WHERE ens_subdomain IS NOT NULL;
 
 -- The legacy Marketplace order per token, folded: the latest order event
 -- decides (created = open, successful = sold, cancelled = cancelled); a

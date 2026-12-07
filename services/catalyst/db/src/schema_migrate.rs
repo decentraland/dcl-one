@@ -1437,7 +1437,7 @@ async fn migrate_in_one(
 /// build. A fresh `catalyst schema apply` builds them as the layout spells
 /// them, in its one transaction. A unique index, or an `ON ONLY` one, is
 /// never listed ([`concurrent_build`]).
-pub const CONCURRENT_INDEXES: &[&str] = &["shop.nft_owner_items_idx"];
+pub const CONCURRENT_INDEXES: &[&str] = &["shop.nft_owner_items_idx", "shop.nft_named_owner_idx"];
 
 /// The session advisory lock two migrations' concurrent builds share.
 const CONCURRENT_BUILD_LOCK: &str =

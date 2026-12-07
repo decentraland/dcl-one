@@ -33,10 +33,10 @@ use crate::content::Denylist;
 use crate::content::queries::non_denylisted;
 
 use super::catalog::escape_like;
-use super::catalogue::{self, Access, CatalogueRead, Purpose};
+use super::catalogue::{self, CatalogueRead, Purpose};
 use super::items::{self, CreditCatalogItem};
 use super::mirrors::Mirror;
-use super::readers::{RefreshClaim, Ttl, memoized_holding};
+use super::readers::{Ttl, memoized_holding};
 use super::wire::{ApiError, Params};
 use super::{MarketplaceState, SharedState};
 
@@ -179,93 +179,33 @@ pub struct CreatorProfile {
     pub claimed: bool,
 }
 
-/// How long a feed waits for a creator directory this node has not read yet.
+/// How long a page's profile seek waits for its page ([`ranked_profiles`]).
 const DIRECTORY_WAIT: Duration = Duration::from_millis(500);
-/// How old a kept directory a feed still serves while it is refreshed (a failed refresh keeps
-/// the copy).
+/// How old a kept directory a page still serves when its profile seek fails.
 const DIRECTORY_STALE_FOR: Duration = Duration::from_secs(3600);
-/// The longest a feed-started directory read may take before it ends as failed.
-#[cfg(not(test))]
-const DIRECTORY_READ_LIMIT: Duration = Duration::from_secs(60);
-/// Every test's cold read runs under this limit, so it leaves a loaded runner room for a read
-/// that starts behind a held lock, and still ends inside the hung-read test's 20 s poll.
-#[cfg(test)]
-const DIRECTORY_READ_LIMIT: Duration = Duration::from_secs(10);
-/// How long after a failed directory read the next one waits, so a failing database sees one
-/// directory read per this period rather than one per feed.
-const DIRECTORY_RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// The creator directory for a feed, which it never holds up: the fresh copy; else the last good
-/// one (kept up to [`DIRECTORY_STALE_FOR`]) while one background read refreshes it; else, with
-/// none yet, that read for at most [`DIRECTORY_WAIT`], and only by the feed that started it.
-/// `None` answers without inline profiles, and the cards ask for them. Only one read runs at a
-/// time, and a failed one is retried after [`DIRECTORY_RETRY_AFTER`]. `sources` is what the
-/// feed's own catalogue read saw ([`CatalogueRead::sources`]): a directory read from another
-/// source (before an ownership change) is never served.
-pub async fn directory_snapshot(state: &SharedState, sources: &str) -> Option<Arc<Value>> {
-    let readers = &state.readers;
-    let key = directory_key(sources);
-    if let Some(fresh) = readers.fresh(Ttl::M15, &key) {
-        return Some(fresh);
+/// The inline profiles of `rows` ([`inline_profile`]), with their faces warmed.
+fn profiles_of(
+    state: &MarketplaceState,
+    rows: &[RankedProfile],
+) -> HashMap<String, CreatorProfile> {
+    let mut profiles = HashMap::with_capacity(rows.len());
+    let mut entities = Vec::new();
+    for row in rows {
+        let profile = inline_profile(
+            &row.entity_id,
+            &state.denylist,
+            row.name.as_deref(),
+            || {
+                entities.push(row.entity_id.clone());
+                face_url(state, &row.entity_id, row.face.as_deref())
+            },
+            row.claimed,
+        );
+        profiles.insert(row.address.clone(), profile);
     }
-    let refresh = readers
-        .begin_refresh(&key, DIRECTORY_RETRY_AFTER)
-        .map(|id| {
-            // Released however the read ends, a panic included, and even when the task never
-            // runs (a runtime shutting down drops it).
-            let mut claim = RefreshClaim::new(Arc::clone(state), key.clone(), id);
-            let state = Arc::clone(state);
-            let sources = sources.to_string();
-            tokio::spawn(async move {
-                // A read that hangs (a stuck connection, a lock) ends as failed at the limit, so
-                // the claim falls to the backoff instead of being held until a restart.
-                let read = tokio::time::timeout(DIRECTORY_READ_LIMIT, async {
-                    let read = catalogue::begin(
-                        &state,
-                        Purpose::Describe,
-                        &[Mirror::Items],
-                        None,
-                        Access::ReadOnly,
-                    )
-                    .await
-                    .map_err(|_| ApiError::Internal("the catalogue cannot be read".into()))?;
-                    let read_sources = read.sources();
-                    let directory = directory_value(&state, &mut Some(read))
-                        .await?
-                        .ok_or_else(|| ApiError::Internal("the directory read failed".into()))?;
-                    // Read after an ownership change: filed under its own sources, and not
-                    // this claim's.
-                    if read_sources != sources {
-                        return Err(ApiError::Internal(
-                            "the catalogue's sources changed during the directory read".into(),
-                        ));
-                    }
-                    Ok(directory)
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    Err(ApiError::Internal(format!(
-                        "the creator directory read took over {DIRECTORY_READ_LIMIT:?}"
-                    )))
-                });
-                match &read {
-                    Ok(_) => claim.succeeded(),
-                    Err(e) => tracing::warn!(error = ?e, "creator directory unavailable; feeds answer without creator profiles"),
-                }
-                read.ok()
-            })
-        });
-    if let Some(kept) = readers.kept_within(&key, DIRECTORY_STALE_FOR) {
-        return Some(kept);
-    }
-    // With no copy yet, a feed that did not start the read answers without profiles rather than
-    // leading a read of its own, which its wait would cancel.
-    let read = refresh?;
-    tokio::time::timeout(DIRECTORY_WAIT, read)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
+    state.warm_faces(entities);
+    profiles
 }
 
 /// The profile of each of `addresses` (lowercase) the directory holds with an active profile,
@@ -344,9 +284,14 @@ pub(super) struct RankedProfilePage {
 pub(super) type RankedProfilePages =
     crate::shared::cache::TtlMap<(String, Vec<String>), Arc<RankedProfilePage>>;
 
-/// Profiles for the addresses already selected by the creators ranking.
-/// Concurrent reads of the same source and page share the raw rows. Apply the
-/// denylist on every response, even when the previous caller filled the page.
+/// Profiles for the addresses of a page: the creators ranking's, or the
+/// creators of a feed's rows. The fresh directory when creator search filled
+/// it; else one bounded seek of the page (`ranked_profiles.sql`, at most
+/// [`DIRECTORY_WAIT`], one reader per node, a stalled connection discarded);
+/// else the kept directory; else `None`, and the page answers without inline
+/// profiles. Concurrent reads of the same source and page share the raw rows.
+/// Apply the denylist on every response, even when the previous caller filled
+/// the page.
 pub(super) async fn ranked_profiles(
     state: &SharedState,
     sources: &str,
@@ -363,32 +308,10 @@ pub(super) async fn ranked_profiles(
     if let Some(directory) = state.readers.fresh(Ttl::M15, &key) {
         return Some(from_directory(directory));
     }
-    if state.readers.refresh_blocked(&key, DIRECTORY_RETRY_AFTER)
-        && let Some(directory) = state.readers.kept_within(&key, DIRECTORY_STALE_FOR)
-    {
-        return Some(from_directory(directory));
-    }
-
     match seek_ranked_page(state, sources, addresses).await {
         Ok(page) => {
             page.stamp.note(state);
-            let mut profiles = HashMap::with_capacity(page.rows.len());
-            let mut entities = Vec::new();
-            for row in &page.rows {
-                let profile = inline_profile(
-                    &row.entity_id,
-                    &state.denylist,
-                    row.name.as_deref(),
-                    || {
-                        entities.push(row.entity_id.clone());
-                        face_url(state, &row.entity_id, row.face.as_deref())
-                    },
-                    row.claimed,
-                );
-                profiles.insert(row.address.clone(), profile);
-            }
-            state.warm_faces(entities);
-            return Some(profiles);
+            return Some(profiles_of(state, &page.rows));
         }
         Err(error) => tracing::warn!(%error, "ranked creator profiles unavailable"),
     }
@@ -479,6 +402,11 @@ pub struct CreatorSearchHit {
     pub collections: i64,
 }
 
+/// Every approved creator with its catalogue counts, active profile and
+/// NAMEs. Each creator's two NAME probes (`claimed`, `names`) read
+/// `nft_named_owner_idx`, the holder's NAMEs only, not every NFT it holds:
+/// both repeat that index's `ens_subdomain IS NOT NULL`. `claimed` compares
+/// the profile name as deployed, untrimmed, as `/lambdas/profiles` does.
 const CREATOR_DIRECTORY_SQL: &str = "WITH creators AS ( \
        SELECT lower(creator) AS address, count(*)::int8 AS items, count(DISTINCT contract_address)::int8 AS collections \
        FROM shop.items WHERE search_is_collection_approved = true AND creator IS NOT NULL GROUP BY 1 \
@@ -486,7 +414,7 @@ const CREATOR_DIRECTORY_SQL: &str = "WITH creators AS ( \
      SELECT c.address, c.items, c.collections, d.entity_id, \
             NULLIF(trim(d.entity_metadata->'v'->'avatars'->0->>'name'), '') AS name, \
             d.entity_metadata->'v'->'avatars'->0->'avatar'->'snapshots'->>'face256' AS face, \
-            EXISTS (SELECT 1 FROM shop.nft n WHERE n.owner = c.address \
+            EXISTS (SELECT 1 FROM shop.nft n WHERE n.owner = c.address AND n.ens_subdomain IS NOT NULL \
                     AND n.ens_subdomain = d.entity_metadata->'v'->'avatars'->0->>'name') AS claimed, \
             COALESCE((SELECT array_agg(n.ens_subdomain ORDER BY n.minted_block, n.ens_subdomain) FROM shop.nft n \
                       WHERE n.owner = c.address AND n.ens_subdomain IS NOT NULL), '{}') AS names \
@@ -1040,6 +968,8 @@ pub async fn get_search_suggest(
 }
 
 #[cfg(test)]
+mod directory_tests;
+#[cfg(test)]
 mod ranked_profile_tests;
 
 #[cfg(test)]
@@ -1057,159 +987,6 @@ mod tests {
             items,
             collections: 1,
         }
-    }
-
-    /// A feed never waits long on the creator directory. With none read yet and that read held up
-    /// (the items table locked), it answers without profiles within `DIRECTORY_WAIT` while the
-    /// read carries on and fills the directory; once expired, the old copy answers at once while
-    /// one background read makes it fresh again.
-    #[tokio::test]
-    async fn a_feed_never_waits_long_on_the_creator_directory() {
-        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
-            return;
-        };
-        let state =
-            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        // The background read passes the catalogue gate: the mirrors' passes.
-        sqlx::query(
-            "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
-             SELECT m, n, 'test', timezone('UTC', now()) \
-             FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let until_fresh = |state: SharedState| async move {
-            tokio::time::timeout(Duration::from_secs(20), async {
-                while !state.readers.holds(Ttl::M15, &directory_key("mirror")) {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("the background read fills the directory");
-        };
-
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE shop.items IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        let asked = std::time::Instant::now();
-        let held = tokio::time::timeout(
-            Duration::from_secs(10),
-            directory_snapshot(&state, "mirror"),
-        )
-        .await
-        .expect("the feed is not held up by the directory's read");
-        assert!(held.is_none());
-        assert!(
-            asked.elapsed() < DIRECTORY_WAIT + Duration::from_secs(5),
-            "{:?}",
-            asked.elapsed()
-        );
-        // Another feed while that read is still held up does not lead a read of its own: it
-        // answers without profiles at once.
-        let follower = std::time::Instant::now();
-        assert!(directory_snapshot(&state, "mirror").await.is_none());
-        assert!(
-            follower.elapsed() < DIRECTORY_WAIT,
-            "{:?}",
-            follower.elapsed()
-        );
-        assert!(!state.readers.holds(Ttl::M15, &directory_key("mirror")));
-        lock.rollback().await.unwrap();
-        until_fresh(state.clone()).await;
-        let read = directory_snapshot(&state, "mirror")
-            .await
-            .expect("the fresh directory");
-
-        state.readers.forget(Ttl::M15, &directory_key("mirror"));
-        assert!(!state.readers.holds(Ttl::M15, &directory_key("mirror")));
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE shop.items IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        assert_eq!(
-            directory_snapshot(&state, "mirror").await,
-            Some(read),
-            "the expired copy answers while its refresh is held up"
-        );
-        lock.rollback().await.unwrap();
-        until_fresh(state.clone()).await;
-
-        // The kept copy serves for an hour from its read, and no longer: past it, with the cache
-        // entry expired and the refresh held up, a feed answers without profiles.
-        state.readers.forget(Ttl::M15, &directory_key("mirror"));
-        state.readers.backdate_kept(
-            &directory_key("mirror"),
-            DIRECTORY_STALE_FOR + Duration::from_secs(1),
-        );
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE shop.items IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        let held = tokio::time::timeout(
-            Duration::from_secs(10),
-            directory_snapshot(&state, "mirror"),
-        )
-        .await
-        .expect("the feed is not held up by the directory's read");
-        assert!(held.is_none(), "a copy older than the hour is not served");
-        lock.rollback().await.unwrap();
-        until_fresh(state.clone()).await;
-    }
-
-    /// A feed-started directory read that hangs ends as failed at its limit and releases its claim
-    /// to the backoff: a stuck read never holds the refresh until a restart.
-    #[tokio::test]
-    async fn a_hung_directory_read_releases_its_claim() {
-        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
-            return;
-        };
-        let state =
-            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
-        // The background read passes the catalogue gate: the mirrors' passes.
-        sqlx::query(
-            "INSERT INTO shop.mirror_state (mirror, network, source_url, last_complete_pass_at) \
-             SELECT m, n, 'test', timezone('UTC', now()) \
-             FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE shop.items IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        let started = std::time::Instant::now();
-        assert!(directory_snapshot(&state, "mirror").await.is_none());
-        // With the table still locked the read cannot succeed, so a claim this test can take
-        // means the read ended as failed and released it.
-        let claim = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                if let Some(claim) = state
-                    .readers
-                    .begin_refresh(&directory_key("mirror"), Duration::ZERO)
-                {
-                    break claim;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the hung read releases its claim");
-        assert!(
-            started.elapsed() >= DIRECTORY_READ_LIMIT,
-            "{:?}",
-            started.elapsed()
-        );
-        state
-            .readers
-            .end_refresh(&directory_key("mirror"), claim, true);
-        lock.rollback().await.unwrap();
     }
 
     #[test]
@@ -1417,7 +1194,7 @@ mod tests {
             ),
             (Some("Quackmaster"), 1, 1, true)
         );
-        let snapshot = directory_snapshot(&state, "mirror").await.unwrap();
+        let snapshot = serde_json::to_value(&directory).unwrap();
         let wanted = HashSet::from([creator.clone()]);
         let profiles = creator_profiles(&snapshot, &wanted, &state.denylist);
         assert_eq!(profiles[&creator].name, "Quackmaster");
