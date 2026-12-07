@@ -4,7 +4,10 @@
 `catalyst serve` and the profile-images worker (`foundation-profile-images:nix`, the image's own
 renderer under lavapipe) share one PostgreSQL and one blob volume, each in its own container with
 a read-only root. Two real profiles from a content server are deployed as rows (their metadata,
-no snapshot files, so only the worker can draw them):
+no snapshot files, so only the worker can draw them). Some real avatars wear an item the engine
+cannot load, and this check is about the pipeline, so each candidate is first drawn once on its
+own by the image's renderer: the two used are the newest that it draws, and the ones it does not
+are listed with the renderer's exit:
 
 - the deployed one: inserted after the worker started, so the deployment trigger queues its job;
 - the asked one: inserted before any worker was seen, so it has no job until a reader asks
@@ -58,10 +61,29 @@ def fetch_json(url):
         return json.load(response)
 
 
-def profiles(content, wanted=2):
-    """The newest profiles of `content` that carry an avatar, with distinct looks."""
+def renderer_exit(image, content, cpus, scratch, entity, avatar):
+    """The exit of the image's renderer drawing one avatar on its own, as a worker pod runs it."""
+    payload = scratch / 'candidate.json'
+    payload.write_text(json.dumps({'baseUrl': content, 'payload': [{
+        'entity': entity, 'destPath': '/tmp/body.png', 'width': 256, 'height': 512,
+        'faceDestPath': '/tmp/face.png', 'faceWidth': 256, 'faceHeight': 256, 'avatar': avatar}]}))
+    realm = content.removesuffix('/content')
+    try:
+        return subprocess.run(
+            ['docker', 'run', '--rm', '--read-only', '--cap-drop', 'ALL', '--tmpfs', '/tmp:rw,exec,size=2g',
+             '--cpus', cpus, '-e', f'LP_NUM_THREADS={cpus}', '-e', 'DCL_PROFILE_DIR=/tmp/engine',
+             '-v', f'{payload}:/candidate.json:ro', '--entrypoint', '/bin/avatar_render', image,
+             '--avatars', '/candidate.json', '--realm', realm, '--content-server', realm],
+            capture_output=True, text=True, timeout=600).returncode
+    except subprocess.TimeoutExpired:
+        return 'no exit in 600 s'
+
+
+def profiles(content, draws, wanted=2, tries=8):
+    """The newest profiles of `content` with an avatar that `draws` (entity, avatar -> the renderer's
+    exit) draws, with distinct looks, and the candidates it did not draw with their exits."""
     listing = fetch_json(f'{content}/pointer-changes?entityType=profile&limit=40')
-    found, looks = [], set()
+    found, undrawn, looks = [], [], set()
     for delta in listing['deltas']:
         entity = delta['entityId']
         if any(entity == known for known, _, _ in found):
@@ -72,10 +94,17 @@ def profiles(content, wanted=2):
         if not avatar or look in looks:
             continue
         looks.add(look)
+        code = draws(entity, avatar)
+        print(f'Candidate {entity}: the renderer exited {code}', flush=True)
+        if code != 0:
+            undrawn.append((entity, code))
+            if len(undrawn) == tries:
+                break
+            continue
         found.append((entity, (delta.get('pointers') or ['0x0'])[0].lower(), metadata))
         if len(found) == wanted:
-            return found
-    raise RuntimeError(f'{content} listed fewer than {wanted} profiles with an avatar')
+            return found, undrawn
+    raise RuntimeError(f'{content}: fewer than {wanted} of the newest profiles were drawn; not drawn: {undrawn}')
 
 
 def main():
@@ -98,7 +127,8 @@ def main():
     password = secrets.token_hex(24)
     database = f'postgresql://foundation:{password}@db:5432/catalyst'
     args.logs.mkdir(parents=True, exist_ok=True)
-    picked = profiles(content)
+    picked, undrawn = profiles(content, lambda entity, avatar: renderer_exit(
+        args.worker, content, args.cpus, args.logs.resolve(), entity, avatar))
     (asked, asked_pointer, asked_metadata), (deployed, deployed_pointer, deployed_metadata) = picked
     print(f'Profiles: asked {asked}, deployed {deployed}', flush=True)
     docker('pull', POSTGRES)
@@ -258,7 +288,9 @@ def main():
                  *[f'| `{entity}` | {by} | {seconds[entity]} | {sizes[label, "face"]} | {sizes[label, "body"]} |'
                    for entity, label, by in ((asked, 'asked', 'reader'), (deployed, 'deployed', 'deployment'))], '',
                  f'No Mesa cache on the shared volume. The worker\'s `/tmp` holds: {worker_tmp}.', '',
-                 f'No zombie process in the worker container after its runs; its process 1 is `{first}`.', '']
+                 f'No zombie process in the worker container after its runs; its process 1 is `{first}`.', '',
+                 *([f'Candidates the renderer did not draw on its own, with its exit: '
+                    + ', '.join(f'`{entity}` ({code})' for entity, code in undrawn) + '.', ''] if undrawn else [])]
         print('\n'.join(lines))
         if args.summary:
             with args.summary.open('a', encoding='utf-8') as summary:
