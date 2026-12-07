@@ -6,20 +6,29 @@
 
 ## Context
 
-The Catalyst API image sets `STORAGE_ROOT_FOLDER=/data/content`. In the
-Kubernetes deployment, a pod-local gp3 volume backs `/data`. Two nested
-mounts, `/data/content/contents` and `/data/content/item-files`, use separate
-access points on Amazon S3 Files. A pod replacement preserves files under
-those two mounts and discards its local upload spools and caches. Pulse runs
-separately and needs its replay history when its pod is replaced.
+The Catalyst API image sets `STORAGE_ROOT_FOLDER=/data/content`, together with
+`HOME=/data` and a working directory of `/data`. In the Kubernetes deployment,
+`/data` is a generic ephemeral gp3 volume that is deleted with its pod. Two
+nested mounts, `/data/content/contents` and `/data/content/item-files`, use
+separate access points on Amazon S3 Files. A pod replacement preserves files
+under those two mounts and discards everything else under `/data`, including
+upload spools, the asset-bundle cache and the imposter store. The API runs one
+replica with the `Recreate` strategy, so the old pod and its volume are gone
+before the new pod starts. Pulse runs in the comms pod and keeps its replay
+journal at `/tmp/pulse-replay.tsv` on an `emptyDir`.
+[API image](../../infra/containers/images.nix) · [Deployment and mount layout](https://github.com/decentraland/dcl-one-infra/blob/118d8a9b61e2a0c829d1479ff3f89dc9fbae7030/README.md#L790-L800) (§ Blob store pilot)
 
 This revision replaces the shared `STORAGE_ROOT_FOLDER` root and the
 per-replica `NODE_LOCAL_DIR` root proposed in #3507. Upload spools move to
-pod-local scratch. Asset bundles and imposter archives move to shared mounts.
-Pods publish whole files to them and never evict from them. The
-current keyed caches do not support a root shared between processes. They
-keep that limit for any pod-local cache.
-[API image](../../infra/containers/images.nix) · [Deployment and mount layout](https://github.com/decentraland/dcl-one-infra/blob/118d8a9b61e2a0c829d1479ff3f89dc9fbae7030/README.md#L790-L800)
+pod-local scratch. Asset bundles and imposter archives move to shared mounts:
+every replica serves the same file for a key, so one copy serves the fleet,
+and converted assets the node keeps today stay usable when conversion moves
+into the node. Pods read those mounts through a read-only handle and add files
+only through a publish path. The current keyed file caches assume one process
+per root and keep that limit wherever a pod-local cache remains.
+
+This record does not enable more than one API replica. The two-pod checks in
+Acceptance run in a separate environment.
 
 ## Decision
 
@@ -28,7 +37,7 @@ access to the same files.
 
 | Top-level prefix | Who uses it | Storage |
 | --- | --- | --- |
-| `/shared` | Multiple replicas need the same published files. Each domain authorizes its readers. | Each child namespace has a durable shared mount. Include authoritative files in point-in-time recovery. |
+| `/shared` | Every replica needs the same files. Each domain authorizes its readers. | Each child namespace has a durable shared mount. Backup and restore cover the namespaces the table marks as authoritative. |
 | `/local` | One pod or process owns the files at a time. | The child directory determines whether the files can be discarded or must follow the owner to a replacement pod. |
 
 Under `/local`, choose the directory by how long its contents must live.
@@ -52,18 +61,19 @@ finds the file, who may read it, and what must survive a pod replacement.
 
 | Data | Current path or setting | Proposed container path | Why it belongs there |
 | --- | --- | --- | --- |
-| Catalyst entities and files, world scene assets, published snapshots and content-route media | `/data/content/contents/<shard>/<cid>` | `/shared/content/<shard>/<cid>` | Entities refer to assets by CID. A world scene and a Catalyst deployment can share the same texture and its lifetime follows the references to that CID. |
-| Private Builder wearable and emote assets, including accepted item videos | `/data/content/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | A draft has a CID before publication. Reads require Builder authorization, and a draft must stay outside the content routes and gateway alias. |
-| Badge images and models | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
-| Player-report attachments | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
-| Asset bundles and their publication manifests | `AB_CDN_CACHE_DIR` | `/shared/asset-bundles/<producer-key>` | Preserve the converter’s versioned bundle keys and manifest lookups across pod replacement. |
-| Completed imposter archives | `BVIMPOSTERS_STORE_ROOT` | `/shared/imposters/realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip` | Realms can have different tiles at identical coordinates. The baker and CDN preserve realm, level, coordinates and CRC. |
-| Incoming entity, world scene and item video uploads | `/data/content/tmp/{content-uploads,worlds-uploads,item-videos}` by default | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns its incomplete parts. Once a resumable batch is acknowledged, another pod needs the accepted bytes and their SQL receipt. |
-| Peer snapshot download in progress | Staging file in the shared content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
-| Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
-| Imposter quarantine: failing tiles, the operator's bad-archive list and the archives set aside | `quarantine.json`, `readthrough-quarantine.txt` (`BVIMPOSTERS_QUARANTINE_LIST`) and `quarantined/` under `BVIMPOSTERS_STORE_ROOT` | `/local/scratch/imposter-bakes/quarantine`, which the scratch sweep leaves to the baker | Dropping cached archives or sweeping abandoned bakes must not discard the quarantine. A replacement pod starts with an empty one. |
-| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/local/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. The worker publishes a completed archive to `/shared/imposters`. |
-| Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/local/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim | Admission after restart depends on earlier handshakes. One fenced writer must recover the same journal and its time floor. |
+| Catalyst entities and files, world scene assets, published snapshots and content-route media. Authoritative. | `<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>` | `/shared/content/<shard>/<cid>` | Entities refer to assets by CID. A world scene and a Catalyst deployment can share the same texture and its lifetime follows the references to that CID. |
+| Builder wearable and emote assets, draft and published, including accepted item videos. Authoritative. | `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | The Builder decides every read: a draft's files are readable by its signers and managers, and the files of a published or curated item by anyone, through `/v1/storage/contents/{hash}`. The content routes and gateway alias never read this tree. |
+| Badge images and models. Authoritative. | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
+| Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
+| Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `/shared/asset-bundles/<producer key>` | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
+| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `/shared/imposters/<level>/<x>,<y>.<crc>.zip` | Every replica serves the same archive for a tile. The CRC derives from the tile's scene entities, so a changed scene gets a new name. |
+| Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | `/shared/imposters/.quarantined/` | Setting an archive aside is a rename within one filesystem. |
+| Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
+| Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
+| Peer snapshot download in progress | `peer-snapshot.<token>.<seq>.tmp` in the CID's content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
+| Avatar render work, including the renderer's log and its XDG data, cache and config | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting to `.render-tmp` under `PROFILE_IMAGES_CACHE_DIR` (code default `/var/lib/catalyst/profile-images`) | `/local/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
+| Imposter render work: the staged ZIPs, log and engine XDG directories of one bake | `<BVIMPOSTERS_STORE_ROOT>/tmp/bake-<uuid>` | `/local/scratch/imposter-bakes/<uuid>` | The baker owns the in-flight render. It publishes a completed archive to `/shared/imposters`. |
+| Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`: code default `data/pulse-replay.tsv` relative to the working directory, set to `/tmp/pulse-replay.tsv` in Kubernetes | `/local/state/pulse-replay/journal.tsv` and its siblings on the retained claim `comms-pulse-state` | Pulse refuses handshakes signed before it started. The journal covers handshakes signed after a restart within the clock-skew window, which only the previous journal remembers. |
 
 World permissions, player storage, catalog records and upload receipts stay in
 PostgreSQL. Preserve domain-specific read policies for derived media, including
@@ -73,62 +83,92 @@ MLS payload with its owner before assigning it to a restricted tree.
 ### Write and read contracts
 
 - **Content-addressed files.** Hash and validate incoming bytes and compare any
-  supplied CID. Preserve the four-hex shard derived from the CID string.
-  Spool request parts locally. To publish a file from EBS, copy it to a unique
-  staging name in the destination shard, sync it, then publish the complete file
-  within that filesystem. Concurrent writers of the same CID converge on verified
-  bytes. An ordinary publish preserves an existing valid blob. A corrupt-file
-  repair verifies the replacement and coordinates with the collector. The
+  supplied CID. Preserve the four-hex shard, the first two bytes of the SHA-1
+  of the CID string. Spool request parts locally. S3 Files refuses hard links,
+  so publishing a file from EBS copies it to a unique staging name in the
+  destination shard, syncs it, then renames it into place within that
+  filesystem. A publish is no-clobber: under a file lock it checks the target
+  and renames only when the target is absent or truncated. An ordinary publish
+  keeps an existing file of the same length and refreshes its modification
+  time; it does not re-verify the existing bytes. A corrupt-file repair
+  verifies the replacement and coordinates with the collector. The
   remote-deploy eviction of a corrupt entity file, which renames it aside and
   unlinks it today, moves to the storage handle.
   [Blob writer](../../services/catalyst/storage/src/content.rs)
-- **References and collection.** Use the shared PostgreSQL advisory lock when
-  confirming bytes and committing a reference. A resumable upload acknowledges
-  a batch only once another replica can find its bytes and pending receipt.
-  Reservations carry their own pending state until publication completes. The
-  collector rechecks age and reachability under the exclusive lock, including
-  pending rows, embedded content lists and configured scene pins. Resolve
-  references by namespace and CID so each copy has its own lifetime. Publish
-  between namespaces through the destination writer, including its validation
-  and limits. Restricted routes authorize the owning record before revealing
-  bytes or existence. The optional gateway alias gets read-only access to the
-  content tree and serves only after the application's delivery decision.
-  The `<shard>/<cid>` shape it reads is a contract shared with the import
-  tooling and changes only together with both.
-  [Collector](../../services/catalyst/storage/src/gc.rs)
+- **References and collection.** A writer that commits a reference to bytes it
+  did not just store holds the shared PostgreSQL advisory lock while it checks
+  the bytes and commits. A resumable batch instead writes its pending receipts
+  before its bytes and takes no store lock; the collector reads those receipts.
+  On a shared tree, the existence check opens the file: an NFS client can
+  answer a `stat` from its attribute cache after another pod deleted the file,
+  while an open revalidates with the server. The collector rechecks age and
+  reachability under the exclusive lock, including pending rows, embedded
+  content lists and configured scene pins. Resolve references by namespace and
+  CID so each copy has its own lifetime. Publish between namespaces through the
+  destination writer, including its validation and limits. Restricted routes
+  authorize the owning record before revealing bytes or existence. The
+  optional gateway alias reads the content tree through a `readOnly` volume
+  mount; the node's IAM role can write, so the mount flag is the only
+  restriction. It serves only after the application's delivery decision. The
+  `<shard>/<cid>` shape it reads is a contract shared with the import tooling
+  and changes only together with both.
+  [Collector](../../services/catalyst/storage/src/gc.rs) ·
+  [Partial deployments](../../services/catalyst/content/src/partial_deployments.rs)
 - **Asset bundles.** Give `/shared/asset-bundles` a durable mount and resolve
-  validated keys directly beneath it. The abgen Lambda publishes scene
-  bundles at `<version>/assets/<bundleName>`, wearable and emote bundles at
-  `<version>/<entityId>/<bundleName>`, selected scene sources at
-  `<version>/<entityId>/<file>`, and manifests at
-  `manifest/<entityId>_<platform>.json`. Preserve the version lane chosen
-  by the producer and the platform in its names. Preserve optional output
-  families when enabled, including `LOD/<level>/…` and Bevy variant keys.
-  Keep each route's allowed key families explicit. For example, the current
-  bundle route accepts numeric version prefixes, LOD and manifest keys;
-  additional producer lanes require explicit reader support. Verify required
-  files before replacing the successful publication manifest. Preserve the
-  producer's failure-manifest and HTTP cache semantics.
+  validated keys directly beneath it. The producer's version is the first
+  directory of a bundle key: scene bundles at `<version>/assets/<bundleName>`
+  under the scene lane, wearable and emote bundles at
+  `<version>/<entityId>/<bundleName>` under their own lane, and selected scene
+  sources at `<version>/<entityId>/<file>`. A version bump publishes under a new
+  directory, and older versions stay valid for clients until their entities
+  are converted again. Keys outside a version directory are the producer's:
+  `manifest/<entityId>_<platform>.json`, `LOD/…`, `bevy/…` and
+  `SatelliteMaps/…`. Keep each route's allowed key families explicit: the
+  current route accepts `v<n>/…` (with an optional `assets/` segment), `LOD/…`
+  and `manifest/…`, and other families require reader support first.
+  - Most keys are immutable: the bytes behind a key never change. The producer
+    rewrites a few keys in place and marks them `no-cache`:
+    `manifest/…`, `bevy/manifest/…`, `LOD/lod-reuse/…` and
+    `SatelliteMaps/rebuild/…`. A manifest is also where a failed conversion
+    is recorded. The node keeps the producer's `Cache-Control` for every key,
+    never serves a rewritten key as `immutable`, and revalidates a rewritten
+    key against its source before serving a stored copy older than a short
+    lifetime. A newer copy replaces the old one whole.
+  - Today the read-through cache serves every key as immutable for a year and
+    keeps the first copy it fetched, so a stale or failed manifest would never
+    be refreshed on a mount that pods do not evict.
   [Lambda key layout](https://github.com/decentraland/abgen/blob/2ffe9780367b51922de428f7395ca4d38950e960/lambda/README.md#cdn-key-layout-mirrors-prod-exactly) ·
   [Bundle writer](https://github.com/decentraland/abgen/blob/2ffe9780367b51922de428f7395ca4d38950e960/crate/src/live.rs#L1133-L1166) ·
   [Node route](../../services/catalyst/explore/src/api/ab_cdn.rs)
-- **Imposters.** Give `/shared/imposters` its own durable mount. The baker
-  writes `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip` beneath the
-  imposter root. The realm is percent-encoded once on disk. When forming
-  the remote URL the reader escapes the literal percent signs again. Preserve
-  the realm on import, even though the current node cache drops it from its
-  local key. Serve the spec from the verified ZIP. Keep the renderer’s
-  partially assembled ZIPs, locks and temporary files in its local workspace.
+- **Imposters.** Give `/shared/imposters` its own durable mount, keyed
+  `<level>/<x>,<y>.<crc>.zip` as the node serves it today. The node's route
+  ignores the realm in the request, and the baker's own staging names a realm
+  directory after its internal address, which the harvest drops. A realm from
+  a request never becomes a path. Serve the spec from the verified ZIP.
+  - The bake queue moves to PostgreSQL: a miss on any replica records the
+    tile, and the holder of the `imposters-bake` lease takes queued tiles.
+    Only the lease holder bakes, so no tile is baked twice at once.
+  - Bake failures and the tiles refused after repeated failures are rows in
+    PostgreSQL, so a new lease holder does not bake them again. The operator's
+    bad-archive list (`BVIMPOSTERS_QUARANTINE_LIST`) stays an input to
+    `catalyst bvimposters quarantine`. That command moves the named archives
+    to `/shared/imposters/.quarantined/` and records them, and read-through
+    refuses a recorded archive instead of fetching it again.
   [Baker](../../rendering/bevy-explorer/source/crates/imposters/src/bake_scene.rs) ·
   [Archive path and URL](../../rendering/bevy-explorer/source/crates/imposters/src/imposter_spec.rs) ·
-  [Node routes](../../services/catalyst/explore/src/imposters/mod.rs)
-- **Publishing generated files.** Fetch, seed or generate on local scratch;
-  verify, copy to a temporary sibling on the destination mount, sync and
-  publish the whole file under its producer key. Handle concurrent publishes
-  to the same key and retain the producer’s directory structure, including
-  any producer-defined shard. Each domain owns retirement of its published
-  keys and manifest dependencies. Include both mounts in backup and restore.
-  Pod eviction and CID garbage collection have no deletion authority there.
+  [Node routes](../../services/catalyst/explore/src/imposters/mod.rs) ·
+  [Bake queue](../../services/catalyst/explore/src/imposters/bake.rs)
+- **Reading and publishing generated files.** A pod reads the bundle and
+  imposter mounts through a read-only handle. It does not touch modification
+  times, evict after read failures, discard on bad bytes, scan, or evict for
+  size there. A file that fails verification is reported, and a bad imposter
+  archive is set aside through the quarantine command. A pod adds a file
+  through the publish path: fetch, convert or bake on local scratch, verify,
+  copy to a unique name under the mount's `.staging/` directory, sync, and
+  rename into place. Concurrent publishes of an immutable key converge on the
+  same bytes. Only the newer copy of a rewritten key may replace the old one.
+  Each publisher sweeps its own `.staging/` directory. CID garbage collection
+  has no deletion authority on these mounts.
 - **Badge art.** Give `/shared/badge-art` its own access point. For example,
   `/badges/assets/traveler/starter/2d/normal.png` resolves directly to
   `/shared/badge-art/traveler/starter/2d/normal.png`. Preserve admin
@@ -141,15 +181,20 @@ MLS payload with its owner before assigning it to a restricted tree.
   body. Bound combined cache, spool and renderer usage on each pod, leaving
   room for concurrent uploads. Evict completed cache files before refusing new
   work. Each pod sweeps its recognized abandoned work while protecting active
-  owners. Keep imposter bake demand, locks and quarantine under the existing
-  process-local ownership policy. A leased collector sweeps destination
-  staging on each shared tree. Preserve unknown files and stable namespace names.
-- **Replay state.** Fence the old Pulse instance before its successor opens
-  the same retained journal. Preserve exclusive locking, append, sync and
-  whole-file compaction. When journal continuity is uncertain, keep admission
-  closed until recovery accounts for previously accepted timestamps. A retained
-  single-AZ volume covers pod replacement. Cross-AZ or multi-active replay
-  authority requires a separate design.
+  owners. Today the content and worlds spools are swept once at startup, by
+  their `<pid>-<32 hex>` directory names and an age of at least the upload and
+  processing windows plus an hour; item videos are swept by file age after an
+  hour. Neither sweep checks whether the owner is alive. Preserve unknown files
+  and stable namespace names.
+- **Replay state.** Pulse keeps its journal on the retained `ReadWriteOncePod`
+  claim `comms-pulse-state`, so a second pod cannot mount it even on the same
+  node. Pulse takes its deployment session lease before it opens the journal.
+  Preserve exclusive locking, append, sync and whole-file compaction. The
+  claim carries a marker written when the journal is first created. When the
+  marker exists and the journal is missing or unreadable, Pulse refuses to
+  start. Today opening a missing journal creates an empty one and admission
+  opens. A retained single-AZ volume covers pod replacement. Cross-AZ or
+  multi-active replay authority requires a separate design.
   [Journal](../../services/catalyst/comms/src/pulse/hardening.rs)
 
 ### Garbage collection and active use
@@ -157,9 +202,16 @@ MLS payload with its owner before assigning it to a restricted tree.
 Blob GC may unlink only from registered CID trees. Each tree declares the
 rows, embedded references and pins that keep its own copy alive. This applies
 to scheduled and operator-triggered collection and to immediate reclaim paths.
-Bundle and imposter keys belong to their publishers. Badge art belongs to
-the badge writer, cache eviction and scratch cleanup to
-their local owners, and replay compaction to Pulse.
+The staging sweep covers every CID tree, including item-files, and only CID
+trees.
+
+Badge art belongs to the badge writer, cache eviction and scratch cleanup to
+their local owners, and replay compaction to Pulse. Bundle and imposter files
+stay until a removal job retires them. A version directory stays valid while
+clients may still request it, and an imposter archive is superseded once its
+tile is baked under a new CRC. The removal job is a separate change; until
+then, report the size and file count of each mount and alert before its
+capacity limit.
 
 Before a writer can publish a new kind of reference, upgrade or disable every
 deletion path that can touch its tree. Keep destructive collection disabled
@@ -170,58 +222,86 @@ be verified. Recheck reachability under the writer/collector lock on the
 actual deletion pass even after a successful dry run.
 
 A download may outlive the last database reference. Serve an active response
-from an opened handle whose lifetime covers the transfer. If a consumer must
-open the path later, as with a gateway handoff or a promised resume window,
-retain a reference or bounded pin through that window. An ordinary CID lookup
-after the last reference is collected may return 404. For in-flight uploads
-and renders, the sweeper must check ownership or use an enforced maximum
-lifetime shorter than its stale threshold, including processing after receipt.
+from an opened handle whose lifetime covers the transfer. Whether a read on
+one pod survives a delete or replacement on another pod is unmeasured on S3
+Files: NFS keeps an unlinked file readable only for the client that deleted
+it. Until it is measured, retain a pin for active reads of a shared tree. If a
+consumer must open the path later, as with a gateway handoff or a promised
+resume window, retain a reference or bounded pin through that window. An
+ordinary CID lookup after the last reference is collected may return 404. For
+in-flight uploads and renders, the sweeper must check ownership or use an
+enforced maximum lifetime shorter than its stale threshold, including
+processing after receipt.
 
 The current collector enumerates the content and item-files trees and tests
 both against the same set of CIDs. A private reference can therefore keep a
 public copy alive. A new evidence tree would be skipped. The periodic staging
-sweep currently visits only the primary content root. The CLI and admin GC,
-immediate reclaim and staging sweep must all use the namespace bindings before
-enabling the corresponding cleanup in the new layout.
+sweep currently visits only the primary content root and removes any `*.tmp`
+file older than an hour. The CLI and admin GC, immediate reclaim and staging
+sweep must all use the namespace bindings before enabling the corresponding
+cleanup in the new layout.
 [Collector](../../services/catalyst/storage/src/gc.rs) ·
 [Staging sweep](../../services/catalyst/src/serve.rs) ·
 [Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)
 
 ## Rollout and recovery
 
-1. Inventory actual mounts and directory overrides on each writer. Preserve
-   existing settings and standalone filesystem layouts during rollout. Keep
-   `STORAGE_ROOT_FOLDER` as a compatibility input. Bind scratch independently
-   of a blob tree's parent. Keep directory overrides ending in `_DIR`, file
-   overrides in `_PATH`, and `_FILE` for file-backed secrets. In the mounted
-   deployment verify expected durable mount identity before enabling writes.
+1. Inventory actual mounts, the image's `/data` defaults and directory
+   overrides on each writer. Preserve existing settings and standalone
+   filesystem layouts during rollout. Keep `STORAGE_ROOT_FOLDER` as a
+   compatibility input. Bind scratch independently of a blob tree's parent.
+   Keep directory overrides ending in `_DIR`, file overrides in `_PATH`, and
+   `_FILE` for file-backed secrets. In the mounted deployment, each access
+   point holds a marker file written once by an admin job; a writer checks its
+   marker at startup and refuses writes when the mount or the marker is
+   missing or names another namespace.
 2. Mount the **existing** content and item-files claims at the new paths.
-   Preserve their access points, bucket prefixes, shard function and CSI
-   options. Coordinate the image settings, init container, importer and any
-   accelerated gateway. Change direct path consumers to the storage handles
-   and test the namespace registry against those consumers. A physical rename
-   of a directory in S3 Files rewrites backing objects.
+   Access point roots do not depend on the container path, so this moves no
+   data. Preserve their access points, bucket prefixes, shard function and CSI
+   options. Coordinate the image settings, init container and importer.
+   Change direct path consumers to the storage handles and test the namespace
+   registry against those consumers. A physical rename of a directory in S3
+   Files rewrites backing objects.
    [S3 Files synchronization](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-synchronization.html)
-3. Provision badge art before its first publication. Point the API and any
+3. Create the new access points before the application change that mounts
+   them; otherwise the single API pod stays pending and the node is down. Each
+   needs the access point, its ARN in the file-system policy, a static
+   persistent volume and claim, and `rsize=65536` where a directory grows
+   wide. Keep them on the same file system and bucket, so they inherit
+   versioning, Object Lock and the existing export alarms.
+4. Provision badge art before its first publication. Point the API and any
    importer at the new mount. Nodes serving upstream badge URLs can keep that
    setting. For an installation with locally authored art, copy and verify it
-   before switching the route. Migrate existing report attachments separately:
-   copy and verify, switch authorized readers and writers, then retire old
-   copies with the collector after checking for independent public references.
-4. Inventory completed bundle and imposter keys on existing pods and seed
-   sources before eviction or replacement. Publish and verify those artifacts
-   under the producer keys, recovering the realm from the seed or deployment
-   configuration before importing tiles. Reconcile conflicting bytes for a key. Switch
-   fetch, seed and bake writers and route readers before retiring local copies.
-   Drain or retry active local work. Transfer the latest Pulse journal with
-   the writer stopped, before the old pod loses its temporary volume. For any
-   copied authoritative data, keep a rollback source and account for writes
-   made after cutover before switching back.
-5. Align database recovery with restorable file versions. Monitor S3 Files
-   export lag and failures. A successful filesystem write can precede export.
-   Protect referenced bytes through the database recovery window, including
-   short-lived blobs. For mutable badge paths recover the version visible at
-   the chosen cutoff. Record how to restore the required credentials and keys.
+   before switching the route. Migrate existing report attachments only after
+   collection is scoped by namespace: copy and verify, switch authorized
+   readers and writers, then retire old copies with the collector after
+   checking for independent public references.
+5. The pod-local caches are not migrated. The change that mounts the new
+   paths replaces the API pod, which deletes its `/data` volume, including
+   the asset-bundle cache and the imposter store. The shared bundle and
+   imposter mounts start empty and fill from the upstream CDN, conversions
+   and bakes. Move the imposter bake queue and bake failures to PostgreSQL in
+   the same change; the old markers are lost with the volume.
+6. Pulse moves to `comms-pulse-state` in a change of its own. Its current
+   journal is on an `emptyDir` and is lost when the comms pod is replaced.
+   Pulse already refuses handshakes signed before it started, so the first
+   start on the new claim creates the journal and its marker. Every later
+   start requires them.
+7. Align database recovery with restorable file versions. A successful
+   filesystem write can precede its export to S3. A file restore point must
+   be at least the database restore point plus the maximum export lag, and
+   old object versions must be kept for at least the database's
+   point-in-time window. For mutable badge paths, restore the object version
+   paired with the database restore point. The existing export-age,
+   export-failure, pending-export and lost-and-found alarms watch the file
+   system, including new access points on it. Record how to restore the
+   required credentials and keys.
+8. Record these consequences of the bucket's settings. Every object version is
+   locked for 14 days, so rewritten manifests and badges, leftover staging
+   files and replaced bundles keep 14 days of versions, and report evidence
+   cannot be deleted sooner. Only files under 128 KiB are imported into the
+   file system on access, so most bundles and imposter archives are read from
+   S3 directly.
 
 ## Acceptance
 
@@ -234,21 +314,30 @@ enabling the corresponding cleanup in the new layout.
 - Run the dry run and destructive pass in a disposable two-pod environment.
   Start with an aged orphan, a referenced blob and a CID present in two trees
   with a reference in only one. Race publication against deletion, remove the
-  last reference during a download, and delay the gateway open. Verify the
-  transfer and any promised reopen succeed, the orphan is collected, and each
-  copy follows its own references. Run cleanup during a slow upload and render
-  and verify both finish. Include a missing mount and an unavailable reference
-  source and verify deletion is refused for the affected tree.
+  last reference during a download on another pod, and delay the gateway
+  open. Verify the transfer and any promised reopen succeed, the orphan is
+  collected, and each copy follows its own references. Run cleanup during a
+  slow upload and render and verify both finish. Include a missing mount and
+  an unavailable reference source and verify deletion is refused for the
+  affected tree.
+- Delete a blob on pod A and check for it on pod B within one second. Verify
+  that pod B does not commit a reference to it.
 - Publish a bundle and an imposter archive on pod A and record their serving
-  keys and byte checksums. Include the same tile coordinates in two realms.
-  Replace A, disable upstream fetching and generation, run local
-  eviction and shared GC, then fetch both original URLs and the imposter spec
-  on pod B. Verify the expected bytes and that serving required no rebuild.
+  keys and byte checksums. Replace A, disable upstream fetching and
+  generation, then fetch both URLs and the imposter spec on pod B. Verify the
+  expected bytes and that serving required no rebuild.
+- Rewrite a manifest at its source after pod A has served it. Verify that pod
+  B serves the new manifest once its lifetime ends, and that no response for
+  a rewritten key is marked `immutable`.
+- Miss an imposter tile on a pod that does not hold the bake lease. Verify the
+  lease holder bakes it, and that a tile refused after repeated failures stays
+  refused after the lease moves.
 - Upload and replace a badge at one URL, read it on another pod, and restore
   the earlier file version alongside the database. Account for the URL's HTTP
   cache lifetime when checking a replacement.
-- Replace Pulse while a previously accepted handshake is still in its freshness
-  window and verify its replay is refused. Exercise the missing-volume case.
+- Replace Pulse and replay a handshake that the old process accepted after the
+  new process's start time, within the skew window. Verify it is refused.
+  Remove the journal while its marker exists and verify Pulse does not start.
 - Verify an absent required mount disables its writer and that bounded scratch
   growth preserves active work. Measure recovery time and missing references
   in an isolated database-and-files restore before enabling migrated writers.
@@ -269,3 +358,12 @@ enabling the corresponding cleanup in the new layout.
 - **File handling in each domain.** Separate implementations repeat staging,
   cleanup and collector coordination. Namespace handles let domains keep
   their authorization rules and use the same publication guarantees.
+- **A per-pod cache for asset bundles and imposters.** Each replica would
+  hold and refetch its own copy of the same files, and converted assets would
+  have to be migrated when conversion moves into the node.
+- **Imposter bake markers on the shared mount.** File locks work across pods
+  on S3 Files, but a table keeps the queue and the failures visible and
+  durable without depending on directory listings.
+- **Opening the Pulse journal fresh at every start.** With the admission floor
+  moved one skew window past the start, no volume would be needed, at the cost
+  of refusing every handshake for that window on each restart.
