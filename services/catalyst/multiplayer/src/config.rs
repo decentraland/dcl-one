@@ -422,7 +422,14 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
             "base-domain" if !authority(value, false) => {
                 return Err(format!("`{value}` is not a domain"));
             }
-            "pulse-server" | "base-domain" => {}
+            // storage delegations authorize an origin; not echoed, as it may carry credentials
+            "storage" if !url::Url::parse(value).is_ok_and(|url| https_origin(&url)) => {
+                return Err(
+                    "storage must be an https origin: no path, credentials, query or fragment"
+                        .to_owned(),
+                );
+            }
+            "pulse-server" | "base-domain" | "storage" => {}
             _ => {
                 let url = url::Url::parse(value).map_err(|e| format!("`{value}`: {e}"))?;
                 let websocket = matches!(service, "ethereum-rpc" | "social-rpc");
@@ -433,14 +440,6 @@ fn service_urls(raw: &str) -> Result<ServiceUrls, String> {
                 };
                 if !schemes.contains(&url.scheme()) {
                     return Err(format!("`{value}` is not a {} url", schemes.join(" or ")));
-                }
-                // storage delegations authorize an origin; not echoed, as it may carry
-                // credentials
-                if service == "storage" && !https_origin(&url) {
-                    return Err(
-                        "storage must be an https origin: no path, credentials, query or fragment"
-                            .to_owned(),
-                    );
                 }
             }
         }
@@ -596,6 +595,15 @@ pub(crate) mod tests {
             "storage=https://storage.example#x",
         ] {
             assert!(!ok(bad), "{bad}");
+        }
+        // a refused value is not echoed, whatever makes it fail
+        for bad in [
+            "storage=ftp://user:secret@storage.example",
+            "storage=https://user:secret@[storage.example",
+            "storage=http://user:secret@storage.example",
+        ] {
+            let err = service_urls(bad).unwrap_err();
+            assert!(!err.contains("secret"), "{err}");
         }
         // other http services keep their paths
         assert!(ok("catalyst=https://node.example.org/content"));
