@@ -69,9 +69,9 @@ pub enum FontName {
     /// Noto Sans: the engine's own UI.
     Sans,
     Serif,
-    /// The sans-serif family of scene text: Inter at its 24 pt optical size, a step heavier
-    /// than the weight's name. `Regular` is Inter SemiBold and `Bold` is Inter Bold, with
-    /// their italics.
+    /// The sans-serif family of scene text: Inter at its 24 pt optical size. `Regular` is
+    /// Inter SemiBold, a step heavier than its name, and `Bold` is Inter Bold, with their
+    /// italics.
     SceneSans,
 }
 
@@ -148,7 +148,8 @@ pub fn init_fonts(fonts: &mut Assets<Font>, font_system: &mut CosmicFontSystem) 
             (Serif, BoldItalic),
             load(include_bytes!("fonts/NotoSerif-BoldItalic.ttf")),
         ),
-        // after the Noto faces, which keep the lowest face ids for glyph fallback
+        // after the Noto faces, which keep the lowest face ids: in glyph fallback they still win
+        // wherever both cover a glyph, and Inter draws only what no earlier face has
         (
             (SceneSans, Regular),
             load(include_bytes!("fonts/Inter_24pt-SemiBold.ttf")),

@@ -1774,7 +1774,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene can see and override it. The label spacing is an engine default that a scene cannot
   override; if react-ecs starts sending a default label margin and padding, both clients drop
   theirs at the same time, or new scenes get the spacing twice.
-- **Scene text has its own sans-serif family, a step heavier than its weights' names (#3684).**
+- **Scene text has its own sans-serif family, whose regular weight is SemiBold (#3684).**
   The protocol's `Font` names a kind of font, and each client picks the files. Scene UI and
   `TextShape` draw `F_SANS_SERIF`, the default, in Inter at its 24 pt optical size: SemiBold for
   plain text and Bold inside `<b>`, with their italics inside `<i>` (`FontName::SceneSans`, chosen
