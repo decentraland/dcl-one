@@ -1103,6 +1103,19 @@ async fn account_wide_legs_are_revocable_and_do_not_bleed_into_each_other_or_out
     db.drop().await;
 }
 
+/// The explicit ANALYZEs of `land_authz.authz_event`. Autoanalyze counts
+/// apart (`autoanalyze_count`), so only a fold moves this one.
+async fn authz_event_analyzes(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT analyze_count FROM pg_stat_user_tables WHERE relid = 'land_authz.authz_event'::regclass",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A rebuild analyzes the log; an incremental fold leaves the statistics to
+/// autovacuum and still arrives at the rebuild's rows.
 #[tokio::test]
 async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuild() {
     let Some(db) = ScratchDb::create().await else {
@@ -1110,6 +1123,7 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
     };
     let settings = Settings::for_tests();
     indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    let analyzed = authz_event_analyzes(&db.pool).await;
     insert(
         &db.pool,
         &[
@@ -1145,6 +1159,11 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
         }
     );
     fold(&db.pool, &settings, None).await.unwrap();
+    assert_eq!(
+        authz_event_analyzes(&db.pool).await,
+        analyzed + 2,
+        "each rebuild analyzes the log"
+    );
     let tokens: i64 = sqlx::query_scalar("SELECT count(*) FROM land_authz.token_right")
         .fetch_one(&db.pool)
         .await
@@ -1181,6 +1200,11 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
             accounts: 0,
             estate_lands: 0
         }
+    );
+    assert_eq!(
+        authz_event_analyzes(&db.pool).await,
+        analyzed + 2,
+        "an incremental fold does not analyze the log"
     );
     assert_eq!(
         token_leg(&db.pool, "6", "update_operator").await.as_deref(),
@@ -1252,6 +1276,68 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
     assert_eq!(reset.1, None, "a reset unpublishes the cursor");
     fold(&db.pool, &settings, None).await.unwrap();
     assert_eq!(snapshot(db.pool.clone()).await, after_incremental);
+    assert_eq!(
+        authz_event_analyzes(&db.pool).await,
+        analyzed + 3,
+        "the rebuild after the reset analyzes the log"
+    );
+    db.drop().await;
+}
+
+/// Every fold statement is planned for its own `since`, however often one
+/// connection runs it. A statement prepared there would otherwise switch to
+/// a generic plan after five runs, and the membership check's generic plan
+/// scans the whole log on a pass with no estate event.
+#[tokio::test]
+async fn repeated_incremental_folds_on_one_connection_keep_custom_plans() {
+    use sqlx::Connection;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let settings = Settings::for_tests();
+    indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    insert(
+        &db.pool,
+        &[
+            ev(10, 0, KIND_TRANSFER, Some("6"), Some(ALICE), None, None),
+            estate_ev(11, 0, KIND_ADD_LAND, "500", "6"),
+        ],
+    )
+    .await;
+    fold(&db.pool, &settings, None).await.unwrap();
+    let mut conn = db.pool.acquire().await.unwrap();
+    for _ in 0..7 {
+        let mut tx = conn.begin().await.unwrap();
+        indexer::fold_in_tx(&mut tx, &settings, Some(11))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    // A statement without parameters has only its generic plan: this one,
+    // and the rebuild's ANALYZE if it ran on this connection.
+    let plans: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT statement, generic_plans, custom_plans FROM pg_prepared_statements \
+         WHERE statement LIKE '%land_authz.authz_event%' AND cardinality(parameter_types) > 0",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let generic: Vec<_> = plans
+        .iter()
+        .filter(|(_, generic, _)| *generic > 0)
+        .collect();
+    assert!(generic.is_empty(), "generic plans: {generic:?}");
+    let membership = plans
+        .iter()
+        .find(|(statement, ..)| {
+            statement.starts_with("SELECT EXISTS (SELECT 1 FROM land_authz.authz_event")
+        })
+        .unwrap_or_else(|| panic!("the membership check ran on this connection: {plans:?}"));
+    assert!(
+        membership.2 >= 7,
+        "seven folds planned the membership check: {membership:?}"
+    );
+    drop(conn);
     db.drop().await;
 }
 
