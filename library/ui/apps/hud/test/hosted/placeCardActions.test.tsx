@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockInstance } from 'vitest'
 import { clearPlacesCache } from '@explorer-core/features/places/placesApi'
@@ -80,18 +80,126 @@ describe('Places browser cards', () => {
     expect(screen.queryByRole('button', { name: 'Jump in to Plaza' })).toBeNull()
   })
 
-  it('should hide an empty confirmed vote total and keep a real zero percent for dislikes alone', async () => {
-    const session = fakeSession()
-    vi.mocked(setPlaceLike)
-      .mockResolvedValueOnce({ likes: 0, dislikes: 0, user_like: false, user_dislike: false })
-      .mockResolvedValueOnce({ likes: 0, dislikes: 1, user_like: false, user_dislike: true })
-    render(<SessionProvider value={session}><PlaceCard place={{ ...parcel, likes: 1, dislikes: 0 }} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
-    expect(screen.getByText('100%')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Like' }))
-    await waitFor(() => expect(screen.queryByText('100%')).toBeNull())
-    expect(screen.queryByText('0%')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Dislike' }))
-    expect(await screen.findByText('0%')).toBeInTheDocument()
+  it('should show the catalogue share, not likes over all votes', () => {
+    render(<SessionProvider value={fakeSession()}><PlaceCard place={{ ...parcel, likes: 410, dislikes: 18, like_rate: 0.9818182 }} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+    expect(screen.getByText('98%')).toBeInTheDocument()
+    expect(screen.queryByText('96%')).toBeNull()
+  })
+
+  describe('when a vote is confirmed', () => {
+    const rated = { ...parcel, likes: 410, dislikes: 18, like_rate: 0.9818182 }
+
+    it('should show the share the catalogue reads after the vote, not the raw counts of the answer', async () => {
+      const session = fakeSession()
+      vi.mocked(setPlaceLike).mockResolvedValueOnce({ likes: 411, dislikes: 18, user_like: true, user_dislike: false })
+      vi.mocked(session.places.readSigned).mockResolvedValueOnce({ id: 'p1', like_rate: 0.99 })
+      render(<SessionProvider value={session}><PlaceCard place={rated} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+      fireEvent.click(screen.getByRole('button', { name: 'Like' }))
+      expect(await screen.findByText('99%')).toBeInTheDocument()
+      expect(screen.queryByText('96%')).toBeNull()
+    })
+
+    it('should hide the rating when the catalogue has no share, and keep a real zero percent', async () => {
+      const session = fakeSession()
+      vi.mocked(setPlaceLike)
+        .mockResolvedValueOnce({ likes: 0, dislikes: 0, user_like: false, user_dislike: false })
+        .mockResolvedValueOnce({ likes: 0, dislikes: 1, user_like: false, user_dislike: true })
+      vi.mocked(session.places.readSigned)
+        .mockResolvedValueOnce({ id: 'p1', like_rate: null })
+        .mockResolvedValueOnce({ id: 'p1', like_rate: 0 })
+      render(<SessionProvider value={session}><PlaceCard place={rated} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+      fireEvent.click(screen.getByRole('button', { name: 'Like' }))
+      await waitFor(() => expect(screen.queryByText('98%')).toBeNull())
+      expect(screen.queryByText('0%')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Dislike' }))
+      expect(await screen.findByText('0%')).toBeInTheDocument()
+    })
+
+    it('should keep the last known rating when the catalogue read fails', async () => {
+      const session = fakeSession()
+      vi.mocked(setPlaceLike).mockResolvedValueOnce({ likes: 0, dislikes: 1, user_like: false, user_dislike: true })
+      render(<SessionProvider value={session}><PlaceCard place={rated} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+      fireEvent.click(screen.getByRole('button', { name: 'Dislike' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Dislike' })).toHaveAttribute('aria-pressed', 'true'))
+      await waitFor(() => expect(session.places.readSigned).toHaveBeenLastCalledWith('p1'))
+      expect(screen.getByText('98%')).toBeInTheDocument()
+      expect(screen.queryByText('0%')).toBeNull()
+    })
+
+    it('should let a later vote\'s read win over an earlier one that answers last', async () => {
+      const session = fakeSession()
+      let earlier!: (place: { id: string; like_rate: number }) => void
+      vi.mocked(setPlaceLike)
+        .mockResolvedValueOnce({ likes: 411, dislikes: 18, user_like: true, user_dislike: false })
+        .mockResolvedValueOnce({ likes: 410, dislikes: 18, user_like: false, user_dislike: false })
+      vi.mocked(session.places.readSigned)
+        .mockReturnValueOnce(new Promise((resolve) => { earlier = resolve }))
+        .mockResolvedValueOnce({ id: 'p1', like_rate: 0.97 })
+      render(<SessionProvider value={session}><PlaceCard place={rated} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+      const like = screen.getByRole('button', { name: 'Like' })
+      fireEvent.click(like)
+      await waitFor(() => expect(like).toHaveAttribute('aria-pressed', 'true'))
+      await waitFor(() => expect(like).toBeEnabled())
+      fireEvent.click(like)
+      expect(await screen.findByText('97%')).toBeInTheDocument()
+      await act(async () => earlier({ id: 'p1', like_rate: 0.5 }))
+      expect(screen.getByText('97%')).toBeInTheDocument()
+      expect(screen.queryByText('50%')).toBeNull()
+    })
+  })
+
+  describe('when Share is pressed on a card', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    })
+
+    const shareOn = async (): Promise<HTMLElement> => {
+      render(<SessionProvider value={fakeSession()}><PlaceCard place={parcel} onClick={vi.fn()} onTravel={() => true} /></SessionProvider>)
+      const share = screen.getByRole('button', { name: 'Share' })
+      await userEvent.click(share)
+      return share
+    }
+
+    it('should open its menu, mark Share expanded, and close it on a second press', async () => {
+      const share = await shareOn()
+      expect(within(screen.getByRole('menu')).getAllByRole('menuitem').map((row) => row.textContent)).toEqual(['Share on X', 'Copy link'])
+      expect(share).toHaveAttribute('aria-expanded', 'true')
+      await userEvent.click(share)
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(share).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('should copy the link, report it and close the menu', async () => {
+      const writeText = vi.fn(() => Promise.resolve())
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+      const track = vi.spyOn(analytics, 'track').mockImplementation(() => undefined)
+      const share = await shareOn()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+      expect(writeText).toHaveBeenCalledOnce()
+      await waitFor(() => expect(track).toHaveBeenCalledWith('place_link_copied', expect.anything()))
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(share).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('should report no copy when the clipboard refuses the link', async () => {
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(() => Promise.reject(new Error('not focused'))) } })
+      const track = vi.spyOn(analytics, 'track').mockImplementation(() => undefined)
+      await shareOn()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy link' }))
+      await act(async () => undefined)
+      expect(track).not.toHaveBeenCalledWith('place_link_copied', expect.anything())
+      expect(screen.queryByRole('menu')).toBeNull()
+    })
+
+    it('should open the post on X and report it', async () => {
+      const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+      const track = vi.spyOn(analytics, 'track').mockImplementation(() => undefined)
+      await shareOn()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Share on X' }))
+      expect(open).toHaveBeenCalledOnce()
+      expect(track).toHaveBeenCalledWith('place_shared', expect.anything())
+    })
   })
 
   it('keeps onboarding selection independent of votes and travel', () => {

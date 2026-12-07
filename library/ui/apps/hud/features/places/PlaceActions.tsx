@@ -6,9 +6,9 @@
 // What the service confirms for a place reaches every open view of it (a card and the Place Detail
 // it opened), so neither shows, nor sends again, a vote the other already changed.
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_REALM } from '@hud-host'
-import { ContextMenu, openPopup, showToast } from '../../design'
+import { AnchoredMenu, showToast, type ContextMenuItem } from '../../design'
 import linkIcon from '../../assets/events/link-icn.png'
 import xIcon from '../../assets/events/x-icn.png'
 import dislikeOutline from '../../assets/map/panel/dislike-outline.png'
@@ -24,14 +24,14 @@ import dislikeSolid from '../../assets/places/dislike-solid.png'
 import type { SignedPlace } from '@explorer-core/engine/protocol'
 import type { WorldAccessVerdict as WorldAccess } from '@explorer-core/engine/generated'
 import { homeOf, isPlacePanelHome, placeHomeTarget } from '@explorer-core/features/map/home'
-import { likeRateOf, setPlaceFavorite, setPlaceLike } from '@explorer-core/features/map/mapApi'
+import { likeRate, setPlaceFavorite, setPlaceLike } from '@explorer-core/features/map/mapApi'
 import { placeTeleport, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { placeAnalytics } from '@explorer-core/features/places/placesAnalytics'
 import { track } from '@explorer-core/lib/analytics'
+import { pressedWith, type PressedWith } from '../../lib/pressedWith'
 import { useSession } from '../session/SessionContext'
 import type { TravelOutcome } from '../session/useEngineSession'
 import { isWorldPlace, placeJumpLink, placeShareUrl } from './placeDetailFormat'
-import styles from './PlaceDetail.module.css'
 import { Button, MaskIcon } from '@dcl/one-ui'
 
 export type DetailPlace = DiscoverPlace & { connected_addresses?: string[] | null }
@@ -48,8 +48,8 @@ interface Votes {
 
 type Field = 'vote' | 'favorite'
 
-/** What the service confirmed for a place, told to the other views of it. */
-type Confirmed = { from: object; id: string } & ({ field: 'vote'; like: boolean; dislike: boolean; likeRate: number | null } | { field: 'favorite'; favorite: boolean; favorites: number })
+/** What the service confirmed for a place, told to the other views of it. `rate`: the catalogue's share after a vote. */
+type Confirmed = { from: object; id: string } & ({ field: 'vote'; like: boolean; dislike: boolean } | { field: 'rate'; likeRate: number | null } | { field: 'favorite'; favorite: boolean; favorites: number })
 const listeners = new Set<(news: Confirmed) => void>()
 const tell = (news: Confirmed): void => {
   for (const hear of listeners) hear(news)
@@ -143,12 +143,17 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   // another view's confirmed change wins over the signed read; one of this view in flight answers itself
   useEffect(() => {
     const hear = (news: Confirmed): void => {
-      if (news.from === self || news.id !== place.id || writes.current[news.field] === 'sent') return
+      if (news.from === self || news.id !== place.id) return
+      if (news.field === 'rate') {
+        // a vote of this view in flight reads the share again once it answers
+        if (writes.current.vote !== 'sent') setCounts((c) => ({ ...c, likeRate: news.likeRate }))
+        return
+      }
+      if (writes.current[news.field] === 'sent') return
       answered.current[news.field] = true
       if (news.field === 'vote') {
         confirmed.current = { ...confirmed.current, like: news.like, dislike: news.dislike }
         setVotes((v) => ({ ...v, like: news.like, dislike: news.dislike }))
-        setCounts((c) => ({ ...c, likeRate: news.likeRate }))
       } else {
         confirmed.current = { ...confirmed.current, favorite: news.favorite }
         setVotes((v) => ({ ...v, favorite: news.favorite }))
@@ -182,7 +187,11 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
   }, [accessRequest, share])
   const access = !world ? 'allowed' : answer && answer.request === accessRequest ? answer.verdict : 'checking'
 
+  // The vote's answer carries raw counts; only the catalogue's share weighs the qualifying votes, so the rating is
+  // read again after each vote. A later vote's read supersedes it, and a failed read keeps the last known rating.
+  const voteRun = useRef(0)
   const vote = (next: boolean | null, error: string): void => {
+    const run = ++voteRun.current
     writes.current.vote = 'sent'
     setVotes((v) => ({ ...v, like: next === true, dislike: next === false }))
     setBusy((b) => ({ ...b, vote: true }))
@@ -193,11 +202,15 @@ export function usePlaceActions(place: DetailPlace, { readSigned: read = true, s
         if (next === false && result.user_dislike) track('place_set_as_disliked', placeAnalytics(place))
         answered.current.vote = true
         confirmed.current = { ...confirmed.current, like: result.user_like, dislike: result.user_dislike }
-        const likeRate = likeRateOf(result.likes, result.dislikes)
-        setCounts((c) => ({ ...c, likeRate }))
-        tell({ from: self, id: place.id, field: 'vote', like: result.user_like, dislike: result.user_dislike, likeRate })
+        tell({ from: self, id: place.id, field: 'vote', like: result.user_like, dislike: result.user_dislike })
         setVotes((v) => ({ ...v, like: result.user_like, dislike: result.user_dislike }))
         setBusy((b) => ({ ...b, vote: false }))
+        void readSigned(place.id).then((fresh) => {
+          if (fresh == null || run !== voteRun.current) return
+          const rate = likeRate(fresh)
+          setCounts((c) => ({ ...c, likeRate: rate }))
+          tell({ from: self, id: place.id, field: 'rate', likeRate: rate })
+        })
       },
       () => {
         writes.current.vote = 'none'
@@ -276,56 +289,64 @@ function Toggle({ label, on, iconOn, iconOff, size, className, disabled, onClick
   )
 }
 
-function openShareMenu(anchor: HTMLElement, place: DetailPlace, referrer: string | null): void {
-  const rect = anchor.getBoundingClientRect()
-  openPopup(
-    (dismiss) => (
-      <div className={styles.shareMenu} style={{ '--menu-left': `${rect.left}px`, '--menu-top': `${rect.bottom}px` } as CSSProperties} onClick={(e) => e.stopPropagation()}>
-        <ContextMenu
-          items={[
-            {
-              label: 'Share on X',
-              icon: <MaskIcon src={xIcon} size={18} />,
-              onClick: () => {
-                dismiss()
-                window.open(placeShareUrl(place, referrer), '_blank', 'noopener')
-                track('place_shared', placeAnalytics(place))
-              }
-            },
-            {
-              label: 'Copy link',
-              icon: <MaskIcon src={linkIcon} size={18} />,
-              onClick: () => {
-                dismiss()
-                navigator.clipboard?.writeText(placeJumpLink(place, referrer)).then(
-                  () => {
-                    showToast('Link copied!')
-                    track('place_link_copied', placeAnalytics(place))
-                  },
-                  () => undefined
-                )
-              }
-            }
-          ]}
-        />
-      </div>
-    ),
-    { dim: false }
-  )
+function shareItems(place: DetailPlace, referrer: string | null): ContextMenuItem[] {
+  return [
+    {
+      label: 'Share on X',
+      icon: <MaskIcon src={xIcon} size={18} />,
+      onClick: () => {
+        window.open(placeShareUrl(place, referrer), '_blank', 'noopener')
+        track('place_shared', placeAnalytics(place))
+      }
+    },
+    {
+      label: 'Copy link',
+      icon: <MaskIcon src={linkIcon} size={18} />,
+      onClick: () => {
+        navigator.clipboard?.writeText(placeJumpLink(place, referrer)).then(
+          () => {
+            showToast('Link copied!')
+            track('place_link_copied', placeAnalytics(place))
+          },
+          () => undefined
+        )
+      }
+    }
+  ]
 }
 
 /** Like, Dislike, Favorite, Set as Home and Share. `toggle` and `share` size the buttons. */
 export function PlaceActionButtons({ actions, iconSize = 24, toggle, share }: { actions: PlaceActions; iconSize?: number; toggle: string; share: string }): React.JSX.Element {
   const { votes, busy, isHome, place, referrer } = actions
+  // `aria-expanded` also keeps a card's actions shown while the menu takes the pointer (PlaceCard's reveal)
+  const [shareMenu, setShareMenu] = useState<{ anchor: { x: number; y: number }; trigger: HTMLElement; openedWith: PressedWith } | null>(null)
   return (
     <>
       <Toggle label="Like" on={votes.like} iconOn={likeSolid} iconOff={likeOutline} size={iconSize} className={toggle} disabled={busy.vote} onClick={actions.like} />
       <Toggle label="Dislike" on={votes.dislike} iconOn={dislikeSolid} iconOff={dislikeOutline} size={iconSize} className={toggle} disabled={busy.vote} onClick={actions.dislike} />
       <Toggle label="Favorite" on={votes.favorite} iconOn={favouriteSolid} iconOff={favouriteOutline} size={iconSize} className={toggle} disabled={busy.favorite} onClick={actions.favorite} />
       {actions.canPinHome && <Toggle label="Set as Home" on={isHome} iconOn={homeSolid} iconOff={homeOutline} size={iconSize} className={toggle} onClick={actions.toggleHome} />}
-      <Button appearance="hud" size="bare" radius="md" variant="faint" className={share} aria-label="Share" aria-haspopup="menu" onClick={(e) => openShareMenu(e.currentTarget, place, referrer)}>
+      <Button
+        appearance="hud"
+        size="bare"
+        radius="md"
+        variant="faint"
+        className={share}
+        aria-label="Share"
+        aria-haspopup="menu"
+        aria-expanded={shareMenu != null}
+        onClick={(e) => {
+          if (shareMenu != null) return setShareMenu(null)
+          const trigger = e.currentTarget
+          const box = trigger.getBoundingClientRect()
+          setShareMenu({ trigger, openedWith: pressedWith(e), anchor: { x: box.left + box.width / 2, y: box.top + box.height / 2 } })
+        }}
+      >
         <MaskIcon src={shareIcon} size={iconSize} />
       </Button>
+      {shareMenu != null && (
+        <AnchoredMenu anchor={shareMenu.anchor} items={shareItems(place, referrer)} onClose={() => setShareMenu(null)} ignore={shareMenu.trigger} openedWith={shareMenu.openedWith} aria-label="Share" />
+      )}
     </>
   )
 }
