@@ -7,7 +7,7 @@ use super::prelude::*;
 use crate::{
     fetch,
     http::{self as client, HttpRequest, HttpResponse, Redirect},
-    scene_storage,
+    request_policy, scene_storage,
 };
 
 pub const METHODS: &[&str] = &["SignedFetch", "GetHeaders"];
@@ -58,16 +58,22 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
                 .map(|(_, value)| value.clone());
             let started = Instant::now();
-            let asked = fetch::start_signed_fetch(
-                state.clone(),
-                request.url.clone(),
-                init.method.clone(),
-                init.body.clone(),
-                content_type,
-            )
+            // the engine may send it itself, so it waits in one of the scene's slots
+            let reply = request_policy::engine_sent(&state, || {
+                fetch::start_signed_fetch(
+                    state.clone(),
+                    request.url.clone(),
+                    init.method.clone(),
+                    init.body.clone(),
+                    content_type,
+                )
+            })
+            .await
+            .map_err(text)?
+            .map_err(text)?
             .map_err(text)?;
-            let reply = asked.await.map_err(text)?.map_err(text)?;
             let response = match reply {
+                // that slot is free again: the fetch takes its own
                 SignedFetchReply::Headers(signed) => {
                     require_body_hash(&signed, init.body.is_some())?;
                     headers.extend(signed);
@@ -166,6 +172,77 @@ fn require_body_hash(headers: &[(String, String)], has_body: bool) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        guest_api::scene_storage::tests::{drain, server_scene},
+        request_policy::outstanding_calls,
+    };
+    use common::rpc::RpcCall;
+    use futures_lite::future::poll_once;
+
+    /// A signed fetch waits in one of the scene's slots while the engine signs it, and gives it up
+    /// before it sends the request itself: five at once all send, none counted twice.
+    // (RpcResultSender::send blocks, so not on a tokio runtime)
+    #[test]
+    fn a_signed_fetch_holds_one_slot_at_a_time() {
+        futures_lite::future::block_on(a_signed_fetch_holds_one_slot_at_a_time_body())
+    }
+
+    async fn a_signed_fetch_holds_one_slot_at_a_time_body() {
+        let state = server_scene();
+        let network = client::HttpClient::new(|request: HttpRequest| async move {
+            Ok(HttpResponse {
+                status: 200,
+                status_text: "OK".into(),
+                headers: Vec::new(),
+                url: request.url,
+                body: b"ok".to_vec(),
+            })
+        });
+        let http = crate::request_policy::client(Rc::downgrade(&state), network);
+        state.borrow_mut().put(http);
+        let request = proto::SignedFetchRequest {
+            url: "https://example.com/x".into(),
+            init: None,
+        }
+        .encode_to_vec();
+        let mut fetches: Vec<_> = (0..5)
+            .map(|_| {
+                let state = state.clone();
+                let request = request.clone();
+                Box::pin(async move { call(state, "SignedFetch", &request).await })
+            })
+            .collect();
+        for fetch in &mut fetches {
+            assert!(poll_once(fetch).await.is_none());
+        }
+        let signing = drain(&state);
+        assert_eq!(signing.len(), 5);
+        assert_eq!(outstanding_calls(&*state.borrow()), 5);
+        for call in signing {
+            let RpcCall::SignedFetch(request) = call else {
+                panic!("a signed fetch")
+            };
+            request.response.send(Ok(SignedFetchReply::Headers(Vec::new())));
+        }
+        for fetch in &mut fetches {
+            assert!(poll_once(fetch).await.is_none());
+        }
+        // each asks to fetch, holding nothing more
+        let asking = drain(&state);
+        assert_eq!(asking.len(), 5);
+        assert_eq!(outstanding_calls(&*state.borrow()), 5);
+        for call in asking {
+            let RpcCall::RequestGenericPermission { response, .. } = call else {
+                panic!("a fetch permission")
+            };
+            response.send(true);
+        }
+        for fetch in fetches {
+            let response = proto::FlatFetchResponse::decode(fetch.await.unwrap().as_slice()).unwrap();
+            assert_eq!((response.status, response.body.as_str()), (200, "ok"));
+        }
+        assert_eq!(outstanding_calls(&*state.borrow()), 0);
+    }
 
     #[test]
     fn a_performed_request_is_the_scenes_response_and_no_answer_its_error() {

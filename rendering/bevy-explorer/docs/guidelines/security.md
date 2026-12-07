@@ -228,7 +228,10 @@ with the SHA-256 of the bytes it receives before it processes the request.
 storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
 configured storage service, prefixed by that service's base path, signed with the delegation over
 the exact path sent, with its own client. That client follows no redirects, stops after 15
-seconds and accepts at most 10 MiB of response. A scene has at most 16 storage requests in flight.
+seconds and accepts at most 10 MiB of response. A storage request, and a scene's `signedFetch`
+while the engine signs or sends it, holds one of the scene's five request slots, shared with its
+fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
+refuses a scene's storage requests past 16 in flight.
 Anywhere else the answer is `SSE_UNAVAILABLE`. The path is checked segment by segment and is sent
 exactly as the scene gave it, still percent-encoded.
 

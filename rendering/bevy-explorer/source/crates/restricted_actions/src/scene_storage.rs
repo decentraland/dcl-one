@@ -28,7 +28,8 @@ use common::{
 };
 use wallet::delegation::{StorageDelegation, StorageDelegations, STORAGE_HOSTS};
 
-/// A scene's storage requests in flight at once; more are refused as `RateLimited`.
+/// A scene's storage requests in flight at once; more are refused as `RateLimited`. A backstop:
+/// the scene runtime sends each in one of the scene's five request slots.
 pub(crate) const MAX_IN_FLIGHT_PER_SCENE: usize = 16;
 /// The most a request's body may be, as much as a scene server accepts in a response.
 pub(crate) const MAX_REQUEST_BYTES: usize = 10 * 1024 * 1024;
