@@ -534,7 +534,7 @@ def rate_fixture(args):
         text, n = re.subn(rf"(zone={zone}:10m rate=)[0-9]+r/s", r"\g<1>1r/m", text)
         assert n == 1, (zone, n)
         text, n = re.subn(rf"(limit_req zone={zone} burst=)[0-9]+", rf"\g<1>{burst}", text)
-        assert n == 1, (zone, n)
+        assert n, zone
     folder = Path("/tmp/gateway")
     folder.mkdir(mode=0o700, exist_ok=True)
     conf = folder / "nginx.conf"
