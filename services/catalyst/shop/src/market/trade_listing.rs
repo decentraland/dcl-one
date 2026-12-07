@@ -708,7 +708,11 @@ pub(crate) mod test_support {
 
     /// [`super::reads_enabled`] answers `on` on this thread until the guard
     /// drops. A single-threaded test builds its statements on it, so it can
-    /// compare the statements of both settings in one process.
+    /// compare the statements of both settings in one process. Only on this
+    /// thread: under tokio's `multi_thread` flavour a statement built on
+    /// another worker reads the environment's setting instead, and the
+    /// comparison quietly runs one setting twice. Keep such tests on the
+    /// default current-thread runtime.
     pub(crate) fn reads_on(on: bool) -> ReadsGuard {
         ReadsGuard(READS.with(|reads| reads.replace(Some(on))))
     }
