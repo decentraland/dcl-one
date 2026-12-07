@@ -148,8 +148,9 @@ inside the cluster network. A deployment must let only scene pods reach port
   15 s keep-alive, 5 s to connect to the APIs and 30 s for their answer.
 - Port 8080 serves only `/_gateway/healthz` (200) for liveness and readiness
   probes; any other path is 404. Port 8081 has no health path.
-- Request bodies are buffered in `/tmp/gateway`: size `/tmp` for 256 bodies of
-  up to 529,408 bytes (about 130 MiB).
+- Answers are streamed to the client and never written to disk. Only request
+  bodies are buffered in `/tmp/gateway`: 256 bodies of up to 529,408 bytes,
+  about 130 MiB. A 256 MiB `/tmp` leaves room for nginx's own files.
 - The other settings keep their validation; `GATEWAY_SITES_UPSTREAMS` and the
   rest of the public routing are not used.
 

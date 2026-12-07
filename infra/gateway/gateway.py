@@ -774,6 +774,9 @@ http {{
     limit_req_status 429;
     limit_conn_status 429;
     proxy_http_version 1.1;
+    # Answers stream to the client; only request bodies use /tmp.
+    proxy_buffering off;
+    proxy_max_temp_file_size 0;
     server {{
         listen 8080 default_server;
         server_name _;

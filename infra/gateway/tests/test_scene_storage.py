@@ -110,7 +110,8 @@ class SceneStoragePathTest(unittest.TestCase):
 
     def test_dot_and_empty_segments_are_not_found(self):
         for uri in ["/values/../env", "/values/..", "/values/./k", "/values/.?x=1", "/values/%2e%2E/env",
-                    "/values/%2E/k", "/players/0xab/values/..", "//values", "/values//k", "/env/k//",
+                    "/values/%2E/k", "/values/.%2E/env", "/values/%2e./env", "/values/.%2e",
+                    "/values/k/%2E%2e?x=1", "/players/0xab/values/..", "//values", "/values//k", "/env/k//",
                     "/players//values"]:
             with self.subTest(uri=uri):
                 self.assertEqual(path(self.text, uri), "")
@@ -189,6 +190,12 @@ class SceneStorageLimitTest(unittest.TestCase):
         body = re.search(r"return 413 '(.*)';", answer)[1]
         self.assertEqual(json.loads(body), gateway.STORAGE_TOO_LARGE)
         self.assertIn(f"return 413 '{body}';", render())
+
+    def test_answers_are_not_buffered_to_disk(self):
+        for directive in ["proxy_buffering off;", "proxy_max_temp_file_size 0;"]:
+            self.assertIn(directive, self.text)
+        # Request bodies stay buffered, so the body cap holds before the service sees a byte.
+        self.assertNotIn("proxy_request_buffering", self.text)
 
     def test_timeouts_are_short(self):
         server = storage_server(self.text)
