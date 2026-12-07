@@ -10,7 +10,7 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, ShopManaMark, ShopOffer, Tabs, useShopQuery } from "@dcl/one-ui";
+import { GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, ShopManaMark, ShopOffer, Tabs, TabsBar, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -27,6 +27,7 @@ import { distanceText, estateProximity, parcelProximity, proximityIndex, type Pr
 import {
   canBeClaimed,
   hasRentalEnded,
+  isHeldByRentals,
   isOwnedBy,
   isRentalExecuted,
   isRentalOpen,
@@ -55,7 +56,7 @@ import LandTradeBuy from "./LandTradeBuy";
 import LandNearby from "./LandNearby";
 import LandPreview from "./LandPreview";
 import LandUses from "./LandUses";
-import { nearestPlaza, nearText, roadAccessText, roadSides } from "../../land/landFacts";
+import { landFootprint, nearestPlaza, nearText, roadAccessText, roadSides } from "../../land/landFacts";
 import estateTagIcon from "./landbranch-assets/estate-tag.svg";
 import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
 import roadLanesIcon from "./landbranch-assets/road-lanes.svg";
@@ -175,6 +176,12 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
     return [...parcels].sort((a, b) => b.y - a.y || a.x - b.x)[0] ?? null;
   }, [land, parcels]);
   const ownEstateId = land.kind === "estate" ? nft.tokenId : land.kind === "parcel" ? (land.estate?.tokenId ?? null) : null;
+  // The estate as the map draws it, so the Near and Road access rows and the nearby cards describe what it highlights.
+  const footprint = useMemo(() => landFootprint(tiles, parcels, isEstate), [tiles, parcels, isEstate]);
+  const owner = useLandOwner(nft);
+  const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
+  // SaleRentBox's rule, and the lessor the page names while the Rentals contract holds the LAND.
+  const isOwner = isOwnedBy(asset, account, result.rental) || (!!owner && !!account && sameAddress(owner, account));
 
   return (
     <div className={`shop-landtoken shop-landpdp${isEstate ? " shop-landtoken--estate" : ""}`} data-testid="land-branch" data-kind={land.kind}>
@@ -212,7 +219,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
             </span>
           </div>
           {description?.trim() ? <Description text={description} /> : null}
-          <LandAttributes result={result} land={land} tiles={tiles} parcels={parcels} coordinates={coordinates} />
+          <LandAttributes result={result} land={land} owner={owner} tiles={tiles} footprint={footprint} coordinates={coordinates} />
           <hr className="shop-landpdp__divider" />
           <div className="shop-landtoken__action-box">
             <SaleRentBox result={result} land={land} account={account} onSignIn={onSignIn} onChanged={onChanged} />
@@ -223,13 +230,30 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           </p>
         </div>
       </div>
-      <LandNearby tiles={tiles} parcels={parcels} ownEstateId={ownEstateId} chainId={nft.chainId} />
+      <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} partOfEstate={land.kind === "parcel" && !!land.estate} />
+      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} isOwner={isOwner} partOfEstate={land.kind === "parcel" && !!land.estate} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
+}
+
+/**
+ * Who the page names as the LAND's owner: whoever holds it, or, while the Rentals contract holds it, the lessor of its
+ * newest executed rental. The NFT read carries only open listings, which may be an earlier owner's, so the lessor is
+ * read on its own; null until it is known.
+ */
+function useLandOwner(nft: NftResult["nft"]): string | null {
+  const held = isHeldByRentals(nft);
+  const custody = useShopQuery(held ? ["land-custody-lessor", nft.contractAddress, nft.tokenId] : null, (signal) =>
+    fetchRentalListings(
+      { contractAddresses: [nft.contractAddress], tokenId: nft.tokenId, status: ["executed"], sortDirection: "desc", limit: 1 },
+      { client: shopClient(), signal },
+    ),
+  );
+  if (!held) return nft.owner || null;
+  return custody.data?.results[0]?.lessor ?? null;
 }
 
 /** Figma land-info's share button: the system share sheet where there is one, else the link copied. */
@@ -266,21 +290,21 @@ function ShareButton({ name }: { name: string }) {
 function LandAttributes({
   result,
   land,
+  owner,
   tiles,
-  parcels,
+  footprint,
   coordinates,
 }: {
   result: NftResult;
   land: LandNftData;
+  owner: string | null;
   tiles: Tiles | null;
-  parcels: readonly { x: number; y: number }[];
+  footprint: readonly { x: number; y: number }[];
   coordinates: { x: number; y: number } | null;
 }) {
-  const { nft, rental } = result;
-  const activeRental = !!rental && (rental.status === "open" || rental.status === "executed");
-  const owner = activeRental && rental?.lessor ? rental.lessor : nft.owner;
-  const plaza = useMemo(() => (tiles && parcels.length ? nearestPlaza(tiles, parcels) : null), [tiles, parcels]);
-  const road = useMemo(() => (tiles && parcels.length ? roadAccessText(roadSides(tiles, parcels)) : null), [tiles, parcels]);
+  const { nft } = result;
+  const plaza = useMemo(() => (tiles && footprint.length ? nearestPlaza(tiles, footprint) : null), [tiles, footprint]);
+  const road = useMemo(() => (tiles && footprint.length ? roadAccessText(roadSides(tiles, footprint)) : null), [tiles, footprint]);
   return (
     <dl className="shop-landpdp__attributes" data-testid="land-attributes">
       {owner ? (
@@ -342,16 +366,33 @@ function LandAttributes({
 }
 
 /** Figma pdp-activity on the LAND page: the open offers, and the LAND's rentals. */
-function LandActivity({ contractAddress, tokenId, account, partOfEstate }: { contractAddress: string; tokenId: string; account: string | null; partOfEstate: boolean }) {
+function LandActivity({
+  contractAddress,
+  tokenId,
+  account,
+  isOwner,
+  partOfEstate,
+}: {
+  contractAddress: string;
+  tokenId: string;
+  account: string | null;
+  isOwner: boolean;
+  partOfEstate: boolean;
+}) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
+  const offersLine = partOfEstate
+    ? "This parcel is part of an Estate and can't receive offers on its own."
+    : isOwner
+      ? "Offers made for your LAND will show here."
+      : "Be the first one to make an offer for this LAND.";
   return (
     <section className="shop-landpdp__activity" aria-label="Activity" data-testid="land-activity">
-      <div className="shop-landpdp__activity-tabs" role="tablist" aria-label="Activity">
-        <Tabs variant="compact" label="Offers" selected={tab === "offers"} onClick={() => setTab("offers")} />
-        <Tabs variant="compact" label="Rentals" selected={tab === "rentals"} onClick={() => setTab("rentals")} />
-      </div>
-      <div className="shop-landpdp__activity-panel" role="tabpanel">
+      <TabsBar label="Activity" variant="compact" className="shop-landpdp__activity-tabs">
+        <Tabs variant="compact" label="Offers" id="land-activity-offers" aria-controls="land-activity-panel" selected={tab === "offers"} onClick={() => setTab("offers")} />
+        <Tabs variant="compact" label="Rentals" id="land-activity-rentals" aria-controls="land-activity-panel" selected={tab === "rentals"} onClick={() => setTab("rentals")} />
+      </TabsBar>
+      <div className="shop-landpdp__activity-panel" role="tabpanel" id="land-activity-panel" aria-labelledby={`land-activity-${tab}`}>
         {tab === "offers" ? (
           <BidList
             contractAddress={contractAddress}
@@ -361,16 +402,40 @@ function LandActivity({ contractAddress, tokenId, account, partOfEstate }: { con
               <ActivityEmpty
                 icon={<ShopOffer size={32} aria-hidden="true" />}
                 title="There are no offers yet"
-                subtitle={partOfEstate ? "This parcel is part of an Estate and can't receive offers on its own." : "Be the first one to make an offer for this LAND."}
-                action={partOfEstate ? null : <Link className="shop-landpdp__empty-action" to={shopPath("tokenBid", params)}>Make an offer</Link>}
+                subtitle={offersLine}
+                action={
+                  partOfEstate || isOwner ? null : (
+                    <Link className="shop-landpdp__empty-action" to={shopPath("tokenBid", params)}>
+                      Make an offer
+                    </Link>
+                  )
+                }
               />
             }
+            failed={(retry) => <ActivityFailed what="offers" onRetry={retry} />}
           />
         ) : (
-          <RentalHistory contractAddress={contractAddress} tokenId={tokenId} empty={<ActivityEmpty icon={<GeneralCalendar size={32} aria-hidden="true" />} title="No rentals yet" subtitle="This LAND has not been rented." action={null} />} />
+          <RentalHistory
+            contractAddress={contractAddress}
+            tokenId={tokenId}
+            empty={<ActivityEmpty icon={<GeneralCalendar size={32} aria-hidden="true" />} title="No rentals yet" subtitle="This LAND has not been rented." action={null} />}
+            failed={(retry) => <ActivityFailed what="rentals" onRetry={retry} />}
+          />
         )}
       </div>
     </section>
+  );
+}
+
+/** A list that could not be read: said so, with another try, never shown as an empty history. */
+function ActivityFailed({ what, onRetry }: { what: string; onRetry(): void }) {
+  return (
+    <div className="shop-landpdp__empty" role="alert">
+      <p className="shop-landpdp__empty-title">{`The ${what} could not be loaded`}</p>
+      <button type="button" className="shop-landpdp__empty-action" onClick={onRetry}>
+        Try again
+      </button>
+    </div>
   );
 }
 
@@ -918,7 +983,19 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
 
 const RENTALS_PER_PAGE = 12;
 
-function RentalHistory({ contractAddress, tokenId, empty = null }: { contractAddress: string; tokenId: string; empty?: ReactNode }) {
+function RentalHistory({
+  contractAddress,
+  tokenId,
+  empty = null,
+  failed,
+}: {
+  contractAddress: string;
+  tokenId: string;
+  /** Shown once a read answers with no rentals. */
+  empty?: ReactNode;
+  /** Shown when the read fails, given another try. */
+  failed?: (retry: () => void) => ReactNode;
+}) {
   const [page, setPage] = useState(1);
   const history = useShopQuery(
     ["land-rental-history", contractAddress, tokenId, page],
@@ -930,7 +1007,10 @@ function RentalHistory({ contractAddress, tokenId, empty = null }: { contractAdd
     { keepPrevious: true },
   );
   const rows = history.data?.results ?? [];
-  if (!rows.length) return history.isLoading ? null : <>{empty}</>;
+  if (!rows.length) {
+    if (history.error) return failed ? <>{failed(history.refetch)}</> : null;
+    return history.data ? <>{empty}</> : null;
+  }
   return (
     <HistoryTable
       title="Latest rentals"
@@ -954,10 +1034,27 @@ function RentalHistory({ contractAddress, tokenId, empty = null }: { contractAdd
   );
 }
 
-function BidList({ contractAddress, tokenId, account, empty = null }: { contractAddress: string; tokenId: string; account: string | null; empty?: ReactNode }) {
+function BidList({
+  contractAddress,
+  tokenId,
+  account,
+  empty = null,
+  failed,
+}: {
+  contractAddress: string;
+  tokenId: string;
+  account: string | null;
+  /** Shown once a read answers with no open offers. */
+  empty?: ReactNode;
+  /** Shown when the read fails, given another try. */
+  failed?: (retry: () => void) => ReactNode;
+}) {
   const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
   const rows: Bid[] = bids.data?.results ?? [];
-  if (!rows.length) return bids.isLoading ? null : <>{empty}</>;
+  if (!rows.length) {
+    if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
+    return bids.data ? <>{empty}</> : null;
+  }
   const params = { contractAddress, tokenId };
   return (
     <div className="shop-landtoken__bids" data-testid="land-bids">

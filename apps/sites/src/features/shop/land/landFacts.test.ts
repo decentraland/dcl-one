@@ -3,7 +3,7 @@ import "../test-setup";
 import { describe, expect, it } from "vitest";
 
 import type { LandTile, Tiles } from "@shop/land/tiles";
-import { nearbyOnSale, nearestPlaza, nearText, roadAccessText, roadSides } from "./landFacts";
+import { landFootprint, nearbyOnSale, nearestPlaza, nearText, roadAccessText, roadSides } from "./landFacts";
 
 const tile = (x: number, y: number, patch: Partial<LandTile> = {}): LandTile => ({
   id: `${x},${y}`,
@@ -28,6 +28,9 @@ describe("landFacts", () => {
     expect(nearestPlaza(tiles, [{ x: 2, y: 0 }])).toEqual({ name: "Genesis Plaza", distance: 2 });
     expect(nearestPlaza(tiles, [{ x: 4, y: 0 }])).toEqual({ name: "Genesis Plaza", distance: 0 });
     expect(nearestPlaza(tiles, [{ x: 20, y: 30 }])).toBeNull();
+    // the rent page's cut-off (proximity.ts): 9 parcels between still counts, 10 does not
+    expect(nearestPlaza(grid(tile(0, 0, { kind: "plaza" })), [{ x: 10, y: 0 }])).toEqual({ name: null, distance: 9 });
+    expect(nearestPlaza(grid(tile(0, 0, { kind: "plaza" })), [{ x: 11, y: 0 }])).toBeNull();
     expect(nearText({ name: "Genesis Plaza", distance: 2 })).toBe("Genesis Plaza (≈ 2 parcels)");
     expect(nearText({ name: null, distance: 0 })).toBe("A plaza (adjacent)");
   });
@@ -55,5 +58,19 @@ describe("landFacts", () => {
       ["3,0", 1, 2],
       ["0,5", 3, 5],
     ]);
+  });
+
+  it("reads an estate as the map draws it: the parcels its record lists plus the atlas tiles of the same estate", () => {
+    // the record lists (0,0) only; the atlas also puts (1,0) in estate 7, with a road east of it and LAND on sale beyond
+    const tiles = grid(tile(0, 0, { estateId: "7" }), tile(1, 0, { estateId: "7" }), tile(2, 0, { kind: "road" }), tile(4, 0, { price: 5 }), tile(9, 9, { estateId: "8" }));
+    const footprint = landFootprint(tiles, [{ x: 0, y: 0 }], true);
+    expect(footprint.map((p) => `${p.x},${p.y}`).sort()).toEqual(["0,0", "1,0"]);
+    expect(roadAccessText(roadSides(tiles, footprint))).toBe("Yes (East)");
+    expect(roadAccessText(roadSides(tiles, [{ x: 0, y: 0 }]))).toBe("No");
+    expect(nearbyOnSale(tiles, footprint, "7").map((n) => [n.tile.id, n.distance])).toEqual([["4,0", 3]]);
+    // a parcel, or an estate the atlas does not know, stays as listed
+    expect(landFootprint(tiles, [{ x: 1, y: 0 }], false)).toEqual([{ x: 1, y: 0 }]);
+    expect(landFootprint(tiles, [{ x: 5, y: 5 }], true)).toEqual([{ x: 5, y: 5 }]);
+    expect(landFootprint(null, [{ x: 0, y: 0 }], true)).toEqual([{ x: 0, y: 0 }]);
   });
 });

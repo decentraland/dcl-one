@@ -486,9 +486,13 @@
   border-radius: var(--dcl-radius-lg);
   background: var(--dcl-transparencies-black-20);
 }
+/* The shared tab strip without its underline bar: Figma's pdp-activity sets the two tabs side by side. */
 .shop-landpdp__activity-tabs {
   display: flex;
   gap: var(--dcl-space-8);
+  padding: 0;
+  background: none;
+  box-shadow: none;
 }
 .shop-landpdp__activity-panel {
   min-height: 160px;
@@ -527,6 +531,11 @@
 }
 .shop-landpdp__empty-action {
   margin-top: var(--dcl-space-16);
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
   color: var(--dcl-text-primary);
   font-size: var(--dcl-font-size-button-md);
   font-weight: 700;

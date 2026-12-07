@@ -12,7 +12,8 @@ import { serviceHref } from "@web-core/catalyst/client";
 import { shortAddress } from "@shop/model/address";
 import { tileHref } from "../../land/LandMap";
 import { Mana } from "../../land/format";
-import { coordsId, isTileInSelection, selectionCenter, type Coord, type LandTile, type Tiles } from "@shop/land/tiles";
+import { coordsId, selectionCenter, type Coord, type LandTile, type Tiles } from "@shop/land/tiles";
+import { landFootprint } from "../../land/landFacts";
 import "../../land/land.css";
 
 const GRID_MIN = -170;
@@ -71,17 +72,8 @@ export default function LandAtlas({ tiles, selection, isEstate = false, withPopu
     return () => ro.disconnect();
   }, []);
 
-  const selectionSet = useMemo(() => new Set(selection.map((c) => coordsId(c.x, c.y))), [selection]);
-  const picked = useMemo(() => {
-    const out = new Map<string, Coord>();
-    for (const c of selection) out.set(coordsId(c.x, c.y), c);
-    if (tiles && isEstate) {
-      for (const tile of Object.values(tiles)) {
-        if (!out.has(tile.id) && isTileInSelection(selectionSet, tiles, tile.x, tile.y, true, false)) out.set(tile.id, tile);
-      }
-    }
-    return [...out.values()];
-  }, [selection, selectionSet, tiles, isEstate]);
+  // the estate as the map knows it, which the page's Near, Road access and nearby cards read too
+  const picked = useMemo(() => landFootprint(tiles, selection, isEstate), [selection, tiles, isEstate]);
 
   const stageLeft = size.w / 2 - (cellX(center.x) + 0.5) * PX;
   const stageTop = size.h / 2 - (cellY(center.y) + 0.5) * PX;

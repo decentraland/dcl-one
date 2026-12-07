@@ -5,15 +5,48 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
-import { catalogClient, RESELLER, ShopHarness } from "../../discovery/fixtures";
+import { landNetwork } from "@shop/land/contracts";
+import type { EvmAddress } from "@shop/model/address";
+import { catalogClient, fixtureHost, RESELLER, ShopHarness, type CatalogAnswers } from "../../discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import LandBranch from "./LandBranch";
 
-const parcel = (description: string | null) => ({
-  nft: { id: `${BOOK.land}-77`, activeOrderId: null, category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description, estate: null } }, image: "", issuedId: null, itemId: null, name: "Corner Lot", network: "ETHEREUM", openRentalId: null, owner: RESELLER, tokenId: "77", soldAt: 0, updatedAt: 0, url: "" },
-  order: null,
-  rental: null,
+const RENTALS = landNetwork(1).rentals;
+const EARLIER_OWNER = "0x00000000000000000000000000000000000a11ce";
+const LESSOR = "0x0000000000000000000000000000000000001e55";
+
+const listing = (status: string, lessor: string) => ({
+  id: `rental-${status}`,
+  nftId: `${BOOK.land}-77`,
+  category: "parcel",
+  searchText: "corner lot",
+  network: "ETHEREUM",
+  chainId: 1,
+  expiration: Date.now() + 86_400_000,
+  signature: "0x",
+  nonces: ["0", "0", "0"],
+  tokenId: "77",
+  contractAddress: BOOK.land,
+  rentalContractAddress: RENTALS,
+  lessor,
+  tenant: status === "executed" ? BOOK.buyer : null,
+  status,
+  createdAt: 0,
+  updatedAt: 0,
+  startedAt: status === "executed" ? Date.now() - 86_400_000 : null,
+  periods: [{ minDays: 1, maxDays: 30, pricePerDay: "1000000000000000000" }],
+  target: "0x0000000000000000000000000000000000000000",
+  rentedDays: status === "executed" ? 30 : null,
 });
+
+const parcel = ({ description = "A quiet corner.", owner = RESELLER, rental = null }: { description?: string | null; owner?: string; rental?: unknown } = {}) => ({
+  nft: { id: `${BOOK.land}-77`, activeOrderId: null, category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description, estate: null } }, image: "", issuedId: null, itemId: null, name: "Corner Lot", network: "ETHEREUM", openRentalId: null, owner, tokenId: "77", soldAt: 0, updatedAt: 0, url: "" },
+  order: null,
+  rental,
+});
+
+/** The bids and rentals reads answering with no rows. */
+const NO_ACTIVITY: CatalogAnswers = { "/v1/bids": { results: [], total: 0 }, "/v1/rentals-listings": { ok: true, data: { results: [], total: 0 } } };
 
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("[]", { status: 200, headers: { "content-type": "application/json" } })));
@@ -24,15 +57,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function renderLand(description: string | null = "A quiet corner.") {
-  const client = catalogClient("ok", { "/v1/nfts": { data: [parcel(description)], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account }: { nft?: ReturnType<typeof parcel>; answers?: CatalogAnswers; account?: EvmAddress } = {}) {
+  const client = catalogClient("ok", { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
   render(
-    <ShopHarness session="web3" client={client}>
+    <ShopHarness session="web3" client={client} host={account ? fixtureHost("web3", account) : undefined}>
       <QueryClientProvider client={new QueryClient()}>
-        <LandBranch contractAddress={BOOK.land} tokenId="77" viewer={null} />
+        <LandBranch contractAddress={BOOK.land} tokenId="77" viewer={account ?? null} />
       </QueryClientProvider>
     </ShopHarness>,
   );
+  return client;
+}
+
+/** The owner row's profile link. */
+async function ownerLink(): Promise<HTMLElement> {
+  const rows = await screen.findByTestId("land-attributes");
+  return within(rows).findByRole("link", { name: (_, el) => el.getAttribute("href")?.startsWith("/shop/accounts/") ?? false });
 }
 
 describe("the LAND page", () => {
@@ -52,19 +92,81 @@ describe("the LAND page", () => {
   });
 
   it("hides the description when the LAND has none", async () => {
-    renderLand(null);
+    renderLand({ nft: parcel({ description: null }) });
     await screen.findByRole("heading", { level: 1, name: "Corner Lot" });
     expect(screen.queryByText("No description")).toBeNull();
     expect(screen.queryByText("Description")).toBeNull();
   });
 
-  it("shows what a LAND is for, and the activity's empty offers with a way to make one, then its rentals", async () => {
-    renderLand();
-    expect(await screen.findByRole("heading", { name: "What can you do with a Land?" })).toBeInTheDocument();
-    expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
-    const activity = screen.getByTestId("land-activity");
-    expect(within(activity).getByRole("link", { name: "Make an offer" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
-    fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
-    expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
+  describe("the owner row", () => {
+    it("names whoever holds the LAND, not the lessor of an open listing an earlier owner left behind", async () => {
+      renderLand({ nft: parcel({ rental: listing("open", EARLIER_OWNER) }) });
+      expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${RESELLER}`);
+    });
+
+    it("names the lessor of the newest executed rental while the Rentals contract holds the LAND, never the contract", async () => {
+      const executedNewestFirst = (url: URL) =>
+        url.searchParams.get("status") === "executed" && url.searchParams.get("sortDirection") === "desc" && url.searchParams.get("limit") === "1";
+      const client = renderLand({
+        nft: parcel({ owner: RENTALS }),
+        answers: { ...NO_ACTIVITY, "/v1/rentals-listings": (url: URL) => ({ ok: true, data: executedNewestFirst(url) ? { results: [listing("executed", LESSOR)], total: 1 } : { results: [], total: 0 } }) },
+      });
+      expect(await ownerLink()).toHaveAttribute("href", `/shop/accounts/${LESSOR}`);
+      expect(screen.queryByRole("link", { name: (_, el) => el.getAttribute("href") === `/shop/accounts/${RENTALS}` })).toBeNull();
+      expect(client.calls.some((c) => c.url.includes("rentals-listings"))).toBe(true);
+    });
+  });
+
+  describe("the activity", () => {
+    it("shows what a LAND is for, and, once the reads answer with nothing, the empty offers with a way to make one, then the empty rentals", async () => {
+      renderLand();
+      expect(await screen.findByRole("heading", { name: "What can you do with a Land?" })).toBeInTheDocument();
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      const activity = screen.getByTestId("land-activity");
+      expect(within(activity).getByRole("link", { name: "Make an offer" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
+    });
+
+    it("says a failed read failed, with another try, instead of an empty history", async () => {
+      renderLand({ answers: {} });
+      expect(await screen.findByText("The offers could not be loaded")).toBeInTheDocument();
+      expect(screen.queryByText("There are no offers yet")).toBeNull();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText("The rentals could not be loaded")).toBeInTheDocument();
+      expect(screen.queryByText("No rentals yet")).toBeNull();
+    });
+
+    it("shows neither the empty state nor the failure while the reads are still out", async () => {
+      renderLand({ answers: { "/v1/bids": new Promise(() => {}), "/v1/rentals-listings": new Promise(() => {}) } });
+      await screen.findByRole("heading", { name: "What can you do with a Land?" });
+      const activity = screen.getByTestId("land-activity");
+      expect(within(activity).queryByText("There are no offers yet")).toBeNull();
+      expect(within(activity).queryByText("The offers could not be loaded")).toBeNull();
+    });
+
+    it("does not invite the owner to make an offer for their own LAND", async () => {
+      renderLand({ account: RESELLER });
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+      const activity = screen.getByTestId("land-activity");
+      expect(within(activity).getByText("Offers made for your LAND will show here.")).toBeInTheDocument();
+      expect(within(activity).queryByRole("link", { name: "Make an offer" })).toBeNull();
+    });
+
+    it("moves between Offers and Rentals with the arrow keys", async () => {
+      renderLand();
+      await screen.findByText("There are no offers yet");
+      const offers = screen.getByRole("tab", { name: "Offers" });
+      offers.focus();
+      fireEvent.keyDown(offers, { key: "ArrowRight" });
+      const rentals = screen.getByRole("tab", { name: "Rentals" });
+      expect(rentals).toHaveFocus();
+      expect(rentals).toHaveAttribute("aria-selected", "true");
+      expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
+      fireEvent.keyDown(rentals, { key: "ArrowLeft" });
+      expect(screen.getByRole("tab", { name: "Offers" })).toHaveFocus();
+      expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+    });
   });
 });

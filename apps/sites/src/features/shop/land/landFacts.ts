@@ -1,6 +1,6 @@
 // What the LAND page says about a LAND's surroundings (Figma land-info's Near and Road access rows, and Explore
 // Nearby LAND), read from the atlas tiles the page already loads.
-import type { LandTile, Tiles } from "@shop/land/tiles";
+import { coordsId, type LandTile, type Tiles } from "@shop/land/tiles";
 import { PROXIMITY_MAX_DISTANCE } from "@shop/land/proximity";
 
 type Coord = { x: number; y: number };
@@ -8,8 +8,24 @@ type Coord = { x: number; y: number };
 const manhattan = (a: Coord, b: Coord) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
 /**
+ * The parcels the LAND covers as the map draws them. For an estate, the parcels its record lists plus every atlas
+ * tile in the same estate as the first one, since the index's list can lag the map (the atlas highlights the same
+ * set). A parcel is just its own coordinates.
+ */
+export function landFootprint(tiles: Tiles | null, parcels: readonly Coord[], isEstate: boolean): Coord[] {
+  const out = new Map<string, Coord>();
+  for (const p of parcels) out.set(coordsId(p.x, p.y), p);
+  const first = parcels[0];
+  const estateId = tiles && isEstate && first ? tiles[coordsId(first.x, first.y)]?.estateId : null;
+  if (tiles && estateId) {
+    for (const tile of Object.values(tiles)) if (tile.estateId === estateId && !out.has(tile.id)) out.set(tile.id, tile);
+  }
+  return [...out.values()];
+}
+
+/**
  * The plaza nearest to any of the LAND's parcels, with its name and the parcels between them (0 when adjacent), or
- * null when none is within `PROXIMITY_MAX_DISTANCE` (the page's other proximity reads use the same reach).
+ * null when none is under `PROXIMITY_MAX_DISTANCE`: the reach and cut-off of `proximity.ts`, which the rent page reads.
  */
 export function nearestPlaza(tiles: Tiles, parcels: readonly Coord[]): { name: string | null; distance: number } | null {
   let best: { tile: LandTile; d: number } | null = null;
@@ -17,7 +33,7 @@ export function nearestPlaza(tiles: Tiles, parcels: readonly Coord[]): { name: s
     if (tile.kind !== "plaza") continue;
     for (const p of parcels) {
       const d = manhattan(p, tile) - 1;
-      if (d <= PROXIMITY_MAX_DISTANCE && (!best || d < best.d)) best = { tile, d: Math.max(0, d) };
+      if (d < PROXIMITY_MAX_DISTANCE && (!best || d < best.d)) best = { tile, d: Math.max(0, d) };
     }
   }
   return best ? { name: best.tile.name, distance: best.d } : null;
