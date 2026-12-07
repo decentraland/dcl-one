@@ -8503,6 +8503,18 @@
       "path": "library/ui/apps/sites/chrome",
       "entries": [
         {
+          "name": "NavManaBalance.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "NavManaBalance.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "NavManaBalance.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "SitesFooter.module.css",
           "kind": "regular"
         },
@@ -9620,10 +9632,6 @@
         },
         {
           "name": "NavCreditsBalance",
-          "kind": "directory"
-        },
-        {
-          "name": "NavManaBalance",
           "kind": "directory"
         },
         {
@@ -10766,23 +10774,6 @@
         },
         {
           "name": "NavCreditsBalance.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/NavManaBalance",
-      "entries": [
-        {
-          "name": "NavManaBalance.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "NavManaBalance.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "NavManaBalance.tsx",
           "kind": "regular"
         }
       ]
@@ -17657,7 +17648,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "73fdfcc44f8bdf1bff1126e159eacb526ecafc12d71a8f358267f35a5a6b2ee3"
+      "sha256": "bfb62ee47c33f6680f07709fb9ef081142f0e7993bfbe2691b5939fc73aa4f28"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
@@ -18069,7 +18060,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "315eb22a91b5ca10be11f7e9ca3b2d8eebcf9bd2bb2d857dee029996a637d9ac"
+      "sha256": "73a7d4fa70a65108662b05e5162ab185ee442422fc037a9cac924decf04bf767"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -18996,6 +18987,14 @@
       "sha256": "ed9e1e44d2a7c6a77d02700f4e1482b439f7adedc7a349c46299b4e4c6a0ed92"
     },
     {
+      "path": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "sha256": "d2bfbf545069ec154b202663f68307124de053563726e34f7eb111563574c96b"
+    },
+    {
+      "path": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "sha256": "cd5ee55064384b8c9f92d52093b5431e2e443a4850b0c7674e491c0497ac7cbc"
+    },
+    {
       "path": "library/ui/apps/sites/chrome/SitesFooter.module.css",
       "sha256": "296a540e3432c168ac994f9437857bd038a61bc64bfdee79ae64f6022e2455b6"
     },
@@ -19377,7 +19376,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "ac727123954ef2fbc7803b99ea1dc86d00f08a81028df2577666e3e2117bef12"
+      "sha256": "0ed724af45708ff84269d3ebcff35dfec0516e8ddae42b74df96d816cb54951d"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -20148,14 +20147,6 @@
       "sha256": "d972f84ae79650126fae31b99f9ca3231aab7eca666a4277ed8fc098f1cfafd4"
     },
     {
-      "path": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "sha256": "0bc665130b3177df6708bf8ff6b5402664d99d0c7772c24ec6719f8a18b61ed9"
-    },
-    {
-      "path": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "sha256": "27135f73cdb1ae74610adb89bfcf13efa16ddb24422dbd2e360c9205a66a4f69"
-    },
-    {
       "path": "library/ui/components/NavMenuItem/NavMenuItem.module.css",
       "sha256": "fa76eb39a86c62fae11c409278de8155c1d927137c506869fb59d35fee095ea7"
     },
@@ -20597,7 +20588,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "862be27f9cb7ef0221fc88fbf57ec14a6f77b206bb573d7a3d9fef47f4be3822"
+      "sha256": "0ace7ddbd0b930256e84cbc92117a29f14bc5484aa6cc07f78aedcb9f91ffd36"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -64277,6 +64268,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/names/ShopNameCardArt.tsx",
       "to": "library/ui/apps/shop/assets/names/web/card-flap-shadow.svg",
       "kind": "native:runtime"
@@ -66449,6 +66455,66 @@
     {
       "from": "library/ui/apps/sites/cast/StCastWatcher.tsx",
       "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -70874,6 +70940,21 @@
     {
       "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/cast/StCastWatcher.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/index.ts",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
       "kind": "test:runtime"
     },
     {
@@ -76487,66 +76568,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/components/Tooltip/Tooltip.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/components/Tooltip/Tooltip.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/components/Tooltip/Tooltip.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/NavMenuItem/NavMenuItem.tsx",
       "to": "library/ui/components/NavMenuItem/NavMenuItem.module.css",
       "kind": "native:runtime"
@@ -78899,21 +78920,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84338,6 +84344,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/chrome/NavManaBalance.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/chrome/SitesFooter.tsx",
       "kind": "type"
     },
@@ -85129,11 +85140,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/NavManaBalance/NavManaBalance.tsx",
       "kind": "type"
     },
     {
