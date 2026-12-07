@@ -8640,8 +8640,10 @@ disabled, then the state rebuilt in one transaction with the writers still
 stopped. Disable only the BEFORE TRUNCATE triggers, by name (on
 `shop.collection_event`, `collection_event_refuse_truncate`), so its AFTER
 TRUNCATE triggers still clear the factory slots and the curation repair
-projection. The transaction keeps the fence rows. It also rebuilds the
-factory slots, for a truncation that ran with every user trigger disabled:
+projection. The transaction keeps the fence rows. For a truncation that ran
+with every user trigger disabled, on `shop.collection_event` and on the
+tables its CASCADE truncates, it also rebuilds the factory slots and clears
+the curation repair projection, as their own TRUNCATE triggers do:
 
 ```sql
 BEGIN;
@@ -8680,6 +8682,8 @@ FROM (SELECT network, account, contract_address, block_number, log_index,
       FROM shop.collection_event WHERE kind = 'proxy_created' AND account IS NOT NULL) creations
 GROUP BY network, account, pos / 32;
 UPDATE shop.collection_factory_revision SET revision = revision + 1;
+-- The curation repair projection, cleared as its TRUNCATE trigger clears it.
+TRUNCATE shop.curation_repair_projection;
 COMMIT;
 ```
 
