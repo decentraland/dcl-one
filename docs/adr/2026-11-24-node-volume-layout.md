@@ -166,13 +166,37 @@ MLS payload with its owner before assigning it to a restricted tree.
   times, evict after read failures, discard on bad bytes, scan, or evict for
   size there. A file that fails verification is reported, and a bad imposter
   archive is set aside through the quarantine command. A pod adds a file
-  through the publish path: fetch, convert or bake on local scratch, verify,
-  copy to a unique name under the mount's `.staging/` directory, sync, and
-  rename into place under the publication ledger below. Only the newer copy
-  of a rewritten key may replace the old one. Each publisher sweeps its own
+  through the publish path: fetch, convert or bake, verify, write to a unique
+  name under the mount's `.staging/` directory, sync, and rename into place
+  under the publication ledger below. Only the newer copy of a rewritten key
+  may replace the old one. Each publisher sweeps its own
   `.staging/` directory. Sweeps and removal jobs leave `.quarantined/` to the
   quarantine commands. CID garbage collection has no deletion authority on
   these mounts.
+- **Upstream and conversion results go straight to the shared mounts.** No
+  pod keeps a local disk copy of a bundle or an imposter archive; the memory
+  cache stays.
+  - On a miss, the pod streams the upstream body to the client and into a
+    staging file on the destination mount, hashing as it writes. It checks
+    the size against `Content-Length`, and an imposter archive's ZIP and
+    spec, then hands the file to the ledger in a task of its own. The client
+    does not wait for the publication. When publishing fails, the client
+    still gets the bytes, nothing is kept, and the next miss tries again.
+  - The asset-bundle conversion job reads a finished conversion's manifest
+    from `ABGEN_RESULT_CDN`. After that check it publishes the manifest and
+    the files it lists through the same path, so the node's own conversions
+    are kept beside the upstream copies under the producer's keys.
+  - Only entities this node holds are published: an entity deployed in its
+    content or Worlds catalogue. A manifest, the files it lists and the LOD
+    keys of a scene are published when their entity is held. A miss for
+    anything else is streamed to the client and not stored. Imposter tiles are
+    published only under the configured realms.
+  - An upstream removal is honoured. When the upstream answers 404 or 403 for
+    a manifest or LOD key that was published, or the entity is on the
+    content denylist, the node answers 404 and retires the publication
+    through the ledger. A bundle file listed by no published manifest is left
+    to the removal job, because other entities can share it. Upstream errors
+    and timeouts keep serving the published copy.
 - **Publication ledger.** PostgreSQL decides which bytes an immutable key on
   the bundle and imposter mounts holds: S3 Files refuses hard links, so the
   filesystem cannot refuse a second writer by itself. `ops.file_publications`
@@ -371,6 +395,12 @@ cleanup in the new layout.
   same key. Verify the key answers as missing on every pod, that read-through
   and refill refuse the quarantined bytes, and that a bake with other bytes
   replaces it.
+- Request the manifest of an entity this node holds and one it does not.
+  Verify that only the held entity's manifest, files and LOD keys are
+  published and that the other is served without being stored. Make the
+  upstream answer 404 for the held entity's manifest and verify the node
+  answers 404 and retires it. Make the upstream time out and verify the
+  published copy is served.
 - Miss an imposter tile on a pod that does not hold the bake lease. Verify the
   lease holder bakes it, and that a tile refused after repeated failures stays
   refused after the lease moves.
@@ -402,9 +432,11 @@ cleanup in the new layout.
 - **File handling in each domain.** Separate implementations repeat staging,
   cleanup and collector coordination. Namespace handles let domains keep
   their authorization rules and use the same publication guarantees.
-- **A per-pod cache for asset bundles and imposters.** Each replica would
-  hold and refetch its own copy of the same files, and converted assets would
-  have to be migrated when conversion moves into the node.
+- **A per-pod cache for asset bundles and imposters, or one in front of the
+  shared mounts.** Each replica would hold and refetch its own copy of the
+  same files, promotion to the shared mount would add a second store with its
+  own eviction races, and converted assets would have to be migrated when
+  conversion moves into the node.
 - **File locks or hard links for publication.** A hard link refuses a second
   writer, but S3 Files answers every link with EMLINK. A file lock with a
   check and a rename works across pods, but records nothing to verify bytes
