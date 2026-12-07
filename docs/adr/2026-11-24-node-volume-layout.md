@@ -64,7 +64,7 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Badge images and models. Authoritative. | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
 | Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
 | Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; `AB_CDN_CACHE_DIR` is unset | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
-| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`; `BVIMPOSTERS_STORE_ROOT` is unset | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
+| Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<realm>/<level>/<x>,<y>.<crc>.zip` by canonical realm name, such as `realms/main/…`; `BVIMPOSTERS_STORE_ROOT` is unset | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
 | Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | `/shared/imposters/.quarantined/<key>.<sha256>`, with the quarantine recorded on the key's publication row | Setting an archive aside is a rename within one filesystem, under the same row lock that publishers take. |
 | Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
 | Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
@@ -139,14 +139,16 @@ MLS payload with its owner before assigning it to a restricted tree.
   [Bundle writer](https://github.com/decentraland/abgen/blob/2ffe9780367b51922de428f7395ca4d38950e960/crate/src/live.rs#L1133-L1166) ·
   [Node route](../../services/catalyst/explore/src/api/ab_cdn.rs)
 - **Imposters.** Give `/shared/imposters` its own durable mount, keyed
-  `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`. The realm is
-  percent-encoded once on disk, and the remote URL escapes the literal percent
-  signs again. A realm directory comes only from configuration: the upstream's
-  realm (`BVIMPOSTERS_UPSTREAM_REALM`) for tiles read through from the
-  upstream, the realm the renderer loads (`BVIMPOSTERS_IMPOST_SERVER`) for
-  baked tiles, and the realm an operator names for a seed. A request reads
-  the archive of the realm it names and never creates a realm directory.
-  Serve the spec from the verified ZIP.
+  `realms/<realm>/<level>/<x>,<y>.<crc>.zip` by canonical realm name. One
+  logical realm can be named several ways: the public URL the Explorer
+  requests, the address the renderer loads (`BVIMPOSTERS_IMPOST_SERVER`), the
+  upstream's realm (`BVIMPOSTERS_UPSTREAM_REALM`) and a seed argument. A
+  configured alias table maps each of those names to one canonical name, for
+  example `main`, which is the storage key, the bake queue key, the bake
+  failure key and the quarantine key. The existing Explorer URLs keep
+  working: a request names its realm as today and is resolved through the
+  table. A realm the table does not know answers 404 and is never queued,
+  baked or stored. Serve the spec from the verified ZIP.
   - The bake queue moves to PostgreSQL: a miss on any replica records the
     tile, and the holder of the `imposters-bake` lease takes queued tiles.
     Only the lease holder bakes, so no tile is baked twice at once.
@@ -422,6 +424,11 @@ cleanup in the new layout.
 - Rewrite a manifest at its source after pod A has served it. Verify that pod
   B serves the new manifest once its lifetime ends, and that no response for
   a rewritten key is marked `immutable`.
+- Bake a tile on pod A through the renderer's internal address. Disable A
+  and the upstream, then fetch the ZIP and the spec on pod B through the
+  public URL of the same realm, and verify both are served from the
+  canonical realm's key. Request a realm the alias table does not know and
+  verify a 404 with nothing queued or stored.
 - Quarantine a published imposter archive while another pod publishes the
   same key. Verify the key answers as missing on every pod, that read-through
   and refill refuse the quarantined bytes, and that a bake with other bytes
