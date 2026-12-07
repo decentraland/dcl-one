@@ -721,7 +721,9 @@ const NESTED_LOOPS_OFF: &str = "SET LOCAL enable_nestloop = off";
 /// rows, so unnamed it is planned for its own arrays on every request. It
 /// runs with [`NESTED_LOOPS_OFF`], and the transaction's own value is put
 /// back after it, so the read's other statements plan as they would have,
-/// whatever the caller set.
+/// whatever the caller set. `conn` must be in a transaction: outside one,
+/// both settings last only for their own statement and the winners plan
+/// with nested loops on.
 async fn fetch_items(
     conn: &mut sqlx::PgConnection,
     (sql, args): (String, sqlx::postgres::PgArguments),
@@ -1311,7 +1313,10 @@ async fn run_items(
 
 /// [`run_items`] on `conn`. Where the open item orders decide the work
 /// ([`reads_winners`]), the winners are read first, once, on the same
-/// snapshot, clock and trades floor as the page and its total.
+/// snapshot, clock and trades floor as the page and its total. `conn` must
+/// be in a `REPEATABLE READ` transaction, as the catalogue read's is: the
+/// three statements share its snapshot, and [`fetch_items`]'s settings are
+/// transaction-local.
 #[allow(
     clippy::too_many_arguments,
     reason = "the read's connection, clock and trades floor, and the request"
@@ -2413,6 +2418,7 @@ mod tests {
     /// A keyed read (`ids=`) reads its items' orders per item: handing it the
     /// winners is the caller's bug, which a debug build stops on.
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "a keyed read takes its items' orders per item")]
     fn a_keyed_read_is_never_handed_the_winners() {
         let pairs: Vec<(String, String)> = [
