@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::response::{IntoResponse, Response};
@@ -116,11 +115,6 @@ pub struct Caches {
     pub(super) ranked_profile_reader: Arc<tokio::sync::Mutex<()>>,
     /// Wake queued callers when their ranked page may now be in the memo.
     pub(super) ranked_profile_ready: tokio::sync::watch::Sender<()>,
-    /// The keys a background read is refreshing, or whose last refresh failed
-    /// ([`Caches::begin_refresh`]).
-    refreshing: parking_lot::Mutex<HashMap<String, Refresh>>,
-    /// The next [`ClaimId`] a refresh is given.
-    next_claim: AtomicU64,
     /// The last good answer of the keys served while they refresh ([`Caches::keep`]), apart from
     /// the bounded maps, whose eviction would drop an expired one first.
     kept: parking_lot::Mutex<HashMap<String, Kept>>,
@@ -140,27 +134,6 @@ impl Kept {
     }
 }
 
-/// A key's background refresh: running under the claim it was given, or failed at an instant.
-enum Refresh {
-    Running(ClaimId),
-    FailedAt(Instant),
-}
-
-impl Refresh {
-    fn blocks(&self, backoff: Duration) -> bool {
-        match self {
-            Self::Running(_) => true,
-            Self::FailedAt(at) => at.elapsed() < backoff,
-        }
-    }
-}
-
-/// One claim on a key's refresh ([`Caches::begin_refresh`]). Its release acts only while the key
-/// still runs under it, so a claim that outlives a reset ([`Caches::clear`]) never releases or
-/// fails a newer one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClaimId(u64);
-
 impl Default for Caches {
     fn default() -> Self {
         Self {
@@ -172,8 +145,6 @@ impl Default for Caches {
             ranked_profile_reader: Arc::default(),
             ranked_profile_ready: tokio::sync::watch::Sender::new(()),
             ranked_profiles: TtlMap::bounded(Duration::from_secs(2), 64),
-            refreshing: parking_lot::Mutex::default(),
-            next_claim: AtomicU64::new(0),
             kept: parking_lot::Mutex::default(),
         }
     }
@@ -231,42 +202,6 @@ impl Caches {
             .map(|held| Arc::clone(&held.value))
     }
 
-    /// Whether a caller should serve the kept value while a refresh runs or backs off.
-    pub(super) fn refresh_blocked(&self, key: &str, backoff: Duration) -> bool {
-        self.refreshing
-            .lock()
-            .get(key)
-            .is_some_and(|r| r.blocks(backoff))
-    }
-
-    /// Claims `key`'s background refresh: the claim for the one caller that is to run it and
-    /// release it with [`Caches::end_refresh`]. None while another runs, nor within `backoff` of a
-    /// failed one, so a failing source is retried at most once per `backoff`.
-    pub fn begin_refresh(&self, key: &str, backoff: Duration) -> Option<ClaimId> {
-        let mut claims = self.refreshing.lock();
-        if claims.get(key).is_some_and(|r| r.blocks(backoff)) {
-            return None;
-        }
-        let claim = ClaimId(self.next_claim.fetch_add(1, Ordering::Relaxed));
-        claims.insert(key.to_string(), Refresh::Running(claim));
-        Some(claim)
-    }
-
-    /// Releases `claim` on `key`: cleared when the refresh succeeded, else marked failed now. A
-    /// claim the key no longer runs under (a reset dropped it, a newer one took the key) changes
-    /// nothing.
-    pub fn end_refresh(&self, key: &str, claim: ClaimId, succeeded: bool) {
-        let mut claims = self.refreshing.lock();
-        if !matches!(claims.get(key), Some(Refresh::Running(held)) if *held == claim) {
-            return;
-        }
-        if succeeded {
-            claims.remove(key);
-        } else {
-            claims.insert(key.to_string(), Refresh::FailedAt(Instant::now()));
-        }
-    }
-
     /// Drops `key`'s answer under `ttl`, as an eviction would, without moving the clock (a
     /// backdate of minutes can pass the clock's start on a host just booted).
     #[cfg(any(test, feature = "test-support"))]
@@ -292,40 +227,7 @@ impl Caches {
             m.clear();
         }
         self.ranked_profiles.clear();
-        self.refreshing.lock().clear();
         self.kept.lock().clear();
-    }
-}
-
-/// A claimed refresh ([`Caches::begin_refresh`]), released when dropped however the refresh
-/// ended, a panic included: as failed unless [`RefreshClaim::succeeded`] was called.
-pub struct RefreshClaim {
-    state: super::SharedState,
-    key: String,
-    claim: ClaimId,
-    succeeded: bool,
-}
-
-impl RefreshClaim {
-    pub fn new(state: super::SharedState, key: String, claim: ClaimId) -> Self {
-        Self {
-            state,
-            key,
-            claim,
-            succeeded: false,
-        }
-    }
-
-    pub fn succeeded(&mut self) {
-        self.succeeded = true;
-    }
-}
-
-impl Drop for RefreshClaim {
-    fn drop(&mut self) {
-        self.state
-            .readers
-            .end_refresh(&self.key, self.claim, self.succeeded);
     }
 }
 
@@ -984,78 +886,9 @@ pub fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod refresh_tests {
+mod kept_tests {
     use super::*;
 
-    /// One refresh runs at a time; a success clears its claim, a failure holds the next one off
-    /// for the backoff, and a refresh that panics still releases its claim, as failed.
-    #[tokio::test]
-    async fn a_refresh_claim_is_released_however_the_refresh_ends() {
-        let state = crate::market::tests::support::state_with_empty_readers(None).await;
-        let readers = &state.readers;
-        const KEY: &str = "refresh-claim";
-        let hour = Duration::from_secs(3600);
-        let first = readers.begin_refresh(KEY, hour).expect("claimed");
-        assert!(
-            readers.begin_refresh(KEY, Duration::ZERO).is_none(),
-            "one refresh at a time"
-        );
-        readers.end_refresh(KEY, first, true);
-        let second = readers
-            .begin_refresh(KEY, hour)
-            .expect("a success clears the claim");
-        readers.end_refresh(KEY, second, false);
-        assert!(
-            readers.begin_refresh(KEY, hour).is_none(),
-            "a failure holds the next one off"
-        );
-        let third = readers.begin_refresh(KEY, Duration::ZERO).expect("claimed");
-        let held = Arc::clone(&state);
-        let refresh = tokio::spawn(async move {
-            let _claim = RefreshClaim::new(held, KEY.to_string(), third);
-            panic!("a row that does not decode");
-        });
-        assert!(refresh.await.is_err());
-        assert!(
-            readers.begin_refresh(KEY, hour).is_none(),
-            "released as failed, not held for good"
-        );
-        assert!(readers.begin_refresh(KEY, Duration::ZERO).is_some());
-    }
-
-    /// A claim that outlives a reset releases nothing: whether its refresh ends well or not, the
-    /// newer claim keeps the key, so two reads never run at once and a healthy one is not failed.
-    #[tokio::test]
-    async fn a_claim_outliving_a_reset_leaves_the_newer_claim_alone() {
-        let state = crate::market::tests::support::state_with_empty_readers(None).await;
-        let readers = &state.readers;
-        const KEY: &str = "refresh-reset";
-        let old = readers.begin_refresh(KEY, Duration::ZERO).expect("claimed");
-        readers.clear();
-        let new = readers
-            .begin_refresh(KEY, Duration::ZERO)
-            .expect("a reset frees the key");
-        readers.end_refresh(KEY, old, false);
-        assert!(
-            readers.begin_refresh(KEY, Duration::ZERO).is_none(),
-            "the old claim's failure did not release the newer one"
-        );
-        readers.end_refresh(KEY, old, true);
-        assert!(
-            readers.begin_refresh(KEY, Duration::ZERO).is_none(),
-            "nor did its success"
-        );
-        readers.end_refresh(KEY, new, false);
-        assert!(
-            readers
-                .begin_refresh(KEY, Duration::from_secs(3600))
-                .is_none(),
-            "the newer claim's own failure still backs off"
-        );
-    }
-
-    /// A kept answer ages from the read that produced it: handing the same answer out again (a
-    /// cache hit) does not extend its hour, and only a new read starts it over.
     #[test]
     fn a_kept_answer_ages_from_its_read_not_from_its_reuse() {
         let caches = Caches::default();

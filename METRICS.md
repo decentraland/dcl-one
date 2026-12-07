@@ -396,6 +396,124 @@ The owner is the seller with the most open legacy orders (1,409).
 | LAND browse, `isLand` + on sale, recently listed | 5.7 s, 20,302 read | 1.15 s, 4,012 read | 1.16 s, 2,520 read | 0.15 s |
 | NAMEs, `category=ens` + on sale | 1.1 s, 693 read | 1.0 s | 0.21 s, 1,550 read | 0.10 s |
 
+### Account on-sale rows (`shop.account_listing_token`, `shop.account_listing_offer`)
+
+**Fixture and method.**
+- A local PostgreSQL 17 cluster with 986,211 token rows and 497,747 offer rows. Its synthetic sellers are:
+  - 1,409 legacy orders;
+  - 825 v3 + 300 legacy;
+  - 100,000 qualifying, below and at the cap;
+  - 100,000 with 90% excluded: expired, in flight above the NFT fold, or behind a stale trade cursor;
+  - verdicts above the trade fold;
+  - a 16,384-offer token;
+  - a 90% expired prefix;
+  - 1,000 tokens × 100 offers;
+  - LAND custody behind 50,000 newer venue rows.
+- The statements are the reader's own: the scalars, then the page with them bound. They ran after the pruner (watermark one minute before the page clock), with `max_parallel_workers_per_gather = 2`.
+- Each run follows a PostgreSQL restart and a file-cache eviction.
+- The estimate charges the busiest process's shared reads at 0.18 ms (median) and 0.61 ms (worst) per read, the miss latencies observed on a cloud deployment, plus execution time. The machine was loaded during these runs (load average 30–80), which inflates execution time. Reads are the stable measure.
+
+| Seller | Workers | Reads (scalars + page) | Busiest process | Worst ms (median) |
+| --- | ---: | ---: | ---: | ---: |
+| 1,409 legacy orders | 0 | 6 + 29 | 29 | 55 (40) |
+| 825 v3 + 300 legacy | 0 | 6 + 27 | 27 | 37 (23) |
+| 100,000 qualifying | 2 | 6 + 1,733 | 599 | 514 (254) |
+| 100,000 with 90% expired | 2 | 6 + 1,321 | 559 | 537 (294) |
+| 100,000 with 90% in flight | 2 | 6 + 1,941 | 655 | 469 (185) |
+| 100,000 behind a stale trade cursor | 2 | 5 + 2,122 | 782 | 607 (268) |
+| verdicts above the trade fold | 0 | 6 + 73 | 73 | 93 (59) |
+| 16,384-offer token | 0 | 6 + 10 | 10 | 35 (28) |
+| 90% expired prefix first | 2 | 6 + 1,171 | 421 | 666 (482) |
+| 1,000 × 100 offers, last live | 0 | 6 + 1,070 | 1,070 | 1,093 (630) |
+| 1,000 × 100 offers, none live | 0 | 6 + 2,097 | 2,097 | 1,862 (957) |
+| custody key behind 50,000 venue rows | 0 | 6 + 9 | 9 | 65 (59) |
+
+**The levers each change** (same fixture, serial):
+- **Pruner:** 100,000 with 90% expired goes from 1,746 reads to 1,321. The expired prefix goes from 3,903 to 1,171.
+- **Packed probe index:** the 16,384-offer token goes from 764 reads to 10. 1,000 × 100 with the last offer live goes from 5,166 to 1,070.
+- **Parallel total:** the busiest process reads 34–42% of the walk.
+- **Named limit:** 1,000 tokens × 100 offers with none live reads every token's offers in the leader. An unloaded run measured it at 1,915 reads, about 1.27 s at the worst latency.
+
+**Writer.** Thirty interleaved pairs per write, with the capture triggers off, then on. Added ms, p50 / p95:
+
+| Write | Added |
+| --- | ---: |
+| legacy price edit, 1,409-order seller | 3.3 / 6.8 |
+| v3 price edit on a 16,385-offer token | 3.1 / 9.1 |
+| v3 offer delete, reinsert | 3.1 / 9.2, 2.4 / 3.4 |
+| transfer away and back | 1.2 / 7.7, 0.8 / 1.4 |
+| cancellation insert, delete | 2.4 / 8.1, 2.2 / 3.0 |
+| verdict update | 3.5 / 17.9 |
+| two-leg trade insert, delete | 4.3 / 10.8, 2.3 / 3.2 |
+| Ethereum collection URN change, 1,000 referenced wearables | 14.8 / 22.4, 12.7 / 29.3 |
+| 8,192 listed NFT rows in one statement (5 pairs) | 1,272 / 3,020 |
+| 8,192 unlisted NFT rows in one statement (5 pairs) | 264 / 381 |
+
+- **Commit work:**
+  - ordinary writes: 1–6 ms and 166–937 shared buffers;
+  - the URN change: 14–28 ms;
+  - the two bulk rewrites: 890 and 163 ms.
+- **Blocking.** One commit was held two seconds after its commit phase, its identities held. Meanwhile an unrelated commit on the same network took 16.0 ms against a 16.5 ms baseline, and one on the other network 10.7 ms against 15.2 ms.
+
+**Network-wide writes and the recompute job (2026-12-07).** A transaction past 4,096 captured rows, or 256 collections in its closure, marks its networks dirty instead of recomputing in its commit. Account reads of a dirty network use the exact reader until the leased job's pass has recomputed every key in bounded pages.
+
+- **Fixture.** A local PostgreSQL 17 database, synthetic apart from the trades.
+  - **Polygon:** 157,686 trades copied from a local fixture; 6,300 collections; 4.9 M tokens with their transfer events; 69,999 open legacy orders (70,000 keys). Two sellers hold 1,409 and 1,100 of those orders.
+  - **Ethereum:** 200 collections with 50,000 tokens, 30,000 NAMEs, 90,000 LAND parcels with their rights and transfer events, and 4,000 open orders.
+- **Method.**
+  - Each writer runs as one transaction, as its indexer does.
+  - Meanwhile another session inserts a two-leg v3 trade on the most-listed token every 250 ms. Each insert is timed from BEGIN to COMMIT on the server.
+  - The writer's `pg_locks` are sampled every 100 ms.
+  - The pass runs the job's SQL steps, alongside the same inserter and a loop of the exact reader. The loop reads the Account page of five sellers: the two above, an Ethereum seller with 10 orders, and two with 2 each. It is a debug build with a warm cache.
+  - "Before" is the same database at the previous design, which recomputed everything inside the source commit.
+
+| Writer (one transaction) | COMMIT before → after | Advisory locks, peak | Concurrent trade insert, max |
+| --- | ---: | ---: | ---: |
+| Trade rewind (`folded_block = -1` on every Polygon verdict) | 299.5 s → 4.5 ms | 1,296 → 0 | 292.8 s → 32 ms |
+| Trade refold (every Polygon verdict rewritten) | 407.6 s → 2.3 ms | 1,296 → 0 | 400.9 s → 25 ms |
+| Full NFT and order fold, Polygon (`since = None`) | 480.4 s → 6.9 ms | 6,300 → 0 | 442.9 s → 42 ms |
+| LAND rights rewrite, 90,000 parcels (Ethereum) | not run → 2.4 ms | 0 | 23 ms |
+
+Without triggers, the same writers commit in under 1 ms, and the concurrent inserts take 11–13 ms at the median.
+
+**The pass after each write.** On Polygon, the pass walks 70,000 keys in 71 pages of at most 1,024 keys and 256 collections each.
+
+| Pass after | Pass | Page statement p50 / p95 / max | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| rewind | 53 s | 116 / 937 / 1,648 ms | 375 / 521 / 922 ms | 17 / 26 / 592 ms | 272 / 124 ms |
+| refold | 76 s | 117 / 686 / 1,475 ms | 725 / 885 / 1,008 ms | 19 / 27 / 780 ms | 253 / 116 ms |
+| NFT fold | 74 s | 160 / 1,129 / 2,333 ms | 580 / 758 / 1,223 ms | 21 / 28 / 856 ms | 371 / 160 ms |
+| LAND rewrite (Ethereum: 4,000 keys, 4 pages) | 2.3 s | 483 / 483 / 524 ms | 248 / 248 / 280 ms | 17 / 19 / 24 ms | 300 / 142 ms |
+
+- **The slowest page statement** is the same page in every pass: 1,024 keys in 227 small collections, at 1.5–2.3 s. Its cost is the trade probe, which reads every sent leg with each key's token id, in any collection. Token ids repeat across collections (item 0's tokens are 1, 2, 3… in every collection: the id "1" has 2,592 sent legs here). Run alone over the pass's pages, the probe reads 38 k legs at the median page, 497 k at p90 and 1.28 M at most, and 9 pages read more than 300 k. The 1.28 M-leg page reads 5.9 M buffers in 1.5 s.
+- **Trade inserts.** An insert waits at most for the commit of the page that holds its collection. The worst waits were 0.6–0.9 s, and the p95 stayed under 30 ms.
+- **Overflowing writers.** A page holds its network's row `FOR SHARE` (`account_listing_pass_current`) until it commits. A writer that overflows on that network takes the row `FOR UPDATE`, so it waits for the page in progress, statement and commit: up to 3.1 s here. A writer within the bounds never waits for it (a REPEATABLE READ commit phase takes the row `FOR SHARE` too).
+- **The exact reader.**
+  - With no pass running, the two large sellers read at 278 and 124 ms p95 (360 ms max), and the small sellers in under 4 ms.
+  - During a pass, the large sellers' p95 is 253–371 ms.
+- **Largest closure per page:** 256 collections (the bound), with 92 at p95. The largest signature set, in the build, was 7,945.
+- **The build** shares the pages. It covers 74,000 keys on both networks in 75 pages and takes 54 s. Its page commits take 422 / 665 / 782 ms (p50 / p95 / max). At the previous design, the Polygon side alone took 10–12 minutes, and the 60 s statement timeout cancelled one of its pages.
+
+**Two plans fixed by these runs.** A page recomputes every key of its collections, so a per-key cost that ordinary writes never noticed adds up over a page.
+- **`account_listing_offer` had no index on the key alone.**
+  - The commit phase's join for identity and tighten keys scanned the whole primary key once per key. That key leads with the seller, and it is 54 MB here.
+  - After the NFT fold changed the owners of 2,509 listed tokens, the pass committed pages in up to 15 s, and one trade insert waited 9.2 s.
+  - `account_listing_offer_key (network, contract, token_id)` now serves that join, the page's existing-offers capture and the pruner. With it, the same owner change commits its pages in at most 0.9 s.
+  - Every statement that reads the table was planned on this fixture with the index and without it, on the same statistics, in seven rounds each (past the switch to generic plans). The commit phase's key joins, the page capture, the tighten, the pruner's delete and the v3 winner lookup move to the index. Each runs at the same median or faster (the page commit's key join: 45–54 ms → 28–36 ms; the pruner's batch: 85 ms → 18 ms). The exception is the winner lookup on a token with 5,000 offers by one seller: it reads the same 5,000 rows 0.4–0.9 ms slower. The reader's page statement and offer probe keep their plans.
+- **A page's trade probe went by the collection.**
+  - For a collection with 26,619 sent legs, the planner read every leg for each key: 4.9 M buffers and 2.5 s per page.
+  - Probing by token first, then each asset by its id, takes 71 k buffers and 75 ms on that page, whose token ids are unique. Its cost follows the legs that share each key's token id instead: up to 1.28 M legs on a page (the slowest page statement, above).
+
+**Time in fallback.** A dirty network is read exactly from its overflow's commit until its pass finishes. That window is:
+- the wait for the job, at most `RECOMPUTE_INTERVAL` (30 s);
+- then the pass: 53–76 s for Polygon's 70,000 keys here.
+
+A write that overflows during a pass makes the next pass repeat it. A rewind and the refold that follows it are two overflows, about 1.5–2 minutes of fallback together.
+
+The expected share of time in fallback is about (overflows per day) × 90 s / 86,400 s: roughly 0.1% for each daily overflow. During a window, every Account page of that network costs what the exact reader costs. Here the two large sellers read at 253–371 ms p95. On the dev database, the 1,409-order seller took 4.0 s on a cold first read and 0.48 s on the next ("On-sale NFT reads (2026-12-03)", Scoped).
+
+Production's overflow frequency is still to be measured: the growth of the trade indexer's `reorg_rewinds`, the full folds per day, and the captured rows and collections per writer transaction.
+
 **Before.** `on_sale` held every listed token: 75,764 of them, from all 73,154 open, unexpired legacy orders and 2,624 v3 listings.
 - An owner's read probed `nft_pkey` once per listed token to find the owner's: 74,170 probes in the count and again in the page. That cost 32,597 + 14,609 blocks read on run 1.
 - The LAND and NAMEs reads spent most of their time in `v3_listed`, which checked 19,298 public listing legs (3.9 s and 5.5k blocks read cold for LAND), and in the `nft_order` sequential scan (13,716 blocks).
@@ -560,6 +678,60 @@ The LAND page's on-sale read sorted by newest: `/v1/nfts?first=24&skip=0&sortBy=
 
 **After: the mint time stored with each offer**, measured by `the_offers_read_a_bounded_number_of_buffers` (1,003 offers over 1,000 parcels). The newest page and total read 404 buffers, like the cheapest page's 429.
 
+### Bid fold idle pass (2026-12-06)
+
+The sales index's bid fold (`sales_index::FOLD_BIDS_SQL`), on every pass of both networks. Replays on the dev database are read-only SELECTs of the statement at the live parameters, with every queue empty and the fold mark at the nft cursor. They run without parallel workers, as the fold does: it writes, so PostgreSQL never plans it in parallel.
+
+**Before.** By pg_stat_statements, 622.8 to 629.6 buffers per pass, about 3.9 passes a minute. Replay:
+
+| Plan | Ethereum | Polygon |
+| --- | ---: | ---: |
+| custom | 1,212 buffers, 7.0 ms (1,189 in one bitmap scan of `sale_event_bidder_idx` on the network, 43,789 entries) | 18 |
+| generic | 1,206 buffers, 4.9 ms (the same scan) | 3,747 buffers, 1,310 ms (111,799 entries) |
+
+**After: each touched key's creation by one probe.** Replay of the new statement:
+
+| Plan | Ethereum | Polygon |
+| --- | ---: | ---: |
+| custom | 15 buffers, 0.7 ms | 16 to 22, 0.5 ms |
+| generic | 15, 0.4 ms | 16, 0.4 ms |
+
+`an_idle_bid_fold_reads_a_bounded_number_of_buffers` (3,000 bids folded once) reads 14 buffers on an idle pass under the custom plan. Under the custom plan, a generic one, and the custom plan without nested loops, an idle pass reads no creation and a pass that touches five keys probes each key once. A read-only comparison of the old and new `created` over every bid key gave identical multisets (Ethereum 24,875 keys, Polygon 66,445). A full fold reads 2.3 to 3.3 times the buffers in no more time (Ethereum 366 ms against 396, Polygon 1,407 ms against 1,817).
+
+### Trades mirror status counts (2026-12-07)
+
+`GET /v1/trades-mirror`, which the Shop's discovery pages call on every page.
+
+**Before, on the dev database.** By pg_stat_statements, its count of `shop.trades` by provenance read 7,662 buffers (408 reads) for its one row, 129 ms, about 0.72 calls a minute. The page guard measured 1,683 ms first on 9fd4b1d85, and 1.97 s cold on 2026-12-07.
+
+**After: the sums of `shop.trades_count_deltas`.** The read is a seq scan, and its buffers are the table's pages; `the_mirror_counts_read_the_table_pages` asserts that the two are equal. Local PostgreSQL 17:
+
+| Table | Rows | Pages, and the read's buffers |
+| --- | ---: | ---: |
+| 5,000 single-trade statements, before a fold | 5,001 | 32 |
+| after the fold: one live row, the deleted ones still on their pages | 1 | 32 |
+| after a VACUUM: the folded row on the last page keeps the table from shrinking | 1 | 32 |
+| 1,000 unfolded statements, on the database of the write runs below, after them | 1,003 | 8 |
+
+**Write cost.** Measured on local PostgreSQL 17 with 75,002 trades:
+- in warm sessions, as pooled connections run;
+- medians of 20 runs in rolled-back transactions;
+- in blocks alternating the counting triggers on and off.
+
+The triggers' buffers are their nested statements', as auto_explain logs them. Each statement's own plan read the same buffers with the triggers on or off.
+
+| Statement | Counting triggers | Their buffers | Statement, triggers on / off |
+| --- | ---: | ---: | ---: |
+| `insert_trade`'s insert (the mirror) | 0.037 ms | 3 | 0.195 / 0.141 ms |
+| listing creation's insert (`POST /v1/trades`) | 0.032 ms | 3 | 0.186 / 0.179 ms |
+| the TS import's trades upsert, 5,000 staged: 2,500 new, 2,500 mirrored copies turned local | 0.72 ms | 8 | 106.8 / 108.0 ms |
+
+**The rate of counting statements on dcl.dev.**
+- `/v1/trades`, newest first, held 945 trades created in the seven days to 2026-12-07T05:00Z, 72 of them in the last day. The mirror inserts each upstream trade in a statement of its own, so that is about 135 counting statements a day.
+- The node has 2 local trades.
+- With a fold every 60 s, the table holds the folded row and, most of the time, no delta. A day under a held xmin horizon adds about one page.
+- `catalyst_shop_trades_count_folded_deltas_total` measures the rate once deployed: the rows each fold deletes, but the one that held the counts.
+
 ## Factory list hint revalidation
 
 On 2026-12-05, the collections walk held 6,250 verified hints and had zero
@@ -577,6 +749,41 @@ with a generic plan and 6 with a custom plan. None of the three window
 nodes ran. The full hint rows and pending counts matched the previous
 updates for empty, legacy, recorded, wrong-address and future-height cases
 in both plan modes.
+
+On 2026-12-06 the same-sized PostgreSQL 17.6 fixture compared the released
+pending guard with the maintained factory slots. Counts below include the
+writes from all proof updates. A full table hash and the number of pending
+hints agreed in all 15 cases under both generic and custom plans.
+
+| Work per pass | Released guard, generic | Maintained slots, generic |
+| --- | ---: | ---: |
+| Empty | 8 | 4 |
+| One newly written recorded hint | 168 | 19 |
+| One newly written legacy hint | 164 | 19 |
+| One displaced ordinal | 304 | 17 |
+| Eight newly written recorded hints | 240 | 76 |
+| Eight displaced ordinals | 374 | 61 |
+| 32 scattered pending hints across two factories | 572 | 391 |
+| 6,250 hints beyond the full-history cursor | 57,105 | 4 |
+| All 6,250 eligible | 75,595 | 62,597 |
+
+Across two factories, two and eight scattered hints used 32 and 98
+buffers. After a server restart, one newly written match or displacement
+used 18 or 16. When the hint was already pending at restart the first
+update used 27 or 25, exceeding the single-hint budget of 20. The persisted match took
+1.55 ms and the displacement 0.49 ms with the OS cache retained. Eight persisted hints used 84 or
+69 against 104. A full backlog took 196–226 ms with the slots and 101–124 ms
+with the guard.
+
+With 6,250 pending heights, the RPC fallback read the five heights beyond
+the cursor in 3 buffers, fetched the two sampled hashes in 3 and demoted
+one orphan in 9 under either plan mode. All three predicates use the
+network and proof height as index conditions.
+
+The source triggers made a single append cost 39 buffers (previously 7),
+eight batched appends 112 (previously 56) and one historical insertion
+displacing the tail 82 (previously 7). A batch of 1,000 ordinary events
+used 3,045 in both versions.
 
 ## Ethereum collections-v1 first walk
 
@@ -1189,6 +1396,39 @@ Each statement made 63,102 `trades_pkey` probes before. After, a primary read ma
 
 **Size.** `idx_trades_type_expires` is 952 kB and built in 61 ms with the heap cached; `idx_trade_assets_received_usd` is 40 kB and built in 8 ms.
 
+### Item offers: the refresh and its revisit gauges (2026-12-07)
+
+The item offers (DATABASE.md, "The item offers") keep the grouped item reads' offers decided; no reader serves them yet. The index process exports:
+
+| Family | Kind | What it counts |
+| --- | --- | --- |
+| `catalyst_shop_item_offer_refreshes_total{reason}` | counter | publications, by reason (`state`, `rebuild`, `keys`: a full build; `journal`: the mapped keys), and `stood_down` |
+| `catalyst_shop_item_offer_refresh_failures_total` | counter | passes that failed and rolled back |
+| `catalyst_shop_item_offer_copied_total{kind}` | counter | identities the legs drains copied into the journal (`trade`, `asset`, `nft`, `rebuild`) |
+| `catalyst_shop_item_offer_keys_redecided_total` | counter | item keys a keyed refresh re-decided |
+| `catalyst_shop_item_offer_journal_entries` | gauge | entries the last pass consumed |
+| `catalyst_shop_item_offer_heap_pages` | gauge | `shop.item_offer`'s heap pages after the last publication: what every grouped read will scan |
+| `catalyst_shop_item_offer_nft_offers` | gauge | stored NFT offers after the last publication |
+
+**Revisit thresholds; alert on both gauges.** About 250 heap pages and 0 stored NFT offers on the dev database today. Revisit the design when the heap passes 2,000 pages (about 2,000 buffers hot and 72 ms of sequential scan cold per read) or the stored NFT offers pass 16: each costs every grouped read up to four random touches of its token's checks, and about 25 would take the worst read the gate admits past a second cold. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` (`infra/monitoring/index.rules.yml`) warn the operators once either gauge stays past its threshold for 15 minutes.
+
+**The journal's input rate, on the dev database.** In three snapshots of every item and collection 76 s apart, 0 changed a column the offers decide on or store, 438 items and 42 collections changed other columns only (which journal nothing), and 9 items and 1 collection were inserted. In 119 of 120 one-second samples the legs journal held no visible entry.
+
+**The mapping's reads.** `the_mappings_read_only_open_accepted_legs` seeds a contract with 50 expired item orders, 1 open one and 2,000 legacy resales: its `collection` entry reads `trade_listing_legs_offer_item` and fetches at most 9 legs from the heap, since the expired ones are skipped inside the index. After deploy, the dev database measures the `nft` and `collection` mappings on its busiest contract and heaviest tokens, against 24 touches each.
+
+**The publication.** A pass analyzes its staged candidates, then pairs each stored offer with a candidate by key before comparing the whole row. `a_publication_pairs_its_rows_by_key` measured it on local PostgreSQL 17.6, over two runs. It seeds one contract's store items plus 5 item orders: 3,000 items in the committed test, 20,000 for this measurement.
+
+| At 20,005 stored offers | Plan on `shop.item_offer` | Time | Shared buffers |
+| --- | --- | --- | --- |
+| The full build, decision included | | 240 to 294 ms | |
+| Its delete | hash anti join over one scan | 29 to 34 ms | 636 |
+| Its insert check (the insert repeats it) | hash anti join over one scan | 36 to 75 ms | 636 |
+| A keyed pass of 10 keys: the keys' delete | `item_offer_key` | 0.1 ms | 40 |
+| The keyed pass: the moved legs' delete | `item_offer_trade` | 0.03 ms | 2 |
+| The keyed pass: its insert check | `item_offer_key` | 0.05 ms | 60 |
+
+The whole-row comparison alone can drive no hash join and no index. On it, each statement is a nested loop over both sides. At 3,005 offers, the full build's delete compared 4.5 million pairs in 759 ms, against 3 ms paired by key, and the cost grows with the square of the table. A keyed pass's insert check was planned as a scan of the whole table. Without the analyze, a keyed pass's insert check hashed its 15 candidates against a scan of all 95 pages, because an unanalyzed temporary table is planned at a page's worth of rows.
+
 ## Trade verdict fold (2026-12-05)
 
 **The fault.** Each trade-events pass on the dev database, about four a minute per network, tested every trade of the network against its verdict to find the ones never folded. On December 5 that arm found none, yet it read 274,481 buffers on Polygon (186 ms) and 66,553 on Ethereum. All 81,420 verdicts were folded, and the trades without one name no walked network. The signature arm, a join, also hashed every trade when the planner expected many events past the cursor: 7,670 buffers on Ethereum with a custom plan, and 12,265 on each network with a generic plan (189 ms on Polygon, 4,600 blocks read from disk).
@@ -1775,6 +2015,95 @@ These are single warm-cache samples on synthetic data during other load. They
 do not measure production row width, cold reads, the build time or lock wait
 on the production table, or a whole pass's total.
 
+## Snapshot outdated probe
+
+The snapshot generator asks, once per saved window at every pass, whether a
+window is outdated (`content/src/snapshot_gen.rs` `snapshot_is_outdated`). It
+checks two things:
+- **Leg 1:** an active deployment of the window landed after the window's
+  generation.
+- **Leg 2:** a scene this node tombstoned after the generation shares a pointer
+  with a deployment of the window.
+
+Leg 2 used to be one statement joining `content.local_entities` and its
+deployment to the window on `&&`.
+- **Why it was slow.** The planner drove it from the window.
+  `content.local_entities` is near empty and has no statistics: autovacuum's
+  analyze threshold of 50 rows plus 10 % is never reached. So the planner priced
+  it at hundreds of rows, and an `EXISTS` with no recent tombstone cannot stop
+  early.
+- **The fix.** The tombstones' pointers are now read first and bound to the
+  window probe as a `text[]` value. The probe is a `MATERIALIZED` CTE.
+
+On the development deployment (PostgreSQL 18.6, 2026-12-07; `content.deployments`
+1,228,060 rows in 294,640 pages; 19 saved windows; no local tombstone):
+
+| | Before (one statement) | After |
+| --- | --- | --- |
+| `pg_stat_statements`, per call | mean 3,090 ms, max 56 s; 29,315 buffers, 19,285 disk reads (10,660 calls) | — |
+| 28-day window, custom plan | 7,251 ms; leg 2 5,887 ms, 16,827 hit + 10,396 read, the window's 29,924 rows read | the tombstone read: 2 buffers, 0.07 ms; no `content.deployments` page |
+| 336-day window, custom plan | leg 2 a sequential scan of the table; `EXPLAIN ANALYZE` cancelled at 15 s | the same 2 buffers |
+
+The probe only runs with recent tombstones, and the development deployment had
+none. So it was measured with stand-in arrays: the pointers of the latest
+active scenes, and two pointers no deployment holds. `EXPLAIN (ANALYZE, BUFFERS)`,
+warm:
+
+| Window | Pointers | Plan | Buffers | Time |
+| --- | --- | --- | --- | --- |
+| 336 days | 1 (no deployment of the window holds it) | bitmap scan of `deployments_entity_pointers_index`, 102 rows of the pointer's history | 137 | 0.9 – 1.4 ms |
+| 28 days | 1 (held) | the same, stopped at the first match | 60 | 0.8 ms |
+| 336 days | 4 (held) | the same | 153 (4 read) | 4.7 ms |
+| 28 days | 4 (held) | the same | 72 | 2.0 ms |
+| 336 / 28 days | 2 that no deployment holds | the index alone | 62 / 62 | 1.1 – 1.8 ms |
+
+Each GIN scan of `deployments_entity_pointers_index` also reads the index's
+pending list.
+- The list is bounded by `gin_pending_list_limit`, the 4 MB default here (no
+  reloption on the index), so up to 512 pages per scan.
+- The last row of the table above (62 pages for two absent pointers) is mostly
+  that list on the day measured.
+- The cost does not depend on the window.
+
+With pointers, the probe reads the heap rows of every deployment that ever held
+one, with no `deleter_deployment` filter, and applies the window afterwards.
+
+For large arrays, only the plans were taken. Stand-ins of 502 pointers (one
+scene) and 708 (20 scenes):
+- A plain `EXISTS` is planned for its first row: a sequential scan of the table
+  for the 336-day window, and the window's index scan with `&&` as a filter for
+  the 28-day window.
+- The `MATERIALIZED` CTE, planned for all its rows, gets a bitmap AND of the
+  pointer index and the window's timestamp index: index pages, then the heap
+  rows of the intersection.
+- By the planner's estimate the probe stays within one window scan, the old
+  statement's cost; that bound is not structural.
+
+Test fixture (`tests/snapshot_generation.rs`
+`outdated_tombstone_leg_reads_the_pointer_index_not_the_window`, Postgres.app
+17.6, Apple M3 Pro):
+- 21,000 deployments, scenes on one or two parcels, ANALYZEd, pending list
+  flushed;
+- windows of 2,000 and 20,000 rows;
+- tombstoned scenes whose pointers no deployment of the window holds.
+
+| Recent tombstones (pointers) | Probe, 2,000-row window | Probe, 20,000-row window | One statement, `local_entities` never analyzed: 2,000 / 20,000 | One statement, analyzed: 2,000 / 20,000 |
+| --- | --- | --- | --- | --- |
+| 0 | not run: the tombstone read takes 1 – 2 buffers | not run | 3 / 21,354 | 3 / 3 |
+| 1 (1) | 4, pointer index | 4, pointer index | 10 / 21,700 | 10 / 10 |
+| 3 (12) | 26, pointer index | 26, pointer index | 42 / 21,700 | 42 / 42 |
+
+- Once `content.local_entities` is analyzed, the planner drives the old
+  statement from the tombstones as well. The table on the development
+  deployment never had statistics.
+- With twelve pointers, a plain `EXISTS` probe takes a sequential scan of the
+  fixture's table (345 buffers) for the 20,000-row window, where the CTE reads
+  26.
+- Under a generic plan the CTE is a bitmap AND of both indexes, 203 buffers.
+
+These are single warm samples. They do not measure a pass's total, a cold
+cache, or a node with many local tombstones.
+
 ## Wallet presence and world quota lookups
 
 On 100,000 synthetic memberships per table,
@@ -2047,3 +2376,66 @@ The fixture matched the sampled source cardinalities with 759,476 executions, 73
 - The rounds run on the day's signal and availability: `first=12`, 24 and 50 each take one round, of 48, 96 and 200 keys.
 - The new statement's Query Identifier is -8185572014223130786.
 - Unchanged: the signal's sales read, at 7,185 buffers for 396 rows.
+
+## Creator directory and the feeds' creator profiles (2026-12-06)
+
+The creator directory (`search::CREATOR_DIRECTORY_SQL`) on the development deployment (PostgreSQL 18.6), read-only.
+
+**Before, from `pg_stat_statements`.** Three refreshes of 1,610 rows on 2026-12-06:
+
+| Buffers | Reads | Time |
+| ---: | ---: | ---: |
+| 683,475 | 101,735 | 35.2 s |
+| 686,808 | 86,263 | 19.5 s |
+| 682,557 | 103,332 | 36.7 s |
+
+A refresh ran after each process start, and again whenever a feed, the trending rail or a search found the 15-minute memo stale.
+
+**Where it goes.** On the first 100 creators by address, the statement read 55,215 buffers (19,499 of them reads) in 4.36 s:
+- 29,052 for the claimed-name probe;
+- 24,610 for the NAMEs list;
+- about 1,200 for the profiles;
+- about 490 for the item counts.
+
+Both NAME probes bitmap-scanned every NFT the creator holds; the sample's top holders hold 5,138, 3,445 and 2,299. The table holds 44,808 NAMEs, 7,432 of them held by creators. That is what `nft_named_owner_idx` indexes.
+
+**The feeds' page seek** (`ranked_profiles.sql`), measured for 48 creators: 658 buffers (162 reads), 18 profiles.
+
+**After.** The directory's two NAME probes read `nft_named_owner_idx` index-only (asserted in the plan test). The feeds and the trending rail start no directory read. The deployment's figures follow the deploy.
+
+**The page seek once `nft_named_owner_idx` was valid (2026-12-07).** After that deploy, every feed, trending and top-creators page on the development deployment answered without inline profiles. The same unified page took 805–952 ms with the seek and 242–374 ms without it. The seek's label probe had become a pass over the whole NAME index per creator. On a synthetic fixture (5.5M NFTs, 300k NAMEs, 1,500 creators, 1.2M profile deployments), 7 runs each, the generic plan included:
+
+| Page | NAME index | Label probe (before) | Owner probe (now) |
+| --- | --- | ---: | ---: |
+| 13 creators | valid | 3,757–4,203 ms | 2.0–2.5 ms |
+| 60 creators | valid | 19,956–22,470 ms | 0.3–6.5 ms |
+| 13 creators | not yet built | 0.1–11 ms | 89–164 ms |
+| 60 creators | not yet built | 0.5–29 ms | 0.5–10 ms |
+
+The 13 creators of the last rows hold about 3,700 NFTs each, which the owner probe reads until the index exists.
+
+With the index valid, the probe reads only the creator's NAMEs, and the cost grows linearly with how many it holds. One creator of the 13-creator page held 200, 10,000 and 50,000 NAMEs in turn. Its profile name was unclaimed, so every one was read. The page took 2.5–3.0 ms, 12.3–13.3 ms and 46–50 ms, with the custom and the generic plan alike, 5 runs each.
+
+**On the development deployment, after the fix (2026-12-07).** PostgreSQL 18.6. It holds 44,808 NAMEs. The most held by any creator with approved items is 3,114, and the next is 182. `EXPLAIN (ANALYZE, BUFFERS)` on real pages:
+
+| Statement | Plan | Page | Buffers | Execution |
+| --- | --- | --- | ---: | ---: |
+| label probe (before) | custom | 3 creators | 211,815 | 3,486 ms |
+| owner probe (now) | custom | 3 creators | 238 | 2.7 ms |
+| owner probe (now) | generic | 3 creators | 213 | 2.5 ms |
+| owner probe (now) | custom | 47 creators | 2,645 | 36.9 ms |
+| owner probe (now) | generic | 47 creators | 2,645 | 35.2 ms |
+
+The label probe's plan was a pass over the whole `nft_named_owner_idx` per creator, with no index condition. Each pass filtered out about 31,900 entries in 1.16 s, and its generic plan has the same shape. The owner probe looks each creator up with `Index Cond: (owner = x.address)`, at about 0.5 ms a probe. In its first 30 minutes the serve process counted every feed, trending and top-creators page as `answer="seek"`, and counted no seek failure. By `pg_stat_statements`, the statement averaged 19.6 ms over its first 50 calls (at most 119.6 ms).
+
+**Series.** The serve process counts how each page's profiles were answered:
+- `catalyst_shop_ranked_profiles_total{caller,answer}` counts one answer per nonempty page.
+  - `caller` is `creators`, `unified` or `trending`.
+  - `answer` is `directory`, `seek`, `kept` or `none`.
+- `catalyst_shop_ranked_profile_seek_failures_total{caller,reason}` counts each seek that didn't answer, and the same call then counts as `kept` or `none`. `reason` is one of:
+  - `reader_wait`: behind other pages for the node's single reader;
+  - `pool`: no connection in time;
+  - `query`: admission, the statement timeout or the query itself;
+  - `sources_changed`, `unavailable` or `error`.
+
+A feed that needs a reader of its own shows a high `reader_wait` share for its `caller`.

@@ -869,8 +869,8 @@ async fn each_gate_clause_reads_live() {
         ),
         (
             "legs_state",
-            "UPDATE shop.trade_listing_state SET predicate_version = 1 WHERE network = 'ethereum'",
-            "UPDATE shop.trade_listing_state SET predicate_version = 2 WHERE network = 'ethereum'",
+            "UPDATE shop.trade_listing_state SET predicate_version = predicate_version - 1 WHERE network = 'ethereum'",
+            "UPDATE shop.trade_listing_state SET predicate_version = predicate_version + 1 WHERE network = 'ethereum'",
         ),
         (
             "land_journal",

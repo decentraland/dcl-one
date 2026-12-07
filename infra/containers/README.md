@@ -175,7 +175,9 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
 - **Once per process.** Each process applies the whole limit, so the node admits it times
   the process count. Among them: the tip route's loose budgets per client source, the cap
   on distinct pointers deployed inside a type's window, the pointers of an entity that
-  names more than 1,000, Social's sockets per address and subscription rate, the
+  names more than 1,000, Social's sockets per account and subscription rate (the gateway
+  sends one client address to one process for `/social-rpc`, so a client on one address
+  meets one process's limits), the
   builder's request budgets per wallet and per source address, its video uploads and its
   validator calls per address, and the upload totals that protect one process's memory.
 
@@ -324,7 +326,7 @@ describes cache scope, trust boundaries, stale-entry replacement and retention.
 - PRs only build; `main` and `v*` publish; manual runs use the `publish` checkbox.
 - Publication is not atomic: deploy APIs and Sites from one verified SHA or recorded digests.
 - APIs and Sites set `COMMIT_HASH` to the build revision (`unversioned` outside git): APIs report it in `/about` and the status routes, Sites in `window.__DCL_PUBLIC__.commitHash`, which `/play`'s sign-in screens show as their build when the Vite build recorded none. A deployment's own `COMMIT_HASH` overrides it.
-- APIs listen on 5210, Sites on 5212, as `1000:1000`. APIs need `DATABASE_URL`, posture, public URL, encryption key and integration secrets, and, behind the gateway, `HTTP_TRUSTED_PROXY_CIDRS` with the gateway's network ([gateway](../gateway/README.md)), without which signed requests on paths the gateway rewrites are refused; Sites needs `CATALYST_URL`, `CATALYST_DATABASE_URL` and a session secret.
+- APIs listen on 5210, Sites on 5212, as `1000:1000`. APIs need `DATABASE_URL`, posture, public URL, encryption key and integration secrets, and, behind the gateway, `HTTP_TRUSTED_PROXY_CIDRS` with the gateway's network ([gateway](../gateway/README.md)), without which signed requests on paths the gateway rewrites are refused and the transaction relay's per-client burst limit is off; Sites needs `CATALYST_URL`, `CATALYST_DATABASE_URL` and a session secret.
 - Sites' `/download` takes two addresses from the deployment: `EXPLORER_INSTALLERS_URL` is the host of the Explorer launcher installers (unset, the page offers no installer, the home page's download call leads to `/download` and `/download_success` answers 404: the node serves none), and `DOWNLOAD_COUNTS_URL` is the JSON of the download counts per platform (unset or unreachable, the page shows no total and the home page shows "+400K").
 - Sites' `/shop/cart` can send one document that a shared cache (a CDN) may keep: with `SHOP_CART_SHARED_CACHE=true` (off when unset) and `PUBLIC_CATALYST_URL` set (the document's links must not come from a request), a top-level navigation gets `Cache-Control: public, max-age=0, s-maxage=60`, `CDN-Cache-Control: max-age=60, stale-while-revalidate=300` and `Vary: Sec-Fetch-Dest`, without the visitor's session, wallet or language (`apps/sites/src/routes/shop/shared-cart.ts`). Browsers keep no copy. Turn it on only behind a cache that keys on `Sec-Fetch-Dest` and that a deploy purges.
 - Behind the gateway, `/play` dials Pulse on the page's host. Pulse is UDP, which an HTTP-only front (a CDN proxy, a load balancer) cannot carry, so a deployment whose Pulse sits elsewhere sets `PUBLIC_PULSE_SERVER` (`host[:port]`, port 7743 when omitted) on Sites, which hands it to `/play` as `window.__DCL_PUBLIC__.pulseServer`. Where `/play` composes services from a base domain instead (a `decentraland.*` subdomain, or a `?baseDomain=` other than the page host), it ignores it. The engine writes the Pulse host into every link it syncs, so changing or removing `PUBLIC_PULSE_SERVER` later sends links that still carry the old host through the untrusted-link gate.
@@ -339,16 +341,30 @@ Event poster upgrade: run `catalyst schema migrate` before deploying the API. St
 
 Sign-in identity upgrade: run `catalyst schema migrate` before deploying the API. Step `0051_explore_auth_identity_request_id` adds the nullable `auth_request_id` that binds a parked identity to its deep-link request; parked identities stay unbound. Sites binds only Creator Hub sign-ins, whose pickup must then send `x-identity-verifier`.
 
-Curation committee index upgrade: run `catalyst schema migrate` before deploying the API. Step `0052_shop_committee_index` admits the `committee` index in `shop.chain_cursor`. The builder reads the committee from `MATIC_COLLECTIONS_SUBGRAPH_URL`, not from this index; [what the builder needs](../../services/catalyst/docs/builder.md) lists the rest.
+Curation committee index upgrade: run `catalyst schema migrate` before deploying the API. Step `0052_shop_committee_index` admits the `committee` index in `shop.chain_cursor`. The builder reads the curation committee from this index alone, so `MARKETPLACE_COMMITTEE_INDEX_ENABLED` is on unless turned off: supply an RPC for the Polygon chain the catalogue indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`) via `TRADE_RPC_URLS`, or `RPC_ENDPOINT_POLYGON` where that is the chain `ETH_NETWORK` pairs. The `island` and `journey` postures turn the switch off, so a node under one of them answers 503 on every committee decision until its operator sets it back to `true`. Until the walk has published its full history on that chain, every committee decision, `GET /v1/committee` and the curation console's committee list answer 503; [what the builder needs](../../services/catalyst/docs/builder.md) lists the rest.
 
 Third-party registry upgrade: run `catalyst schema migrate` before deploying the updated index worker.
-Use the mirror posture or set `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true` and supply a Polygon
-mainnet RPC via `TRADE_RPC_URLS` (chain 137) or, on mainnet, `RPC_ENDPOINT_POLYGON`. During catch-up,
-API replicas can keep their existing `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` to serve provider lists.
-Testnet mirrors default to the Polygon registry subgraph. Once `catalyst index` publishes the full
-registry history, API replicas prefer the native index and can serve manager and slot details.
-On Polygon the builder reads the registry from this index alone, so its third-party routes answer 503
-until the index publishes.
+Use the mirror posture or set `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true` and supply an RPC for
+the Polygon chain the catalogue indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`) via `TRADE_RPC_URLS`, or
+`RPC_ENDPOINT_POLYGON` where that is the chain `ETH_NETWORK` pairs. The shop's provider routes
+(`/lambdas/third-party-integrations` and its `providers` and `managers` legs), the third-party
+wearables of a holder and the builder read this index alone, on every chain, so they answer 503
+until it publishes the full registry history.
+On a Sepolia node that index walks Amoy's `TPRV3` from block 12,126,197, and nothing else answers
+for the registry: let that walk publish before rolling this build out to the node. Enable
+`MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on the index worker, wait for its publication,
+then roll out the API. While the walk catches up, and whenever it stalls past the readiness window,
+`/lambdas/third-party-integrations` and its `providers` and `managers` legs answer 503
+`third-party-registry-index`, the third-party leg of `/explorer/{address}/wearables` and
+`/lambdas/explorer/{address}/wearables` answers lamb2's 502 fetcher error for every holder, and the
+builder's third-party routes answer 503. With the index switched off, the dedicated third-party
+routes answer the same 503 as the provider routes: `/lambdas/users/{address}/third-party-wearables`
+named or not, `/lambdas/collections/wearables-by-owner` with a third-party `collectionId`, and
+`/explorer/{address}/wearables?thirdPartyCollectionId=…`, which asks for that leg alone. The
+backpack with no provider named keeps its base and on-chain items and answers an empty third-party
+leg, so a node that never enabled the index still dresses its players.
+A node whose `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names a Polygon chain its catalogue does not serve
+holds another chain's registry: every registry read answers 503 there, as the builder's does.
 The NFT worker supplies wallet holdings for open mappings.
 
 The marketplace historical holdings API serves the subgraph worker at
@@ -416,10 +432,20 @@ unavailable envelope until an operator does. When marketplace-server
 refreshes, the node itself recovers: its next 401 refreshes once, at most
 once per 30 s.
 
+Index chain pair upgrade: unset, `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and
+`MARKETPLACE_INDEX_CHAIN_ID_MATIC` name the pair `ETH_NETWORK` names, on every posture:
+1/137 on mainnet, 11155111/80002 on Sepolia. A Sepolia node outside the mirror posture whose
+database is bound to 1/137 then fails the catalogue binding check at startup, and its 137-bound
+cursors quarantine. Keep that database by setting both variables explicitly to 1 and 137, or
+rebind the database to Sepolia and Amoy. `catalyst shop notice-rewind` resolves the same two
+variables the same way, from its own `--eth-network` (`ETH_NETWORK`), so a `--since` history is
+checked against the chains the server walks.
+
 Collections index upgrade: run `catalyst schema migrate` before deploying the updated index worker.
 Step `0063_shop_collections_index` admits the `collections` index in `shop.chain_cursor`. The mirror
-posture enables `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`. A Polygon RPC in `TRADE_RPC_URLS` (chain 137)
-lets it walk from block 15,202,000. Polygon accounts and creator rankings return HTTP 503
+posture enables `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`. A Polygon RPC for the node's chain
+(`TRADE_RPC_URLS`, else `RPC_ENDPOINT_POLYGON`) lets it walk from block 15,202,000 on mainnet
+and 5,763,249 on Amoy. Polygon accounts and creator rankings return HTTP 503
 until the collections and sales indexes publish their required history. Polygon accounts also require
 a fresh committee fold covering the published sales block. On `GET /v1/accounts`, a disabled or
 unpublished committee cursor returns HTTP 503 `committee-index` when Polygon is selected.
@@ -434,22 +460,28 @@ On a populated ledger, prebuild `collection_event_creatorship_position_idx` with
 `CREATE INDEX CONCURRENTLY` before running `catalyst schema migrate`. See the sales-read
 index procedure in `DATABASE.md`.
 The mainnet mirror posture gives the collections index ownership of both
-catalogues by default. Apply the [mainnet catalogue cutover runbook](../../DATABASE.md#mainnet-catalogue-cutover)
+catalogues by default, and the Sepolia one of Polygon, whose walk follows the
+node's Polygon chain; the collections-v1 walk stays Ethereum mainnet's. Apply the [mainnet catalogue cutover runbook](../../DATABASE.md#mainnet-catalogue-cutover)
 when upgrading an existing writer. During warming, set
 `MARKETPLACE_COLLECTIONS_INDEX_OWNS=` on every writer and align the
 readers' ownership settings. Enable `MARKETPLACE_MIRRORS_ENABLED=true`
 on the mirror workers. The mirrors skip each network once its index
 publishes ownership. With both networks owned, the mainnet posture leaves
 the mirrors and `MARKETPLACE_SUBGRAPH_URL` off. It keeps both collections
-subgraphs for the Builder's on-chain routes (Builder and the web Shop's Sell
-page) until they read the collections index (#2806). `serve` logs one
-"mainnet subgraph fallbacks" line naming any still on and why. An explicit
+subgraphs for the lambdas catalogue, which falls back to them while the
+collections index refuses a read, and the Polygon one for the Builder's
+rarities read. `serve` logs one "mainnet subgraph fallbacks" line naming
+any still on and why. An explicit
 value wins over these defaults, including an inherited
 `MARKETPLACE_MIRRORS_ENABLED=false` or blank URL. The runbook lists the
 direct reads that still use the collections subgraph URLs. A start or stop
 block override excludes the network from the default ownership list.
-Existing database ownership stays in place until hand-back. Sepolia and
-Amoy keep their collections mirrors and subgraphs.
+Existing database ownership stays in place until hand-back. An existing
+Sepolia writer hands Polygon to the Amoy walk at its next restart: its
+collections mirror stops writing `matic`, and Polygon catalogue reads return
+HTTP 503 until that walk's first publication. Warm the walk on the index
+worker first, as above, to shorten that window. Ethereum on Sepolia keeps its
+collections mirror and subgraph.
 On Ethereum mainnet the same switch walks the 42 collections-v1 contracts over the `TRADE_RPC_URLS`
 entry for chain 1 (else `ETH_RPC_URL`), from block 8,828,687. Its first walk is a one-time catch-up:
 on an endpoint that takes 10,000 blocks per `eth_getLogs`, it measured 18 passes, about 7,100 RPC

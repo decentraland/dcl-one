@@ -31,8 +31,9 @@ use super::chain_walk::ChainNet;
 /// version reads the network live, and the drain rebuilds a network built by
 /// an older one. Version 2's Ethereum drain also copies what it consumes into
 /// the LAND on-sale offers' journal (`land_listing`), whose readers require
-/// it.
-pub const PREDICATE_VERSION: i32 = 2;
+/// it. Version 3's drain of either network also copies it into the item
+/// offers' journal (`item_offer`), whose readers will require it.
+pub const PREDICATE_VERSION: i32 = 3;
 
 /// Past this many journal entries, a network is rebuilt (and read live
 /// meanwhile). The triggers apply the same bound to one statement.
@@ -183,7 +184,9 @@ const DRAIN_SECONDS: dcl_metrics::HistogramFamily<1> = dcl_metrics::HistogramFam
     "Duration of a trade listing drain pass per network.",
     Some(dcl_metrics::Unit::Seconds),
     &["network"],
-    &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0],
+    &[
+        0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
+    ],
 );
 
 const REBUILDS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
@@ -254,7 +257,10 @@ struct Built {
 /// On Ethereum, the same transaction copies what it consumed into the LAND
 /// on-sale offers' journal (`land_listing::copy_consumed`): the trades the
 /// batch names and its leg ids, or one `rebuild` for a rebuild, whatever
-/// its reason. Every identity is then visible in one journal or the other.
+/// its reason. On either network it copies the same, and the batch's
+/// `shop.nft` keys, into the item offers' journal
+/// (`item_offer::copy_consumed`). Every identity is then visible in one
+/// journal or another.
 pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
     let network = net.db_name();
     let started = std::time::Instant::now();
@@ -381,6 +387,7 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
         if net == ChainNet::Ethereum {
             super::land_listing::copy_consumed(&mut tx, &[], &[], true).await?;
         }
+        super::item_offer::copy_consumed(&mut tx, net, &[], &[], &[], true).await?;
         Drained::Rebuilt { entries, legs }
     } else {
         let mut trades = 0;
@@ -434,15 +441,22 @@ pub async fn drain(pool: &PgPool, net: ChainNet) -> anyhow::Result<Drained> {
             .execute(&mut *tx)
             .await?;
             trades = affected.len();
+            let legs: Vec<Uuid> = kinds
+                .iter()
+                .zip(&asset_ids)
+                .filter(|(kind, _)| kind.as_str() == "asset")
+                .filter_map(|(_, id)| *id)
+                .collect();
             if net == ChainNet::Ethereum {
-                let legs: Vec<Uuid> = kinds
-                    .iter()
-                    .zip(&asset_ids)
-                    .filter(|(kind, _)| kind.as_str() == "asset")
-                    .filter_map(|(_, id)| *id)
-                    .collect();
                 super::land_listing::copy_consumed(&mut tx, &affected, &legs, false).await?;
             }
+            let nfts: Vec<(String, String)> = kinds
+                .iter()
+                .zip(contracts.iter().zip(&tokens))
+                .filter(|(kind, _)| kind.as_str() == "nft")
+                .filter_map(|(_, (contract, token))| Some((contract.clone()?, token.clone()?)))
+                .collect();
+            super::item_offer::copy_consumed(&mut tx, net, &affected, &legs, &nfts, false).await?;
         }
         note_pass(&mut *tx, network).await?;
         if entries == 0 {
@@ -1020,10 +1034,12 @@ mod tests {
         // Polygon's lock held elsewhere: its drain waits out the lock timeout
         // and fails.
         let mut holder = pool.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))")
-            .execute(&mut *holder)
-            .await
-            .unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))",
+        )
+        .execute(&mut *holder)
+        .await
+        .unwrap();
         let journal = |network: &'static str| {
             let pool = pool.clone();
             async move {
@@ -1065,10 +1081,7 @@ mod tests {
             "Polygon waited out no lock: {:?}",
             started.elapsed()
         );
-        assert_eq!(
-            (journal("ethereum").await, journal("matic").await),
-            (0, 1)
-        );
+        assert_eq!((journal("ethereum").await, journal("matic").await), (0, 1));
         holder.rollback().await.unwrap();
         // Past the backoff, Polygon drains again and leaves it.
         backoff
@@ -1092,7 +1105,10 @@ mod tests {
     async fn passes_reach(jobs: &crate::jobs::Jobs, n: u64, within: Duration) {
         let deadline = std::time::Instant::now() + within;
         while drain_job(jobs).passes < n {
-            assert!(std::time::Instant::now() < deadline, "pass {n} never completed");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pass {n} never completed"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -1119,10 +1135,12 @@ mod tests {
         // Ethereum's drain fails at once (the journal is out of reach);
         // Polygon's waits out the 5 s lock timeout on a held lock first.
         let mut holder = pool.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))")
-            .execute(&mut *holder)
-            .await
-            .unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('shop.trade_listing_legs:matic', 0))",
+        )
+        .execute(&mut *holder)
+        .await
+        .unwrap();
         sqlx::query("ALTER TABLE shop.trade_listing_dirty RENAME TO trade_listing_dirty_away")
             .execute(&pool)
             .await
@@ -1132,7 +1150,12 @@ mod tests {
         let started = std::time::Instant::now();
         // Ethereum's deadline is at least this: it fails after the start.
         let first_deadline = started + network_backoff;
-        spawn_with(&jobs, pool.clone(), Duration::from_millis(100), network_backoff);
+        spawn_with(
+            &jobs,
+            pool.clone(),
+            Duration::from_millis(100),
+            network_backoff,
+        );
         passes_reach(&jobs, 1, Duration::from_secs(20)).await;
         let error = drain_job(&jobs).last_error.unwrap_or_default();
         assert!(
@@ -1173,12 +1196,19 @@ mod tests {
             "{:?}",
             drain_job(&jobs).progress
         );
-        assert_eq!(owed_on(&pool, "ethereum").await, 0, "Ethereum drained on its deadline");
+        assert_eq!(
+            owed_on(&pool, "ethereum").await,
+            0,
+            "Ethereum drained on its deadline"
+        );
         assert_eq!(owed_on(&pool, "matic").await, 1, "Polygon is still waiting");
         // Ethereum keeps its cadence; Polygon drains once its deadline comes.
         let polygon_by = std::time::Instant::now() + Duration::from_secs(20);
         while owed_on(&pool, "matic").await > 0 {
-            assert!(std::time::Instant::now() < polygon_by, "Polygon never drained");
+            assert!(
+                std::time::Instant::now() < polygon_by,
+                "Polygon never drained"
+            );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(drain_job(&jobs).passes > 2, "Ethereum drained meanwhile");
@@ -1198,7 +1228,12 @@ mod tests {
             .await
             .unwrap();
         let jobs = crate::jobs::Jobs::new();
-        let cancel = spawn_with(&jobs, pool.clone(), Duration::from_millis(100), Duration::from_secs(60));
+        let cancel = spawn_with(
+            &jobs,
+            pool.clone(),
+            Duration::from_millis(100),
+            Duration::from_secs(60),
+        );
         passes_reach(&jobs, 1, Duration::from_secs(20)).await;
         // Pass 2 is waiting for the first network's deadline.
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1207,7 +1242,9 @@ mod tests {
         passes_reach(&jobs, 2, Duration::from_secs(2)).await;
         let job = drain_job(&jobs);
         assert!(
-            job.progress.as_deref().is_some_and(|p| p.starts_with("pass 2 failed")),
+            job.progress
+                .as_deref()
+                .is_some_and(|p| p.starts_with("pass 2 failed")),
             "{:?}",
             job.progress
         );
@@ -1328,8 +1365,14 @@ mod tests {
             "shop.trade_assets_item",
             "shop.nft",
         ] {
+            // Isolate the trade-listing guard from the overlapping Account guard.
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SET LOCAL shop.account_listing_offline_reset = on")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             let refused = sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {table} CASCADE")))
-                .execute(&pool)
+                .execute(&mut *tx)
                 .await;
             assert!(
                 refused.is_err_and(|e| e.to_string().contains("offline reset")),
@@ -1337,7 +1380,7 @@ mod tests {
             );
         }
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+        sqlx::raw_sql("SET LOCAL shop.account_listing_offline_reset = on; SET LOCAL shop.trade_listing_offline_reset = on")
             .execute(&mut *tx)
             .await
             .unwrap();

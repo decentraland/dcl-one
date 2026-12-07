@@ -1635,6 +1635,18 @@ The object pass creates only objects the database lacks, so it then skips the
 index. A failed concurrent build leaves an invalid index of that name: drop it
 before retrying.
 
+The snapshot generator's outdated probe adds no index. It reads:
+- `content.local_entities` through `local_entities_tombstoned_idx`, with each
+  tombstone's own deployment as a correlated lookup on `deployments_entity_id_key`;
+- and, only when a scene was tombstoned since the window's generation,
+  `content.deployments` through `deployments_entity_pointers_index`, with the
+  tombstones' pointers bound as a `text[]` value.
+
+It does not depend on statistics for `content.local_entities`, which autovacuum
+never analyzes at its size. Each scan of the pointer index also reads that
+index's pending list, which is bounded by `gin_pending_list_limit` (4 MB by
+default). Measurements are in METRICS.md, "Snapshot outdated probe".
+
 **Migration 0024 does not support a rolling deployment from a pre-0024 binary,
 even when both binaries require schema version 3.** A pre-0024 binary treats any
 non-null `reward_tier` as permission to POST and ignores the new claim and lock.
@@ -2036,17 +2048,19 @@ The builder's own rows: a `builder.collections` row is a creator's draft.
 - `publication_pending` freezes the draft and its items while the standard
   publication row is in flight.
 
-The curation console's under-review listing reads the collections subgraph
-through the marketplace's subgraph readers and adds no table; its committee
-list reads the collections subgraph ("Curation committee" below). The
+The curation console's under-review listing reads the catalogue and the
+collections index's curations and adds no table ("Builder curation queue
+workload" below); its committee list reads the shop's committee index
+("Curation committee" below). The
 collection body and the collection listings read the catalogue
 ("Builder collection listings workload" below), and so do the item bodies and
 listings ("Builder items workload" below).
 
 Deployment: the node that serves the builder needs one of the two sources on
 its database. Either the collections index owns `matic`
-(`MARKETPLACE_COLLECTIONS_INDEX_OWNS`), which is mainnet's posture and the
-reason `MARKETPLACE_MIRRORS_ENABLED` defaults off there, or the collections
+(`MARKETPLACE_COLLECTIONS_INDEX_OWNS`), which is the mirror posture's on
+either chain pair and the reason `MARKETPLACE_MIRRORS_ENABLED` defaults off
+on mainnet, or the collections
 mirror runs (`MARKETPLACE_MIRRORS_ENABLED=true` with
 `MATIC_COLLECTIONS_SUBGRAPH_URL`; `MARKETPLACE_MIRROR_INTERVAL_SECS` sets its
 period), on this node or on one sharing its database. While the serving
@@ -2152,6 +2166,77 @@ and decisions answer 503 once the pass, the row or the absence is 30 minutes
 old. `shop.items.content_hash` (the subgraph `Item.contentHash`, written by
 the items mirror) follows the items pass, once per interval; a row the
 mirror hasn't walked since the column was added holds NULL.
+
+## Builder curation queue workload
+
+`GET /v1/collections/curation` answers the committee's queue: the committee
+members from the shop's committee index ("Builder committee workload") and
+the collections under review from the node's own database
+(`services/catalyst/builder/src/onchain.rs`). It reads, never writes,
+`shop.collections` (`network`, `contract_address`, `name`, `creator`,
+`items_count`, `is_completed`, `is_approved`, `created_at`, `reviewed_at`)
+and, through `chain_index::curations` ("Committee curations"),
+`shop.collection_event` (`network`, `block_number`, `log_index`,
+`contract_address`, `block_time`, `kind`, `item_id`, `flag`,
+`content_hash`, `metadata`), `shop.collection_event_tx` (`network`,
+`block_number`, `log_index`, `tx_hash`, `curator`, `resolved`, `strict`)
+and the `collections` cursor of `shop.chain_cursor` (`indexer`, `network`,
+`chain_id`, for the chain that read is bound to; the readiness columns are
+"Builder chain state workload"'s). Changing a column it reads updates this
+section and root `AGENTS.md`'s builder paragraph in the same change.
+
+One request is one `REPEATABLE READ, READ ONLY` transaction: the serving
+source's readiness and published fold, the catalogue's rows and their
+curations all come from one snapshot, so a fold that advances mid-request
+never splits the answer.
+
+Invariants:
+
+- The queue is listed only while the collections index serves the catalogue
+  for the builder's chain, by the shared readiness rule's `Describe`
+  verdict (`chain_state::index_fold`, the rule of "Builder chain state
+  workload"). `Describe` bounds no publication's age — that bound is for a
+  price or a write — so a publication hours old still lists the queue.
+  What answers `collections: null` with the committee still listed, never
+  an empty queue, is the collections mirror serving the catalogue instead,
+  an index that cannot describe it (no cursor, bound to another chain,
+  quarantined, recovering from a divergence, its history not walked whole,
+  no published fold, or the catalogue not standing at that fold), and a
+  failed read, which the node logs. Sites reads that committee to grant the
+  Creator Hub curator seat.
+- The queue's own chain check (`chain_index::curations`' `walked`) reads
+  the same cursor row in that same snapshot, so it can only refuse a chain
+  the readiness verdict has already refused; its refusal takes the failed
+  read's path.
+- The rows are the catalogue's `network = 'matic' AND is_completed AND NOT
+  is_approved`, newest `created_at` first, ties by `contract_address`
+  (`COLLATE "C"`), at most 1,000 (`onchain::MAX_REVIEW_ROWS`). Ethereum
+  rows are not in the queue, and third-party collections are not in the
+  catalogue at all.
+- The curations are read at the index's published `folded_block`, in that
+  same snapshot: a curation the walk has read past the fold is not
+  answered. A collection whose curations are not all settled is listed
+  without one, like a collection no committee transaction ever curated, and
+  one warning per request names how many. The queue never drops a row
+  because its curations are unknown.
+- The repair of pre-upgrade curation history ("Committee curations") is not
+  a precondition of the queue, because it is settled collection by
+  collection: each of a row-less candidate, an unresolved row and a row
+  resolved before the strict rule leaves its own collection unknown, so a
+  repair still running costs that collection its curation and never names a
+  curator or a verdict the repair has not proven.
+- Every row says `status: under_review` and `is_approved: false`, which the
+  filter already decides, and `type: standard`.
+
+No index is added for the queue. None of `shop.collections`' indexes — the
+primary key on `(network, contract_address)`, `collections_approved_name_idx`
+and `collections_creator_idx` — serves the review backlog's filter and its
+`created_at` sort, so the listing is a sequential scan with a top-N heapsort
+under its `LIMIT 1,000`. It is read by a handful of curators behind the admin
+token or a `BUILDER_ADMIN_ADDRESSES` signature, which does not earn an index
+on a shop table, and the curations read dominates the request. Neither has
+been measured on a production-shaped catalogue; that measurement is the
+follow-up if curator-facing latency turns out to matter.
 
 ## Builder collection listings workload
 
@@ -2816,21 +2901,22 @@ decision about a third-party collection read the third-party registry and
 providers the registry doesn't have yet: tens of rows, one per provider a
 creator started before registering it, written rarely.
 
-On Polygon the registry is the shop's published index (see "Third-party
+On every chain the registry is the shop's published index (see "Third-party
 registry"), read and never written through
 `services/catalyst/chain-index/src/third_party_index.rs`, the reader the
-shop's Lambda provider routes use. One statement returns the latest
+shop's Lambda provider routes use. The builder reads no registry subgraph.
+One statement returns the latest
 version of every provider at the `third_party_registry` cursor's published
 block; another returns a provider's receipts with a given cheque digest at
-that block. Both answer no publication, and the builder 503, unless the
-cursor row on `matic` is bound to chain 137, has `full_history`, is outside
+that block. Both take the Polygon chain they are asked for — the builder
+asks for `builder::network`'s, 137 on mainnet and Amoy's 80002 on sepolia —
+and both answer no publication, and the builder 503, unless the
+cursor row on `matic` is bound to that chain, has `full_history`, is outside
 quarantine and divergence, and published (`folded_block`, `folded_at`) within
 the last 30 minutes. The builder reads `shop.chain_cursor` (`indexer`,
 `network`, `chain_id`, `full_history`, `quarantined_at`, `diverged_at`,
 `folded_block`, `folded_at`) and `shop.third_party_registry_event`
-(`block_number`, `log_index`, `provider_id`, `state`, `receipt`). On Amoy,
-which the shop doesn't index, the registry is the registry subgraph, read
-over HTTP.
+(`block_number`, `log_index`, `provider_id`, `state`, `receipt`).
 
 Tables and what they hold:
 
@@ -3364,7 +3450,8 @@ lock, under pinned `DateStyle` and `TimeZone`:
   becomes its events' entries), so one slow head never holds the rest. The drain's
   3 s budget is checked between transactions, never by abandoning one midway, so no
   orphaned statement keeps the advisory lock. A window 0 drops the event's queued
-  continuations of an earlier chain. A drain error is reported after the pass's
+  continuations of an earlier chain, and a drain batch skips one it claimed
+  after a window 0 or a rebuild of the same batch. A drain error is reported after the pass's
   credit, which runs anyway.
 - The credit takes at most 100 occurrences a pass: up to 400 due pending rows, then
   one page of at most 100 live keys after the pass's cursor, read by key before any
@@ -4716,10 +4803,16 @@ operator authority. The write gates alone do not remove it.
 
 The successful read admits an operation; an off switch does not retract
 already-authorized external calls or chain transactions. The meta-transaction
-handler captures its provider once after quota reservation and uses that
-choice for dispatch. A refused control read releases the reservation and
-answers `not_sent`. NAME custody routes check enabled and retain their
-required direct signer. A local meta-transaction provider requires RPC
+handler captures its provider before gas simulation and quota reservation and
+uses that choice for both simulation and dispatch. A refused control read
+answers `not_sent` without reserving quota. After signature verification, an
+advisory bounded count of `economy.transactions` by `user_address` and the
+rolling 24-hour `created_at` window refuses already-exhausted wallets before
+gas reads and simulation. It uses the existing user/time index, takes no lock
+and never admits a call: the locked reservation still enforces the cap under
+concurrency. The precheck adds one indexed read per validated request; workload
+rates and production latency are unmeasured. NAME custody routes check enabled and retain
+their required direct signer. A local meta-transaction provider requires RPC
 signature verification regardless of the current control value.
 
 `credits.packs` remains the authority for pack admission. Each new Checkout
@@ -5219,6 +5312,88 @@ WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_a
 
 Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
 name, then build it again.
+
+## Trades mirror status counts
+
+Workload: `GET /v1/trades-mirror`, which the Shop's discovery pages call on
+every page, returns `mirroredTrades` and `localTrades`: the rows of
+`shop.trades` with `mirrored_from` set, and the rest. They are the sums of
+`shop.trades_count_deltas`, not a count of `shop.trades`.
+
+- Writers: statement triggers on `shop.trades` append one row per statement
+  that changes a count, holding its change, in the writer's transaction.
+  Inserts and deletes count their rows by provenance, an update counts the
+  rows whose `mirrored_from IS NULL` flips, and an offline `TRUNCATE` deletes
+  every row. The writers are the mirror's `insert_trade` and listing
+  creation, one short transaction each, and the operator's TS import, whose
+  `ON CONFLICT (id) DO UPDATE` turns mirrored copies local (PostgreSQL fires
+  both the insert and the update triggers for it). A statement that changes
+  neither count appends nothing.
+- Write cost: one small insert per counting statement. No writer updates a
+  row another transaction holds, so writers neither wait on each other nor
+  fail to serialize under a REPEATABLE READ default, and an import batch
+  holds only its own rows until it commits.
+- Fold: the `trades-count-fold` leased job, every 60 s in the index process.
+  One transaction pins READ COMMITTED, takes the advisory transaction lock
+  keyed `hashtextextended('shop.trades_count_deltas', 0)`, then in one
+  statement deletes the rows its snapshot sees, when there are two or more,
+  and inserts their sum. A row committed later, or still in flight, stays for
+  the next fold. Folds would be exact without the lock: a fold that reaches a
+  row another fold deleted waits for it and, under READ COMMITTED, skips it
+  once that fold commits. The lock spares that duplicate work, and the
+  recount needs it. The lease only spares duplicate work too: a pass makes
+  no fence check, since a superseded one still folds exactly.
+  `catalyst_shop_trades_count_folded_deltas_total` counts the rows folded
+  but the one that held the counts before each fold: the rate of counting
+  statements (one short once, on the first fold after an offline
+  `TRUNCATE`);
+  `dcl_job_runs_total{worker="trades-count-fold"}` and
+  `dcl_job_last_success_timestamp_seconds` show its passes.
+- Read: one statement sums the table, so it sees the rows before a fold or
+  its one row, never both. It is a seq scan, and its buffers are the table's
+  pages: the folded row, the deltas since it, and the dead rows vacuum has
+  not removed, about 150 rows a page. Under a held xmin horizon, every row
+  written since the horizon stays. A fold does not shrink the table: its row
+  goes to the last page, and VACUUM truncates only trailing empty pages, so
+  the heap keeps its high-water size until a later fold moves the row and a
+  later vacuum truncates.
+- Rebuild: `catalyst shop recount-trades` replaces the rows with an exact
+  count, the repair when the counts drifted: a counting trigger dropped and
+  recreated while the table survived, or a load with the triggers disabled.
+  Its transaction pins READ COMMITTED, takes `shop.trades` in ACCESS SHARE
+  mode and then the advisory lock (the order an offline `TRUNCATE` takes
+  them in), and in one statement deletes the rows and counts `shop.trades`
+  from one snapshot. Each delta commits with its trade, so the rows it
+  deletes and the trades it counts are the same commits, and a writer that
+  commits later keeps its row. Without the lock, a fold committed after its
+  snapshot would leave its row beside the count. It blocks no writer. A
+  fold waits for it up to its 5 s lock timeout; a pass that times out fails,
+  counted in `dcl_job_runs_total`, and the next one folds. It records what it
+  replaced and what it wrote in `ops.admin_audit`, in its own transaction.
+- The fold and the recount pin READ COMMITTED as their first statement: under
+  REPEATABLE READ the snapshot would be fixed before the lock's wait, and the
+  statement after it would miss, or fail on, the rows the other side
+  rewrote.
+- The object pass creates the table, the function and the triggers, then
+  seeds one row from a fresh snapshot (the migration runs READ COMMITTED).
+  Each `CREATE TRIGGER` locks `shop.trades` against writes until the
+  migration commits, so no write falls between the seed and the triggers: a
+  trade the migration waited for is in the seed, and a trade written after
+  it appends its own row. Trade writes wait from the first `CREATE TRIGGER`
+  to that commit, through the seed's scan of `shop.trades` (the count took
+  129 ms on dcl.dev) and the rest of the object pass. Before that, `CREATE
+  TRIGGER` waits for every open writer of `shop.trades`, an import batch
+  included, and new writers queue behind it. The migrate CLI sets no
+  `lock_timeout`, so that wait lasts until the writer commits or the pool's
+  60 s `statement_timeout` rolls the migration back. The numbered steps run
+  before the object pass, and the listed concurrent index builds after the
+  commit, so neither is in that window.
+- The object pass finds the function by schema and name, and the triggers
+  by name and table, and never compares their bodies: a change to the
+  function, or to a trigger's events or transition tables, needs a numbered
+  step that replaces it.
+
+Measurements are in [METRICS.md](METRICS.md#trades-mirror-status-counts-2026-12-07).
 
 ## Camera reel World gallery lookup
 
@@ -6296,8 +6471,8 @@ Publication also clears acknowledged projection writes. See
 A catalogue database serves one Ethereum/Polygon pair. The NFT worker uses
 `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and `MARKETPLACE_INDEX_CHAIN_ID_MATIC`
 to select mainnet (1/137) or Sepolia/Amoy (11155111/80002). Its RPC must
-serve that chain. The mirror posture derives the testnet defaults from
-`ETH_NETWORK=sepolia` when the operator leaves the IDs unset. At startup
+serve that chain. Unset, both follow the pair `ETH_NETWORK` names, on every
+posture, and so does `catalyst shop notice-rewind`. At startup
 the preset and its RPC defaults resolve `ETH_NETWORK` aliases to the same
 mainnet or testnet pair, ignoring case and surrounding whitespace. Then
 the catalogue writer checks the pair against
@@ -6335,8 +6510,11 @@ accepts a completed legacy copy with neither a chain binding nor a pending
 testnet pin. The testnet walk selects addresses from rows the verified pass
 actually fetched. Rows retained from a graph-only source carry no proof.
 An empty verified pass covers the chain's
-fixed contracts. The Sepolia/Amoy pair omits the mainnet-only committee, collections, third-party registry and MANA transfer walks, even
-when the mirror posture enables them and mainnet RPCs are available. The
+fixed contracts. The Sepolia/Amoy pair omits the mainnet-only MANA transfer walk, even
+when the mirror posture enables it and mainnet RPCs are available; the
+collections, committee and third-party registry walks follow the pair's Polygon chain,
+each over its own contracts and start block, and their cursors carry that
+chain id. The
 separately keyed Ethereum Rentals histories keep their own endpoints.
 
 A Sepolia catalogue whose mirrors are bound to the mainnet default URLs
@@ -6621,8 +6799,10 @@ still counts.
 
 The NFT and trade-events walks use the configured catalogue pair. NFT reader and
 status readiness expect mainnet publications (1/137). The
-Rentals histories have separate mainnet and Sepolia cursors. The other
-walks expect chain 1 or 137. The readers of `trade_events` expect the chain the node
+Rentals histories have separate mainnet and Sepolia cursors. The collections,
+committee and third-party registry walks follow that pair's Polygon chain and
+their cursors carry its chain id; the remaining walks expect chain 1 or 137.
+The readers of `trade_events` expect the chain the node
 configures (`MARKETPLACE_INDEX_CHAIN_ID_*`): the Rust readers and the
 notification producers pass it, and its verdict fragments in the listing
 SQL read the chains the process serves (`catalog::served_chains`). The
@@ -6744,6 +6924,16 @@ mark's `folded` is false until a fold of this schema commits it), and from
 then on only these. That first fold reads what an earlier binary's fold read
 on every pass, once: a change written before the triggers existed is not
 left behind.
+
+Each touched key's latest `bid_created` is one backward probe of
+`sale_event_bidder_idx` (`LATERAL … LIMIT 1`), as each bid's latest event
+is. As a join of the touched keys with the network's creations, an idle pass
+read every `bid_created` entry of the network: on the dev database, 1,189 of
+1,212 buffers on Ethereum, and as a generic plan 3,747 buffers and 1.3 s on
+Polygon. Per key, an idle pass reads only its other arms (15 to 22 buffers
+under either plan), and a pass's cost follows the keys it touches. A full
+fold reads 2.3 to 3.3 times the buffers of the join, in no more time (on the
+dev database, Ethereum 366 ms against 396, Polygon 1,407 ms against 1,817).
 
 A database that gains the table starts with no recovery points. A search
 reads only the points below the cursor, and the first advance's point is
@@ -6879,6 +7069,52 @@ An older writer can advance past missing creations, or rewind and replay
 to the very same height and hash. On upgrade, a checkpoint or rewind-count
 mismatch automatically reopens the historical prefix through that tip.
 
+## Tip claims workload
+
+`shop.tip_claim` keeps signed tip forwards
+(`POST /events-notifier/forward-blockchain`) until the Polygon MANA transfer
+index (`shop.mana_transfer`, the `mana_transfers` cursor) can decide them
+(`shop/src/market/tips.rs`).
+
+- Input: one row per signed forward, stored only while that cursor is
+  walked near the head (bound, out of quarantine, not diverged, its head
+  under an hour old). Otherwise the forward is refused with a 503, so no row
+  is added during an outage or a lag of over an hour.
+- Bounds: at most 20 rows per signer and `MARKETPLACE_TIP_MAX_PENDING`
+  (2,000 by default) in all. Past the signer's bound, its own oldest
+  unmatched claim goes. Past the global bound, another signer's unmatched
+  claim goes only when it is over 5 minutes old and 5 minutes below the
+  index's newest block. That block counts only while the cursor is bound,
+  out of quarantine and not diverged. When nothing may go, the forward gets
+  a retryable 429. The global count is advisory under concurrent signers.
+- Settlement: the leased `tip-notifications` job runs every 15 s. With the
+  cursor published (`ready_sql`), it settles up to 500 claims that have a
+  transfer at or below the published block. A single transfer from the
+  signer that passes the amount and age checks notifies its recipient,
+  through `shared::notifications`, in the transaction that deletes the claim.
+  Any other shape is rejected and deleted. The notification id is a uuid v5
+  of the transaction hash, so a repeat never notifies twice, and its time is
+  the claim's, so a late settlement keeps the time the tip was forwarded. A
+  forward repeated after settlement is a new claim, judged at its own time;
+  it refreshes the existing notification's time and sends no second email.
+- Expiry: one statement deletes a claim only when the published head's block
+  time is at least an hour past the claim and no indexed transfer of that
+  signer is in its transaction. The statement checks the cursor's readiness
+  itself. While the cursor is unpublished, stale, rebound, in quarantine or
+  diverged, the job keeps every claim and reports how many wait and the
+  oldest one's age. A claim accepted before an outage is therefore settled
+  or expired by the recovered index, whatever the outage's length.
+- Age check: `MARKETPLACE_TIP_MAX_AGE_SECS` compares the transfer's block
+  time with the claim's time, never with the time it settles. A late
+  settlement judges the tip as an on-time one would have.
+- Reorgs: expiry follows the published chain window. A diverged cursor
+  withdraws its publication, which stops
+  both settlement and expiry until the recovery publishes again.
+- Retention: if the index never publishes again (its walk turned off
+  for good, or rebound to another chain), its claims stay under the
+  admission and eviction rules above until an operator deletes them.
+  No wall-clock ceiling applies: recovery may notify a tip days later.
+
 ## Shop trade verdicts
 
 Workload: each trade-events fold, every pass of the walk on each network.
@@ -6921,6 +7157,7 @@ recorded, not by testing every trade of the network:
     object pass's seed again. Both resets run at READ COMMITTED, where the
     reseed's read sees what the writers the TRUNCATE waited for committed;
     at REPEATABLE READ or SERIALIZABLE the reset is refused and rolled back.
+    Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
 
   Only the digest step drains it. After its pass, in the fold's transaction,
   one statement deletes the network's rows its snapshot shows need no step:
@@ -7084,8 +7321,12 @@ which the journal-depth metric below shows. Per network, each on its own:
    On Ethereum, the same transaction copies what it consumed into the LAND
    on-sale offers' journal (below, "The LAND on-sale offers"): the trades the
    batch names and its leg ids, or one `rebuild` for a rebuild of any kind.
-   Predicate version 2 is the first that copies; the offers' readers require
-   it. Their own job refreshes those offers; the drain never waits on it.
+   On both networks, it also copies into the item offers' journal (below,
+   "The item offers"): the trades the batch names, its leg ids and its
+   `shop.nft` keys, each under the drained network, or one `rebuild` of that
+   network. Predicate version 2 is the first that copies to LAND, version 3
+   the first that copies the items; the offers' readers require the version.
+   Their own jobs refresh those offers; the drain never waits on them.
 5. A failure rolls the drain back, the consumed entries included. A
    committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
    failed `ANALYZE` is logged and leaves the rebuild counted.
@@ -7109,8 +7350,10 @@ A read is one statement with three disjoint parts:
 Reads use the legs only with `TRADE_LISTING_LEGS_READS` on (`on`, `true`,
 `yes` or `1`, any case; read once at startup). It is off by default: the
 item-keyed feeds' plans over the three parts are not yet within their
-bounds. Off, every read takes today's live path; the drain keeps the legs
-either way.
+bounds, and part (A) still names a leg's network as `network_key`, which
+the item offers' decision had to restate as `lower(l.network)` ("The item
+offers", the accepted legs' index). Off, every read takes today's live
+path; the drain keeps the legs either way.
 
 Upgrade and rollback:
 - The object pass creates the three tables, the functions and the triggers
@@ -7154,9 +7397,7 @@ Every builder decision only the committee could grant (`builder::access`:
 the committee's listings, another wallet's collections and items, draft
 reads, curation writes, forum replies), `GET /v1/committee` and the curation
 console's committee list read the current members of the curation committee
-from the Polygon collections subgraph (`MATIC_COLLECTIONS_SUBGRAPH_URL`, else
-the builder's network's on Decentraland's subgraph worker; the accounts it
-marks `isCommitteeMember`), not from a table.
+from the shop's published committee index, below.
 `BUILDER_ADMIN_ADDRESSES` grants no committee role (its wallets' signed
 requests, like the curation console's bearer, open only the operator's item
 status routes and `GET /v1/collections/curation`). A curation write reads the
@@ -7165,21 +7406,77 @@ committee admitted must still be a member (403 otherwise), and so must the
 assignee it names, which is the body being refused rather than the signer
 (400).
 
-Shop's mainnet `committee` index (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`) walks
-the two Committee contracts' `MemberSet` logs from the first one's deployment
-into `shop.committee_event` over the `TRADE_RPC_URLS` 137 entry, else on
-mainnet `RPC_ENDPOINT_POLYGON`, once the endpoint answers chain id 137 (tens of
+Shop's `committee` index (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`) walks its
+chain's Committee contracts' `MemberSet` logs from the first one's deployment
+into `shop.committee_event`: on mainnet the two `matic` contracts from block
+15,202,000, on Amoy the single `amoy` one from block 5,706,678. It reads the
+`TRADE_RPC_URLS` entry of the chain the catalogue indexes
+(`MARKETPLACE_INDEX_CHAIN_ID_MATIC`), else `RPC_ENDPOINT_POLYGON` where that
+is the chain `ETH_NETWORK` pairs, once the endpoint answers that chain id
+(tens of
 rows, appended with the cursor advance in `shop.chain_cursor`, deleted past a
-reorg rewind). The testnet pair schedules no committee walk. When Polygon is in
-scope, including the default two-network request, `GET /v1/accounts` returns
-HTTP 503 `committee-index` if its committee gate is disabled or lacks a fresh
-fold covering the published sales block. The page includes every indexed
-member through that block, including former members. The builder reads neither table for the committee.
+reorg rewind). The rows stay on `matic`; the cursor's `chain_id` tells the
+chains apart. When Polygon is in scope, including the default two-network
+request, `GET /v1/accounts` returns HTTP 503 `committee-index` if its
+committee gate is disabled or lacks a fresh fold covering the published sales
+block. The page includes every indexed member through that block, including
+former members. That rule reads the mainnet cursor, as the published sales do.
+
+`services/catalyst/chain-index/src/committee_index.rs` reads, and never
+writes, the fold of that walk: the wallets whose newest `MemberSet` at or
+before the cursor's published block set them, for the Polygon chain the
+caller asks for. It answers no publication under the same rule the registry
+index uses (`shop.chain_cursor`: `indexer`, `network`, `chain_id`,
+`full_history`, `quarantined_at`, `diverged_at`, `folded_block`,
+`folded_at`), over `shop.committee_event` (`network`, `block_number`,
+`log_index`, `contract_address`, `member`, `is_member`). It folds only the
+rows of that chain's own committee contracts, which the reader holds beside
+the shop's walk: a row left behind by a walk of the other chain, whose cursor
+an operator has since deleted, is no member once the published block passes
+it.
+
+### Builder committee workload
+
+The builder reads those two tables through that reader, and writes neither.
+Every read asks for the cursor bound to `builder::network`'s chain, so a node
+serving Amoy reads the Amoy walk and a node serving mainnet the mainnet one,
+and one bound to another chain can't tell. The fold is one `DISTINCT ON
+(member)` over the tens of rows the walk appends, restricted to that chain's
+committee contracts, so the read costs a sequential pass of
+`shop.committee_event` and a primary-key lookup of the cursor.
+
+The read a write makes inside its transaction bounds itself in the server as
+well, setting `statement_timeout` and `lock_timeout` for the rest of that
+transaction before the fold, as `shared::signed_replay` does: dropping the
+client future cancels no statement, so without it a blocked read kept running
+and the write's row locks waited for it. The client waits a second longer
+than that bound, so the server's own error is what answers.
+
+A read-only decision takes the kept read `builder::kept` holds (one read at a
+time, a read that started up to 5 seconds before the decision), so a page of
+committee requests shares one pass. A write that decides again inside its own
+transaction (`builder::access::{keeps_committee, as_committee, assignable,
+confirm_collection_sync}`, after the write's row locks) reads the index on
+that transaction's connection, never through the cache: a caller that already
+holds a connection must never wait for another, or concurrent curation writes
+starve the pool. Either way an index with no current publication, an
+unreadable one, one that does not answer within the 10-second bound both
+reads share, or more than 1,000 members answers 503, never an empty
+committee. Shop's walk stays optional for a node that serves no builder;
+a node that serves one needs it, so `MARKETPLACE_COMMITTEE_INDEX_ENABLED` is
+on unless turned off. The `island` and `journey` postures turn it off, so a
+node under one of them answers 503 on every committee decision until its
+operator turns it back on. `serve` warns at startup when the walk is off, has
+no JSON-RPC endpoint for its Polygon chain, or walks another chain than the
+builder reads: the three ways every committee decision answers 503. It reads
+that process's own settings; the walk runs under `catalyst index`.
 
 ## Third-party registry
 
-The Polygon registry walk uses the `third_party_registry` cursor on `matic`
-and appends one version to
+The Polygon registry walk uses the `third_party_registry` cursor on `matic`,
+reads the registry contract of the chain the catalogue indexes (mainnet's
+`TPRProxy` from block 26,860,700, Amoy's `TPRV3` from block 12,126,197) over
+the endpoint the committee walk uses, and appends one version to
 `shop.third_party_registry_event` per registry event that changes a known
 provider. The state holds the event's provider metadata, linked contracts,
 approval, root, resolver, managers and slot counts. A consumption event also
@@ -7209,30 +7506,31 @@ submission state still belong to the service that processes the submission.
 `GET /lambdas/third-party-integrations` lists approved providers.
 `GET /lambdas/third-party-integrations/providers/{id}` reads one
 provider and includes its decimal slot counters, including for an unapproved
-provider. Both routes use the API reader's served chain from `ETH_NETWORK`
-to select the native Polygon registry on chain 137. Without a configured
-registry subgraph, a disabled index, unavailable publication or database
-query error returns `503 third-party-registry-index` with `Retry-After: 60`.
-A configured `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` can serve either read
-when native data is unavailable. The by-ID route asks the subgraph for the
-requested ID and calculates available slots from its two unsigned decimal
-counters. A failed read or invalid counter from the subgraph returns 502.
-The native response reports the registry's approval flag. The fallback
-reports the subgraph's `isApproved` field, which is false on provider
-creation while the root is empty.
-[Subgraph provider mapping](https://github.com/decentraland/tpr-graph/blob/53b3e068b02a9f26031c904c8b5821c80b8684e7/src/modules/ThirdParty/index.ts).
+provider. `GET /lambdas/third-party-integrations/managers/{address}` lists
+the providers that address manages. Every one of them, and the third-party
+wearables of a holder, reads this index on the Polygon chain the node
+indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`, Amoy on a Sepolia node), so the
+routes always agree. None of them reads a registry subgraph. On the provider
+routes a disabled index, an unavailable publication or a database query error
+returns `503 third-party-registry-index` with `Retry-After: 60`. The holder
+routes answer that same 503 while the index is switched off, and lamb2's 502
+fetcher error while its publication is missing, stale or unreadable. Neither
+answers an empty list for a registry that cannot be read, and
+`thirdPartyCollectionId=<provider>` reports `Third Party not found` only
+against a publication that answers.
 
 A current registry with no approved providers returns `200 {"data":[]}` on
 the list. A registry with no matching ID returns 404 on the by-ID route.
-Sepolia/Amoy uses the same empty and missing responses when no registry
-subgraph is configured.
 
 ## Collections index
 
 The Polygon `collections` walk (`MARKETPLACE_COLLECTIONS_INDEX_ENABLED`, enabled
-in the mirror posture) reads the `TRADE_RPC_URLS` 137 entry. It walks two kinds
-of log from the first factory's start block (15,202,000), on the shared
-`shop.chain_cursor` (see "Market chain index cursors"):
+in the mirror posture) runs on the node's Polygon chain, mainnet or Amoy
+(`MARKETPLACE_INDEX_CHAIN_ID_MATIC`, the pair `ETH_NETWORK` names), over that
+chain's `TRADE_RPC_URLS` entry, else `RPC_ENDPOINT_POLYGON` where it is that
+chain. It walks two kinds of log from the first factory's start block
+(mainnet's 15,202,000, Amoy's 5,763,249), on the shared `shop.chain_cursor`,
+which binds to the chain it walked (see "Market chain index cursors"):
 - the collection factories' `ProxyCreated`;
 - the events of every collection the factories created.
 
@@ -7278,14 +7576,66 @@ filter takes in vain, and the address read at the finalized block is added
 beside it. Once every list is final up to the finalized block, a refresh
 costs the four `collectionsSize()` reads.
 
-Before ranking the factory's `ProxyCreated` logs, revalidation checks for
-an eligible finalized, unverified hint on the full-history cursor's network.
-A legacy hint lacks a read hash or height. A recorded hint has a hash and
-its read height must be at or below the cursor. The guard and the update
-use the same eligibility predicate and statement snapshot. The partial
-`collection_hint_pending_idx` on `(network, read_block)` covers both
-lookups. The missing-objects step of `catalyst schema migrate` installs
-this index on existing databases and preserves their hints.
+Revalidation checks the exact factory, ordinal and address of each pending
+finalized hint. `collection_hint_pending_proof_idx` contains only unverified final
+rows. A missing read hash or height sorts at negative infinity so the same
+index can find legacy rows when the full walk is absent. Otherwise a hint
+becomes eligible when the full walk covers its recorded height. A match also
+requires the creation to have happened by that height. The RPC fallback
+uses the same index to list uncovered heights, fetch the sampled hashes
+and demote the rows whose hashes changed. A matched legacy row
+takes its creation height so a rewind below that block can invalidate it.
+
+The missing-objects step of `catalyst schema migrate` installs the slots
+and their triggers on `shop.collection_event` before building the proof-height
+index on `shop.collection_hint`. These operations hold a SHARE ROW EXCLUSIVE
+lock on the event table and a SHARE lock on the hint table through commit.
+The original `(network, read_block)` index remains available to deployed
+walkers while the schema upgrades. A rewind can finish its hint updates
+before the migrator acquires the event lock and seeds the surviving log.
+
+`shop.collection_factory_slots` holds consecutive groups of 32 creations for
+each network and factory, ordered by block and log index. A group stores the
+addresses, the creation heights and its first log index. The proof reads the
+requested groups once per factory and applies each decision to the hint row
+version it examined. Installing the groups seeds them from the existing log
+in the transaction that installs their maintenance triggers. Inserts,
+deletes and changes to a creation rebuild from the group containing the
+first affected position through the end of that factory. Appends revisit at
+most the last group of existing creations. `shop.collection_event` is not
+truncated online (see TRUNCATE under the sales admission state). A drained
+truncation that lifts only its `collection_event_refuse_truncate` guard runs
+the groups' own TRUNCATE trigger, which clears them. One that disables every
+user trigger on the table leaves the groups as they were, and the documented
+reseed rebuilds them from the log. Writers update
+`shop.collection_factory_revision` to serialize changes to each factory and
+to make a stale repeatable-read writer retry.
+
+The revalidation target is 8 shared buffer accesses per pass plus 12 per
+changed hint, including writes. A local PostgreSQL 17.6 replay marked the
+same scattered ordinals pending across two factories at each table size.
+Each fixture had one creation per hint and 301 cursors. Generic and custom
+plans used the same number of buffers.
+
+| Changed hints | Target buffers (8 + 12 per hint) | 6,250 hints, total (per hint) | 12,500 hints, total (per hint) |
+| ---: | ---: | ---: | ---: |
+| 8 | 104 | 98 (12.25) | 110 (13.75) |
+| 32 | 392 | 391 (12.22) | 423 (13.22) |
+| 128 | 1,544 | 1,480 (11.56) | 1,608 (12.56) |
+
+The larger fixture exceeded the target by 6, 31 and 64 accesses. At both
+sizes the pending index returned only the changed hints, and the slot
+lookup used 12, 36 and 52 accesses for the three batches. Doubling the
+history added at most 1.50 accesses per changed hint in these measurements.
+
+On the 6,250-hint fixture, the first proof after a PostgreSQL restart
+used 27 buffers for a match and 25 for a displaced ordinal when one hint
+was already pending on disk, above the target of 20. When the source and
+hint were written after startup, the same proofs used 18 and 16 buffers.
+For eight hints already pending at restart, the totals were 84 and 69
+against a target of 104. The OS cache was retained. Both outcomes remove
+the decided hint from the pending index, so later passes skip it until it
+becomes pending again.
 
 A refresh reads at most 1,000 indexes, in chunks of 200 kept as soon as
 they are read. Both lists' indexes below their finalized sizes come first,
@@ -7631,13 +7981,22 @@ correctly indexed view of the same Polygon deployment.
 - **No subgraph, no repair.** Without a collections subgraph the step does
   nothing, and the native curation read answers None for collections with
   pre-upgrade curations. A node that owns the Polygon catalogue logs an
-  error-level line at startup while any remain. Dropping the subgraph URLs
-  (#2806 step B, with the Builder queue's move to the native curation read)
-  must refuse while `RepairCounts::complete()` is false: while any candidate
+  error-level line at startup while any remain. Dropping the Polygon
+  collections subgraph URL ends the repair, so it must refuse while
+  `RepairCounts::complete()` is false: while any candidate
   is row-less, unresolved or unchecked (`rowless`, `unresolved`, `unchecked`
   below all 0). That refusal counts live (`repair_counts`), or reads the
   status summary below only while it is fresh and counted on the current
-  walk: a stale, foreign or absent summary never satisfies it.
+  walk: a stale, foreign or absent summary never satisfies it. The Builder's
+  curation queue needs no such bound — a collection the repair has not
+  proven is listed without a curation ("Builder curation queue workload") —
+  but the verdicts a dropped source leaves unproven stay unproven.
+- **Which blocks are candidates.** The repair's window is the rescue start of
+  the chain the collections walk is bound to (`shop.chain_cursor.chain_id` of
+  the `collections` cursor on `matic`, mainnet's while none is bound), the
+  same block the native read uses. So an Amoy walk, whose own history starts
+  below mainnet's rescue start, owes no pre-upgrade debt for the blocks
+  between the two.
 - **Counts.** `/v1/indexes` reports `curations`, counted in one snapshot:
   - `rowless`: candidates with no row;
   - `unresolved`: candidates with a row not resolved;
@@ -7716,7 +8075,7 @@ correctly indexed view of the same Polygon deployment.
     with live replay for marked collections on its snapshot. The first fill, a
     different rescue-start block, or truncation of either source requires full
     replay until publication. Truncating a source also truncates the publication
-    marker so older snapshots observe the same visibility for both. Repair
+    marker so older snapshots observe the same visibility for both. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). Repair
     reads and status publication take shared relation locks on the sources
     before opening the marker. Ordinary event and receipt writes can proceed.
     The schema object pass installs the tables,
@@ -7967,7 +8326,12 @@ log and the Polygon creation reads in the transaction that publishes
 the fold (`chain_walk::mark_folded` and `ChainIndex::publish`). The
 walk's owner fences the transaction. Readers see the rows, their
 projection height and the publication together. A walk outside the
-ownership list keeps logging events without projecting them.
+ownership list keeps logging events without projecting them. The rows
+carry the chain the walk reads (`chain_id`), and off that network's
+mainnet chain they carry `testnet_verified`: reading the chain's own logs
+is the proof a pinned mirror pass gives. So the catalogue, the orders, the
+bids and the NFT walk, which ask a testnet row for both, read what the
+fold published.
 `shop.collection_projection` holds one row per network:
 - `owned_at` is set in the transaction of the first projection. A hand-back
   clears ownership.
@@ -8339,22 +8703,92 @@ ownership.
 A memo over catalogue rows is filed under what its read saw: each mirror's
 pass on each network it may take rows from, configured or not (the oldest
 alone would not move when a newer network's pass does), and each owned
-network's publication and projection generation. The creator directory is a
-display aggregate that keeps its stated staleness (15 minutes, kept up to an hour), so it is filed
-under which source serves each network: an ownership change files it anew.
+network's publication and projection generation.
 
-The top-creators rail enriches up to 60 ranked addresses. With no usable
+**The creator directory** (`search::CREATOR_DIRECTORY_SQL`) is a display
+aggregate for creator search and suggest. It keeps its stated staleness (15
+minutes, kept up to an hour), so it is filed under which source serves each
+network: an ownership change files it anew.
+- **What it reads.** Every approved creator, with its catalogue counts, its
+  active profile and its NAMEs. On the development deployment that is about
+  1,600 creators.
+- **The NAME probes.** Each creator has two: its NAMEs in mint order, and
+  whether one is spelled exactly as the profile name was deployed. Both read
+  `nft_named_owner_idx` index-only. That index holds only the NAMEs (a few tens
+  of thousands of `shop.nft` rows), not every NFT a creator holds.
+- **The index build.** The index is listed in
+  `schema_migrate::CONCURRENT_INDEXES`. Its write cost is one entry per NAME
+  row. `minted_block` is indexed through `INCLUDE`, but the nft fold's upsert
+  writes the value a row already holds, so its updates stay HOT.
+
+No feed starts a directory read. The grouped unified feeds and the trending
+rail name their rows' creators the way the top-creators rail names its page
+(`search::ranked_profiles`), for the page's creators only, after releasing the
+page's read:
+- the fresh directory, when creator search has filled it;
+- else the bounded seek below (`ranked_profiles.sql`), about 14 buffers per
+  creator;
+- else the kept directory;
+- else no inline profiles: the cards ask `/lambdas/profiles`.
+
+The feeds and the top-creators rail share the node's single profile reader.
+A seek waits behind every other page's seek, within its 500 ms. Under
+concurrent traffic, a feed or the rail that can't get the reader in time
+answers from the kept directory (up to an hour old) or without inline
+profiles, and the rail queues behind feed traffic too.
+`catalyst_shop_ranked_profiles_total` counts each answer for a nonempty page
+by `caller` (`creators`, `unified`, `trending`) and by what answered
+(`directory`, `seek`, `kept`, `none`).
+`catalyst_shop_ranked_profile_seek_failures_total` counts the seeks that
+didn't answer by `caller` and `reason`. The 500 ms can run out in three
+places, each with its own fix: `reader_wait` (queued behind other pages for
+the reader, which a reader of the feeds' own would remove), `pool` (no
+connection in time) and `query` (admission, the statement timeout or the
+query itself). The other reasons are `sources_changed` (a handover),
+`unavailable` (the catalogue refuses the read) and `error`. Only an `error` is
+logged as a warning.
+
+A creator with no active profile gets none. The content denylist applies to
+every response.
+
+The top-creators rail enriches up to 60 ranked addresses. With no fresh
 directory it seeks active profile pointers, approved items through
-`items_creator_lower_idx`, and the profile NAME through `nft_ens_label_idx`.
-A full-directory refresh can run alongside this seek. Waiting for the node's
-single profile reader, catalogue admission, profile SQL and transaction
-cleanup share a 500 ms budget. Callers waiting for the same page can use it
-as soon as it is ready. A node keeps successful raw rows for two seconds
-across up to 64 source-and-page keys and checks the denylist for each response.
-A stalled database exchange discards its connection and allows an immediate
-retry. For a 30-address page with 28 profiles, the owner-driven query used
-65,285 shared buffers in 2,753 ms. The label seek with the approval check
-used 875 buffers in 115 ms on first measurement and 848 in 6.8 ms on repeat.
+`items_creator_lower_idx`, and whether the creator holds its profile name's
+NAME, probed by owner on `nft_named_owner_idx` (the directory's own claim
+probe). Waiting for the node's single profile reader, catalogue admission,
+profile SQL and transaction cleanup share a 500 ms budget. Callers waiting for
+the same page can use it as soon as it is ready. A node keeps successful raw
+rows for two seconds across up to 64 source-and-page keys and checks the
+denylist for each response. A stalled database exchange discards its
+connection and allows an immediate retry.
+
+**Why the NAME is probed by owner.** Before `nft_named_owner_idx`, an owner
+probe read every NFT the creator holds: 65,285 shared buffers in 2,753 ms for a
+30-address page with 28 profiles. So the seek looked the label up, lowercased,
+through `nft_ens_label_idx` (875 buffers in 115 ms first, 848 in 6.8 ms on
+repeat). Once `nft_named_owner_idx` was valid, the planner gave that correlated
+label comparison its default estimate and passed over the whole NAME index once
+per creator instead, so every seek missed its 500 ms. That index holds NAMEs
+only, so the probe by owner reads just the creator's NAMEs: a page with a
+creator holding 50,000 of them takes about 50 ms. On the development
+deployment the most any creator holds is 3,114, and a page of 47 creators
+takes about 36 ms.
+
+The default estimate is not specific to one database. PostgreSQL keeps no
+statistics for a partial expression index such as `nft_ens_label_idx`, so
+`lower(ens_subdomain) = ...` is always priced at the default 0.5% of
+`shop.nft`. Against that, a pass over the whole `nft_named_owner_idx` looks
+cheaper on any catalogue with far more NFTs than NAMEs.
+`a_page_seek_probes_each_creators_names_by_owner` pins the owner probe under
+the custom and the generic plan, and
+`a_page_seek_reads_the_name_index_at_most_once` bounds any plan to one pass
+over the index.
+
+The trade-off is the index's build window. Until `nft_named_owner_idx` is
+valid (its concurrent build, once per database), the owner probe reads the
+creator's NFTs instead and can miss the 500 ms. A page then answers from the
+kept directory or without inline profiles, as for any failed seek. A fallback
+probe for that window would be code that runs only then, untested.
 
 The NFT and Polygon sales walks take their collection addresses from the
 chain-bound rows in `shop.collections`. On a network the index owns, the
@@ -8412,7 +8846,7 @@ snapshot.
 Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
 that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
 the rows instead. Truncating one during drained maintenance needs its triggers
-disabled and the set rebuilt afterwards from the anti-join:
+disabled and the set rebuilt afterwards from the anti-join. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
 
 ```sql
 DELETE FROM shop.nft_watch_missing;
@@ -8516,7 +8950,13 @@ snapshot taken before it sees the source empty while the kept state is still
 the old one. A BEFORE TRUNCATE trigger on each refuses it, so delete the rows
 instead. A truncation during drained maintenance needs these triggers
 disabled, then the state rebuilt in one transaction with the writers still
-stopped. The transaction keeps the fence rows:
+stopped. Disable only the BEFORE TRUNCATE triggers, by name (on
+`shop.collection_event`, `collection_event_refuse_truncate`), so its AFTER
+TRUNCATE triggers still clear the factory slots and the curation repair
+projection. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). The transaction keeps the fence rows. For a truncation that ran
+with every user trigger disabled, on `shop.collection_event` and on the
+tables its CASCADE truncates, it also rebuilds the factory slots and clears
+the curation repair projection, as their own TRUNCATE triggers do:
 
 ```sql
 BEGIN;
@@ -8545,6 +8985,18 @@ CROSS JOIN LATERAL (
            OR EXISTS (SELECT FROM shop.collection_event e WHERE e.network = 'matic' AND e.kind = 'proxy_created'
                       AND e.contract_address = l.contract_address AND e.block_number <= l.block_number))) f
 WHERE f.first_block IS NOT NULL;
+-- The factory slots, rebuilt from the factory log. Each factory's revision moves on.
+DELETE FROM shop.collection_factory_slots;
+INSERT INTO shop.collection_factory_slots (network, factory, slot_group, addresses, blocks, first_log)
+SELECT network, account, pos / 32, array_agg(contract_address ORDER BY pos),
+       array_agg(block_number ORDER BY pos), min(log_index) FILTER (WHERE pos % 32 = 0)
+FROM (SELECT network, account, contract_address, block_number, log_index,
+             row_number() OVER (PARTITION BY network, account ORDER BY block_number, log_index) - 1 AS pos
+      FROM shop.collection_event WHERE kind = 'proxy_created' AND account IS NOT NULL) creations
+GROUP BY network, account, pos / 32;
+UPDATE shop.collection_factory_revision SET revision = revision + 1;
+-- The curation repair projection, cleared as its TRUNCATE trigger clears it.
+TRUNCATE shop.curation_repair_projection;
 COMMIT;
 ```
 
@@ -8555,27 +9007,34 @@ already in them.
 
 ### Mainnet catalogue cutover
 
-The mainnet mirror posture defaults to `matic,ethereum` with the
-collections index enabled for the mainnet chain pair. A start or stop
-block override in the environment excludes its network from the default
-list. Sepolia and Amoy keep both mirrors and their subgraphs. Island and
-journey leave ownership empty and their mirrors off.
+The mainnet mirror posture defaults to `matic,ethereum`, and the Sepolia one
+to `matic`: the collections walk runs on the Polygon chain the pair names,
+mainnet or Amoy, while the collections-v1 walk is Ethereum mainnet's alone,
+so Sepolia keeps its Ethereum mirror and subgraph. A start or stop block
+override in the environment excludes its network from the default list.
+Island and journey leave ownership empty and their mirrors off.
 
-On mainnet the posture derives the rest from the effective ownership list:
+The posture derives the rest from the effective ownership list:
 - `MARKETPLACE_MIRRORS_ENABLED` is off while the index owns both networks,
   and on when a network is left to the mirror. A network with a replay start
   or stop block counts as left to the mirror, even when listed explicitly.
 - Both collections subgraph URLs stay set on every mainnet mirror node: for
-  the mirror of a network left to it, and for the Builder's on-chain routes
-  (`builder/src/onchain.rs`), which Builder and the web Shop's Sell page read,
-  until those routes read the collections index (#2806). The catalogue,
-  trending, owners, NAMEs and first-wear notifications don't read them.
-- The Builder routes merge both networks, so a node without both URLs (an
-  operator blanked one) answers 503 "marketplace data unavailable" on
-  `/v1/{address}/collections` and `/v1/{address}/items`. The curation route
-  still answers its committee there, which Sites reads for the Creator Hub
-  curator seat, with `collections: null` instead of the queue, as it does
-  when the queue read fails. It never answers partial or empty data.
+  the collections mirror of a network left to it, and for the lambdas
+  catalogue's fallback while the collections index refuses a read
+  (`posture::CATALOGUE_FALLBACK_READS`). The Polygon one also serves the
+  repair of pre-upgrade curation history (`shop/src/market/chain_jobs.rs`),
+  which the queue's older verdicts come from. The Builder reads no subgraph:
+  its rarities come from the rarities-with-oracle contract over
+  `BUILDER_POLYGON_RPC_URL` (`builder/src/rarities.rs`). Trending, owners,
+  NAMEs and first-wear notifications read neither.
+- The Builder's curation queue reads the collections index's published fold
+  on this node, not a subgraph: where that index does not serve the Polygon
+  catalogue, `GET /v1/collections/curation` still answers its committee,
+  which Sites reads for the Creator Hub curator seat, with `collections:
+  null` instead of the queue. It never answers partial or empty data. A node
+  whose Polygon catalogue a mirror still serves — one keeping both mirrors,
+  or one with a replay start or stop block on `matic` — has no queue until
+  the index owns `matic` there.
 - `MARKETPLACE_SUBGRAPH_URL` is set off mainnet only: a mainnet node reads
   LAND and DCL NAMEs from its own indexes.
 
@@ -8631,8 +9090,8 @@ lose this fallback before takeover or after hand-back. A failed database
 snapshot also prevents fallback.
 
 The native Shop readers on a mainnet mirror-posture node need neither
-collections subgraph URL; the Builder address reads, which Builder and the
-web Shop's Sell page use, need both (above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
+collections subgraph URL; the Polygon one fills the catalogue the Builder's
+on-chain routes read (above). The trending readers (`/v1/trendings`, `/v3/catalog/trending`,
 `/v3/catalog/creators`, the suggested floor and the suggest tiebreak) read
 the mainnet sales index, and `/v1/owners` reads the NFT index; that posture
 walks both. A node with `MARKETPLACE_SALES_INDEX_ENABLED` or
@@ -8680,9 +9139,10 @@ with no URL.
    through them. Remove the warming phase's explicit
    `MARKETPLACE_MIRRORS_ENABLED=true` unless a process still needs it: with
    both networks owned, the mainnet posture leaves the mirrors off (it keeps
-   the collections subgraph URLs for the Builder routes), and the startup
-   line names anything still on. Keep the replacement writers running
-   through the first publication on every network being handed over.
+   the Polygon collections subgraph URL for the Builder's on-chain routes),
+   and the startup line names anything still on. Keep the replacement
+   writers running through the first publication on every network being
+   handed over.
 4. Check ownership and publication for every network being handed over.
    Edit the `VALUES` list to match the cutover scope. A network still
    appears if its cursor or projection row is missing.
@@ -10703,6 +11163,10 @@ Queries, all bounded by one owner, one batch, one item or one v1 collection:
   collection's contract behind an `OFFSET 0` fence, comparing `wearable_id`
   in full on the row. Without the fence the planner read every token of the
   collection by `nft_pkey`, about 6,200 rows per pair on the dev deployment;
+- the NAMEs of owners (`names::OWNED_NAMES_SQL`: the profile batch, the
+  profile faces, outfits and an owner's NAME list): each owner is probed on
+  `nft_owner_items_idx` by owner, Ethereum and the registrar, rather than
+  through all its tokens on `nft_owner_idx`;
 - the orders guard: the shared open-trades query reads ownership by the
   exact contract and token primary key and checks for newer transfers
   with the per-token event index. Readers use the published snapshot on
@@ -10748,7 +11212,8 @@ skewed popularity, 300,000 owners of whom 20 hold about 30,000 tokens each,
   once per catalogue item (1.35 s instead of 89 ms). `nft_owner_items_idx`
   is that index with the profile reads' columns included and the predicate
   `transferred_block >= 0`, true of every row (a block number) and stated
-  only by the two profile statements, so no other reader can plan with it:
+  only by the two profile statements and the NAME read, so no other reader
+  can plan with it:
   the inventory and the owner pages keep `nft_owner_idx`'s plans (measured
   in METRICS.md, "Profile ownership reads");
 - an inventory read: 89 to 99 ms for a 30,000-token owner, 0.2 ms for a
@@ -10828,6 +11293,167 @@ transfer back. Before routing owner inventory to a walker, check
 through a transfer into the venue, the owner page returns the `rentals-index`
 503. Both page and count include these assets, and the NFT still reports its
 on-chain owner.
+
+On mainnet the default Account on-sale query (`owner`, `isOnSale=true`,
+`first=24`, `skip=0`) reads `shop.account_listing_token` and
+`shop.account_listing_offer` once a build is active.
+
+**The rows.** A token row exists while a seller has an open legacy order or
+a static-live v3 offer leg on a token. It holds:
+- the seller as address bytes, and the token's page kind (collection, LAND or NAME);
+- whether the seller owns the page row;
+- the mint time and the catalogue key;
+- the facts of the v3 backing proof: the transfer blocks of the sent asset's NFT row, or of its LAND right on a LAND or Estate registry;
+- the legacy order's expiry;
+- the latest v3 expiry, exact;
+- upper bounds over the offers' start time, verdict block, excluding-event block, mirror flag and venues.
+
+An offer row is one received leg of a public NFT order with a numeric token,
+an open uncancelled verdict on a watched venue, its expiry, start time,
+verdict block and newest excluding event. No row holds a clock, a cursor or a
+global flag.
+
+**The reader**, on the request snapshot:
+1. A first statement reads the cursors, the index bumps, the flagged contracts and the catalogue keys the catalogue lacks.
+2. The page statement, with those values bound, walks the seller's owned rows in page order (`minted DESC`, contract, token, chain, kind in C order) and stops at 24.
+   - A second walk stops at 100,001, and the total is capped at 100,000.
+   - The second walk's parallel-safe part is a subquery that a parallel index-only scan can serve. The reader frees the parallel setup and tuple costs for that statement, so a seller whose index range passes `min_parallel_index_scan_size` gets workers.
+3. A row qualifies by its legacy expiry, or by the v3 backing proof and trade clauses. Where the bounds cannot prove a witness, it probes the seller's offers on the token through `account_listing_offer_probe`. That index has packed keys and the expiry in its key, so a probe skips expired offers.
+4. A lessor's LAND held by the rentals venue is one primary-key probe per admitted custody key, merged in page order.
+5. The selected keys hydrate as before. The v3 winner is evaluated at the detail instant and the detail mirror cutoff.
+
+**Named limit.** A seller with 1,000 tokens of 100 offers each, none of them live, makes every token's probe walk all its offers in the leader: an unloaded run measured 1,915 reads, about 1.27 s at the worst read latency (`METRICS.md`). It is accepted as is; a lower public-total cap would not change it, since the cost is the probes, not the count.
+
+**The writer.** Row triggers on the sources record the keys a transaction
+touched in `shop.account_listing_capture`. A deferred trigger runs once per
+transaction:
+1. It expands the keys into identities in `shop.account_listing_fence`: a collection, a token, a signature.
+2. It takes them in that order. A collection is taken shared by a commit that may write a row of one of its tokens, and exclusively by one that changed its catalogue rows.
+   - Shared holders do not wait on each other.
+   - Collections first pass a transaction advisory lock, whose queue is fair: a waiting exclusive holder is not overtaken.
+3. It recomputes the touched rows from current sources.
+4. Under a shared collection, a commit adds the absent catalogue keys its rows reference to `shop.account_listing_missing`. Under an exclusive one, it recomputes them: exactly at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE an absent key keeps its entry.
+
+A cursor move or the passage of time writes no row.
+
+**Bounds of a commit phase.** A source transaction that touches a whole
+network (a trade verdict rewind and its refold, a full NFT fold) would
+otherwise take one collection lock per collection and one fence per token
+inside its COMMIT, and recompute every row there. Two bounds are checked
+before any lock:
+- more than 4,096 capture rows (`shop.account_listing_max_captures()`): the triggers count them per transaction in a transaction-local setting, and past the bound one `overflow` row replaces the rest;
+- more than 256 collection identities in the closure (`shop.account_listing_max_collections()`).
+
+Past either bound the transaction overflows. It raises `dirty` on the
+networks its captures named in `shop.account_listing_network`, atomically
+with its writes, and drops its capture. A trade asset or cancellation row
+names no network, so it names both. The transaction takes no identity and
+recomputes nothing. A savepoint rolled back past the bound reverts the count
+with its capture rows. Build and recompute pages, prune batches and
+missing-set batches set `shop.account_listing_bounded` and never overflow:
+each is bounded by construction.
+
+While any network has `dirty > clean`, every default Account page reads the
+exact page (reason `network_recompute`). The page merges both networks into
+one order and one total, so one dirty network sends every Account page there.
+
+**Recompute job.** Every 30 seconds a leased job (`account-listings-recompute`)
+passes over each dirty network. It runs on a mainnet catalogue only, and does
+nothing while capture is off or no build has finished. A pass:
+1. **Starts.** It takes a new pass id on the network row, which supersedes an older runner's pass, and reads `dirty` as d.
+2. **Settles.** A later transaction takes its own id as the point, and the pass waits until every transaction up to it has ended, in the whole cluster: a long write transaction of any database delays it. The deadline is 600 s; past it the run fails and the next one retries.
+   - A READ COMMITTED writer whose commit phase read the sources before the overflow committed was assigned its id by then, so its id is below the point, and its rows are committed before the next step.
+   - A REPEATABLE READ or SERIALIZABLE commit phase first share-locks both network rows. If its snapshot predates an overflow, a build's stamp or a pass start, it fails to serialize and retries.
+3. **Enumerates once** into `shop.account_listing_todo`: every key of the network with an open legacy order, an NFT order's sent leg, a row or an offer. A key that gains its first source, row or offer later got it from a commit phase that ran after the settle.
+4. **Runs pages.** Each page is a READ COMMITTED transaction:
+   - it takes the next keys in key order, at most 1,024 and at most 256 collections, without `SKIP LOCKED`;
+   - it checks the pass id under a share lock of the network row;
+   - its own commit phase recomputes the keys exactly, with the trades that sell them, under the writers' identities;
+   - it deletes the missing entries of keys present again under its shared collections.
+5. **Finishes.** `clean` moves to d only if the pass id is still the network's, no overflow came in since, capture is on and the list is empty. Otherwise the next pass starts over.
+
+A build runs the same steps over both networks. After the capture-point wait
+it stamps the network rows (the stamp is what fails an older REPEATABLE READ
+snapshot), settles, enumerates and pages. Its finish covers the overflows up
+to the stamp; later ones stay for a pass. The build also enumerates the
+existing rows and offers, so a rebuild while capture is on drops a row whose
+source went while its trigger was missing.
+
+**The window.** From an overflow's commit to its pass's finish, Account pages
+read the exact reader. A page holds at most 1,024 token fences and up to 256
+collection locks for its own keys, plus the collections of other sent legs of
+the same trades. A trade insert is far below both bounds. It never waits for
+an overflowing transaction, which takes no identity; it can wait for a page
+that holds one of its identities, for at most that page's commit. The
+measured window, its parts and the exact reader's latency during it are in
+`METRICS.md`.
+
+**Knobs.**
+| Bound | Value | Where |
+| --- | ---: | --- |
+| Capture rows per source transaction | 4,096 | `shop.account_listing_max_captures()` |
+| Collection identities per commit phase, page or batch | 256 | `shop.account_listing_max_collections()` |
+| Keys per build or recompute page | 1,024 | `PAGE_KEYS` |
+| Keys per prune batch | 512 | `PRUNE_BATCH` |
+| Batches per prune or missing-set sweep | 10,000 | `MAX_BATCHES` (the next run continues) |
+| Recompute job interval | 30 s | `RECOMPUTE_INTERVAL` |
+| Settle deadline | 600 s | `SETTLE_DEADLINE` |
+
+**Metrics and logs.**
+- `catalyst_account_listing_dirty_age_seconds{network}`: how long the network has been dirty, 0 when clean.
+- `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
+- Both are gauges, read from the database by whichever replica holds the recompute job's lease, before and after each run's passes, also when a pass fails: a network whose passes keep failing shows its age rising.
+- A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
+- `catalyst_account_listing_exact_reads_total{reason}` counts the Account pages the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. Each is also logged at debug level, with its latency.
+- Info logs cover:
+  - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
+  - a build's start, enumeration, pages and end;
+  - parity, serving and stops.
+
+**Operations.** The index role runs it on a mainnet catalogue. Every ten minutes a leased job, under `ACCOUNT_LISTINGS`, does the following:
+1. **Installs** what `shop.account_listing_installs()` lists on the existing tables: the capture triggers, the TRUNCATE guards and the flagged-contracts index.
+   - Each one is its own transaction with a two-second lock timeout, and a busy table waits for a later round.
+   - The schema pass installs none of them, so a migration never queues the writers of a hot table.
+2. **Builds** when nothing is built, when the built rows' constants (registrar, LAND registries, watched venues, served chains) are not the binary's, or when an install was missing while capture was on.
+   - Starting a build turns capture on. Once that has committed, a later transaction takes its own id as the capture point, and the build waits until every transaction up to that id has ended. A writer whose trigger read capture off was assigned its id before the start committed, so it is below the point.
+   - Then it runs the steps above: stamp, settle, one enumeration, pages.
+   - An interrupted build is started over by the next pass; the old build's pages and finalizer are refused.
+3. **Serves or stops serving**, by the value of `ACCOUNT_LISTINGS`:
+   - `serve` (the default) serves the built rows. It does not while an operator's rollback holds them, nor while a network is dirty: the reader falls back anyway, and the comparison below would see stale rows.
+   - `build` keeps the exact reader.
+   - `off` stops capture and serving (`shop.account_listing_stop()`), and installs nothing.
+
+   A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again. It is a smoke check: nine sellers catch a systematic difference, not a single stale key, and do not prove the rows exact.
+
+The operator commands do the same steps by hand, without the comparison:
+- `catalyst shop account-listings-build` prints the epoch.
+- `account-listings-activate --epoch N` serves it, and lifts a rollback's hold.
+- `account-listings-rollback` goes back to the exact reader and holds it there: the job keeps building but does not serve again until an activation. Capture continues.
+- `account-listings-stop` does what `off` does.
+
+**Stopping.** Stopping clears `capturing`, `built` and `serving`; turning
+capture on again takes a full build, which starts from empty rows. The
+triggers stay installed and still fire: each captured row costs one read of
+the state row, plus a share lock of it for a REPEATABLE READ writer, and
+writes nothing. A broken trigger function is not switched off by a stop, and
+uninstalling the triggers is not part of it.
+
+**Pruning.**
+- `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin.
+- Each prune transaction names the next expired keys in key order, at most 512 and at most 256 collections, and recomputes them in its commit phase.
+- A read at a clock older than the watermark uses the exact reader.
+- Every minute the index role recomputes missing entries that no row references, at READ COMMITTED, 256 collections per transaction. While one exists, pages take the wide reader, which applies the set per row.
+
+**Constraints and resets.**
+- **One commit phase per transaction.** Source writers normally leave constraints deferred, so each transaction runs one commit phase and takes its identities in one global order. A transaction that sets constraints immediate runs a phase per statement, and a later phase would take collection locks after the earlier phase's fence rows. Maintenance that sets constraints immediate must therefore first drain competing writers.
+- Once the job has installed its guards, online TRUNCATE of a source or of these tables is refused. For a physical reset:
+  1. stop capture (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role);
+  2. drain readers and writers;
+  3. `SET LOCAL shop.account_listing_offline_reset = on`, with the table's own reset setting if it has one;
+  4. truncate.
+
+  The next build starts from empty rows.
+- Ordinary source resets use MVCC deletes, so an open page keeps its snapshot.
 
 The `/v1/nfts` page without an owner reads each source's first `first +
 skip` rows under the filters and the sort, then sorts and pages their union,
@@ -11021,7 +11647,7 @@ The first transfer's block then orders as its time, and a block's tokens order b
 
 **Name order.** The same default sections and publication gate serve `sortBy=name`.
 `land_authz.token_name_rank` joins two independently written facts by registry and numeric token ID.
-The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
+The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
 
 Each registry seeks its eligible keys in name order, NULLs last. All LAND merges the parcel and nonempty-estate windows, with registry address and numeric token ID breaking ties. The reader applies the offset once and fetches details for the winning keys. Metadata names can exceed the B-tree key-size limit. The regular indexes accept up to 2,000 bytes. Longer names have a separate ordered index per eligible section, on an ordinal the metadata writer keeps for every oversize name of a registry, including names waiting for a right. Ordinals start 2^32 apart and equal names share one. The writer places a new or changed oversize name by binary search over its registry's ordinals: at most 63 index probes, each comparing the original names in the database collation. It then takes an equal name's ordinal, or one between the neighbours. When no integer is left in a gap, the registry's ordinals are respaced in their current order without comparing names. A statement that writes more than 256 oversize names in a registry, and more than a quarter of the registry's, ranks that registry by name once instead. A rank row whose name changes loses its ordinal in the same row trigger. Each statement then places every key it wrote whose oversize name has no ordinal, a key moved onto an equal name included, so an upsert's INSERT and UPDATE batches each place names only against ordinals that still follow their names. Writers placing oversized names also update the marker row, so a repeatable-read writer whose snapshot misses a newer writer's placement fails with a serialization error and retries on a fresh snapshot. Removing or shortening a name leaves the other ordinals in place. The read takes at most one window from each index and compares the original names when merging them.
 
@@ -11409,6 +12035,8 @@ The procedure:
 3. Restart the writer.
 4. Reopen reads once the cursor is published again (`folded_block` not NULL).
 
+Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
+
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 
 The LAND page's on-sale reads verified every open LAND listing per request: its verdict, its signer's ownership, the token's legacy order. On the dev database, the 24-row recently listed page touched 96,072 buffers (legs off) and its price histogram 73,654. Ranking from the open trades does not bound it: `idx_trades_type_expires` ranges over every open NFT order to find LAND's. Instead, a job of its own keeps the offers that could be live, from what the trade-listing drain copies to it, and the reads take each token's winner from them.
@@ -11454,7 +12082,7 @@ A failure rolls everything back, the consumed entries included.
 | `land_cursor` | the LAND cursor's `rewrites` is the build's and its `folded_block` is at or past `land_stamp` |
 | `land_events` | no LAND event lies past `land_stamp` |
 | `trade_events` | the Ethereum trade-event log is caught up on its cursor |
-| `legs_state` | the listing legs are this predicate version's (`trade_listing_state`, version 2) for the served chain |
+| `legs_state` | the listing legs are this predicate version's (`trade_listing_state`, version 3) for the served chain |
 | `land_journal` | no visible entry of `land_listing_dirty` matters, at most 256 resolved |
 | `legs_journal` | no visible Ethereum entry of `trade_listing_dirty` matters, at most 256 resolved |
 | `clock` | the request's clock is at or after `cutoff` |
@@ -11493,6 +12121,62 @@ Version 2 adds `map_mana`: step `0121_shop_land_listing_map_mana` (`ALTER TABLE 
 Version 3 adds the geography: step `0123_shop_land_listing_geography` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS`, `NOT NULL` with the constant defaults -1 and false, so no rewrite; a database that predates the table gets it from the object pass), then the `shop.land_proximity` triggers in the object pass. The rows keep the defaults until the first version-3 refresh, which rewrites every token whose geography differs from them; until then the LAND page and the map read live. A version-2 binary still running during a rollout writes rows without geography and its version on the state, so version-3 readers read live again until a version-3 refresh publishes; a version-3 refresh within 10 minutes makes the older one stand down.
 
 Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TABLE IF EXISTS … ADD COLUMN IF NOT EXISTS minted_at bigint NOT NULL DEFAULT 0`, no rewrite; a database that predates the table gets it from the object pass). Readers read live until the first version-4 refresh, which rewrites every token whose mint time differs from the default, and an older binary's refresh stands down while a version-4 refresh is fresh.
+
+### The item offers: what the grouped item reads will read
+
+The grouped item reads (the catalogue grid, the home rails) verify every open trade of the catalogue per request: 16 to 35 buffers per offer, past a second cold. A job of its own keeps the offers decided instead, so that a read will pay about 0.05 buffers per stored offer and take the winners, the count and the page from all of them on its own snapshot. No reader serves them yet; the grouped reads read live.
+
+**What is stored** (`shop.item_offer`, published with `shop.item_offer_state`):
+- One row per offer today's grouped read could serve: native and legacy item orders, NFT orders received in USD-pegged MANA, and CollectionStore items (`acquisition = 'store'`). Legacy MANA resales are not stored: only `includeLegacySecondary=true`, which no client sends, reads them.
+- The trade's columns under the listing legs' names, so the read-time fragments apply to a stored row unchanged: both legs' ids, network and `network_key`, chain, type, signer, trade contract, created, expiry and `effective_since`, the mirror columns, the verdict's height (`verdict_block`), the received asset's type and amount, the token and, for an NFT order, the legs' copy of its `shop.nft` row (`nft_present`, `nft_owner`, `nft_transferred_block`).
+- The item key `(network_key, contract_address, item_id)` and every item column the read filters, sorts or returns: name, image, rarity, item type, category, body shapes, the emote columns, creator, availability, approval, store minter, price, created time and chain.
+- `generation` from the sequence `shop.item_offer_generation`, which never goes back. On a row: the publication that wrote it as it stands. On the state: the latest publication that changed a row, and `base_generation`, the publication that created the state row.
+- The state names the decision's `VERSION` (2), the SHA-256 of the full decision statement (`decision_sha256`, which inlines the watched deployments, the served chains, `ITEM_ID_SHIFT` and the unpriced sentinel), the served chains, and `cutoff`: an offer that expired at or before it was left out. `refreshed_at` is the last pass of that version's refresh, idle or not. A test pins the fingerprint beside `VERSION`, so a change to the statement or a constant it inlines fails until the version is bumped.
+- Size on dcl.dev (2026-12): about 5,000 rows, about 250 heap pages. The table has its own autovacuum settings (scale factors 0, thresholds 500), so the dead tuples of re-decided keys don't stretch the scan every read will make.
+
+**The decision.** The open-trade builder in the item decision mode (`catalog::item_offers_decision_cte`), over the listing legs' composition (legs, journaled trades live, stale networks live), at `cutoff`, the refresh's clock less 10 minutes:
+- expiry at `cutoff`; no `effective_since`, trades floor or trade-events publication. The listable check runs on a build cursor per served network at every height, so every open, settled verdict from a watched venue on either network is kept, with its height;
+- an item order: its creator's signature and its marketplace among the collection's minters, on the trade's chain, and supply left;
+- an NFT order: only its static clauses (the trade's shape, one ERC-721 sent, a parseable token, a served chain), with the legs' copy of its token's `shop.nft` row. The NFT cursor's readiness, the fold, the tail, `shop.nft_contract` and testnet collections are the reader's;
+- no LAND branch: no LAND or Estate token joins `shop.items`;
+- none of the clock, the trades floor, the trade-events publication, NFT ownership, coupons or the MANA rate, which the reader applies on its own snapshot.
+
+**What owes a refresh** (`shop.item_offer_dirty`), each written in the writer's own transaction; every statement-level trigger counts its rows first and journals one `rebuild` past 10,000:
+- `shop.trade_chain_state`: each row's trade on either side, on both networks, unfiltered (`trade`);
+- `shop.trade_cancellations`: any row (`rebuild`), since a cancellation names a signature, not a trade;
+- `shop.items`: an inserted or deleted row's key, and an update's key (both keys when it moves) only when a decided or stored column changes (`item`). The row-level `WHEN` lists the key, name, image, rarity, item type, category, body shapes, the four emote columns, creator, availability, approval, store minter, price, created time, chain and testnet flag. The items mirror upserts every row on every tick and the indexers rewrite `updated_at`, `owners`, the listing aggregates and `mirrored_at`: those writes pay the `WHEN` comparison and journal nothing. On dcl.dev, three snapshots 76 s apart found 438 items and 42 collections changed in unlisted columns only, 0 in a listed one;
+- `shop.collections`: an inserted or deleted row, and an update of its minters, chain or testnet flag, the item orders' checks (`collection`);
+- the listing-legs drain of each network, in its own transaction: every trade its batch names, every leg id and `shop.nft` key it consumed, under the drained network, or one `rebuild` of that network;
+- an offline `TRUNCATE` of those sources (`rebuild`). Online, `shop.items` now refuses it too (`shop.refuse_online_truncate`, under `shop.trade_listing_offline_reset`), as the verdicts, the cancellations and `shop.collections` already did.
+
+Whether an entry changes an offer is decided only by the refresh, on its own snapshot, by mapping it to the item keys it can change (`item_offer::mapped_keys_sql`, at the pass's cutoff):
+- `item`: its key;
+- `collection`: the keys of its stored item orders, and of its legs open at the cutoff that the decision accepts;
+- `trade`, and an `asset`'s current trade and the trades of the legs that held it: the keys of the offers the trade fed, and the key it sells while open at the cutoff;
+- `asset`: the keys of the offers it fed;
+- `nft`: the keys of the stored NFT offers on the token, and the token's item while an accepted NFT order open at the cutoff sells it.
+
+The refresh maps every entry it consumes, uncapped. A `collection` entry costs its contract's open accepted legs: on dcl.dev, at most 29 open on one contract (2026-12).
+
+**The accepted legs' index.** `trade_listing_legs_offer_item` is `(lower(network), contract_address_sent, item_id, expires_at) INCLUDE (type, token_num)`, partial on the legs the decision accepts (`type = 'public_item_order' OR received_asset_type <> 1`): on dcl.dev 1,871 of 63,355 legs rows (3%), all item orders today. Its expiry is a key, so a read of a contract's or an item's open legs skips the expired ones inside the index, without a heap fetch: the legs keep every expired trade. A drain's write of any other legs row doesn't touch it. The object pass builds it `CONCURRENTLY` (`schema_migrate::CONCURRENT_INDEXES`).
+
+The decision names a leg's network as `lower(l.network)`, this index's leading expression, and not as `network_key`. The rows are the same: the drains write `network_key` as `lower(t.network)` (`catalog::listing_legs_select_sql`), and nothing else writes the legs. On `network_key`, which no index of the legs' reads leads with, the planner read a full build's accepted legs by ANDing this index (`expires_at` past the cutoff) with `trade_listing_legs_sent_asset` over the whole network: on dcl.dev 31,704 entries a network, 584 index pages from disk, and the full build took 337 ms cold, 72 ms warm (2026-12). On `lower(l.network)` it reads this index alone, by network and expiry, and none of `trade_listing_legs_sent_asset`. The feeds' legs arm (`unified_trades_legs_sql` outside the item decision) still names `network_key`, with the same hazard. Before `TRADE_LISTING_LEGS_READS` is turned on, it must name `lower(l.network)` too, with a check of its plans.
+
+**The refresh** is the fleet-wide leased job `item-offer-refresh`, every second, apart from the legs drains: a held lock or a slow decision delays only the offers. A failed pass rolls back and is counted (`catalyst_shop_item_offer_refresh_failures_total`), and the job retries after 1 s, doubling while passes keep failing up to every 10 s. Each pass runs in its own READ COMMITTED transaction, holding `shop.item_offer`'s advisory lock from consuming the journal to publishing, so two refreshes never interleave:
+1. It consumes the journal with one `DELETE … RETURNING`. It then stands down, rolling back, while a newer version owns the offers: the legs of either network are a newer predicate version drained within 10 minutes, or the state is a newer decision version refreshed within 10 minutes.
+2. It re-decides every key on a `rebuild`, a missing state or one of another version, fingerprint or served chains, or more than 1,000 mapped keys; otherwise only the keys the entries map to. A pass with nothing owed records itself in `refreshed_at`.
+3. It stages the candidates in one statement and analyzes them, so the publication is planned on their real count. It then deletes the stored rows in scope that no candidate equals in every column, and inserts the candidates no stored row equals. Each comparison pairs a stored row and a candidate by their key first (`=` on columns NOT NULL on both sides), then compares the whole row. A full build's comparisons are therefore hash anti joins, and a keyed pass reads `shop.item_offer` only through its indexes. A keyed pass also deletes, in a second statement, any stored row of a candidate's trade leg under another key. When no row changes, the generation stays; otherwise both writes take a new one.
+4. The state takes the generation and `cutoff = GREATEST(cutoff, the pass's)`. A host whose clock lags decides at an earlier cutoff, a superset the reader's clock filters, and never publishes a cutoff below one a stored row was decided at.
+
+A failure rolls everything back, the consumed entries included. An entry committed after step 1 stays for the next pass.
+
+A full build is the decision over every key: on dcl.dev the comparable live grouped read touched about 86,000 buffers, 0.3 s hot and 3.7 s cold. Its publication adds two hash anti joins of the stored offers against the candidates, each reading the table once. At 20,005 synthetic offers that is 636 buffers each: 29 to 34 ms for the delete and 36 to 75 ms for the insert check (METRICS.md, "Item offers"). A full build runs on deploy, after a legs rebuild or a cancellation, and in the background.
+
+**Known limit.** Every grouped read that serves from the offers will scan all of them: about 0.05 buffers per stored offer, 230 today. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which will cost a read up to four random touches of its token's checks. Revisit the design when the heap passes 2,000 pages, or the stored NFT offers pass 16 (0 today; about 25 would take the worst admitted read past a second cold). `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both.
+
+**Migration.** New objects only, in the object pass: the sequence, the three tables, the trigger functions, the triggers and the partial legs index. The legs' predicate version moves to 3, so each network's legs rebuild once after deploy; LAND's gate reads the same version, so the LAND page and the map read live until its legs and offers rebuild too. The first refresh after deploy builds every key. A version-2 legs drain still running during a rollout consumes without copying into this journal; it stands down while a version-3 drain has passed in the last 10 minutes.
+
+Version 2 of the decision reads the legs by `lower(l.network)` (above). Its statement and fingerprint change, so the first version-2 refresh builds every key once; a version-1 refresh still running during a rollout stands down while a version-2 refresh has run in the last 10 minutes.
 
 ### Fold-written projections and their publication
 

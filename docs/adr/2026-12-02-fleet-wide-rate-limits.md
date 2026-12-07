@@ -93,10 +93,17 @@ node's budget.
 - The Cast presenter keeps its sessions in one process's memory. Its route runs
   on the primary, as the archipelago socket does, so its presentation cap and its
   one presentation per room hold for the node.
-- The Social socket cap per address and its subscription bucket stay per process
-  until processes announce socket claims to each other. A divided socket cap would
-  refuse a person's own devices, and a divided subscription burst would refuse a
-  reconnecting client's streams.
+- The Social socket cap per account (8, the oldest displaced) and the
+  subscription bucket of `/social-rpc/v1/stream` stay in each process, and the
+  gateway sends one client address to one process for `/social-rpc`. For a client
+  on one network address the limits are then those of a single process. An
+  account that connects from several addresses can reach as many processes and
+  hold the limits in each; that is accepted, because the limits are per account,
+  accounts are free, and what bounds a process's sockets is
+  `WS_MAX_CONCURRENT_CONNECTIONS`. Processes do not announce socket claims to
+  each other: over a bus that may drop a message, a lost release would close a
+  live socket. A divided socket cap would refuse a person's own devices, and a
+  divided subscription burst would refuse a reconnecting client's streams.
 - Every `serve` keeps its own complete LiveKit occupancy reads at their cadence,
   because presence corrects missed room events from them
   ([World presence](2026-11-21-world-presence-counts-as-online.md)). The load on
@@ -167,7 +174,7 @@ on distinct pointers inside a type's window (`max_size`) stays per process: it
 sheds that process's load, and a count over the shared rows would cost a scan
 on every deployment.
 
-The process count setting divides the limits listed above. The Cast route and
-the socket claims follow as separate changes, and so does a budget for subgraph
+The process count setting divides the limits listed above. The Cast route
+follows as a separate change, and so does a budget for subgraph
 reads: no limit on them exists to divide, and a new one needs a measured request
 rate.

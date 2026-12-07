@@ -78,3 +78,18 @@ groups:
         labels: {team: operators, severity: critical}
         annotations:
           summary: 'The {{ $labels.source }} mirror on {{ $labels.network }} has no fresh pass and its page count is stationary'
+      # The item offers' revisit thresholds (METRICS.md, "Item offers"): past
+      # either one a grouped item read can cross a second cold, so the design
+      # is revisited before the reads depend on it.
+      - alert: CatalystItemOfferHeapLarge
+        expr: catalyst_shop_item_offer_heap_pages{job="catalyst-index"} > 2000
+        for: 15m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'shop.item_offer has {{ $value }} heap pages, past the 2,000 its grouped reads were sized for'
+      - alert: CatalystItemOfferNftOffersHigh
+        expr: catalyst_shop_item_offer_nft_offers{job="catalyst-index"} > 16
+        for: 15m
+        labels: {team: operators, severity: warning}
+        annotations:
+          summary: 'shop.item_offer stores {{ $value }} NFT offers, past the 16 its grouped reads were sized for'

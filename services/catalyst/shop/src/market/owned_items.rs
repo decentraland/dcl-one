@@ -327,6 +327,7 @@ pub async fn check(
                 None if catalogue::expects_projection(node, net) => {
                     catalogue::takeover_proof(
                         net,
+                        chain,
                         super::mirrors::Mirror::Items,
                         state.items_pass,
                         state.items_chain,

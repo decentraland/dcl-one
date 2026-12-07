@@ -8518,6 +8518,7 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
+        "trades-count-fold",
         "item-neighbours",
     ] {
         assert!(
@@ -8534,6 +8535,7 @@ async fn api_jobs_never_attach_market_indexing_even_when_enabled() {
         "collections-mirror",
         "items-mirror",
         "trades-mirror",
+        "trades-count-fold",
         "item-neighbours",
     ] {
         assert!(
@@ -8861,7 +8863,7 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
-    use super::committee_index::{CONTRACTS, CommitteeIndex, MEMBER_SET, START_BLOCK};
+    use super::committee_index::{MEMBER_SET, POLYGON};
     let event =
         |block: u64, contract: &str, member: &str, set: bool| crate::chain_index::rpc::RpcLog {
             address: contract.into(),
@@ -8873,13 +8875,13 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
             block_hash: None,
             transaction_hash: Some(format!("0x{block:064x}")),
         };
-    let s = START_BLOCK;
+    let s = POLYGON.start_block;
     let chain = FakeChain::new(
         s + 100,
         vec![
-            event(s + 1, CONTRACTS[0], ALICE, true),
-            event(s + 2, CONTRACTS[1], ALICE, false),
-            event(s + 3, CONTRACTS[1], BOB, true),
+            event(s + 1, POLYGON.contracts[0], ALICE, true),
+            event(s + 2, POLYGON.contracts[1], ALICE, false),
+            event(s + 3, POLYGON.contracts[1], BOB, true),
         ],
         10_000,
         1000,
@@ -8887,7 +8889,7 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
     chain.finalized_lag.store(2, Ordering::SeqCst);
     let url = serve(chain.clone()).await;
     let st = state_over(db.pool.clone(), &url, index_settings(100, 10_000), false);
-    let out = pass(&st, &url, &CommitteeIndex).await;
+    let out = pass(&st, &url, &POLYGON).await;
     assert!(out.published, "{out:?}");
     let rows: Vec<(String, String, bool)> = sqlx::query_as(
         "SELECT contract_address, member, is_member FROM shop.committee_event ORDER BY block_number",
@@ -8898,9 +8900,9 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
     assert_eq!(
         rows,
         vec![
-            (CONTRACTS[0].to_string(), ALICE.to_string(), true),
-            (CONTRACTS[1].to_string(), ALICE.to_string(), false),
-            (CONTRACTS[1].to_string(), BOB.to_string(), true),
+            (POLYGON.contracts[0].to_string(), ALICE.to_string(), true),
+            (POLYGON.contracts[1].to_string(), ALICE.to_string(), false),
+            (POLYGON.contracts[1].to_string(), BOB.to_string(), true),
         ]
     );
     let count = || async {
@@ -8910,7 +8912,6 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
             .unwrap()
     };
 
-    // A walk over blocks it already holds writes nothing new.
     sqlx::query(
         "UPDATE shop.chain_cursor SET last_block = start_block - 1, last_block_hash = NULL, \
          last_block_time = NULL, fold_through = NULL, folded_block = NULL, folded_at = NULL WHERE indexer = 'committee'",
@@ -8918,14 +8919,11 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let again = pass(&st, &url, &CommitteeIndex).await;
+    let again = pass(&st, &url, &POLYGON).await;
     assert!(again.published, "{again:?}");
     assert_eq!(again.rows_written, 0, "{again:?}");
     assert_eq!(count().await, 3);
 
-    // A reorg that drops BOB's MemberSet: the rewind deletes the rows past
-    // its target and unpublishes the index, and the next pass keeps only
-    // the logs the chain still has.
     let cursor = chain_walk::cursor(&db.pool, chain_walk::INDEXER_COMMITTEE, ChainNet::Matic)
         .await
         .unwrap()
@@ -8938,7 +8936,7 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
         .logs
         .lock()
         .retain(|l| l["blockNumber"] != json!(format!("0x{:x}", s + 3)));
-    let rewound = pass(&st, &url, &CommitteeIndex).await;
+    let rewound = pass(&st, &url, &POLYGON).await;
     assert!(rewound.reorg_rewound_to.is_some(), "{rewound:?}");
     assert!(!rewound.published, "{rewound:?}");
     assert_eq!(count().await, 0, "the rewind deletes the reorged rows");
@@ -8950,7 +8948,7 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
     .unwrap();
     assert!(unpublished, "the rewind clears the published block");
     chain.forks.lock().clear();
-    let replayed = pass(&st, &url, &CommitteeIndex).await;
+    let replayed = pass(&st, &url, &POLYGON).await;
     assert!(replayed.published, "{replayed:?}");
     let members: Vec<String> =
         sqlx::query_scalar("SELECT member FROM shop.committee_event ORDER BY block_number")
@@ -8959,13 +8957,8 @@ async fn committee_index_keeps_member_set_logs_of_both_contracts() {
             .unwrap();
     assert_eq!(members, vec![ALICE.to_string(), ALICE.to_string()]);
 
-    // The walk always rewinds below its start, so the partial case is
-    // checked on the index directly: rows at or below the target survive.
     let mut conn = db.pool.acquire().await.unwrap();
-    CommitteeIndex
-        .rewind(&mut conn, (s + 1) as i64)
-        .await
-        .unwrap();
+    POLYGON.rewind(&mut conn, (s + 1) as i64).await.unwrap();
     drop(conn);
     let kept: Vec<(i64, bool)> =
         sqlx::query_as("SELECT block_number, is_member FROM shop.committee_event")
@@ -8984,12 +8977,12 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
-    use super::committee_index::{CONTRACTS, CommitteeIndex, MEMBER_SET, START_BLOCK};
-    let s = START_BLOCK;
+    use super::committee_index::{MEMBER_SET, POLYGON};
+    let s = POLYGON.start_block;
     let chain = FakeChain::new(
         s + 100,
         vec![crate::chain_index::rpc::RpcLog {
-            address: CONTRACTS[1].into(),
+            address: POLYGON.contracts[1].into(),
             topics: vec![MEMBER_SET.into(), format!("0x{:0>64}", &ALICE[2..])],
             data: format!("0x{:064x}", 1),
             block_number: format!("0x{:x}", s + 1),
@@ -9004,7 +8997,7 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     chain.finalized_lag.store(2, Ordering::SeqCst);
     let url = serve(chain.clone()).await;
     let st = state_over(db.pool.clone(), &url, index_settings(100, 10_000), false);
-    assert!(pass(&st, &url, &CommitteeIndex).await.published);
+    assert!(pass(&st, &url, &POLYGON).await.published);
     let age_out = || async {
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_at = folded_at - interval '2 hours' WHERE indexer = 'committee'",
@@ -9027,7 +9020,7 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     // The head has not moved.
     age_out().await;
     assert!(!ready().await.0, "aged out");
-    let quiet = pass(&st, &url, &CommitteeIndex).await;
+    let quiet = pass(&st, &url, &POLYGON).await;
     assert!(quiet.published, "{quiet:?}");
     assert_eq!(quiet.rows_written, 0, "{quiet:?}");
     let (is_ready, folded) = ready().await;
@@ -9036,7 +9029,7 @@ async fn a_committee_pass_without_new_logs_refreshes_the_publish() {
     // New blocks, none with a MemberSet.
     age_out().await;
     *chain.head.lock() = s + 200;
-    let quiet = pass(&st, &url, &CommitteeIndex).await;
+    let quiet = pass(&st, &url, &POLYGON).await;
     assert!(quiet.published, "{quiet:?}");
     assert_eq!(quiet.rows_written, 0, "{quiet:?}");
     let (is_ready, advanced) = ready().await;
@@ -10389,7 +10382,7 @@ mod supervisor {
                 "committee-index",
                 ChainNet::Matic,
                 &hanging_endpoint().await,
-                Arc::new(|| Arc::new(super::super::committee_index::CommitteeIndex)),
+                Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
             ),
             projection("sales-index", ChainNet::Matic, &sales_url, sales),
         ];
@@ -10548,7 +10541,7 @@ mod supervisor {
                         "committee-index",
                         ChainNet::Matic,
                         &url,
-                        Arc::new(|| Arc::new(super::super::committee_index::CommitteeIndex)),
+                        Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
                     ),
                 ],
             ),
@@ -12623,7 +12616,7 @@ mod supervisor {
                         "committee-index",
                         ChainNet::Matic,
                         &url,
-                        Arc::new(|| Arc::new(super::super::committee_index::CommitteeIndex)),
+                        Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
                     ),
                     &held,
                 ),
@@ -12861,7 +12854,7 @@ mod supervisor {
             None,
         );
         let c = hooked(
-            Arc::new(super::super::committee_index::CommitteeIndex),
+            Arc::new(super::super::committee_index::POLYGON),
             group(&[c1, shared], topic_c),
             Some(c_answer.clone()),
         );
@@ -13105,7 +13098,7 @@ mod supervisor {
                         "committee-index",
                         ChainNet::Matic,
                         &url,
-                        Arc::new(|| Arc::new(super::super::committee_index::CommitteeIndex)),
+                        Arc::new(|| Arc::new(super::super::committee_index::POLYGON)),
                     ),
                 ],
             ),

@@ -195,7 +195,7 @@ BADGES_MOUNTS = ("assets", "badges", "categories", "status", "users")
 # prefixed like the rest of credits-server's paths, since the node serves them
 # at the same subpaths of its /credits mount. CREDITS_SERVER_PATHS match only
 # the bare path (the pack list, the pack purchase): the node's own /packs/...
-# and /checkout/{id} keep their already-prefixed form. CREDITS_SERVER_MOUNTS
+# keep their already-prefixed form. CREDITS_SERVER_MOUNTS
 # take any tail (the orders, the credit authorizations, the publication fee).
 # The app-store purchases are prefixed for parity; the node does not serve
 # them yet. Any other /credits/... path is taken as already prefixed: Stripe
@@ -259,11 +259,13 @@ def render(table, cfg, mime):
         servers = "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg[name])
         upstreams += f"upstream {name} {{ zone {name} 64k; {servers} keepalive 32; }}\n"
 
+    # The API replicas by client address, for routes whose state lives in one process: an
+    # Engine.IO session, and the Social sockets' cap and subscription budget per account.
     # Hash across resolved peers. Consistent hashing groups replicas sharing a DNS name.
     # Changing the replica set can remap an active polling session during scaling or rollout.
     socket_servers = "\n".join(
         f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg["apis"])
-    upstreams += ("upstream auth_socket { zone auth_socket 64k; hash $binary_remote_addr; "
+    upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
                   + socket_servers + " }\n")
 
     names = set()
@@ -417,7 +419,11 @@ def render(table, cfg, mime):
         f"client_max_body_size {BUILDER_VIDEO_CAP}; proxy_request_buffering off; "
         f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}"))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
-    locations += pair("/auth-api/socket.io", "auth_socket", True)
+    locations += pair("/auth-api/socket.io", "apis_by_client", True)
+    # One client address reaches one API process for the Social sockets (the RPC socket and
+    # /social-rpc/v1/stream), so that process's cap of sockets per account, its displacement
+    # of the oldest and its subscription budget are that client's, as with one process.
+    locations += pair("/social-rpc", "apis_by_client")
     # Keep the Sites .data regex after every API regex.
     locations += location(r"~ \.data$", proxy("sites"))
     for prefix in prefixes:

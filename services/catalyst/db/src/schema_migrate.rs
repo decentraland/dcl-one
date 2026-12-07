@@ -389,10 +389,12 @@ pub fn classify(stmt: &str) -> Option<Step> {
             let (schema, name) = split_qualified(name);
             create(Object::Function { schema, name })
         }
-        [a, b, ..] if a == "CREATE" && b == "TRIGGER" => {
+        [a, b, c, ..]
+            if a == "CREATE" && (b == "TRIGGER" || (b == "CONSTRAINT" && c == "TRIGGER")) =>
+        {
             let on = w.iter().position(|x| upper(x) == "ON")?;
             create(Object::Trigger {
-                name: at(2)?,
+                name: at(if b == "CONSTRAINT" { 3 } else { 2 })?,
                 table: at(on + 1)?,
             })
         }
@@ -1437,7 +1439,11 @@ async fn migrate_in_one(
 /// build. A fresh `catalyst schema apply` builds them as the layout spells
 /// them, in its one transaction. A unique index, or an `ON ONLY` one, is
 /// never listed ([`concurrent_build`]).
-pub const CONCURRENT_INDEXES: &[&str] = &["shop.nft_owner_items_idx"];
+pub const CONCURRENT_INDEXES: &[&str] = &[
+    "shop.nft_owner_items_idx",
+    "shop.nft_named_owner_idx",
+    "shop.trade_listing_legs_offer_item",
+];
 
 /// The session advisory lock two migrations' concurrent builds share.
 const CONCURRENT_BUILD_LOCK: &str =
@@ -2112,6 +2118,22 @@ mod tests {
     }
 
     #[test]
+    fn deferred_constraint_trigger_is_installed_as_a_named_table_trigger() {
+        let sql = "CREATE CONSTRAINT TRIGGER maintain AFTER INSERT ON shop.changed
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.maintain()";
+        assert_eq!(
+            classify(sql),
+            Some(Step::Create {
+                object: Object::Trigger {
+                    name: "maintain".into(),
+                    table: "shop.changed".into()
+                },
+                columns: vec![],
+            }),
+        );
+    }
+
+    #[test]
     fn an_unlogged_table_is_a_relation_with_its_columns() {
         assert_eq!(
             classify("CREATE UNLOGGED TABLE a.b (x text NOT NULL, y int, PRIMARY KEY (x))"),
@@ -2193,6 +2215,30 @@ mod tests {
             ("local_world_removal_capture", "explore.place_world_local"),
         ] {
             assert!(planned.iter().any(|p| matches!(&p.step, Step::Create { object: Object::Trigger {name:n,table:t}, .. } if n == name && t == table)));
+        }
+    }
+
+    /// The trades mirror counts' triggers are planned before their seed, a
+    /// follow-up of `shop.trades_count_deltas` (the order the seed's lock
+    /// argument rests on; the upgrade test runs it against a held writer).
+    #[test]
+    fn trades_count_triggers_precede_their_seed() {
+        let planned = plan(crate::SCHEMA_SQL).unwrap();
+        let seed = planned
+            .iter()
+            .position(|p| matches!(&p.step, Step::FollowUp(Object::Relation(n)) if n == "shop.trades_count_deltas"))
+            .expect("the seed is planned");
+        for name in [
+            "trades_count_insert",
+            "trades_count_delete",
+            "trades_count_update",
+            "trades_count_truncate",
+        ] {
+            let trigger = planned
+                .iter()
+                .position(|p| matches!(&p.step, Step::Create { object: Object::Trigger { name: n, table: t }, .. } if n == name && t == "shop.trades"))
+                .unwrap_or_else(|| panic!("{name} is planned"));
+            assert!(trigger < seed, "{name} precedes the seed");
         }
     }
 
