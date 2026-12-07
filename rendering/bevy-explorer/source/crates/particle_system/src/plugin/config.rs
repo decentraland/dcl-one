@@ -235,8 +235,17 @@ impl EmitterConfig {
         let angular_velocity = ps
             .rotation_over_time
             .map(|quat| {
-                let (axis, angle) = quat.to_bevy_normalized().to_axis_angle();
-                axis * angle
+                // Each Euler angle (Z, then X, then Y, in the proto's left-handed frame),
+                // read in [0, 2π), is the spin about its axis in radians per second. In
+                // Bevy's frame the X and Y turns reverse. A zero or invalid quaternion gives
+                // no spin.
+                let Some(normalized) = Vec4::new(quat.x, quat.y, quat.z, quat.w).try_normalize()
+                else {
+                    return Vec3::ZERO;
+                };
+                let (y, x, z) = Quat::from_vec4(normalized).to_euler(EulerRot::YXZ);
+                let [x, y, z] = [x, y, z].map(|angle| angle.rem_euclid(std::f32::consts::TAU));
+                Vec3::new(-x, -y, z)
             })
             .unwrap_or(Vec3::ZERO);
         if angular_velocity != Vec3::ZERO {
@@ -504,5 +513,67 @@ impl ParticleRing {
             self.alive += spawn;
         }
         (self.first(capacity), self.alive, spawn)
+    }
+}
+
+#[cfg(test)]
+mod spin_rate_tests {
+    use super::*;
+    use dcl_component::proto_components::common::Quaternion;
+    use std::f32::consts::FRAC_PI_2;
+
+    /// The angular velocity of a `rotation_over_time` turning `degrees` about `axis`, in
+    /// the proto's frame.
+    fn spin(axis: Vec3, degrees: f32) -> Vec3 {
+        let q = Quat::from_axis_angle(axis, degrees.to_radians());
+        EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(Quaternion {
+                x: q.x,
+                y: q.y,
+                z: q.z,
+                w: q.w,
+            }),
+            ..Default::default()
+        })
+        .sim
+        .angular_velocity
+        .truncate()
+    }
+
+    fn assert_near(actual: Vec3, expected: Vec3) {
+        assert!(
+            actual.abs_diff_eq(expected, 1e-4),
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn rotation_over_time_spins_at_its_euler_rate() {
+        assert_near(spin(Vec3::Z, 10.), Vec3::Z * 10f32.to_radians());
+        assert_near(spin(Vec3::Z, 90.), Vec3::Z * FRAC_PI_2);
+        // the proto's X and Y turns reverse in Bevy's frame
+        assert_near(spin(Vec3::X, 30.), -Vec3::X * 30f32.to_radians());
+        assert_near(spin(Vec3::Y, 10.), -Vec3::Y * 10f32.to_radians());
+    }
+
+    #[test]
+    fn a_negative_rotation_over_time_wraps_to_a_positive_rate() {
+        // -90° reads as 270°/s, as the Euler angle in [0, 2π) gives it
+        assert_near(spin(Vec3::Z, -90.), Vec3::Z * 3. * FRAC_PI_2);
+    }
+
+    #[test]
+    fn a_zero_rotation_over_time_does_not_spin() {
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(Quaternion {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+                w: 0.,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(config.sim.angular_velocity, Vec4::ZERO);
+        assert_eq!(config.features & features::ROTATE_OVER_TIME, 0);
     }
 }
