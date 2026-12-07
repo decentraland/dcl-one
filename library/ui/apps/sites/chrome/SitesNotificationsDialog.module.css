@@ -6,7 +6,7 @@
   overflow: hidden;
   border: 1px solid var(--dcl-border-default);
   border-radius: var(--dcl-radius-lg);
-  background: var(--dcl-bg-surface);
+  background: var(--dcl-bg-surface-overlay);
   color: var(--dcl-text-primary);
   font-family: Inter, system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;

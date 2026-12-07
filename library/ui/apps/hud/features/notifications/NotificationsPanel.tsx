@@ -7,11 +7,33 @@ import { ControlButton } from '../../design'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
 import type { OpenExternalUrl } from '../gallery/reelActions'
+import { openCommunityModal } from '../communities/CommunityModal'
+import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
+import emptyArt from '../../../../assets/notifications-empty.webp'
 import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationsPanel.module.css'
 
 // The kind badge on the thumbnail's corner, marking each notification: a
 // rosette for badges and rewards, a person for friendships and communities, a bell for the rest.
+// The community the empty inbox suggests, as the Sites inbox does.
+const FOUNDATION_COMMUNITY_ID = 'e99471aa-31c4-4952-abf6-99905445f43b'
+
+function EmptyInbox({ onOpenCommunity }: { onOpenCommunity: () => void }): React.JSX.Element {
+  return (
+    <div className={styles.empty}>
+      <img className={styles.emptyArt} src={emptyArt} width={120} height={120} alt="" />
+      <h3 className={styles.emptyTitle}>No Notifications Yet</h3>
+      <p className={styles.emptyText}>
+        Say hi 👋, join the{' '}
+        <button type="button" className={styles.emptyLink} onClick={onOpenCommunity}>
+          Decentraland Foundation Community
+        </button>
+        , or drop into an event—this space will come to life.
+      </p>
+    </div>
+  )
+}
+
 function KindBadge({ type }: { type: string }): React.JSX.Element {
   const kind = /badge|reward|credit/.test(type) ? 'award' : /friend|communit|tip|referral/.test(type) ? 'person' : 'bell'
   return (
@@ -122,7 +144,13 @@ export function NotificationsPanel({
       >
       <div className={styles.body}>
         {notifications.list.length === 0 ? (
-          <div className={styles.empty}>You’re all caught up.</div>
+          <EmptyInbox
+            onOpenCommunity={() => {
+              notifications.toggle()
+              trackCommunityProfileClick(FOUNDATION_COMMUNITY_ID)
+              openCommunityModal(FOUNDATION_COMMUNITY_ID, () => undefined)
+            }}
+          />
         ) : (
           notifications.list.map((n) => <NotificationRow key={n.id} n={n} friends={friends} voiceChat={voiceChat} chat={chat} platformBan={platformBan} openExternalUrl={openExternalUrl} />)
         )}

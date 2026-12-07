@@ -13,7 +13,7 @@ import { CloseButton } from '../../../components/CloseButton/CloseButton'
 import type { NavBarLinkProps } from '../../../components/NavBar/NavBar'
 import styles from './SitesNotificationsDialog.module.css'
 
-import emptyBell from '../assets/notifications-empty.webp'
+import emptyBell from '../../../assets/notifications-empty.webp'
 import defaultThumbnail from '../assets/dcl-logo.svg'
 
 export { notificationMedia } from './notification-media'
