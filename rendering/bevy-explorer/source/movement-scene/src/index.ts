@@ -12,16 +12,17 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { GliderLoop, GliderSound, gliderLoopSources } from './glider-sound';
+import { GLIDER_LOOPS, GliderLoop, GliderSound, gliderLoopSources } from './glider-sound';
 import { AvatarSounds, SOUND_FILES } from './sounds';
 
-// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
-// engine keeps each loaded file while that AssetLoad exists, so for the scene's lifetime: otherwise the first use of a
-// clip hitches while its GLB streams in (most visible on the first jump/glide of a session), and the first play of a
-// sound starts late.
+// Every GLB clip the scene can drive and every sound it plays, the glider's loops included, pre-loaded by a single
+// AssetLoad entity in main(). The engine keeps each loaded file while that AssetLoad exists, so for the scene's
+// lifetime: otherwise the first use of a clip hitches while its GLB streams in (most visible on the first jump/glide of
+// a session), and the first play of a sound starts late.
 export const PRELOAD_ASSETS: string[] = [
   ...Object.keys(CHARACTER_ANIMATOR.clips),
   ...SOUND_FILES,
+  ...Object.values(GLIDER_LOOPS),
 ];
 
 // export all the functions required to make the scene work
