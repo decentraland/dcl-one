@@ -37,6 +37,11 @@
 # had an entry spliced out of it kept every entry as a property from then on, each read of
 # one a lookup (`quickjs-trim-last.patch`). A physics library splices a body out of its
 # world's list, and goes over that list many times a step.
+# And so are `split` and `replace` with a RegExp that is as it was made, answering what they
+# answered: `split` searches with the regexp's own program, where it compiled a sticky copy for
+# each call and ran it at every index, and `replace` reads the flags from that program, where
+# it called the `flags` getter (`quickjs-regexp-plain.patch`). A scene tidies a name with
+# both, for many entities on every tick.
 # And with one setting, which changes nothing QuickJS does until it is set: how many calls and
 # jumps of a script go by between two calls of the interrupt handler
 # (`quickjs-interrupt-period.patch`, for `src/profile.rs`).

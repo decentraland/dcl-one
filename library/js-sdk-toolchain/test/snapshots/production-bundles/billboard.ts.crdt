@@ -9,8 +9,8 @@ EVAL test/snapshots/production-bundles/billboard.js
   REQUIRE: ~system/EngineApi
   REQUIRE: ~system/Runtime
   REQUIRE: ~system/Runtime
-  OPCODES ~= 103k
-  MALLOC_COUNT = 22622
+  OPCODES ~= 100k
+  MALLOC_COUNT = 22634
   ALIVE_OBJS_DELTA ~= 4.94k
 CALL onStart()
   OPCODES ~= 1k
@@ -79,4 +79,4 @@ CALL onUpdate(0.1)
   OPCODES ~= 15k
   MALLOC_COUNT = 0
   ALIVE_OBJS_DELTA ~= 0.00k
-  MEMORY_USAGE_COUNT ~= 1537.21k bytes
+  MEMORY_USAGE_COUNT ~= 1537.40k bytes
