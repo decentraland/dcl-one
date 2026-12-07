@@ -181,8 +181,12 @@ fn parse_args() -> Args {
         common::structs::set_server_mode();
         // a server sends its scenes' storage requests to its storage service itself
         let storage = common::base_domain::service(common::base_domain::Service::Storage);
-        if let Err(why) = restricted_actions::scene_storage::storage_base(&storage) {
-            usage_error(format!("--storage {storage}: {why}"));
+        // the flag as given too: the parsed service is normalised (case, port)
+        let given = args.services.storage.as_deref();
+        for storage in given.into_iter().chain([storage.as_str()]) {
+            if let Err(why) = restricted_actions::scene_storage::storage_base(storage) {
+                usage_error(format!("--storage {storage}: {why}"));
+            }
         }
     }
     if args.orchestrated {

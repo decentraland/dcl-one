@@ -438,6 +438,15 @@ pub(crate) mod remote {
         url.scheme() == "http" && url.host_str().is_some_and(super::in_cluster_host)
     }
 
+    /// The client [`send`] uses for `url`.
+    pub(crate) fn client_for(url: &url::Url) -> Option<&'static reqwest::Client> {
+        if is_in_cluster(url) {
+            in_cluster_client()
+        } else {
+            http_client()
+        }
+    }
+
     /// The response body, or None past [`MAX_RESPONSE_BYTES`].
     async fn capped_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
         let mut body = Vec::new();
@@ -456,12 +465,7 @@ pub(crate) mod remote {
         call: StorageCall,
         delegation: StorageDelegation,
     ) -> SceneStorageAnswer {
-        let client = if is_in_cluster(&url) {
-            in_cluster_client()
-        } else {
-            http_client()
-        };
-        let Some(client) = client else {
+        let Some(client) = client_for(&url) else {
             return SceneStorageAnswer::refused(SceneStorageError::Network);
         };
         send_with(client, url, call, delegation).await

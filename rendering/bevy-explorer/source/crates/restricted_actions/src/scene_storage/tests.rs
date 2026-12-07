@@ -656,7 +656,7 @@ fn shim_target(base: &str, uri: &str, body: Option<&str>) -> (url::Url, StorageC
     else {
         panic!("not a storage request")
     };
-    // `storage_base` takes https only: a loopback listener is reached through `target_url` alone
+    // `storage_base` refuses a loopback listener, so it is reached through `target_url` alone
     let base = url::Url::parse(base).unwrap();
     (target_url(&base, &call).unwrap(), call)
 }
@@ -856,6 +856,15 @@ fn only_an_in_cluster_url_takes_the_in_cluster_client() {
     ] {
         assert!(!remote::is_in_cluster(&url(&other)), "{other}");
     }
+    // `send` picks the client by the same rule
+    let picked = |u: &str| remote::client_for(&url(u)).unwrap() as *const reqwest::Client;
+    let https = remote::http_client().unwrap() as *const reqwest::Client;
+    assert_eq!(picked("https://storage.example/values/k"), https);
+    assert_ne!(picked(&format!("http://{IN_CLUSTER}:8081/values/k")), https);
+    assert_eq!(
+        picked(&format!("http://{IN_CLUSTER}:8081/values/k")),
+        picked(&format!("http://{IN_CLUSTER}/env/k"))
+    );
 }
 
 /// The checked private answer, dialled at loopback, where the test's storage service listens.
@@ -883,6 +892,7 @@ fn in_cluster_send(port: u16, answer: &[&str], uri: &str) -> SceneStorageAnswer 
         .unwrap()
         .1;
     let (url, call, delegation) = admit(call, Some(&delegation), 0, &storage).unwrap();
+    assert!(remote::is_in_cluster(&url), "{url}");
     let resolver = DialLoopback(remote::PrivateOnly(lookup(answer).0));
     let client = remote::in_cluster_client_with(Arc::new(resolver)).unwrap();
     run(remote::send_with(&client, url, call, delegation))
