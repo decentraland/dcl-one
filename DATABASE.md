@@ -8499,10 +8499,24 @@ through `nft_ens_label_idx` (875 buffers in 115 ms first, 848 in 6.8 ms on
 repeat). Once `nft_named_owner_idx` was valid, the planner gave that correlated
 label comparison its default estimate and passed over the whole NAME index once
 per creator instead, so every seek missed its 500 ms. That index holds NAMEs
-only, so the probe by owner reads just the creator's NAMEs. A plan that passes
-over it once per creator fails
-`a_page_seek_reads_the_name_index_at_most_once`. Until the index is built (its
-concurrent build, once), the owner probe falls back to the creator's NFTs.
+only, so the probe by owner reads just the creator's NAMEs: a page with a
+creator holding 50,000 of them takes about 50 ms.
+
+The default estimate is not specific to one database. PostgreSQL keeps no
+statistics for a partial expression index such as `nft_ens_label_idx`, so
+`lower(ens_subdomain) = ...` is always priced at the default 0.5% of
+`shop.nft`. Against that, a pass over the whole `nft_named_owner_idx` looks
+cheaper on any catalogue with far more NFTs than NAMEs.
+`a_page_seek_probes_each_creators_names_by_owner` pins the owner probe under
+the custom and the generic plan, and
+`a_page_seek_reads_the_name_index_at_most_once` bounds any plan to one pass
+over the index.
+
+The trade-off is the index's build window. Until `nft_named_owner_idx` is
+valid (its concurrent build, once per database), the owner probe reads the
+creator's NFTs instead and can miss the 500 ms. A page then answers from the
+kept directory or without inline profiles, as for any failed seek. A fallback
+probe for that window would be code that runs only then, untested.
 
 The NFT and Polygon sales walks take their collection addresses from the
 chain-bound rows in `shop.collections`. On a network the index owns, the

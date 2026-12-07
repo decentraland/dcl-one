@@ -3,8 +3,9 @@ SELECT x.address, d.entity_id,
        d.entity_metadata->'v'->'avatars'->0->'avatar'->'snapshots'->>'face256' AS face,
        -- The profile name's NAME held by the creator, spelled exactly as deployed.
        -- Probed by owner on nft_named_owner_idx, which holds NAMEs only: a creator's
-       -- other NFTs are never read. A probe by label, lowercased, passed over that
-       -- whole index once per creator once it existed (a default estimate).
+       -- other NFTs are never read. Not by label: PostgreSQL keeps no statistics
+       -- for a partial expression index, so lower(ens_subdomain) = ... is priced at
+       -- 0.5% of shop.nft, and loses to a pass over this whole index per creator.
        EXISTS (
            SELECT FROM shop.nft n
            WHERE n.owner = x.address AND n.ens_subdomain IS NOT NULL
