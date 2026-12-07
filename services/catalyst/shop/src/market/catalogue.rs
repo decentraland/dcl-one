@@ -465,10 +465,20 @@ fn mirror_verdict(
 /// network list of its own.
 pub(super) fn expects_projection(state: &MarketplaceState, net: ChainNet) -> bool {
     let indexes = &state.settings.market.indexes;
+    let walked = net == ChainNet::Matic || indexes.serves_mainnet(net);
     indexes.collections_enabled
         && indexes.collections_owned.contains(&net)
-        && indexes.serves_mainnet(net)
-        && state.settings.catalogue_chain(net) == Some(net.chain_id())
+        && walked
+        && state.settings.catalogue_chain(net) == Some(indexes.chain_id(net))
+}
+
+/// The chain this node's catalogue of `net` is bound to, mainnet's where
+/// `ETH_NETWORK` names no pair.
+fn catalogue_chain(state: &MarketplaceState, net: ChainNet) -> i64 {
+    state
+        .settings
+        .catalogue_chain(net)
+        .unwrap_or_else(|| net.chain_id())
 }
 
 /// `Err` unless `mirror`'s pass of `net` (completed at `pass`, proven on
@@ -480,11 +490,11 @@ pub(super) fn expects_projection(state: &MarketplaceState, net: ChainNet) -> boo
 /// wait too, so the refusal names `collections-index`.
 pub(super) fn takeover_proof(
     net: ChainNet,
+    chain: i64,
     mirror: Mirror,
     pass: Option<NaiveDateTime>,
     pass_chain: Option<i64>,
 ) -> Result<(), (Source, String)> {
-    let chain = net.chain_id();
     let missing = match (pass, pass_chain) {
         (Some(_), Some(id)) if id == chain => return Ok(()),
         (None, _) => "has no complete pass".to_string(),
@@ -515,9 +525,10 @@ fn require_mirror_during_takeover(
     purpose: Purpose,
     now: DateTime<Utc>,
 ) -> Result<MirrorCopy, (Source, String)> {
+    let net = ChainNet::from(network);
     for mirror in needs {
         let (_, pass, pass_chain) = pass_row(snapshot, *mirror);
-        takeover_proof(ChainNet::from(network), *mirror, pass, pass_chain)?;
+        takeover_proof(net, catalogue_chain(state, net), *mirror, pass, pass_chain)?;
     }
     mirror_verdict(
         state,
@@ -844,6 +855,11 @@ pub async fn preflight(
         .map_err(Refusal::into_response)
 }
 
+/// The catalogue refuses a profile read ([`profile_preflight`]).
+#[derive(Debug, thiserror::Error)]
+#[error("profile catalogue unavailable: {0}")]
+pub(super) struct ProfileCatalogueUnavailable(String);
+
 /// A short optional description read shares one deadline with the enrichment query.
 pub(super) async fn profile_preflight(
     state: &MarketplaceState,
@@ -860,7 +876,7 @@ pub(super) async fn profile_preflight(
         &states,
         Utc::now(),
     )
-    .map_err(|why| anyhow::anyhow!("profile catalogue unavailable: {why:?}"))?;
+    .map_err(|why| ProfileCatalogueUnavailable(format!("{why:?}")))?;
     Ok((copies.sources(), copies.stamp()))
 }
 
@@ -1070,12 +1086,50 @@ mod tests {
         let pool = crate::db::scratch::isolated_pool(4).await?;
         let state =
             crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        seed_catalogue(&pool, (1, 137)).await;
+        Some((pool, state))
+    }
+
+    /// The same catalogue on a Sepolia node: Sepolia and Amoy rows, with the
+    /// index's publication bound to Amoy's chain and Polygon handed to it.
+    async fn owned_amoy() -> Option<(PgPool, crate::market::SharedState)> {
+        let pool = crate::db::scratch::isolated_pool(4).await?;
+        let node =
+            crate::market::tests::support::state_with_empty_readers(Some(pool.clone())).await;
+        let market = crate::market::MarketSettings {
+            indexes: crate::market::chain_walk::IndexSettings {
+                collections_enabled: true,
+                collections_owned: vec![ChainNet::Matic],
+                chain_id_ethereum: ChainNet::Ethereum.testnet_chain_id(),
+                chain_id_matic: ChainNet::Matic.testnet_chain_id(),
+                ..node.settings.market.indexes.clone()
+            },
+            ..node.settings.market.clone()
+        };
+        let settings = crate::market::Settings {
+            eth_network: "sepolia".to_string(),
+            ..node.settings.clone()
+        }
+        .with_market(market);
+        let state = std::sync::Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        state
+            .test_allow_loopback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        seed_catalogue(&pool, (11_155_111, 80_002)).await;
+        Some((pool, state))
+    }
+
+    async fn seed_catalogue(pool: &PgPool, (ethereum, matic): (i32, i32)) {
         for (network, chain, contract) in [
-            (Network::Ethereum, 1, ETHEREUM_CONTRACT),
-            (Network::Matic, 137, POLYGON_CONTRACT),
+            (Network::Ethereum, ethereum, ETHEREUM_CONTRACT),
+            (Network::Matic, matic, POLYGON_CONTRACT),
         ] {
             mirrors::collections::upsert(
-                &pool,
+                pool,
                 network,
                 chain,
                 false,
@@ -1089,25 +1143,25 @@ mod tests {
              SELECT m, n, 'test', timezone('UTC', now()) \
              FROM unnest(ARRAY['collections', 'items']) m CROSS JOIN unnest(ARRAY['ethereum', 'matic']) n",
         )
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, last_block_hash, \
                     full_history, chain_id, folded_block, folded_at) \
-             VALUES ('collections', 'matic', 1, 100, '0xabababababababababababababababababababababababababababababababab', true, 137, 100, timezone('UTC', now()))",
+             VALUES ('collections', 'matic', 1, 100, '0xabababababababababababababababababababababababababababababababab', true, $1, 100, timezone('UTC', now()))",
         )
-        .execute(&pool)
+        .bind(i64::from(matic))
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO shop.collection_projection (network, owned_at, projected_through, pending, generation) \
              VALUES ('matic', timezone('UTC', now()), 100, 0, 3)",
         )
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-        Some((pool, state))
     }
 
     async fn open(
@@ -1165,6 +1219,38 @@ mod tests {
         age("ethereum", 0).await;
         age("matic", 72).await;
         assert!(open(&state, Purpose::Priced).await.is_ok());
+    }
+
+    /// A Sepolia node's Polygon rows are Amoy's, and the collections index
+    /// that owns them publishes bound to Amoy's chain: the read takes that
+    /// publication as a mainnet node takes chain 137's, and the node expects
+    /// the projection there. A publication bound to another chain serves
+    /// nothing.
+    #[tokio::test]
+    async fn an_amoy_publication_serves_the_catalogue() {
+        let Some((pool, state)) = owned_amoy().await else {
+            return;
+        };
+        assert!(
+            expects_projection(&state, ChainNet::Matic),
+            "the walk of the node's Polygon chain fills the catalogue"
+        );
+        {
+            let mut read = open(&state, Purpose::Describe).await.unwrap();
+            assert!(read.owns(Network::Matic) && !read.owns(Network::Ethereum));
+            assert_eq!(read.sources(), "mirror|index:matic");
+            assert_eq!(networks_read(&mut read).await, ["ethereum", "matic"]);
+        }
+        for purpose in PURPOSES {
+            assert!(open(&state, purpose).await.is_ok(), "{purpose:?}");
+        }
+
+        sqlx::query("UPDATE shop.chain_cursor SET chain_id = 137 WHERE indexer = 'collections'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let refused = open(&state, Purpose::Describe).await.err().unwrap();
+        assert_eq!(source_of(refused).await, "collections-index");
     }
 
     /// Every pass commits its walk before it folds and publishes: a read in
@@ -1538,18 +1624,20 @@ mod tests {
     }
 
     /// The takeover proof without a database: only a complete pass proven on
-    /// the network's chain passes. No pass, a legacy pass that names no
-    /// chain, and another chain's pass each refuse with `collections-index`,
-    /// naming the network, the mirror and the case.
+    /// the node's chain for the network passes, Amoy's as much as mainnet's.
+    /// No pass, a legacy pass that names no chain, and another chain's pass
+    /// each refuse with `collections-index`, naming the network, the mirror
+    /// and the case.
     #[test]
-    fn the_takeover_proof_takes_only_a_pass_proven_on_the_networks_chain() {
+    fn the_takeover_proof_takes_only_a_pass_proven_on_the_nodes_chain() {
         let at = Some(Utc::now().naive_utc());
-        for (net, mirror) in [
-            (ChainNet::Matic, Mirror::Items),
-            (ChainNet::Ethereum, Mirror::Collections),
+        for (net, chain, mirror) in [
+            (ChainNet::Matic, 137, Mirror::Items),
+            (ChainNet::Matic, 80_002, Mirror::Collections),
+            (ChainNet::Ethereum, 1, Mirror::Collections),
         ] {
-            let chain = net.chain_id();
-            assert_eq!(takeover_proof(net, mirror, at, Some(chain)), Ok(()));
+            let other = if chain == 80_002 { 137 } else { 80_002 };
+            assert_eq!(takeover_proof(net, chain, mirror, at, Some(chain)), Ok(()));
             for (pass, pass_chain, case) in [
                 (None, Some(chain), "has no complete pass".to_string()),
                 (None, None, "has no complete pass".to_string()),
@@ -1562,12 +1650,12 @@ mod tests {
                 ),
                 (
                     at,
-                    Some(80_002),
-                    "holds a pass read from chain 80002".to_string(),
+                    Some(other),
+                    format!("holds a pass read from chain {other}"),
                 ),
             ] {
                 assert_eq!(
-                    takeover_proof(net, mirror, pass, pass_chain),
+                    takeover_proof(net, chain, mirror, pass, pass_chain),
                     Err((
                         Source::CollectionsIndex,
                         format!(

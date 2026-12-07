@@ -7,6 +7,7 @@
 //! mirror envelope and the direct signer's raw transaction. One live check
 //! runs only with `ECONOMY_LIVE_RPC_URL`.
 
+mod relay_policy;
 mod takeover;
 
 use std::sync::{Arc, Mutex};
@@ -72,7 +73,7 @@ const VICTIM: &str = "0x1111111111111111111111111111111111111111";
 const BUYER: &str = "0x3333333333333333333333333333333333333333";
 
 const FS: &[u8] = &[0xaa, 0xbb, 0xcc, 0xdd];
-
+const OZ_BROADCASTER: &str = "0x00000000000000000000000000000000000a11ce";
 const ADMIN: &str = "economy-admin-under-test";
 
 /// The NAME the fake registrar reports as registered (to VICTIM); every other NAME is available.
@@ -310,9 +311,19 @@ async fn spawn_fake_chain_with_nonce(nonce: Arc<std::sync::atomic::AtomicU64>) -
     (format!("http://{addr}"), raws)
 }
 
-/// The relayer list of a fake OZ relayer that lists no relayer accounts.
-fn empty_relayer_list(app: axum::Router) -> axum::Router {
+/// The configured broadcaster of the fake OZ relay.
+fn own_relayer_detail(app: axum::Router) -> axum::Router {
     app.route(
+        "/api/v1/relayers/{relayer_id}",
+        axum::routing::get(|| async {
+            Json(json!({ "data": { "address": OZ_BROADCASTER, "network_type": "evm" } }))
+        }),
+    )
+}
+
+/// A complete empty list, alongside the configured relayer detail endpoint.
+fn empty_relayer_list(app: axum::Router) -> axum::Router {
+    own_relayer_detail(app).route(
         "/api/v1/relayers/",
         axum::routing::get(|| async {
             Json(json!({ "success": true, "data": [], "pagination": { "total_items": 0 } }))
@@ -1567,7 +1578,7 @@ async fn spawn_oz_listing(account: String) -> (String, Arc<std::sync::atomic::At
     use std::sync::atomic::{AtomicUsize, Ordering};
     let submissions = Arc::new(AtomicUsize::new(0));
     let counted = submissions.clone();
-    let app = axum::Router::new()
+    let app = own_relayer_detail(axum::Router::new())
         .route(
             "/api/v1/relayers/",
             axum::routing::get(move || {
@@ -2935,8 +2946,7 @@ enum RpcFault {
     /// The send reaches the node, and the caller gets a JSON-RPC revert error, as from a gateway
     /// that retried a send the node had already taken, or a node that simulates.
     AnswerTheSendWithARevert,
-    /// The relayer's own gas estimation reverts (the buyer's simulation passes): the relay has
-    /// reserved the slot and refuses before it signs or sends anything.
+    /// Simulation as the relayer reverts, before quota or any send.
     RevertTheRelayersEstimate,
     /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
     /// answer an explicit `null`.
@@ -3134,8 +3144,7 @@ async fn an_error_answered_to_the_send_is_never_a_refusal() {
     assert_eq!(rows, 1, "the reservation still counts against the quota");
 }
 
-/// The control: a refusal proven before any send (the relayer's gas estimation reverts, after the
-/// slot was reserved) is still a 400 that releases the slot, and nothing reaches the node.
+/// A simulation refusal is a 400 without a quota reservation or any send.
 #[tokio::test]
 async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
@@ -4901,6 +4910,8 @@ struct ScriptedChain {
     /// Hashes whose receipt reports a revert.
     reverted: Mutex<Vec<String>>,
     accepted: Mutex<Vec<Vec<u8>>>,
+    /// Every `eth_sendRawTransaction` request, whatever it was answered.
+    send_attempts: std::sync::atomic::AtomicU32,
     mint: Mutex<Option<(Address, Address)>>,
 }
 
@@ -4973,6 +4984,9 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                 )))
             }
             "eth_sendRawTransaction" => {
+                chain
+                    .send_attempts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if !ScriptedChain::take(&chain.pass_sends) && ScriptedChain::take(&chain.drop_sends)
                 {
                     return fail("upstream request timeout");
@@ -5697,6 +5711,60 @@ async fn a_known_look_between_two_dead_looks_releases_nothing() {
     let row = recorded_purchase(&pool, &key).await;
     assert_eq!((row.status.as_str(), row.tx_hash), ("sent", Some(recorded)));
     assert_eq!(dead_seen(&pool, &key).await, (true, None));
+    delete_key(&pool, "broker_purchases", &key).await;
+}
+
+/// A node that finds the recorded transaction queued behind a free nonce
+/// contradicts an earlier dead look, though the bytes stay back until the
+/// nonces below it are held: the look clears the dead look and sends
+/// nothing, so dead again ten minutes after the first look is a fresh first
+/// look, not a release.
+#[tokio::test]
+async fn a_known_look_behind_a_free_nonce_clears_a_dead_look_and_sends_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    // Another sender's transaction holds nonce 0, so the buy signs at 1.
+    chain.taken_nonces.store(1, SeqCst);
+    let (app, key, body, recorded) = recorded_unsent_name_buy(&pool, &chain, "queued").await;
+
+    // A backend where a finalized transaction holds nonce 1 notes a dead look.
+    chain.taken_nonces.store(2, SeqCst);
+    chain.finalized_taken_nonces.store(2, SeqCst);
+    let (status, _) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504);
+    assert_eq!(dead_seen(&pool, &key).await, (true, None));
+    age_dead_look(&pool, &key, 11, None).await;
+
+    // Another backend has nonce 0 free and the recorded transaction queued at 1.
+    chain.taken_nonces.store(0, SeqCst);
+    chain.finalized_taken_nonces.store(0, SeqCst);
+    chain.known.lock().unwrap().push(recorded.clone());
+    let attempts = chain.send_attempts.load(SeqCst);
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    assert_eq!(
+        dead_seen(&pool, &key).await,
+        (false, None),
+        "the known look clears it"
+    );
+    assert_eq!(
+        chain.send_attempts.load(SeqCst),
+        attempts,
+        "nothing sent behind the free nonce"
+    );
+
+    chain.known.lock().unwrap().clear();
+    chain.taken_nonces.store(2, SeqCst);
+    chain.finalized_taken_nonces.store(2, SeqCst);
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/buy", &key, &body).await;
+    assert_eq!(status, 504, "a fresh first look, not a release: {reply}");
+    let row = recorded_purchase(&pool, &key).await;
+    assert_eq!((row.status.as_str(), row.tx_hash), ("sent", Some(recorded)));
+    assert_eq!(dead_seen(&pool, &key).await, (true, None));
+    assert_eq!(chain.send_attempts.load(SeqCst), attempts);
     delete_key(&pool, "broker_purchases", &key).await;
 }
 

@@ -6,7 +6,8 @@
 //! rewind. It is the native source `shop.collections` and `shop.items` are
 //! to be folded from, in place of the collections subgraph; until that
 //! projection exists the index only keeps the log, and its publication
-//! (`folded_block`) says the log is complete to that block.
+//! (`folded_block`) says the log is complete to that block. The walk runs on
+//! the node's Polygon chain, mainnet ([`POLYGON`]) or Amoy ([`AMOY`]).
 //!
 //! A window's address filter is fixed before its logs are read. A
 //! collection created inside a window emits its `initialize` events right
@@ -44,7 +45,7 @@ use super::chain_walk::{self, ChainIndex, ChainNet, INDEXER_COLLECTIONS, LogGrou
 use crate::chain_index::curations;
 use crate::chain_index::rpc::{BlockHeader, Rpc, RpcLog};
 
-/// The collection factories on Polygon (`CollectionFactory` and
+/// The collection factories on Polygon mainnet (`CollectionFactory` and
 /// `CollectionFactoryV3` under `matic` in `evm/addresses.json`) with the
 /// block the pinned collections subgraph starts each from
 /// (`decentraland/collections-graph` `config/matic.json` at ab6c586).
@@ -53,8 +54,47 @@ pub const FACTORIES: [(&str, u64); 2] = [
     ("0x3195e88ae10704b359764cb38e429d24f1c2f781", 28_121_692),
 ];
 
-/// The first factory's start: a full history begins here.
+/// The first mainnet factory's start: a full history begins here.
 pub const START_BLOCK: u64 = FACTORIES[0].1;
+
+/// One Polygon chain's collection factories, in deployment order, each with
+/// the block a full history of it starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Factories {
+    chain: i64,
+    contracts: &'static [(&'static str, u64)],
+}
+
+/// Polygon mainnet's [`FACTORIES`].
+pub const POLYGON: Factories = Factories {
+    chain: 137,
+    contracts: &FACTORIES,
+};
+
+/// Amoy's single `CollectionFactoryV3` (`amoy` in `evm/addresses.json`),
+/// from the same subgraph's `config/amoy.json` `address_factory_v3` and
+/// `startBlock_factory_v3` (`decentraland/collections-graph` at ab6c586).
+pub const AMOY: Factories = Factories {
+    chain: 80_002,
+    contracts: &[("0x802de0c509add2ee29de24de7225daaff4741c43", 5_763_249)],
+};
+
+impl Factories {
+    /// The factories of the Polygon chain `chain_id`, or `None` for a chain
+    /// that deploys none.
+    pub fn for_chain(chain_id: i64) -> Option<Self> {
+        [POLYGON, AMOY].into_iter().find(|f| f.chain == chain_id)
+    }
+
+    /// The first factory's start: a full history begins here.
+    pub fn start_block(self) -> u64 {
+        self.contracts[0].1
+    }
+
+    fn deployed(self, emitter: &str) -> bool {
+        self.contracts.iter().any(|(f, _)| *f == emitter)
+    }
+}
 
 /// List indexes one refresh reads at most: a size an endpoint misreports
 /// costs a bounded read, and a fresh node fills its lists over several
@@ -222,7 +262,11 @@ pub(super) fn text(s: String) -> String {
 /// One log as a row: `Ok(None)` for a topic the index does not walk, an
 /// error for a log of a walked topic that does not decode (the factories'
 /// collections share one ABI, so it is not data to skip).
-pub fn decode_log(log: &RpcLog, block_time: i64) -> anyhow::Result<Option<CollectionEvent>> {
+pub fn decode_log(
+    factories: Factories,
+    log: &RpcLog,
+    block_time: i64,
+) -> anyhow::Result<Option<CollectionEvent>> {
     let (block, index) = chain_walk::log_position(log);
     ensure!(
         block >= 0 && block != i64::MAX && (0..=i64::from(i32::MAX)).contains(&index),
@@ -256,7 +300,7 @@ pub fn decode_log(log: &RpcLog, block_time: i64) -> anyhow::Result<Option<Collec
     let event = match topic0 {
         Factory::ProxyCreated::SIGNATURE_HASH => {
             ensure!(
-                FACTORIES.iter().any(|(f, _)| *f == emitter),
+                factories.deployed(&emitter),
                 "ProxyCreated at block {block} log {index} from {emitter}, not a collection factory"
             );
             let e = Factory::ProxyCreated::decode_raw_log(topics, &data)
@@ -496,8 +540,8 @@ pub type Known = (String, Option<String>);
 /// The Polygon walk. `addresses` keeps, per pass, the hinted and walked
 /// collections; `filter` the collections the current window's groups took,
 /// for its `write` to check.
-#[derive(Default)]
 pub struct CollectionsIndex {
+    factories: Factories,
     addresses: Mutex<Option<Vec<Known>>>,
     filter: Mutex<HashSet<String>>,
     /// Whether its publication projects the log into `shop.collections`
@@ -517,17 +561,27 @@ struct CreationReads {
     timeout: std::time::Duration,
 }
 
+impl Default for CollectionsIndex {
+    fn default() -> Self {
+        Self::on(POLYGON, false)
+    }
+}
+
 impl CollectionsIndex {
-    /// The walk keeping the log alone.
+    /// The mainnet walk keeping the log alone.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The walk, projecting the log into the catalogue when `project`.
-    pub fn projecting(project: bool) -> Self {
+    /// The walk over `factories`' chain, projecting the log into the
+    /// catalogue when `project`.
+    pub fn on(factories: Factories, project: bool) -> Self {
         Self {
+            factories,
+            addresses: Mutex::default(),
+            filter: Mutex::default(),
             project,
-            ..Self::default()
+            reads: None,
         }
     }
 
@@ -580,8 +634,13 @@ impl CollectionsIndex {
 /// The groups of window `[_, to]` over `known` (address, factory): each
 /// factory deployed by `to` with `ProxyCreated`, and every collection of
 /// those factories (and every walked one) with the collection topics.
-pub fn groups_for(to: u64, known: &[Known]) -> (Vec<LogGroup>, HashSet<String>) {
-    let live: Vec<&str> = FACTORIES
+pub fn groups_for(
+    factories: Factories,
+    to: u64,
+    known: &[Known],
+) -> (Vec<LogGroup>, HashSet<String>) {
+    let live: Vec<&str> = factories
+        .contracts
         .iter()
         .filter(|(_, from)| *from <= to)
         .map(|(f, _)| *f)
@@ -621,8 +680,12 @@ impl ChainIndex for CollectionsIndex {
         ChainNet::Matic
     }
 
+    fn chain_id(&self) -> i64 {
+        self.factories.chain
+    }
+
     fn start_block(&self) -> u64 {
-        START_BLOCK
+        self.factories.start_block()
     }
 
     fn abandon(&self) {
@@ -661,7 +724,7 @@ impl ChainIndex for CollectionsIndex {
         _anchor: (u64, i64),
     ) -> anyhow::Result<Vec<LogGroup>> {
         let known = self.load(pool).await?;
-        let (groups, filter) = groups_for(to, &known);
+        let (groups, filter) = groups_for(self.factories, to, &known);
         *self.filter.lock() = filter;
         Ok(groups)
     }
@@ -679,7 +742,7 @@ impl ChainIndex for CollectionsIndex {
                 .get(&block)
                 .copied()
                 .with_context(|| format!("collections: no block time for block {block}"))?;
-            if let Some(row) = decode_log(log, time)? {
+            if let Some(row) = decode_log(self.factories, log, time)? {
                 rows.push(row);
             }
         }
@@ -796,7 +859,13 @@ impl ChainIndex for CollectionsIndex {
         if !self.project {
             return Ok(None);
         }
-        let out = super::collections_projection::project_in(conn, ChainNet::Matic, upto).await?;
+        let out = super::collections_projection::project_in(
+            conn,
+            ChainNet::Matic,
+            self.factories.chain,
+            upto,
+        )
+        .await?;
         if out.waiting > 0 {
             return Ok(Some(format!(
                 "{} walked matic collections wait for their creation read",
@@ -976,6 +1045,7 @@ fn refusals(answers: &[Answer]) -> Option<(usize, i64)> {
 /// answers. An index without an answer (none, a refusal, or not an address)
 /// fails the refresh, so no attempt walks on a list it could not read whole.
 pub async fn refresh_hints(
+    factories: Factories,
     pool: &PgPool,
     rpc: &Rpc<'_>,
     finalized: &BlockHeader,
@@ -986,7 +1056,8 @@ pub async fn refresh_hints(
     let final_hash = finalized.hash.clone();
     let at_final = at_block(&finalized.hash);
     let latest = json!("latest");
-    let size_calls: Vec<(String, Vec<u8>)> = FACTORIES
+    let size_calls: Vec<(String, Vec<u8>)> = factories
+        .contracts
         .iter()
         .map(|(f, _)| (f.to_string(), Factory::collectionsSizeCall {}.abi_encode()))
         .collect();
@@ -1006,8 +1077,11 @@ pub async fn refresh_hints(
     let final_sizes = eth_calls(rpc, &size_calls, &at_final).await?;
     let latest_sizes = eth_calls(rpc, &size_calls, &latest).await?;
     let mut lists = Vec::new();
-    for (((factory, _), final_size), latest_size) in
-        FACTORIES.iter().zip(final_sizes).zip(latest_sizes)
+    for (((factory, _), final_size), latest_size) in factories
+        .contracts
+        .iter()
+        .zip(final_sizes)
+        .zip(latest_sizes)
     {
         lists.push((
             *factory,
@@ -1410,6 +1484,47 @@ async fn block_hashes(rpc: &Rpc<'_>, heights: &[u64]) -> anyhow::Result<HashMap<
     Ok(out)
 }
 
+// A legacy hint can take its creation height. A recorded read also needs
+// the full walk to cover its read height and the creation to precede it.
+// Batch the requested groups, then update through the same eligibility index.
+// The statement-local map names the exact heap row we judged. A concurrently
+// replaced hint is checked on a later pass.
+const DECIDE_FACTORY_HINTS: &str = "
+WITH walk AS MATERIALIZED (
+    SELECT last_block FROM shop.chain_cursor WHERE network=$1 AND indexer=$2 AND full_history LIMIT 1
+), pending AS MATERIALIZED (
+    SELECT h.ctid AS tid, h.factory, h.idx, h.address, h.read_hash, h.read_block
+    FROM shop.collection_hint h WHERE h.network=$1 AND h.finalized IS TRUE AND h.verified IS FALSE
+      AND shop.collection_hint_proof_height(h.read_hash, h.read_block)
+          <= COALESCE((SELECT last_block::numeric FROM walk), '-Infinity'::numeric)
+), factories AS (
+    SELECT factory, array_agg((idx/32)::bigint) AS groups FROM pending
+    WHERE EXISTS (TABLE walk) GROUP BY factory
+), slots AS MATERIALIZED (
+    SELECT s.* FROM factories f CROSS JOIN LATERAL (
+        SELECT s.slot_group, s.addresses, s.blocks, s.factory FROM shop.collection_factory_slots s
+        WHERE s.network=$1 AND s.factory=f.factory AND s.slot_group=ANY(f.groups) OFFSET 0
+    ) s
+), proofs AS MATERIALIZED (
+    SELECT jsonb_object_agg(h.tid::text, s.blocks[h.idx%32+1]) AS by_tid
+    FROM pending h LEFT JOIN slots s ON s.factory=h.factory AND s.slot_group=h.idx/32
+        AND s.addresses[h.idx%32+1]=h.address
+        AND (h.read_hash IS NULL OR h.read_block IS NULL OR s.blocks[h.idx%32+1]<=h.read_block)
+), decided AS (
+    UPDATE shop.collection_hint h SET (verified, finalized, read_block, read_hash) = (
+        SELECT created IS NOT NULL, created IS NOT NULL,
+               CASE WHEN created IS NULL THEN NULL WHEN h.read_hash IS NULL OR h.read_block IS NULL
+                    THEN created ELSE h.read_block END,
+               CASE WHEN created IS NOT NULL THEN h.read_hash END
+        FROM (SELECT (p.by_tid->>h.ctid::text)::bigint AS created OFFSET 0) proof
+    ) FROM proofs p WHERE h.network=$1 AND h.finalized IS TRUE AND h.verified IS FALSE
+      AND shop.collection_hint_proof_height(h.read_hash, h.read_block)
+          <= COALESCE((SELECT last_block::numeric FROM walk), '-Infinity'::numeric)
+      AND p.by_tid ? h.ctid::text
+    RETURNING h.finalized
+)
+SELECT count(*) FROM decided WHERE NOT finalized";
+
 /// Checks the final factory list rows against the chain. Each keeps the
 /// height and hash of the finalized block it was read at ([`at_block`]);
 /// until it is `verified`:
@@ -1449,25 +1564,22 @@ pub async fn revalidate_reads(
 ) -> anyhow::Result<usize> {
     let net = ChainNet::Matic;
     let token = reads_token(pool, net).await?;
-    let walk: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT last_block, full_history FROM shop.chain_cursor WHERE indexer = $1 AND network = $2",
+    let walked: Option<i64> = sqlx::query_scalar(
+        "SELECT last_block FROM shop.chain_cursor WHERE indexer = $1 AND network = $2 AND full_history",
     )
     .bind(INDEXER_COLLECTIONS)
     .bind(net.db_name())
     .fetch_optional(pool)
     .await?;
-    let (walked, full) = walk.map_or((None, false), |(b, f)| (Some(b), f));
     // The heights the walk's log does not decide.
     let heights: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT read_block FROM shop.collection_hint \
-         WHERE network = $1 AND finalized AND NOT verified \
-           AND read_hash IS NOT NULL AND read_block >= 0 \
-           AND NOT ($3 AND read_block <= $2) \
+         WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
+           AND shop.collection_hint_proof_height(read_hash, read_block) > $2::bigint::numeric \
          ORDER BY read_block",
     )
     .bind(net.db_name())
-    .bind(walked.unwrap_or(-1))
-    .bind(full && walked.is_some())
+    .bind(walked.unwrap_or(-1).max(-1))
     .fetch_all(pool)
     .await?;
     let through: Option<i64> =
@@ -1496,7 +1608,8 @@ pub async fn revalidate_reads(
         let hashes = block_hashes(rpc, &ask).await?;
         let stored: Vec<(i64, String)> = sqlx::query_as(
             "SELECT DISTINCT read_block, read_hash FROM shop.collection_hint \
-             WHERE network = $1 AND finalized AND NOT verified AND read_block = ANY($2) AND read_hash IS NOT NULL",
+             WHERE network = $1 AND finalized IS TRUE AND verified IS FALSE \
+               AND shop.collection_hint_proof_height(read_hash, read_block) = ANY(($2::bigint[])::numeric[])",
         )
         .bind(net.db_name())
         .bind(&turn)
@@ -1522,114 +1635,18 @@ pub async fn revalidate_reads(
         );
         return Ok(0);
     }
-    macro_rules! demote {
-        () => {
-            "UPDATE shop.collection_hint h \
-             SET finalized = false, read_block = NULL, read_hash = NULL, verified = false "
-        };
-    }
-    macro_rules! legacy {
-        () => {
-            "(h.read_hash IS NULL OR h.read_block IS NULL)"
-        };
-    }
-    macro_rules! walked_through {
-        () => {
-            "h.read_hash IS NOT NULL AND h.read_block <= c.last_block"
-        };
-    }
-    // Both the pending-hint guard and the update use the same cursor snapshot.
-    macro_rules! pending {
-        ($read:expr) => {
-            concat!(
-                "h.network = $1 AND h.finalized AND NOT h.verified \
-                 AND c.indexer = $2 AND c.network = h.network AND c.full_history AND ",
-                $read
-            )
-        };
-    }
-    // A factory's list grows by one push per `createCollection`, right after
-    // the one `ProxyCreated` it emits, and nothing else writes it: slot i is
-    // the factory's i-th `ProxyCreated` in the walk's log. With CREATE2 an
-    // address may keep its identity on a branch that created it in another
-    // order, so the row's exact slot is checked, not the address alone.
-    // Keep the one-time guard above the whole window, including sort startup.
-    macro_rules! slots {
-        ($read:expr) => {
-            concat!(
-                "WITH slots AS MATERIALIZED (SELECT ranked.* FROM ( \
-                    SELECT e.account AS factory, e.contract_address AS address, e.block_number, \
-                           row_number() OVER (PARTITION BY e.account ORDER BY e.block_number, e.log_index) - 1 AS slot \
-                    FROM shop.collection_event e WHERE e.network = $1 AND e.kind = 'proxy_created' OFFSET 0 \
-                 ) ranked WHERE EXISTS (SELECT FROM shop.collection_hint h, shop.chain_cursor c WHERE ",
-                pending!($read),
-                ")) "
-            )
-        };
-    }
-    macro_rules! created {
-        () => {
-            "EXISTS (SELECT 1 FROM slots s \
-             WHERE s.factory = h.factory AND s.slot = h.idx AND s.address = h.address \
-               AND s.block_number <= h.read_block)"
-        };
-    }
-
-    // A row written before reads kept their block (an index already
-    // published) needs no read where the walk holds its slot: proven there,
-    // with the creation's block as its height, so a rewind below the
-    // creation undoes it.
-    sqlx::query(concat!(
-        slots!(legacy!()),
-        "UPDATE shop.collection_hint h SET verified = true, read_block = s.block_number \
-         FROM shop.chain_cursor c, slots s WHERE ",
-        pending!(legacy!()),
-        " AND s.factory = h.factory AND s.slot = h.idx AND s.address = h.address"
-    ))
-    .bind(net.db_name())
-    .bind(INDEXER_COLLECTIONS)
-    .execute(&mut *tx)
-    .await?;
-    let mut undone = sqlx::query(concat!(
-        demote!(),
-        "WHERE h.network = $1 AND h.finalized AND NOT h.verified AND ",
-        legacy!()
-    ))
-    .bind(net.db_name())
-    .execute(&mut *tx)
-    .await?
-    .rows_usize();
-    sqlx::query(concat!(
-        slots!(walked_through!()),
-        "UPDATE shop.collection_hint h SET verified = true ",
-        "FROM shop.chain_cursor c WHERE ",
-        pending!(walked_through!()),
-        " AND ",
-        created!()
-    ))
-    .bind(net.db_name())
-    .bind(INDEXER_COLLECTIONS)
-    .execute(&mut *tx)
-    .await?;
-    undone += sqlx::query(concat!(
-        slots!(walked_through!()),
-        demote!(),
-        "FROM shop.chain_cursor c WHERE ",
-        pending!(walked_through!()),
-        " AND NOT ",
-        created!()
-    ))
-    .bind(net.db_name())
-    .bind(INDEXER_COLLECTIONS)
-    .execute(&mut *tx)
-    .await?
-    .rows_usize();
+    let demoted: i64 = sqlx::query_scalar(DECIDE_FACTORY_HINTS)
+        .bind(net.db_name())
+        .bind(INDEXER_COLLECTIONS)
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut undone = usize::try_from(demoted)?;
     for (block, hash) in &left {
-        undone += sqlx::query(concat!(
-            demote!(),
-            "WHERE h.network = $1 AND h.finalized AND NOT h.verified \
-               AND h.read_block = $2 AND h.read_hash = $3"
-        ))
+        undone += sqlx::query(
+            "UPDATE shop.collection_hint h SET finalized = false, read_block = NULL, read_hash = NULL, verified = false \
+             WHERE h.network = $1 AND h.finalized IS TRUE AND h.verified IS FALSE \
+               AND shop.collection_hint_proof_height(h.read_hash, h.read_block) = $2::bigint::numeric AND h.read_hash = $3",
+        )
         .bind(net.db_name())
         .bind(block)
         .bind(hash)
@@ -1651,7 +1668,8 @@ pub async fn revalidate_reads(
     Ok(undone)
 }
 
-/// The gate before each attempt: the endpoint must serve Polygon (what it
+/// The gate before each attempt: the endpoint must serve `factories`' chain
+/// (what it
 /// reads is kept until a rewind or rebuild past it, or until the chain leaves
 /// the branch it was read on: [`revalidate_reads`], which runs first and
 /// fails the attempt if it cannot check); then the factories' lists at
@@ -1667,12 +1685,12 @@ pub async fn revalidate_reads(
 /// waits for the next interval; provisional indexes past them never hold
 /// it back (a window that walks a collection the filter lacks still fails).
 pub async fn gate(
+    factories: Factories,
     pool: &PgPool,
     rpc: &Rpc<'_>,
     graph: Option<super::curation_attestation::Graph<'_>>,
 ) -> anyhow::Result<Option<String>> {
-    let net = ChainNet::Matic;
-    super::ensure_chain(&chain_walk::RpcSource::new(*rpc), net.chain_id())
+    super::ensure_chain(&chain_walk::RpcSource::new(*rpc), factories.chain)
         .await
         .context("collections matic: the endpoint's chain")?;
     let finalized = rpc
@@ -1688,7 +1706,7 @@ pub async fn gate(
             "collections matic: reads of a branch the chain left are read again"
         );
     }
-    let hinted = refresh_hints(pool, rpc, &finalized)
+    let hinted = refresh_hints(factories, pool, rpc, &finalized)
         .await
         .context("collections matic: reading the factory lists")?;
     if hinted.added > 0 {
@@ -1787,6 +1805,16 @@ const TXS_PER_CHUNK: usize = 10;
 /// The share of a gate attempt the resolution's reads may take: the walk is
 /// never held longer for them.
 const CURATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A kept curation transaction's log as a row. Its topic is a curation
+/// kind's ([`tx_kind_topic`]), never a factory's `ProxyCreated`, so the
+/// chain's factories do not enter the decoding.
+pub(super) fn decode_curation_log(
+    log: &RpcLog,
+    block_time: i64,
+) -> anyhow::Result<Option<CollectionEvent>> {
+    decode_log(POLYGON, log, block_time)
+}
 
 /// The topic of each kind whose transaction is kept ([`curations::TX_KINDS`]).
 pub(super) fn tx_kind_topic(kind: &str) -> Option<String> {
@@ -1960,7 +1988,8 @@ fn reply_of(envelope: &Value) -> Reply {
 /// answer within [`REFUSAL_PENDING_FOR`] expires; a failed array (a transport
 /// error, an error status, a timeout) is no refusal.
 struct ArrayRefusals {
-    pending: BTreeMap<String, std::time::Instant>,
+    /// When each refusal was seen, on Tokio's clock, the one [`time_left`] reads.
+    pending: BTreeMap<String, tokio::time::Instant>,
     refusing: BTreeSet<String>,
 }
 
@@ -2044,7 +2073,7 @@ pub(super) async fn curation_envelopes(
                 array_refusals(|learned| {
                     learned
                         .pending
-                        .insert(url.to_string(), std::time::Instant::now())
+                        .insert(url.to_string(), tokio::time::Instant::now())
                 });
             } else {
                 array_refusals(|learned| learned.pending.remove(url));
@@ -3254,6 +3283,9 @@ pub(super) async fn curation_settlement(
 }
 
 #[cfg(test)]
+mod factory_slot_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(
         clippy::cast_possible_truncation,
@@ -3392,7 +3424,11 @@ mod tests {
     #[test]
     fn real_polygon_logs_decode_to_rows() {
         let logs = fixture();
-        let row = |block, index| decode_log(at(&logs, block, index), 7).unwrap().unwrap();
+        let row = |block, index| {
+            decode_log(POLYGON, at(&logs, block, index), 7)
+                .unwrap()
+                .unwrap()
+        };
         let created = row(97_707_994, 30);
         assert_eq!(
             (
@@ -3499,11 +3535,14 @@ mod tests {
         );
         // Transfer (the nft index's), BaseURI and the meta-transaction log.
         for (block, index) in [(97_751_770, 84), (97_707_994, 32), (97_751_770, 83)] {
-            assert_eq!(decode_log(at(&logs, block, index), 7).unwrap(), None);
+            assert_eq!(
+                decode_log(POLYGON, at(&logs, block, index), 7).unwrap(),
+                None
+            );
         }
         let rows = logs
             .iter()
-            .filter_map(|l| decode_log(l, 7).unwrap())
+            .filter_map(|l| decode_log(POLYGON, l, 7).unwrap())
             .count();
         assert_eq!(rows, 19);
     }
@@ -3514,7 +3553,7 @@ mod tests {
         let c = Address::repeat_byte(0xc1);
         let who = Address::repeat_byte(0xab);
         let decode = |data: LogData| {
-            decode_log(&rpc_log(&address(c), data, 9, 2), 1)
+            decode_log(POLYGON, &rpc_log(&address(c), data, 9, 2), 1)
                 .unwrap()
                 .unwrap()
         };
@@ -3623,6 +3662,7 @@ mod tests {
             contentHash: String::new(),
         };
         let added = decode_log(
+            POLYGON,
             &rpc_log(
                 &c,
                 Collection::AddItem {
@@ -3653,7 +3693,7 @@ mod tests {
         // The metadata's three bytes are the last word's first three.
         let at = bad_utf8.data.len() - 64;
         bad_utf8.data.replace_range(at..at + 2, "ff");
-        let rescue = decode_log(&bad_utf8, 1).unwrap().unwrap();
+        let rescue = decode_log(POLYGON, &bad_utf8, 1).unwrap().unwrap();
         assert_eq!(rescue.metadata.as_deref(), Some("\u{fffd}yz"));
 
         let foreign = rpc_log(
@@ -3667,7 +3707,7 @@ mod tests {
             2,
         );
         assert!(
-            decode_log(&foreign, 1)
+            decode_log(POLYGON, &foreign, 1)
                 .unwrap_err()
                 .to_string()
                 .contains("not a collection factory")
@@ -3683,7 +3723,7 @@ mod tests {
             3,
         );
         short.data.truncate(66);
-        assert!(decode_log(&short, 1).is_err());
+        assert!(decode_log(POLYGON, &short, 1).is_err());
     }
 
     #[test]
@@ -3702,7 +3742,7 @@ mod tests {
                 None,
             ),
         ];
-        let (groups, filter) = groups_for(FACTORIES[1].1 - 1, &known);
+        let (groups, filter) = groups_for(POLYGON, FACTORIES[1].1 - 1, &known);
         assert_eq!(groups[0].addresses, vec![FACTORIES[0].0.to_string()]);
         assert_eq!(
             groups[1].addresses,
@@ -3712,7 +3752,7 @@ mod tests {
             ]
         );
         assert_eq!(filter.len(), 2);
-        let (groups, filter) = groups_for(FACTORIES[1].1, &known);
+        let (groups, filter) = groups_for(POLYGON, FACTORIES[1].1, &known);
         assert_eq!(groups[0].addresses.len(), 2);
         assert_eq!(groups[1].addresses.len(), 3);
         assert!(filter.contains("0x00000000000000000000000000000000000000a3"));
@@ -3720,7 +3760,7 @@ mod tests {
             groups[1].topics[0].as_array().unwrap().len(),
             COLLECTION_TOPICS.len()
         );
-        let (groups, _) = groups_for(FACTORIES[0].1, &[]);
+        let (groups, _) = groups_for(POLYGON, FACTORIES[0].1, &[]);
         assert_eq!(groups.len(), 1, "no collection yet, no empty group");
     }
 
@@ -3938,6 +3978,77 @@ mod tests {
         assert_eq!(
             left, 11,
             "the older collection's two rows and the nine of the creation up to its approval"
+        );
+    }
+
+    /// The Amoy walk reads Amoy's own factory, from the block its history
+    /// starts at, and binds its cursor to Amoy's chain: a full history on
+    /// 80002. The mainnet walk refuses that factory's creations.
+    #[tokio::test]
+    async fn the_amoy_walk_binds_a_full_history_to_amoys_chain() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let factory = AMOY.contracts[0].0;
+        let from = AMOY.start_block();
+        let created = "0x00000000000000000000000000000000000000c1";
+        sqlx::query("INSERT INTO shop.collection_hint (network, factory, idx, address, finalized) VALUES ('matic', $1, 0, $2, true)")
+            .bind(factory)
+            .bind(created)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let proxy = rpc_log(
+            factory,
+            Factory::ProxyCreated {
+                _address: created.parse().unwrap(),
+                _salt: B256::ZERO,
+            }
+            .encode_log_data(),
+            from + 10,
+            0,
+        );
+        let chain = Chain {
+            logs: vec![
+                proxy.clone(),
+                rpc_log(
+                    created,
+                    Collection::SetApproved {
+                        _previousValue: false,
+                        _newValue: true,
+                    }
+                    .encode_log_data(),
+                    from + 11,
+                    0,
+                ),
+            ],
+            finalized: from + 20,
+        };
+        let settings = chain_walk::IndexSettings {
+            collections_enabled: true,
+            requests_per_pass: 1_000,
+            ..Default::default()
+        };
+        let ix = CollectionsIndex::on(AMOY, true);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        let cursor = chain_walk::cursor(&pool, INDEXER_COLLECTIONS, ChainNet::Matic)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (cursor.chain_id, cursor.full_history, cursor.start_block),
+            (Some(AMOY.chain), true, from as i64)
+        );
+        assert_eq!(
+            kinds(&pool).await,
+            [("proxy_created", 1), ("set_approved", 1)].map(|(k, n)| (k.to_string(), n))
+        );
+        assert!(
+            decode_log(POLYGON, &proxy, 1).is_err(),
+            "the mainnet walk takes no creation from Amoy's factory"
         );
     }
 
@@ -4188,7 +4299,7 @@ mod tests {
         )
         .await;
         let http = crate::http::Outbound::for_tests();
-        let refreshed = refresh_hints(&pool, &Rpc::at(&http, &url), &final_at(100))
+        let refreshed = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
             .await
             .unwrap();
         assert_eq!((refreshed.added, refreshed.remaining), (1, 0));
@@ -4343,7 +4454,7 @@ mod tests {
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
         let before = reads_token(&pool, ChainNet::Matic).await.unwrap();
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_ne!(
             reads_token(&pool, ChainNet::Matic).await.unwrap(),
             before,
@@ -4449,7 +4560,9 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         assert_eq!(
-            gate(&pool, &Rpc::at(&http, &url), None).await.unwrap(),
+            gate(POLYGON, &pool, &Rpc::at(&http, &url), None)
+                .await
+                .unwrap(),
             None
         );
         let hints: Vec<(String, Option<i64>, Option<String>)> = sqlx::query_as(
@@ -4476,7 +4589,7 @@ mod tests {
         hint_read(&pool, 0, OLDER, 97_000_000, &below).await;
         hint_read(&pool, 1, CREATED, 97_000_000, &below).await;
         let settings = walk_settings();
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(POLYGON, true);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         let pass = |finalized| {
             let chain = Chain {
@@ -4527,12 +4640,13 @@ mod tests {
                 &pool,
                 &owner,
                 ChainNet::Matic,
+                POLYGON.chain,
                 97_895_000,
             )
             .await
             .unwrap()
         };
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_eq!(seeds().await, vec![], "nothing walked to read yet");
         let summaries: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.curation_status")
             .fetch_one(&pool)
@@ -4549,7 +4663,7 @@ mod tests {
             None,
             "walked, waiting for its creation read"
         );
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_eq!(
             seeds().await,
             vec![(
@@ -4638,7 +4752,7 @@ mod tests {
         let below = header(97_000_000).hash;
         hint_read(&pool, 0, OLDER, 97_000_000, &below).await;
         let settings = walk_settings();
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(POLYGON, true);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         let first = Chain {
             logs: fixture(),
@@ -4825,7 +4939,7 @@ mod tests {
         .await;
         let settings = walk_settings();
         let ix =
-            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         assert_eq!(
@@ -4906,7 +5020,7 @@ mod tests {
         let url = fake_rpc(answers.clone(), Batches::Upto(100), Arc::default()).await;
         let http = crate::http::Outbound::for_tests();
         let settings = walk_settings();
-        let ix = CollectionsIndex::projecting(true).reading(http.clone(), url);
+        let ix = CollectionsIndex::on(POLYGON, true).reading(http.clone(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let standing_key = priced_read(&pool)
@@ -4934,7 +5048,7 @@ mod tests {
             "the standing publication serves"
         );
 
-        let silent = CollectionsIndex::projecting(true)
+        let silent = CollectionsIndex::on(POLYGON, true)
             .reading(http.clone(), silent_rpc().await)
             .reading_within(std::time::Duration::from_millis(300));
         let started = std::time::Instant::now();
@@ -5214,7 +5328,7 @@ mod tests {
         .await;
         let settings = walk_settings();
         let ix =
-            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let watched = "0x00000000000000000000000000000000000000e1";
@@ -5325,7 +5439,7 @@ mod tests {
         .await;
         let settings = walk_settings();
         let ix =
-            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+            CollectionsIndex::on(POLYGON, true).reading(crate::http::Outbound::for_tests(), url);
         let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
         published_before_the_creation(&pool, &ix, &settings, &owner).await;
         let before = standing(&pool).await;
@@ -5382,7 +5496,7 @@ mod tests {
             return;
         };
         sqlx::raw_sql(
-            "DROP INDEX shop.collection_hint_pending_idx;
+            "DROP INDEX shop.collection_hint_pending_proof_idx;
              INSERT INTO shop.collection_hint(network, factory, idx, address, finalized, verified)
              VALUES ('matic','f',0,'a',true,false), ('matic','f',1,'b',true,true)",
         )
@@ -5394,8 +5508,14 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        let index =
-            crate::db::schema_migrate::Object::Index("shop.collection_hint_pending_idx".into());
+        let raw_index: i64 =
+            sqlx::query_scalar("SELECT 'shop.collection_hint_pending_idx'::regclass::oid::bigint")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let index = crate::db::schema_migrate::Object::Index(
+            "shop.collection_hint_pending_proof_idx".into(),
+        );
         for should_create in [true, false] {
             let migration = crate::db::schema_migrate::migrate(
                 &pool,
@@ -5407,13 +5527,14 @@ mod tests {
             assert_eq!(migration.created.contains(&index), should_create);
             let (valid, keys, predicate): (bool, String, String) = sqlx::query_as(
                 "SELECT indisvalid, pg_get_indexdef(indexrelid), pg_get_expr(indpred, indrelid)
-                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_idx'::regclass",
+                 FROM pg_index WHERE indexrelid='shop.collection_hint_pending_proof_idx'::regclass AND 'shop.collection_hint_pending_idx'::regclass::oid::bigint = $1",
             )
+            .bind(raw_index)
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert!(valid && keys.contains("(network, read_block)"));
-            assert_eq!(predicate, "(finalized AND (NOT verified))");
+            assert!(valid && keys.contains("collection_hint_proof_height(read_hash, read_block)"));
+            assert_eq!(predicate, "((finalized IS TRUE) AND (verified IS FALSE))");
             let after: Vec<Value> = sqlx::query_scalar(read_hints)
                 .fetch_all(&pool)
                 .await
@@ -5623,6 +5744,17 @@ mod tests {
                 (elsewhere.to_string(), false, false, None)
             ]
         );
+        let mut tx = pool.begin().await.unwrap();
+        ix.rewind(&mut tx, 97_707_993).await.unwrap();
+        tx.commit().await.unwrap();
+        let after_rewind: (bool, bool, Option<i64>) = sqlx::query_as(
+            "SELECT finalized, verified, read_block FROM shop.collection_hint WHERE address = $1",
+        )
+        .bind(CREATED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(after_rewind, (false, false, None));
     }
 
     /// With CREATE2 an address keeps its identity on a branch that created
@@ -5707,7 +5839,9 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         assert_eq!(
-            gate(&pool, &Rpc::at(&http, &url), None).await.unwrap(),
+            gate(POLYGON, &pool, &Rpc::at(&http, &url), None)
+                .await
+                .unwrap(),
             None
         );
         let finals: Vec<(i32, String)> = sqlx::query_as(
@@ -5794,7 +5928,7 @@ mod tests {
         ];
         for attempt in 0..2 {
             assert_eq!(
-                gate(&pool, &rpc, None).await.unwrap(),
+                gate(POLYGON, &pool, &rpc, None).await.unwrap(),
                 None,
                 "attempt {attempt}"
             );
@@ -6049,7 +6183,7 @@ mod tests {
             .unwrap()
         };
         // v2's index 1 does not answer: the attempt fails, the read hints stay.
-        let err = gate(&pool, &rpc, None).await.unwrap_err();
+        let err = gate(POLYGON, &pool, &rpc, None).await.unwrap_err();
         assert!(format!("{err:#}").contains(&format!("{v2}[1]")), "{err:#}");
         let seeded: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.collection_seed")
             .fetch_one(&pool)
@@ -6060,7 +6194,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert(call_key(v2, nth(1), "0x64"), addr(c));
-        assert_eq!(gate(&pool, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &pool, &rpc, None).await.unwrap(), None);
         assert_eq!(
             hints().await,
             vec![
@@ -6090,7 +6224,7 @@ mod tests {
             .unwrap()
             .insert(call_key(v3, nth(1), "latest"), addr(d));
         assert_eq!(
-            refresh_hints(&pool, &rpc, &final_at(100))
+            refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
                 .await
                 .unwrap()
                 .added,
@@ -6106,7 +6240,7 @@ mod tests {
             .unwrap()
             .insert(call_key(v3, nth(1), "0x64"), addr(d));
         assert_eq!(
-            refresh_hints(&pool, &rpc, &final_at(100))
+            refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
                 .await
                 .unwrap()
                 .added,
@@ -6129,7 +6263,7 @@ mod tests {
         // Every list final up to the finalized block: only the four sizes.
         let before = seen.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            refresh_hints(&pool, &rpc, &final_at(100))
+            refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
                 .await
                 .unwrap()
                 .added,
@@ -6170,7 +6304,7 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let err = gate(&pool, &rpc, None).await.unwrap_err();
+        let err = gate(POLYGON, &pool, &rpc, None).await.unwrap_err();
         assert!(
             format!("{err:#}").contains(&format!("{v2}[450]")),
             "{err:#}"
@@ -6185,19 +6319,19 @@ mod tests {
             addr(&format!("0x{:040x}", 0x1000 + 450)),
         );
         assert_eq!(
-            gate(&pool, &rpc, None).await.unwrap(),
+            gate(POLYGON, &pool, &rpc, None).await.unwrap(),
             None,
             "201 left: one attempt"
         );
         assert_eq!(count().await, total as i64);
 
         let fresh = crate::db::scratch::isolated_pool(2).await.unwrap();
-        let waiting = gate(&fresh, &rpc, None).await.unwrap();
+        let waiting = gate(POLYGON, &fresh, &rpc, None).await.unwrap();
         assert_eq!(
             waiting.as_deref(),
             Some("collections matic: 200 factory list indexes still to read")
         );
-        assert_eq!(gate(&fresh, &rpc, None).await.unwrap(), None);
+        assert_eq!(gate(POLYGON, &fresh, &rpc, None).await.unwrap(), None);
     }
 
     /// A size no list reaches fails the refresh at once, before any index
@@ -6227,7 +6361,7 @@ mod tests {
             .await;
             let http = crate::http::Outbound::for_tests();
             let started = std::time::Instant::now();
-            let err = refresh_hints(&pool, &Rpc::at(&http, &url), &final_at(100))
+            let err = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
                 .await
                 .unwrap_err();
             assert!(started.elapsed() < std::time::Duration::from_secs(2));
@@ -6283,20 +6417,24 @@ mod tests {
         .await;
         let http = crate::http::Outbound::for_tests();
         let rpc = Rpc::at(&http, &url);
-        let first = refresh_hints(&pool, &rpc, &final_at(100)).await.unwrap();
+        let first = refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap();
         assert_eq!(
             (first.remaining, first.provisional_unread),
             (200, tail as usize),
             "v2's 600 and 400 of v3's: every final read before a provisional one"
         );
-        let second = refresh_hints(&pool, &rpc, &final_at(100)).await.unwrap();
+        let second = refresh_hints(POLYGON, &pool, &rpc, &final_at(100))
+            .await
+            .unwrap();
         assert_eq!(
             (second.remaining, second.provisional_unread),
             (0, tail as usize - 800)
         );
         for _ in 0..2 {
             assert_eq!(
-                gate(&pool, &rpc, None).await.unwrap(),
+                gate(POLYGON, &pool, &rpc, None).await.unwrap(),
                 None,
                 "the final lists are whole"
             );
@@ -6346,7 +6484,7 @@ mod tests {
         )
         .await;
         let http = crate::http::Outbound::for_tests();
-        let refreshed = refresh_hints(&pool, &Rpc::at(&http, &url), &final_at(100))
+        let refreshed = refresh_hints(POLYGON, &pool, &Rpc::at(&http, &url), &final_at(100))
             .await
             .unwrap();
         assert_eq!((refreshed.added, refreshed.remaining), (1, 0));
@@ -6437,7 +6575,9 @@ mod tests {
         });
         let http = crate::http::Outbound::for_tests();
         let url = format!("http://{addr}");
-        let err = gate(&pool, &Rpc::at(&http, &url), None).await.unwrap_err();
+        let err = gate(POLYGON, &pool, &Rpc::at(&http, &url), None)
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("chain"), "{err:#}");
         let hints: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.collection_hint")
             .fetch_one(&pool)
@@ -6469,7 +6609,7 @@ mod tests {
             .filter_map(|log| {
                 let block = chain_walk::log_position(log).0;
                 let time = times[block.to_string()].as_i64().unwrap_or(block);
-                decode_log(log, time).unwrap()
+                decode_log(POLYGON, log, time).unwrap()
             })
             .collect()
     }
@@ -6496,9 +6636,32 @@ mod tests {
             .collect()
     }
 
+    /// When a fake endpoint's delayed replies are due, told to a test that
+    /// moves a paused clock to each ([`on_replies`]).
+    #[derive(Default)]
+    struct Due(std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<tokio::time::Instant>>>);
+
+    impl Due {
+        /// Waits `ms` on Tokio's clock, having told the test listening, if
+        /// any, when the wait ends.
+        async fn wait(&self, ms: u64) {
+            if ms == 0 {
+                return;
+            }
+            let due = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+            let listening = self.0.lock().unwrap().clone();
+            if let Some(listening) = listening {
+                let _ = listening.send(due);
+            }
+            tokio::time::sleep_until(due).await;
+        }
+    }
+
     /// The chain behind [`curation_rpc`].
     #[derive(Default)]
     struct CurationChain {
+        /// When its delayed replies are due.
+        due: Due,
         /// A barrier every request naming block 97,780,435 waits at: the
         /// reads of two attempts made at once.
         empty_meet: std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
@@ -6701,10 +6864,10 @@ mod tests {
                     .into_response();
             }
             if body.is_array() && chain.batchless.load(Ordering::SeqCst) {
-                let delay = chain.refusal_delay.load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
+                chain
+                    .due
+                    .wait(chain.refusal_delay.load(Ordering::SeqCst))
+                    .await;
                 return Json(json!([])).into_response();
             }
             let poisoned = requests.iter().any(|r| {
@@ -6740,10 +6903,7 @@ mod tests {
             if poisoned || stalled {
                 return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            let delay = chain.delay_ms.load(Ordering::SeqCst);
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
+            chain.due.wait(chain.delay_ms.load(Ordering::SeqCst)).await;
             if requests.iter().any(|r| r["method"] == "eth_getLogs") {
                 let meanwhile = chain.meanwhile.lock().unwrap().take();
                 if let Some((pool, statements)) = meanwhile {
@@ -7417,9 +7577,71 @@ mod tests {
         assert!((2..12).contains(&passes[0]), "{passes:?}");
     }
 
+    /// Runs `work` on a paused clock that moves only when an endpoint
+    /// announces a request it holds, by what `step` makes of the instant the
+    /// clock paused at and the announcement, and how far the clock moved.
+    /// `work` first runs at that instant, so a deadline it takes then and an
+    /// end `step` measures from the same instant agree exactly, however long
+    /// the runner took to pause the clock. A blocking task in flight keeps
+    /// Tokio from moving the clock itself while PostgreSQL or a loopback
+    /// request does real I/O, and bounds the whole run, every held request
+    /// alike, to a minute.
+    async fn held_clock<A, T>(
+        announced: &mut tokio::sync::mpsc::UnboundedReceiver<A>,
+        mut step: impl FnMut(tokio::time::Instant, A) -> std::time::Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> (T, std::time::Duration) {
+        let (release, guard) = std::sync::mpsc::channel::<()>();
+        let mut watchdog = tokio::task::spawn_blocking(move || {
+            guard.recv_timeout(std::time::Duration::from_secs(60))
+        });
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        tokio::pin!(work);
+        let out = loop {
+            tokio::select! {
+                out = &mut work => break out,
+                Some(announcement) = announced.recv() => {
+                    tokio::time::advance(step(start, announcement)).await;
+                }
+                _ = &mut watchdog => panic!("a held request was never released"),
+            }
+        };
+        let moved = start.elapsed();
+        tokio::time::resume();
+        drop(release);
+        assert!(matches!(
+            watchdog.await.unwrap(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+        (out, moved)
+    }
+
+    /// `work` on a [`held_clock`] that moves to each reply the endpoints'
+    /// [`Due`]s announce, a tick past it: timers fire on whole milliseconds,
+    /// rounded up. A reply then takes its time on that clock alone, however
+    /// slow the runner.
+    async fn on_replies<T>(dues: &[&Due], work: impl std::future::Future<Output = T>) -> T {
+        let (announce, mut announced) = tokio::sync::mpsc::unbounded_channel();
+        for due in dues {
+            *due.0.lock().unwrap() = Some(announce.clone());
+        }
+        let (out, _) = held_clock(
+            &mut announced,
+            |_, at: tokio::time::Instant| {
+                (at + std::time::Duration::from_millis(1))
+                    .saturating_duration_since(tokio::time::Instant::now())
+            },
+            work,
+        )
+        .await;
+        for due in dues {
+            *due.0.lock().unwrap() = None;
+        }
+        out
+    }
+
     /// Advance only when the mock has received an RPC that will never reply.
-    /// The blocking guard prevents Tokio from advancing timers while PostgreSQL
-    /// or a healthy loopback request is doing real I/O.
     async fn resolve_with_held_requests(
         pool: &PgPool,
         rpc: &Rpc<'_>,
@@ -7429,37 +7651,31 @@ mod tests {
 
         let (held, mut requests) = tokio::sync::mpsc::unbounded_channel();
         *chain.held_stall.lock().unwrap() = Some(held);
-        let (release, guard) = std::sync::mpsc::channel::<()>();
-        let watchdog =
-            tokio::task::spawn_blocking(move || guard.recv_timeout(Duration::from_secs(60)));
-        tokio::time::pause();
-        let start = Instant::now();
         let budget = CURATION_BUDGET;
         let tick = Duration::from_millis(1);
-        // Leave the last tenth of the gate for saving the observed outcomes.
-        let reads_end = start + budget - budget / 10 + tick;
-        let pass = resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget);
-        tokio::pin!(pass);
-        tokio::pin!(watchdog);
-        let resolved = loop {
-            tokio::select! {
-                result = &mut pass => break result.unwrap(),
-                Some(()) = requests.recv() => {
-                    let step = (budget / 3 + tick).min(reads_end.saturating_duration_since(Instant::now()));
-                    assert!(!step.is_zero(), "another RPC started after the read budget");
-                    tokio::time::advance(step).await;
-                }
-                _ = &mut watchdog => panic!("the resolver never released a held RPC"),
-            }
-        };
-        let elapsed = start.elapsed();
+        let (resolved, elapsed) = held_clock(
+            &mut requests,
+            |paused, ()| {
+                // Leave the last tenth of the gate for saving the observed
+                // outcomes. The gate runs from the paused instant, as the
+                // resolver's deadline does: an end taken off the running
+                // clock before the pause falls short of the resolver's by
+                // however long the runner took to pause it, and a held
+                // request waiting for the resolver's end is never released.
+                let reads_end = paused + budget - budget / 10 + tick;
+                let step =
+                    (budget / 3 + tick).min(reads_end.saturating_duration_since(Instant::now()));
+                assert!(!step.is_zero(), "another RPC started after the read budget");
+                step
+            },
+            resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget),
+        )
+        .await;
         assert!(
             elapsed > Duration::ZERO && elapsed <= budget,
             "held the gate for {elapsed:?}"
         );
-        tokio::time::resume();
-        drop(release);
-        resolved
+        resolved.unwrap()
     }
 
     /// An endpoint that stalls (each answer longer than the whole budget)
@@ -7866,6 +8082,8 @@ mod tests {
     /// block hashes it names by height, and how it misbehaves.
     #[derive(Default)]
     struct GraphChain {
+        /// When its delayed replies are due.
+        due: Due,
         /// A height whose `_meta` it refuses, with GraphQL errors, in any
         /// query naming it (0: none).
         refuse_height: std::sync::atomic::AtomicU64,
@@ -7926,10 +8144,10 @@ mod tests {
                     }
                 }
             }
-            let delay = chain.read_delay.load(Ordering::SeqCst);
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
+            chain
+                .due
+                .wait(chain.read_delay.load(Ordering::SeqCst))
+                .await;
             if chain.stall.load(Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
@@ -8761,6 +8979,48 @@ mod tests {
             (rowless.rowless, rowless.unresolved),
             (3, 0),
             "row-less only"
+        );
+    }
+
+    /// The pre-upgrade window follows the chain the walk is bound to: a
+    /// block below mainnet's rescue start is debt on 137, and none on Amoy,
+    /// whose own walk starts below it and wrote the row itself.
+    #[tokio::test]
+    async fn the_repair_window_follows_the_walked_chain() {
+        use super::super::curation_attestation::warn_without_source;
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.collection_event \
+                 (network, block_number, log_index, block_time, kind, contract_address, flag) \
+             VALUES ('matic', 10000000, 0, 1, 'set_approved', $1, true)",
+        )
+        .bind(CREATED)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let bound_to = |chain: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO shop.chain_cursor \
+                         (indexer, network, start_block, last_block, full_history, chain_id) \
+                     VALUES ('collections', 'matic', 1, 10000000, true, $1) \
+                     ON CONFLICT (indexer, network) DO UPDATE SET chain_id = EXCLUDED.chain_id",
+                )
+                .bind(chain)
+                .execute(&pool)
+                .await
+                .unwrap();
+                warn_without_source(&pool).await
+            }
+        };
+        assert_eq!(bound_to(137).await.map(|c| c.rowless), Some(1));
+        assert_eq!(
+            bound_to(80_002).await,
+            None,
+            "Amoy's walk starts below that block and wrote its row"
         );
     }
 
@@ -9977,6 +10237,7 @@ mod tests {
     /// One request goes plain: an endpoint without batches, whose refusal of
     /// a batch takes as long as a request, settles a lone negative whose
     /// height is already kept, one block a round, in one attempt's window.
+    /// Its replies take their time on a paused clock ([`on_replies`]).
     #[tokio::test]
     async fn a_single_request_goes_plain() {
         use std::{sync::atomic::Ordering, time::Duration};
@@ -10013,13 +10274,16 @@ mod tests {
         chain.refusal_delay.store(135, Ordering::SeqCst);
         chain.delay_ms.store(135, Ordering::SeqCst);
         chain.sends.store(0, Ordering::SeqCst);
-        let done = repair_within(
-            &pool,
-            &rpc_url,
-            &graph_url,
-            1000,
-            usize::MAX,
-            Duration::from_millis(600),
+        let done = on_replies(
+            &[&chain.due],
+            repair_within(
+                &pool,
+                &rpc_url,
+                &graph_url,
+                1000,
+                usize::MAX,
+                Duration::from_millis(600),
+            ),
         )
         .await;
         assert_eq!(done.negatives, 1, "{done:?}");
@@ -10032,9 +10296,10 @@ mod tests {
     }
 
     /// Every phase finishes with one network call an attempt. Each call (a
-    /// subgraph read, an RPC request, a refused batch) takes 170 ms, 30 ms
-    /// under its cap (half the budget), so an attempt's 320 ms window fits
-    /// exactly one. The
+    /// subgraph read, an RPC request, a refused batch) takes 170 ms on a
+    /// paused clock ([`on_replies`]), 30 ms under its cap (half the budget),
+    /// so an attempt's 320 ms window fits exactly one, and none backs the
+    /// repair off. The
     /// pin, the pages, the positives' logs and transactions, and the
     /// negative's height, log and transaction then each complete within a
     /// bounded number of attempts, because each kept what its call read. On
@@ -10090,13 +10355,11 @@ mod tests {
                     attempts <= bound,
                     "{endpoint}, {events}: unfinished after {bound} attempts"
                 );
-                // A reply a noisy runner delays past the cap backs the
-                // repair off; that costs an attempt, not the run.
-                sqlx::query("UPDATE shop.curation_attestation SET retry_after = NULL")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+                on_replies(
+                    &[&chain.due, &graph.due],
+                    repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget),
+                )
+                .await;
             }
             let disputes: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM shop.curation_disagreement")
@@ -10467,7 +10730,8 @@ mod tests {
 
     /// A scan pinned again after three failed attempts keeps that pin while
     /// its pages are read, even when every attempt is cut by its budget
-    /// (170 ms subgraph reads in a 320 ms window, one page an attempt): the
+    /// (170 ms subgraph reads in a 320 ms window, one page an attempt, on a
+    /// paused clock: [`on_replies`]): the
     /// new pin starts from no failures, so it is not pinned again on the
     /// next attempt, and the scan completes under one scan id.
     #[tokio::test]
@@ -10503,13 +10767,16 @@ mod tests {
         while confirmed < 3 {
             attempts += 1;
             assert!(attempts <= 14, "unfinished after 14 attempts");
-            confirmed += repair_within(
-                &pool,
-                &rpc_url,
-                &new,
-                1,
-                usize::MAX,
-                Duration::from_millis(400),
+            confirmed += on_replies(
+                &[&served.due],
+                repair_within(
+                    &pool,
+                    &rpc_url,
+                    &new,
+                    1,
+                    usize::MAX,
+                    Duration::from_millis(400),
+                ),
             )
             .await
             .confirmed;
@@ -13253,19 +13520,44 @@ mod tests {
     }
 
     /// An endpoint that refused an array and answers a plain request in a
-    /// later call (the plain request after the refusal cut by the deadline,
-    /// with 185 ms replies in a 320 ms window) refuses arrays all the same:
-    /// the next group goes plain. An array answered in between, or a plain
-    /// request that fails (the endpoint down, not refusing), clears the
-    /// pending refusal, and a plain answer after it has expired (two seconds
-    /// in tests) promotes nothing. An array that fails (a 502) is no refusal
-    /// at all, whatever plain answers follow.
+    /// later call (the plain request after the refusal cut by the deadline)
+    /// refuses arrays all the same: the next group goes plain. An array
+    /// answered in between, or a plain request that fails (the endpoint down,
+    /// not refusing), clears the pending refusal, and a plain answer after it
+    /// has expired (two seconds in tests) promotes nothing. An array that
+    /// fails (a 502) is no refusal at all, whatever plain answers follow.
+    ///
+    /// Every reply comes at once on a paused clock, which moves only when the
+    /// first call's plain request is held: no runner is slow enough to turn a
+    /// refusal or an answer into a cut. The window is shorter than the cap, so
+    /// the held request is cut by the deadline, as an attempt's last call is.
+    /// A refusal stays pending on the same clock, so the late case moves it
+    /// past those two seconds and no bound is left in real time.
     #[tokio::test]
     async fn a_refused_array_is_remembered_across_attempts() {
-        use std::{
-            sync::atomic::Ordering,
-            time::{Duration, Instant},
-        };
+        use std::sync::atomic::Ordering;
+        use tokio::time::{Duration, Instant};
+        type Watchdog = tokio::task::JoinHandle<Result<(), std::sync::mpsc::RecvTimeoutError>>;
+        /// `call`, moving the clock a tick past `window` whenever the endpoint
+        /// holds a request, so that the call's deadline cuts it. Timers fire on
+        /// whole milliseconds, rounded up: the extra tick reaches the deadline.
+        async fn advanced_past_held<T>(
+            held: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+            watchdog: &mut Watchdog,
+            window: Duration,
+            call: impl std::future::Future<Output = T>,
+        ) -> T {
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    out = &mut call => return out,
+                    Some(()) = held.recv() => {
+                        tokio::time::advance(window + Duration::from_millis(1)).await;
+                    }
+                    _ = &mut *watchdog => panic!("a held request was never cut"),
+                }
+            }
+        }
         let fixture = curation_fixture();
         let requests = [
             (
@@ -13277,7 +13569,17 @@ mod tests {
                 json!(["0x5d402d3", "0x0"]),
             ),
         ];
-        let (cap, window) = (Duration::from_millis(200), Duration::from_millis(320));
+        // The two requests' blocks, 0x5d348b8 and 0x5d402d3.
+        let blocks = [97_732_792, 97_780_435];
+        let (cap, window) = (Duration::from_millis(400), Duration::from_millis(320));
+        let deadline = || (Instant::now() + window).into_std();
+        // A blocking task in flight keeps Tokio from moving the paused clock
+        // while a loopback request does real I/O: only a held request moves it.
+        let (release, guard) = std::sync::mpsc::channel::<()>();
+        let mut watchdog: Watchdog = tokio::task::spawn_blocking(move || {
+            guard.recv_timeout(std::time::Duration::from_secs(60))
+        });
+        tokio::time::pause();
         for case in [
             "refused, then answered plainly",
             "refused, then an array answered",
@@ -13287,29 +13589,36 @@ mod tests {
         ] {
             let (url, chain) =
                 curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let (announce, mut held) = tokio::sync::mpsc::unbounded_channel();
+            *chain.held_stall.lock().unwrap() = Some(announce);
             if case == "an array failed, then answered plainly" {
                 chain.arrays_fail.store(true, Ordering::SeqCst);
             } else {
                 chain.batchless.store(true, Ordering::SeqCst);
             }
-            chain.refusal_delay.store(185, Ordering::SeqCst);
-            chain.delay_ms.store(185, Ordering::SeqCst);
             let http = crate::http::Outbound::for_tests();
             let rpc = Rpc::at(&http, &url);
-            let first = curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            chain.tx_stalled.lock().unwrap().extend(blocks);
+            let first = advanced_past_held(
+                &mut held,
+                &mut watchdog,
+                window,
+                curation_envelopes(&rpc, &requests, deadline(), cap),
+            )
+            .await;
+            chain.tx_stalled.lock().unwrap().clear();
             if case == "an array failed, then answered plainly" {
                 chain.arrays_fail.store(false, Ordering::SeqCst);
             } else {
                 assert!(first.iter().all(|r| matches!(r, Reply::Untried)), "{case}");
             }
             if case == "refused, then answered plainly too late" {
-                tokio::time::sleep(Duration::from_millis(2_100)).await;
+                tokio::time::advance(REFUSAL_PENDING_FOR + Duration::from_millis(100)).await;
                 chain.batchless.store(false, Ordering::SeqCst);
             }
             if case == "refused, then an array answered" {
                 chain.batchless.store(false, Ordering::SeqCst);
-                let answered =
-                    curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+                let answered = curation_envelopes(&rpc, &requests, deadline(), cap).await;
                 assert!(
                     answered.iter().all(|r| matches!(r, Reply::Answer(_))),
                     "{case}"
@@ -13317,17 +13626,15 @@ mod tests {
             }
             if case == "refused, then a plain request failed" {
                 chain.down.store(true, Ordering::SeqCst);
-                let failed =
-                    curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+                let failed = curation_envelopes(&rpc, &requests[..1], deadline(), cap).await;
                 assert!(matches!(failed[0], Reply::Failed), "{case}");
                 chain.down.store(false, Ordering::SeqCst);
                 chain.batchless.store(false, Ordering::SeqCst);
             }
-            let single =
-                curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+            let single = curation_envelopes(&rpc, &requests[..1], deadline(), cap).await;
             assert!(matches!(single[0], Reply::Answer(_)), "{case}");
             let arrays = chain.arrays.load(Ordering::SeqCst);
-            curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            curation_envelopes(&rpc, &requests, deadline(), cap).await;
             let sent = chain.arrays.load(Ordering::SeqCst) - arrays;
             assert_eq!(
                 sent,
@@ -13335,6 +13642,12 @@ mod tests {
                 "{case}"
             );
         }
+        tokio::time::resume();
+        drop(release);
+        assert!(matches!(
+            watchdog.await.unwrap(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     /// An attempt that finds nothing owed skips the debt check for a minute,
