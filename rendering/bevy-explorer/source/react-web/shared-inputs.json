@@ -9943,6 +9943,10 @@
         {
           "name": "Button.tsx",
           "kind": "regular"
+        },
+        {
+          "name": "ButtonIcon.figma.ts",
+          "kind": "regular"
         }
       ]
     },
