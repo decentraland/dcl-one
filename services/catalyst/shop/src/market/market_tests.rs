@@ -4491,9 +4491,20 @@ async fn lateral_grid(
     (raw_rows(&rows), total)
 }
 
+/// What [`assert_grid_reads_its_winners`] saw over its requests.
+struct GridRun {
+    /// The winners' count.
+    winners: usize,
+    /// How many requests read the winners.
+    reading: usize,
+    /// How many of those answered a page with a row and a positive total.
+    reading_answered: usize,
+    /// Every item (contract, item ID) a page showed.
+    shown: std::collections::BTreeSet<(String, String)>,
+}
+
 /// Every request of `requests` answers on one snapshot as the per-item
-/// lateral does, for the items `served` admits at MANA's USD `rate`;
-/// returns the winners' count and how many requests read them.
+/// lateral does, for the items `served` admits at MANA's USD `rate`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the requests, the clock and floor, the legs, the served items and rate, the phase"
@@ -4506,10 +4517,11 @@ async fn assert_grid_reads_its_winners(
     legs: bool,
     (served, rate): (&super::items::ServedItems, &str),
     phase: &str,
-) -> (usize, usize) {
+) -> GridRun {
     use super::items::{
         items_rows, parse_catalog_items_params, parse_filters, read_item_winners, reads_winners,
     };
+    use sqlx::Row;
     let _legs = super::trade_listing::test_support::reads_on(legs);
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -4517,7 +4529,8 @@ async fn assert_grid_reads_its_winners(
         .await
         .unwrap();
     let winners = read_item_winners(&mut tx, rate, now, since).await.unwrap();
-    let mut read = 0;
+    let (mut read, mut read_answered) = (0, 0);
+    let mut shown = std::collections::BTreeSet::new();
     for query in requests {
         let pairs: Vec<(String, String)> = query
             .split('&')
@@ -4543,7 +4556,15 @@ async fn assert_grid_reads_its_winners(
             .await
             .unwrap();
         assert_eq!(nested, "on", "{phase}: {query}");
-        read += usize::from(reads_winners(&f, Some(rate), Some(&catalog), false));
+        let reading = reads_winners(&f, Some(rate), Some(&catalog), false);
+        read += usize::from(reading);
+        read_answered += usize::from(reading && !rows.is_empty() && total > 0);
+        shown.extend(rows.iter().map(|row| {
+            (
+                row.get::<String, _>("contract_address"),
+                row.get::<String, _>("item_id"),
+            )
+        }));
     }
     // The statements that carry the winners are never prepared, so no
     // generic plan is ever made for them; the winners' own statement is.
@@ -4562,7 +4583,12 @@ async fn assert_grid_reads_its_winners(
         "{phase}"
     );
     tx.rollback().await.unwrap();
-    (winners.len(), read)
+    GridRun {
+        winners: winners.len(),
+        reading: read,
+        reading_answered: read_answered,
+        shown,
+    }
 }
 
 /// `/v3/catalog/items` reads each open item order once where the orders
@@ -4845,7 +4871,7 @@ async fn the_items_grid_reads_each_open_item_order_once() {
         for rate in ["0.5", "0.123456789"] {
             for legs in [false, true] {
                 for (since, winners) in [(None, expected + 1), (floor, expected)] {
-                    let (read, requests_reading) = assert_grid_reads_its_winners(
+                    let run = assert_grid_reads_its_winners(
                         pool,
                         &requests,
                         now,
@@ -4856,10 +4882,10 @@ async fn the_items_grid_reads_each_open_item_order_once() {
                     )
                     .await;
                     assert_eq!(
-                        read, winners,
+                        run.winners, winners,
                         "{phase}, legs {legs}, floor {since:?}, rate {rate}"
                     );
-                    assert!(requests_reading > requests.len() / 2, "{phase}");
+                    assert!(run.reading > requests.len() / 2, "{phase}");
                 }
             }
         }
@@ -4893,7 +4919,7 @@ async fn the_items_grid_reads_each_open_item_order_once() {
     assert!(proven > 0, "no proven testnet item to serve");
     let testnets = super::items::ServedItems::testnets();
     for legs in [false, true] {
-        assert_grid_reads_its_winners(
+        let run = assert_grid_reads_its_winners(
             pool,
             &requests,
             now,
@@ -4903,6 +4929,21 @@ async fn the_items_grid_reads_each_open_item_order_once() {
             "testnet",
         )
         .await;
+        // The pages aren't empty: the winners' statements answer with rows,
+        // the proven items among them, and never an unproven one.
+        assert!(run.reading > requests.len() / 2, "testnet, legs {legs}");
+        assert!(run.reading_answered > 0, "testnet, legs {legs}");
+        let even = |item: &str| item.parse::<u32>().unwrap() % 2 == 0;
+        assert!(
+            run.shown.iter().any(|(_, item)| even(item)),
+            "testnet, legs {legs}: {:?}",
+            run.shown
+        );
+        assert!(
+            run.shown.iter().all(|(_, item)| even(item)),
+            "testnet, legs {legs}: an unproven item served: {:?}",
+            run.shown
+        );
     }
     own.drop().await;
 }
