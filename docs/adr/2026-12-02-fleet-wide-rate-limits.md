@@ -90,9 +90,12 @@ node's budget.
   client address; the byte share never goes below one maximum-size upload, so
   the default byte budget, which is one such upload, is whole in every process.
   A process that is down takes its share with it until it returns.
-- The Cast presenter keeps its sessions in one process's memory. Its route runs
-  on the primary, as the archipelago socket does, so its presentation cap and its
-  one presentation per room hold for the node.
+- The Cast presenter keeps its sessions in one process's memory. Only the primary
+  mounts its route, as it does the archipelago socket, and the gateway sends
+  `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to the primary
+  (`GATEWAY_PRIMARY_UPSTREAMS`, one address),
+  so its presentation cap and its one presentation per room hold for the node.
+  Presentations stop while the primary is down.
 - The Social socket cap per account (8, the oldest displaced) and the
   subscription bucket of `/social-rpc/v1/stream` stay in each process, and the
   gateway sends one client address to one process for `/social-rpc`. For a client
@@ -161,14 +164,21 @@ were fixed windows; as shared buckets they refill continuously, so a key that
 spent its hour's budget gets one action back every hour divided by the budget
 instead of the whole budget when the window closes.
 
-The remaining in-process limit to move is content deployments per pointer.
-Deployments stay per process for now. A deployment reserves every pointer of its entity at once (a scene has one
-per parcel), gives them back when it fails, and is also refused while its type's
-window holds more distinct pointers than a cap (`max_size`). That needs a spend
-of several keys in one statement and a count over keys, which the shared bucket
-does not have yet.
+Content deployments per pointer use the same table through a second operation,
+`fleet_limit::hold`. A deployment reserves every pointer of its entity at once
+(a scene has one per parcel) and gives them back when nothing was stored, so
+the hold takes all of its keys in one statement or none, and a release deletes
+only the rows the hold still owns. The process's own windows stay in front: they
+refuse a pointer the process already holds without a statement, and they decide
+alone when the store fails, misses its 250 ms deadline, or the entity names
+more than 1,000 pointers (one statement costs about 17 µs a pointer). A pointer
+another process holds is recorded in memory for the time it has left. The cap
+on distinct pointers inside a type's window (`max_size`) stays per process: it
+sheds that process's load, and a count over the shared rows would cost a scan
+on every deployment.
 
-The process count setting divides the limits listed above. The Cast route
-follows as a separate change, and so does a budget for subgraph
+The process count setting divides the limits listed above. A budget for subgraph
+reads follows as a separate change: no limit on them exists to divide, and a new one needs a measured request
+rate.
 reads: no limit on them exists to divide, and a new one needs a measured request
 rate.

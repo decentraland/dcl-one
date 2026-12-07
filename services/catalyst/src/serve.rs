@@ -1159,11 +1159,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let primary = config.node.fleet_jobs_enabled;
     if primary {
         tracing::info!(
-            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4 and the socket-reading connector routes and runs the island subscriber; run exactly one such process per node"
+            "FLEET_JOBS_ENABLED=true: this process serves /ws, /ws/v4, the socket-reading connector routes and /cast-presenter-service and runs the island subscriber; run exactly one such process per node"
         );
     } else {
         tracing::info!(
-            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4 or socket-reading connector route and mints no island; the primary serves them"
+            "FLEET_JOBS_ENABLED=false: this process serves no /ws, /ws/v4, socket-reading connector route or /cast-presenter-service and mints no island; the primary serves them"
         );
     }
     // The gatekeeper's room events feed the worlds access log. The badge
