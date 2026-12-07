@@ -537,6 +537,41 @@ Production's overflow frequency is still to be measured: the growth of the trade
 
 The index is 34 MB on the copy, against 13 MB for `nft_order_open_idx`. It covers every open order, expired ones included (214,371 of the copy's 299,692).
 
+### On-sale page of every seller (2026-12-07)
+
+`/v1/nfts?isOnSale=true` with no owner and no other filter, on the dev
+database (PostgreSQL 18, `shared_buffers` 909 MB, `work_mem` 4 MB, synchronous
+I/O), with read-only statements.
+
+**Before: the live reader.** The request answered 503 at its 10 s bound on
+every call. Its one statement, run alone:
+- `v3_listed`: 2,931 rows, 141k buffers, 0.77 s.
+- `on_sale`: 75,807 listed tokens, 148k buffers, 1.17 s.
+- The capped total probed `nft`, `collections`, `items` and `nft_order` for each of 73,703 rows: 1.21 M buffers, 3.6 s warm.
+- The page read every candidate again: 1.45 M buffers, 2.9 s warm.
+- In all: 2.66 M buffers, 20.8 s cold (54k reads), 6.5 s warm.
+
+**After: the Account rows.** `shop.account_listing_token` had 2,904 pages
+(23 MB), 75,827 rows and 73,703 rows on sale. The statements are the reader's
+own, rendered with its values and run as prepared statements. No signer's
+index had moved past the trade cursors, so the signer arrays were empty.
+
+| Statement | Plan | Buffers | Time |
+| --- | --- | ---: | ---: |
+| Scalars | | 24 hits | 0.7–0.9 ms |
+| Page and total, first shape: a page scan and a total scan | the page: an index-only scan of all of `account_listing_token_page` | 2,567 reads, 2,929 hits | 1,175 ms |
+| One scan, the offer probe inside it | a bitmap scan of all of `account_listing_token_page`, then the table | 5,349 hits | 123 ms warm |
+| One scan, the probe above `OFFSET 0` (shipped) | the table's sequential scan | 2,904 hits, 808 temp blocks | 124–134 ms warm |
+| The same, with the table out of shared buffers | the table's sequential scan | 2,904 reads in 60 ms, 808 temp blocks | 188 ms |
+| Sequential scan of the table, cold (the same day) | | 2,904 reads | 252 ms |
+
+- **The first shape's cost was the access path.** A full index scan reads one leaf page at a time: 2,567 reads in 1.05 s, 0.41 ms each. A sequential scan reads ahead: 87 µs a page.
+- **The shipped shape keeps the sequential scan.** It selects `kind`, which no covering index holds, so the index paths must also read the table. Its own columns' filter, below `OFFSET 0`, costs the scan at 9,094, against about 11,000 for the bitmap index scan alone.
+- **Windows.** `first=24&skip=0`, `first=100&skip=900` and `first=24&skip=976` took 124–134 ms: the scan and the sort cost the same in all of them.
+- **The temporary file.** The 73,703 rows on sale take 6.4 MB, past `work_mem`. Writing them took 8 ms, and reading them back 2 ms.
+- **Cold.** With the table out of shared buffers, the statement took 188 ms. Its 2,904 reads took 60 ms, about 21 µs each, so the operating system's cache probably held them. From disk, at the 87 µs a page of the cold scan, it would be 252 ms of reads plus 130 ms of work: about 0.38 s. The hydration of 24 keys took 44.8 ms cold (72 reads) for the Account page. A cold Account call took 0.33 s end to end with its page statement at 1 ms.
+- **The revisit point** is about 5,000 table pages, at about 130 µs a page cold plus 0.33 s for the rest of the call. The arithmetic is in DATABASE.md, under the Account on-sale rows.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
@@ -2112,6 +2147,42 @@ Test fixture (`tests/snapshot_generation.rs`
 These are single warm samples. They do not measure a pass's total, a cold
 cache, or a node with many local tombstones.
 
+## Item neighbours rebuild schedule
+
+`item-neighbours` (`shop/src/market/neighbours.rs`) rebuilds
+`shop.item_neighbors` whole. It reads the holdings of every published network
+from `shop.nft`, computes the neighbours off the runtime, then deletes the
+table and inserts it again in one transaction.
+
+- **Before.** The first pass ran within 5 min of process start, then every
+  `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (6 h). The development deployment
+  restarts several times a day, so nearly every deploy rebuilt the table while
+  the new process served its first pages.
+- **After.** The interval defaults to 24 h and is counted from the `built_at`
+  of `shop.item_neighbors_meta`, not from process start. A pass rebuilds only
+  when no build exists, the last one was made by another algorithm, it left
+  out a network whose nft index has published since, or the interval has
+  passed. Otherwise it waits until then, plus up to 5 min. A restart reads the
+  meta row and the two nft cursors. A due pass that cannot rebuild (no
+  published nft index yet, or another replica rebuilding) tries again after
+  10 min. A build that left a network out, whether found at a restart or just
+  made, is looked at again after at most 10 min, with no jitter. A network
+  counts as published by its publish marker alone, on the chain the
+  catalogue serves on that network (mainnet or testnet), as for the
+  owned-items reads of the nft index, so one that is serving is not left out
+  while its walk is ahead of its last fold. A pass that fails, a failed read
+  of the cursors included, builds nothing and waits the interval, doubled for
+  each failure in a row and capped at 6 h (6 h at the default).
+
+One rebuild on the development deployment, as a `pg_stat_statements` delta over
+a page-guard window (2026-12-07, 11:30:50–11:32:26Z, build d47b85608):
+
+| Statement | Time | Buffers | Disk reads |
+| --- | --- | --- | --- |
+| Holdings read (`WITH held AS (… FROM shop.nft n …)`) | 49.4 s | 432,058 | 137,475 (about 1.1 GB) |
+| `DELETE FROM shop.item_neighbors` | — | 417,711 | — |
+| `INSERT INTO shop.item_neighbors`, 80 batches | — | 29,976 each | — |
+
 ## Wallet presence and world quota lookups
 
 On 100,000 synthetic memberships per table,
@@ -2501,7 +2572,12 @@ Over all 498,165 events with no statistics, the planner chose merge joins (5.4 s
 
 The generic plan scans the whole log. On the copy, with no estate event past the bound, it read 15,688 buffers in 40 ms, against 3 planned for its value.
 
-**After.** To be measured after the deploy with `pg_stat_statements`: the ANALYZE's calls per hour and its disk reads.
+**After, on the dev database.** Four `pg_stat_statements` snapshots after the deploy, from 13:56Z to 15:45Z (1 h 49 min). The window includes a later deploy of the service, which restarted it at 14:40:45Z:
+- The ANALYZE ran 0 times and read nothing (17,202 calls at both ends). Before, it ran about 24 times an hour and read 15,288 blocks each time.
+- `analyze_count` on `authz_event` stayed at 33,326, last at 13:54Z, before the window. `autoanalyze_count` stayed at 11.
+- The token and account legs ran 56 times each, about one pass every 1.9 minutes. Each call touched 3 buffers, all cached.
+- The membership check ran 56 times, 3 cached buffers a call.
+- No pass rebuilt, before or after the 14:40:45Z restart: the restarted service went on from the published fold. With no rebuild in the window, none of the states that keep a rebuild unpublished (a `LAND_AUTHZ_STOP_BLOCK` hold, the head moving more than `HEAD_LAG_BLOCKS` during the pass, a missing full replay) could cost an ANALYZE. These counters do not show whether an incremental pass met one: such a pass keeps the previous publication and does not analyze.
 
 ## Items grid winners (2026-12-07)
 
