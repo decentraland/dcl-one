@@ -387,8 +387,7 @@ fn disable_transparent_huge_pages() {
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
 /// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// thread starts, so no malloc arena but the first exists yet and the JS sidecar inherits the
-/// environment.
+/// thread starts, so no malloc arena but the first exists yet.
 fn tune_for_server() {
     // two malloc arenas instead of up to eight per core: the engine's threads mostly wait, and
     // every extra arena keeps its own free memory
@@ -399,11 +398,8 @@ fn tune_for_server() {
             eprintln!("[headless] could not limit malloc arenas");
         }
     }
-    // the JS sidecar keeps mimalloc (it is the desktop client's too): it hands freed pages back
-    // at once instead of after a delay
-    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
-        std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
-    }
+    // the JS sidecar's mimalloc keeps its 10 ms purge delay: purging at once cost the sidecar
+    // half a point of one core and saved about 6 MiB
 }
 
 /// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed

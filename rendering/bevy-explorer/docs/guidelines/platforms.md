@@ -247,7 +247,6 @@ server is always orchestrated, and a local run keeps the allocators' default tun
 | Engine allocator | glibc malloc in a linux-gnu build, mimalloc in the others, chosen at compile time. mimalloc held more of the engine's freed memory than glibc with two arenas and the trim. The sidecar is on mimalloc in every build | per build | every run of that build | none |
 | Malloc arenas | The engine's limit on glibc arenas (`M_ARENA_MAX`). glibc's own is 8 per core, and each arena keeps its own free memory | 2 | `--orchestrated`, linux-gnu | none |
 | Memory trim | The engine calls `malloc_trim`, which returns the freed memory glibc keeps in its arenas | every 10 s | `--orchestrated`, linux-gnu | none |
-| `MIMALLOC_PURGE_DELAY` | Milliseconds before the sidecar's mimalloc returns freed pages to the OS; mimalloc's own default is 10 | `0` | `--orchestrated` | set the variable |
 
 A memory or CPU profile from the desktop client, or from a headless run on macOS, does not
 match the linux server: the allocator, the arenas and the trim differ.
