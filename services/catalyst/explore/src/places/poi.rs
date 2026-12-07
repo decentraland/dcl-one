@@ -8,7 +8,9 @@
 //! left alone, as are disabled places and worlds. Scene authors cannot set
 //! `poi` themselves (`derive::creator_categories` drops the tag), and a derive
 //! pass keeps the category a row already holds; this sync is what adds and
-//! removes it. It runs after every full derive pass and once a day
+//! removes it. Each derive pass checks additions against the current merged list.
+//! Removal checks use previously tagged scene IDs after successful reconciliation.
+//! Unrestricted repair runs on lease acquisition, after failure and once a day
 //! ([`JOB_NAME`], first a day after boot).
 
 use std::time::Duration;
@@ -36,13 +38,16 @@ pub struct SyncSummary {
 /// one-element jsonb arrays). ADD finds its rows through
 /// `place_positions_path_gin` (a bitmap index scan on `@> ANY($1)`); REMOVE
 /// asks which rows match no probe, which no index answers, so it scans the
-/// place table once a pass.
+/// place table in an unrestricted repair. After a derive pass it can use the
+/// primary keys of rows observed with the tag instead.
 const ADD: &str = "UPDATE explore.place SET categories = array_append(categories, $2)
     WHERE raw->>'source' = 'content' AND disabled IS FALSE AND world IS FALSE
       AND NOT ($2 = ANY(categories)) AND raw->'positions' @> ANY($1::jsonb[])";
 const REMOVE: &str = "UPDATE explore.place SET categories = array_remove(categories, $2)
     WHERE raw->>'source' = 'content' AND disabled IS FALSE AND world IS FALSE
       AND $2 = ANY(categories) AND (raw->'positions' @> ANY($1::jsonb[])) IS NOT TRUE";
+static REMOVE_DERIVED: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{REMOVE} AND id = ANY($3::text[])"));
 const MIRRORED: &str = "SELECT EXISTS (SELECT 1 FROM explore_api.lists WHERE list = $1)";
 
 /// Adds `poi` to the owned rows whose parcels are listed and removes it from
@@ -58,6 +63,13 @@ const MIRRORED: &str = "SELECT EXISTS (SELECT 1 FROM explore_api.lists WHERE lis
 /// the mirror is replaced whole and never emptied (`lists::run_pass` refuses
 /// an empty upstream list), so a true check is followed by a whole list.
 pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
+    sync_after_derive(pool, None).await
+}
+
+pub(super) async fn sync_after_derive(
+    pool: &PgPool,
+    tagged: Option<&[String]>,
+) -> Result<SyncSummary> {
     let mut tx = pool.begin().await?;
     let mirrored: bool = sqlx::query_scalar(MIRRORED)
         .bind(POIS)
@@ -74,6 +86,18 @@ pub async fn sync(pool: &PgPool) -> Result<SyncSummary> {
     let removed = if !mirrored {
         tracing::debug!("no mirrored points-of-interest list; the poi category is only added");
         0
+    } else if let Some(ids) = tagged {
+        if ids.is_empty() {
+            0
+        } else {
+            sqlx::query(REMOVE_DERIVED.as_str())
+                .bind(&probes)
+                .bind(CATEGORY)
+                .bind(ids)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+        }
     } else {
         sqlx::query(REMOVE)
             .bind(&probes)
@@ -239,6 +263,49 @@ mod tests {
             .unwrap();
         assert_eq!(sync(&pool).await.unwrap(), SyncSummary::default());
         assert_eq!(categories(&pool, "other").await, ["art", "poi"]);
+    }
+
+    #[tokio::test]
+    async fn targeted_poi_removal_uses_place_ids_and_daily_repair_covers_other_rows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        mirror(&pool, &["99,99"]).await;
+        for (id, pos) in [("visited", "11,11"), ("outside", "12,12")] {
+            place(&pool, id, &[pos], json!({})).await;
+        }
+        sqlx::query("UPDATE explore.place SET categories=ARRAY['poi']")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ids = vec!["visited".to_string()];
+        assert_eq!(
+            sync_after_derive(&pool, Some(&ids)).await.unwrap().removed,
+            1
+        );
+        assert!(categories(&pool, "visited").await.is_empty());
+        assert_eq!(categories(&pool, "outside").await, ["poi"]);
+        assert_eq!(sync(&pool).await.unwrap().removed, 1);
+        assert!(categories(&pool, "outside").await.is_empty());
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan=off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let sql = format!("EXPLAIN {}", REMOVE_DERIVED.as_str());
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(vec![json!(["99,99"])])
+            .bind(CATEGORY)
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("Index Cond:") && line.contains("(id = ANY")),
+            "{plan:?}"
+        );
     }
 
     #[tokio::test]
