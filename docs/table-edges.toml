@@ -1,7 +1,9 @@
 # The tables a backend module reaches in a schema another module owns, by shared SQL
-# (AGENTS.md "Ownership"). tooling/table-edge-check.py reads the SQL of services/catalyst,
-# the string literals and .sql files of each module outside its tests, and fails on an
-# edge this file lacks and on a listed edge the code no longer has.
+# (AGENTS.md "Ownership"), and the triggers that run one module's function in another
+# module's write. tooling/table-edge-check.py reads the SQL of services/catalyst (the string
+# literals and .sql files of each module outside its tests) and the statements of the fresh
+# schema (schemas/NN_*.sql), and fails on an edge this file lacks and on a listed edge the
+# code no longer has.
 #
 # An edge here is a recorded fact, not an approval: it says the module names the table,
 # for a read or a write. Adding one is a design decision. Prefer the owner's interface
@@ -11,9 +13,11 @@
 #
 # A table is any `schema.table` the files of schemas/ create (the fresh schema, its
 # releases and migrations), in any case, quoted or not, also before a column list or a
-# column. What the check does not see: SQL assembled from parts that leave the schema or
-# the table out of one literal, a dotted name that is the whole of its literal (an audit
-# action such as "builder.items.status"), trigger and function bodies in schemas/, and
+# column. A statement of the fresh schema belongs to the module that owns the first
+# `schema.name` it spells: the body of `CREATE FUNCTION explore.f` is Explore's SQL. What
+# the check does not see: SQL assembled from parts that leave the schema or the table out
+# of one literal, a dotted name that is the whole of its literal (an audit action such as
+# "builder.items.status"), the statements of schemas/releases and schemas/migrations, and
 # code outside services/catalyst (the import tooling, the sites). It does not tell a read
 # from a write.
 
@@ -144,6 +148,8 @@ explore = [
   "social.communities",
   "social.community_members",
   "social.event_notification_intents",
+  "social.scene_admins",
+  "worlds.world_scene_identity",
   "worlds.world_scenes",
   "worlds.worlds",
 ]
@@ -166,7 +172,6 @@ root = [
   "camera_reel.withheld_blobs",
   "content.denylist",
   "content.deployments",
-  "content.failed_deployments",
   "content.local_entities",
   "content.server_sync_cursors",
   "content.snapshots",
@@ -230,6 +235,7 @@ social = [
   "shop.nft_event",
   "shop.sale_event",
   "shop.trade_event",
+  "worlds.worlds",
 ]
 storage = [
   "camera_reel.withheld_blobs",
@@ -245,3 +251,26 @@ worlds = [
   "social.scene_bans",
   "social.world_access_rechecks",
 ]
+
+# table -> the functions of another module that its triggers run. The function's work is
+# part of every write the trigger fires on, in the writer's transaction: its cost and its
+# failures belong to that write. `meta` holds the projection revision counter every area's
+# cached projection shares.
+[triggers]
+"content.denylist" = ["meta.advance_projection_revision"]
+"explore.event" = ["social.note_ranking_event", "social.note_ranking_rebuild"]
+"explore.satellite_region" = ["meta.advance_projection_revision"]
+"explore_api.denylist_users" = ["meta.advance_projection_revision"]
+"explore_api.denylist_users_local" = ["meta.advance_projection_revision"]
+"explore_api.feature_flags" = ["meta.advance_projection_revision"]
+"explore_api.feature_flags_local" = ["meta.advance_projection_revision"]
+"land_authz.authz_event" = ["shop.account_listing_capture_authz_event", "shop.account_listing_guard_reset"]
+"land_authz.estate_land" = ["shop.account_listing_guard_reset"]
+"land_authz.index_cursor" = ["shop.account_listing_guard_reset"]
+"land_authz.token_right" = ["shop.account_listing_capture_token_right", "shop.account_listing_guard_reset"]
+"shop.land_data" = [
+  "land_authz.lock_name_rank_writer",
+  "land_authz.order_long_names",
+  "land_authz.rank_land_name",
+]
+"worlds.world_scenes" = ["explore.clear_world_removal_admin_keys"]
