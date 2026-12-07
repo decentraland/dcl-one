@@ -41,20 +41,19 @@ const input: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
 // The steps that cover the time up to this tick's frame use the previous tick's input.
 const prevInput: StepInput = { x: 0, z: 0, limit: 0, grounded: true };
 
-// Walking is a toggle: each press of the walk key turns it on or off, so the key is never held together with a
+// Walking is a toggle: each press of the walk key turns it on or off, so the key need not be held together with a
 // movement key (on the web, Ctrl+W closes the tab). It stays on through stops until the next press.
 var walkOn = false;
 
-export function toggleWalk(on: boolean, pressed: boolean): boolean {
-  return pressed ? !on : on;
+// One tick of the gait keys: a press of the walk key this tick toggles walking, and sprint, while held, outranks
+// walking, which comes back when sprint is released.
+export function gaitStep(walkOn: boolean, walkPressed: boolean, sprintHeld: boolean): { walkOn: boolean; key: GaitKey } {
+  const on = walkPressed ? !walkOn : walkOn;
+  return { walkOn: on, key: sprintHeld ? 'run' : on ? 'walk' : 'none' };
 }
 
-// Sprint, while held, outranks walking; walking comes back when sprint is released.
-export function gaitKey(walkOn: boolean, sprintHeld: boolean): GaitKey {
-  return sprintHeld ? 'run' : walkOn ? 'walk' : 'none';
-}
-
-function readInput() {
+// Exported for the test of its input wiring.
+export function readInput() {
   const camera = Transform.get(engine.CameraEntity);
   Vector3.rotateToRef(VEC3_FORWARD, camera.rotation, fwd);
   Vector3.multiplyToRef(fwd, VEC3_HORIZONTAL_MASK, fwd);
@@ -84,8 +83,11 @@ function readInput() {
     input.x = Math.sign(input.x);
     input.z = Math.sign(input.z);
   }
-  walkOn = toggleWalk(walkOn, inputSystem.isTriggered(InputAction.IA_WALK, PointerEventType.PET_DOWN));
-  const key = gaitKey(walkOn, inputSystem.isPressed(InputAction.IA_MODIFIER));
+  const keys = gaitStep(
+    walkOn, inputSystem.isTriggered(InputAction.IA_WALK, PointerEventType.PET_DOWN), inputSystem.isPressed(InputAction.IA_MODIFIER),
+  );
+  walkOn = keys.walkOn;
+  const key = keys.key;
   input.limit = isGliding ? glidingSpeed : key === 'run' ? sprintSpeed : key === 'walk' ? walkSpeed : jogSpeed;
   input.grounded = grounded;
   if (!isGliding) input.limit *= slopeSpeedFactor();
