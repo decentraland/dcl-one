@@ -15,15 +15,15 @@ use crate::{
 };
 
 /// Production is trusted host by host: one stray subdomain, or one dangling DNS record under the
-/// domain, would otherwise be a realm switch nobody is asked about.
+/// domain, would otherwise be a realm switch nobody is asked about. Over https only, as every
+/// host but loopback: on cleartext whoever sits on the network answers as the host.
 const TRUSTED_HOSTS: [&str; 3] = [
     "sdk-team-cdn.decentraland.org",
     "realm-provider-ea.decentraland.org",
     "worlds-content-server.decentraland.org",
 ];
 
-/// Trusted down to every subdomain, over https only: on cleartext whoever sits on the network
-/// answers as any host under the domain. Covers test deployments minted per run.
+/// Trusted down to every subdomain, over https only. Covers test deployments minted per run.
 const TRUSTED_DOMAINS: [&str; 1] = ["decentraland.zone"];
 
 /// Resolves what is not an absolute url, as a fetch would: a scheme-relative `//host` names a
@@ -61,10 +61,10 @@ fn is_under(url: &Url, service: &str) -> bool {
 }
 
 /// Whether `realm` needs no question and no lookup: a world name, something that names no
-/// server, loopback, one of Decentraland's named hosts, an https host under its test domain, a
-/// host under the session's own custom base domain, or an address the deployment serves its
-/// realms from (`services`: the base urls of its realm provider, worlds server and catalyst).
-pub fn is_statically_trusted(
+/// server, loopback, over https one of Decentraland's named hosts or a host under its test domain
+/// or under the session's own custom base domain, or an address the deployment serves its realms
+/// from (`services`: the base urls of its realm provider, worlds server and catalyst).
+fn is_statically_trusted(
     realm: &str,
     base_domain: &str,
     custom_base_domain: bool,
@@ -92,26 +92,24 @@ pub fn is_statically_trusted(
     let Some(host) = url.host_str() else {
         return false;
     };
-    if url.is_loopback() || TRUSTED_HOSTS.contains(&host) {
+    if url.is_loopback() {
         return true;
     }
     if url.scheme() == "https"
-        && TRUSTED_DOMAINS
-            .iter()
-            .any(|domain| within_domain(host, domain))
-    {
-        return true;
-    }
-    if custom_base_domain
-        && !DECENTRALAND_DOMAINS.contains(&base_domain)
-        && within_domain(host, base_domain)
+        && (TRUSTED_HOSTS.contains(&host)
+            || TRUSTED_DOMAINS
+                .iter()
+                .any(|domain| within_domain(host, domain))
+            || (custom_base_domain
+                && !DECENTRALAND_DOMAINS.contains(&base_domain)
+                && within_domain(host, base_domain)))
     {
         return true;
     }
     services.iter().any(|service| is_under(&url, service))
 }
 
-/// [`is_statically_trusted`] for the running client: its base domain and the services it
+/// The static rule (`is_statically_trusted`) for the running client: its base domain and the services it
 /// resolved, which on native include the operator's own `--base-domain`, gateway and service
 /// flags.
 pub fn is_trusted_for_session(realm: &str) -> bool {

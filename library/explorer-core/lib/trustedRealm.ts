@@ -30,10 +30,10 @@ export const REALM_WARNING =
   'Starts you in a realm on this server, which Decentraland does not run. Whoever runs it decides what you see and what runs there, and sees your address and wallet.'
 
 // Production is trusted host by host: one stray subdomain, or one dangling DNS record under the
-// domain, would otherwise be a realm switch nobody is asked about.
+// domain, would otherwise be a realm switch nobody is asked about. Over https only, as every host
+// but loopback: on cleartext whoever sits on the network answers as the host.
 const TRUSTED_HOSTS = ['sdk-team-cdn.decentraland.org', 'realm-provider-ea.decentraland.org', 'worlds-content-server.decentraland.org']
-// Trusted down to every subdomain, over https only: on cleartext whoever sits on the network
-// answers as any host under the domain. Covers test deployments minted per run.
+// Trusted down to every subdomain, over https only. Covers test deployments minted per run.
 const TRUSTED_DOMAINS = ['decentraland.zone']
 // Never a custom base domain, whatever the caller says.
 const DECENTRALAND_DOMAINS = ['decentraland.org', 'decentraland.zone']
@@ -86,7 +86,7 @@ function isUnder(url: URL, service: string): boolean {
 
 /**
  * Whether `realm` needs no question and no lookup: a world name, something that names no server,
- * loopback, one of Decentraland's named hosts, an https host under its test domain, a host under
+ * loopback, over https one of Decentraland's named hosts or a host under its test domain or under
  * the session's own custom base domain, or an address the deployment serves its realms from.
  */
 export function isStaticallyTrustedRealm(realm: string, session: RealmSession): boolean {
@@ -95,9 +95,14 @@ export function isStaticallyTrustedRealm(realm: string, session: RealmSession): 
   if (url === 'none') return true
   if (url === 'unreadable' || (url.protocol !== 'http:' && url.protocol !== 'https:')) return false
   const host = url.hostname
-  if (isLoopback(host) || TRUSTED_HOSTS.includes(host)) return true
-  if (url.protocol === 'https:' && TRUSTED_DOMAINS.some((domain) => withinDomain(host, domain))) return true
-  if (session.customBaseDomain && !DECENTRALAND_DOMAINS.includes(session.baseDomain) && withinDomain(host, session.baseDomain)) return true
+  if (isLoopback(host)) return true
+  if (
+    url.protocol === 'https:' &&
+    (TRUSTED_HOSTS.includes(host) ||
+      TRUSTED_DOMAINS.some((domain) => withinDomain(host, domain)) ||
+      (session.customBaseDomain && !DECENTRALAND_DOMAINS.includes(session.baseDomain) && withinDomain(host, session.baseDomain)))
+  )
+    return true
   return session.services.some((service) => isUnder(url, service))
 }
 

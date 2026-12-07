@@ -13011,11 +13011,11 @@
     },
     {
       "path": "library/explorer-core/lib/trustedRealm.ts",
-      "sha256": "1a26ea5a11bedb8928784335c73ad54064d122d209488f572ff96e77549bce27"
+      "sha256": "cde57c7675be630e119fa80c006671b1b9ad0afc3bb05c67e6dafc4c44f2e6e4"
     },
     {
       "path": "library/explorer-core/lib/trustedRealmCases.json",
-      "sha256": "a6d12eee86f134f68615a59d606e9944c222cba1d9e7773fd9f4b95995785d48"
+      "sha256": "868d178c24e526304b02ec62ebf20558033214eb7ea7ddb5d4dc4457b961093f"
     },
     {
       "path": "library/explorer-core/lib/utm.ts",
