@@ -5,6 +5,7 @@ import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-pa
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
+import { GlideProp } from '../src/glide-prop'
 import { DT, model, Player } from './player'
 
 const name = (src: string) => src.replace(/^.*\//, '')
@@ -275,6 +276,7 @@ test('a switch of gait clip steps only once the new clip crosses a mark, while t
     const s = sounds.update({
       time, pose, locomotion: { src, speed: 1, playbackTime: start, transitionSeconds: 0 }, start, played, gait: 'jog',
       moveBlend: 1.5, jumpingOrFalling: false, newJump: false, height: 0,
+      glideProp: GlideProp.CLOSED,
     })
     heard.push({ playbackTime: played.src === src ? played.playbackTime : undefined, sounds: s.map(name) })
   }
@@ -309,6 +311,7 @@ test('a gait clip resumed after a pose without marks counts from its start, not 
     return sounds.update({
       time, pose, locomotion: { src: LOCOMOTION.walk, speed: 1, playbackTime: undefined, transitionSeconds: 0 }, start: undefined,
       played, gait: 'walk', moveBlend: 1.5, jumpingOrFalling: false, newJump: false, height: 0,
+      glideProp: GlideProp.CLOSED,
     }).map(name)
   }
   const report = (playbackTime: number): PlayedClip => ({ src: LOCOMOTION.walk, speed: 1, playbackTime, duration: walk })
