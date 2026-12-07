@@ -32,7 +32,8 @@ const PILLS: { id: Pill; label: string; icon: React.JSX.Element; section: Places
   { id: 'my', label: 'My Places', icon: <Pin size={20} />, section: 'my' }
 ]
 
-const CATEGORIES = ['all', 'social', 'music', 'art', 'game', 'fashion', 'education', 'shop', 'sports', 'business']
+// The chips' order, the one product agreed; a place's detail lists its categories in the same order.
+const CATEGORIES = ['all', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop']
 
 const SORT_OPTIONS: { label: string; value: PlacesSort }[] = [
   { label: 'Most active', value: 'most_active' },

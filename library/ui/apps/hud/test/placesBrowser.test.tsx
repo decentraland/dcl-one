@@ -75,6 +75,18 @@ describe('when a Places section tab is chosen', () => {
   })
 })
 
+describe('when the Places browser shows its category chips', () => {
+  beforeEach(servePlaces)
+
+  it('should list them in the product order, with All first and Shop last', () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+
+    const chips = within(screen.getByRole('group', { name: 'Categories' })).getAllByRole('button')
+
+    expect(chips.map((chip) => chip.textContent)).toEqual(['all', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop'])
+  })
+})
+
 describe('places browser', () => {
   it('shows the places a search finds when the worlds search is down', async () => {
     const fetchMock = vi.fn((url: string) =>
