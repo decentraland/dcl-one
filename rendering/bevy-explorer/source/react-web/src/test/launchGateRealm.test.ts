@@ -64,6 +64,27 @@ describe("the launch gate's start-up realm", () => {
     await expect(listed?.trusted).resolves.toBe(true)
   })
 
+  it('reads the server list only from a catalyst the link did not choose', async () => {
+    // a list that would vouch for the realm, were it asked
+    const fetchMock = listing('https://realm.example.test')
+    const moved = ['&baseDomain=evil.example', `&catalyst=${encodeURIComponent('https://peer.evil.example')}`, `&gateway=${encodeURIComponent('https://gateway.evil.example')}`]
+    for (const more of moved) {
+      const m = await load(realm('https://realm.example.test', more))
+      // the gate asks about what moved the catalyst, so nothing is fetched from it before the answer
+      expect(m.untrustedLaunchParams({ native: false }).length, more).toBe(1)
+      const pending = m.untrustedLaunchRealm({ native: false })
+      expect(pending?.param.name, more).toBe('realm')
+      await expect(pending?.trusted, more).resolves.toBe(false)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // a catalyst override the gate does not ask about is read as the session's own
+    const zone = await load(realm('https://realm.example.test', `&catalyst=${encodeURIComponent('https://peer.decentraland.zone')}`))
+    expect(zone.untrustedLaunchParams({ native: false })).toEqual([])
+    await expect(zone.untrustedLaunchRealm({ native: false })?.trusted).resolves.toBe(true)
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(['https://peer.decentraland.zone/lambdas/contracts/servers'])
+  })
+
   it('gates the realm when the server list cannot be read', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
     const pending = (await load(realm('https://realm.example.test'))).untrustedLaunchRealm({ native: false })

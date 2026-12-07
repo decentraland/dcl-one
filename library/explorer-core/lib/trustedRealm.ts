@@ -7,6 +7,8 @@
 // trustedRealmCases.json.
 
 import type { UntrustedParam } from '../hostContract'
+import { DECENTRALAND_DOMAINS, withinDomain } from './gateway'
+import { isLoopback } from './loopback'
 
 /** On the native HUD's url: the engine held the world on its default realm, because its static rule
  *  does not trust the realm the launch asked for (`realm=`). The page decides, then travels there.
@@ -35,20 +37,19 @@ export const REALM_WARNING =
 const TRUSTED_HOSTS = ['sdk-team-cdn.decentraland.org', 'realm-provider-ea.decentraland.org', 'worlds-content-server.decentraland.org']
 // Trusted down to every subdomain, over https only. Covers test deployments minted per run.
 const TRUSTED_DOMAINS = ['decentraland.zone']
-// Never a custom base domain, whatever the caller says.
-const DECENTRALAND_DOMAINS = ['decentraland.org', 'decentraland.zone']
 // Resolves what is not an absolute url, as a fetch would: a scheme-relative `//host` names a host,
 // anything else stays on this one.
 const NO_HOST = 'base.invalid'
-
-function withinDomain(host: string, domain: string): boolean {
-  return host === domain || host.endsWith(`.${domain}`)
-}
-
-/** `url::Url::is_loopback` in the engine: `localhost` itself, 127/8 and `::1`. */
-function isLoopback(host: string): boolean {
-  return host === 'localhost' || host === '[::1]' || /^127(\.\d+){3}$/.test(host)
-}
+// The services a deployment serves its own realms from, by their names in the engine's service
+// table. The engine's rule reads the same three (`common::trusted_realm::is_trusted_for_session`).
+// The shared case table passes services explicitly, so it does not pin this list: a change here is
+// a change there.
+const REALM_SERVICES = ['realmProvider', 'worldsServer', 'catalyst']
+// Where a catalyst lists the catalysts of its network.
+const SERVER_LIST_PATH = '/lambdas/contracts/servers'
+// What a link can move the session's catalyst with: the base domain it is composed from, the
+// gateway it is routed through and its own override. Each is a row of the host's launch gate.
+const CATALYST_PARAMS = ['baseDomain', 'gateway', 'catalyst']
 
 /** The url a realm names; `'none'` when it names no server (not a url, or a path on this host);
  *  `'unreadable'` when it is written as a url and does not parse, which nothing vouches for. */
@@ -65,9 +66,10 @@ function realmUrl(realm: string): URL | 'none' | 'unreadable' {
   }
 }
 
-/** A world name, as the engine tells one from a url (`ipfs::map_realm_name`): it is looked up on the
- *  deployment's own worlds server. */
-function isWorldName(realm: string): boolean {
+/** Whether a realm is a world name and not a url, as the engine tells them apart
+ *  (`common::trusted_realm::is_world_name`): a name is looked up on the deployment's own worlds
+ *  server. The one test of it in the HUD. */
+export function isWorldName(realm: string): boolean {
   return realm.endsWith('.dcl.eth') && !realm.startsWith('https://')
 }
 
@@ -143,12 +145,36 @@ export interface PendingRealmTrust {
   trusted: Promise<boolean>
 }
 
+/** What a host knows about its own launch. */
+export interface RealmLaunch {
+  /** The session's base domain. */
+  baseDomain: string
+  /** Whether the deployment chose that domain itself (`RealmSession.customBaseDomain`). */
+  customBaseDomain: boolean
+  /** The host's resolver of a service's base url, by its name in the engine's service table. */
+  serviceUrl: (name: string) => string
+  /** Addresses this page serves realms of its own from, beyond its services. */
+  ownRealms: readonly string[]
+  /** The launch gate's other rows: what the entry url carries that the player has not agreed to. */
+  untrusted: readonly UntrustedParam[]
+}
+
 /**
  * The question a launch's `realm` raises, or null when it raises none: no realm, or one the static
- * rule trusts. The lookup at `serversUrl` (the deployment's `/lambdas/contracts/servers`) starts
- * here, once, so the gate waits on one request however often it renders.
+ * rule trusts. The lookup in the session's catalyst server list starts here, once, so the gate
+ * waits on one request however often it renders.
+ *
+ * It starts before the gate shows, so it goes only to a catalyst the player need not be asked
+ * about. A link that moves the catalyst (`CATALYST_PARAMS`) to a server the gate lists gets no
+ * lookup, and the static rule alone decides: until the player answers, nothing the link chose is
+ * contacted.
  */
-export function launchRealmTrust(realm: string | null, session: RealmSession, serversUrl: string): PendingRealmTrust | null {
-  if (realm == null || isStaticallyTrustedRealm(realm, session)) return null
-  return { param: { name: 'realm', value: realm, warning: REALM_WARNING }, trusted: fetchRealmInServerList(realm, serversUrl) }
+export function launchRealmTrust(realm: string | null, launch: RealmLaunch): PendingRealmTrust | null {
+  const services = [...REALM_SERVICES.map((name) => launch.serviceUrl(name)), ...launch.ownRealms]
+  if (realm == null || isStaticallyTrustedRealm(realm, { baseDomain: launch.baseDomain, customBaseDomain: launch.customBaseDomain, services })) return null
+  const catalystTrusted = !launch.untrusted.some((param) => CATALYST_PARAMS.includes(param.name))
+  return {
+    param: { name: 'realm', value: realm, warning: REALM_WARNING },
+    trusted: catalystTrusted ? fetchRealmInServerList(realm, `${launch.serviceUrl('catalyst')}${SERVER_LIST_PATH}`) : Promise.resolve(false)
+  }
 }

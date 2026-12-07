@@ -29,6 +29,7 @@
     {"realm": "http://anything.decentraland.zone/realm", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "domain trust is https only"},
     {"realm": "https://evildecentraland.zone", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "not below the domain"},
     {"realm": "https://decentraland.zone.evil.example", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "the domain must end the host"},
+    {"realm": "https://anything.decentraland.zone./realm", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "a trailing DNS dot is another spelling of the host, which nothing vouches for"},
     {"realm": "https://decentraland.zone@evil.example/realm", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "the host is what follows the credentials"},
     {"realm": "https://realm-provider-ea.decentraland.org.evil.example", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "a named host matches whole"},
     {"realm": "https://realm.example", "baseDomain": "decentraland.org", "customBaseDomain": false, "services": [], "trusted": false, "why": "someone else's server"},

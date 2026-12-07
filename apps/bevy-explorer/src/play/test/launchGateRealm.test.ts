@@ -51,6 +51,21 @@ describe("the launch gate's start-up realm", () => {
     await expect(listed?.trusted).resolves.toBe(true)
   })
 
+  it.each([true, false])('reads the server list only from a catalyst the link did not choose (behind the gateway: %s)', async (onSites) => {
+    // a list that would vouch for the realm, were it asked
+    const fetchMock = listing('https://realm.example.test')
+    const moved = ['&baseDomain=evil.example', `&catalyst=${encodeURIComponent('https://peer.evil.example')}`, `&gateway=${encodeURIComponent('https://gateway.evil.example')}`]
+    for (const more of moved) {
+      const m = await load(onSites, realm('https://realm.example.test', more))
+      // the gate asks about what moved the catalyst, so nothing is fetched from it before the answer
+      expect(m.untrustedLaunchParams({ native: false }).length, more).toBe(1)
+      const pending = m.untrustedLaunchRealm({ native: false })
+      expect(pending?.param.name, more).toBe('realm')
+      await expect(pending?.trusted, more).resolves.toBe(false)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('gates the realm when the server list cannot be read', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 502 })))
     const pending = (await load(true, realm('https://realm.example.test'))).untrustedLaunchRealm({ native: false })
