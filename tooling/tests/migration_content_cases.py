@@ -171,6 +171,34 @@ class ContentMigrationCases:
         self.assertEqual(stored.read_bytes(), b'glb bytes')
         self.assertEqual(copy('--verify')[0], 0)
 
+        stored.write_bytes(b'xxx bytes')
+        (upstream / model).unlink()
+        code, out = copy('--from-dir', str(upstream), '--repair', '--skip-probe')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{model}: the stored copy does not hash to its name and upstream', out)
+        self.assertEqual(self.sql(tgt, "SELECT count(*) FROM dcl_migration.blob_missing "
+                                       "WHERE source = 'builder-server';\n").strip(), '0')
+        self.assertEqual(self.sql(tgt, "SELECT object_key FROM dcl_migration.blob_inventory "
+                                       "WHERE source = 'builder-server';\n").strip(), model)
+
+    def test_when_upstream_lacks_the_empty_file_a_draft_names_the_import_should_still_load_its_other_files(self):
+        draft = '7b300000-0000-4000-8000-00000000007a'
+        empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+        original = self.builder_volume
+
+        def volume_missing_the_empty_file(tgt, name):
+            node = original(tgt, name)
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_missing (source, object_key, reason) "
+                          f"VALUES ('builder-server', '{empty}', 'absent upstream');\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_missing_the_empty_file):
+            tgt, code, out = self.builder_run('builder_sanitize_missing', [
+                self.upstream_item(draft, 'draft', 'NULL', {'male/model.glb': MODEL, 'male/assets/': empty,
+                                                            'male/main.crdt': empty})])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(file, ',' ORDER BY position) FROM builder.item_contents "
+                                       f"WHERE item_id = '{draft}';\n").strip(), 'male/model.glb')
+
     def test_when_a_draft_names_directories_and_empty_files_the_import_should_drop_them_as_a_builder_save_does(self):
         draft, published = '7b200000-0000-4000-8000-00000000007a', '7b200000-0000-4000-8000-00000000007b'
         empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
@@ -1269,6 +1297,8 @@ class ContentMigrationCases:
         self.assertEqual(self.sql(tgt, 'SELECT string_agg(id::text, \',\') FROM builder.items;\n').strip(), ITEM)
         self.assertIn('2 items naming a file upstream lost are left out', out)
         self.assertIn(lost_file, out)
+        self.assertIn('builder-server/item_content: 1 items naming a file upstream lost are left out with their '
+                      f'contents, first: {lost_file}', out)
 
     def start_over(self, db):
         self.sql(db, f"\\i {harness.migrate.psql_path(harness.migrate.SOURCES / 'builder-server' / 'start_over.sql')}\n")

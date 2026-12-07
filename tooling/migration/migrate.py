@@ -1985,6 +1985,12 @@ def cmd_blobs(args, sources):
             f' --max-missing {args.max_missing:g}% and --max-missing-count {args.max_missing_count};'
             ' none recorded missing. Check the source and credentials, or pass --allow-missing to record them')
         return 1
+    repairs = set(held) if args.repair else set()
+    unrepaired = [(key, reason) for key, reason in missing if key in repairs]
+    missing = [(key, reason) for key, reason in missing if key not in repairs]
+    for key, reason in unrepaired:
+        log(f'{args.source}: {key}: the stored copy does not hash to its name and upstream has none to replace it'
+            f' ({reason}); left recorded as copied, not marked missing')
     if refuse_corrupt(args, blobs, source_url, missing, log):
         return 1
     record_missing(record, missing)
@@ -1993,7 +1999,7 @@ def cmd_blobs(args, sources):
             ' except read failures, which the next run retries):')
         for line in report:
             log(line)
-    return 1 if counts['failed'] else 0
+    return 1 if counts['failed'] or unrepaired else 0
 
 
 # Every string in the badges' and tiers' `assets` documents (on the target).
