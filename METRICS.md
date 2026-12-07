@@ -537,6 +537,41 @@ Production's overflow frequency is still to be measured: the growth of the trade
 
 The index is 34 MB on the copy, against 13 MB for `nft_order_open_idx`. It covers every open order, expired ones included (214,371 of the copy's 299,692).
 
+### On-sale page of every seller (2026-12-07)
+
+`/v1/nfts?isOnSale=true` with no owner and no other filter, on the dev
+database (PostgreSQL 18, `shared_buffers` 909 MB, `work_mem` 4 MB, synchronous
+I/O), with read-only statements.
+
+**Before: the live reader.** The request answered 503 at its 10 s bound on
+every call. Its one statement, run alone:
+- `v3_listed`: 2,931 rows, 141k buffers, 0.77 s.
+- `on_sale`: 75,807 listed tokens, 148k buffers, 1.17 s.
+- The capped total probed `nft`, `collections`, `items` and `nft_order` for each of 73,703 rows: 1.21 M buffers, 3.6 s warm.
+- The page read every candidate again: 1.45 M buffers, 2.9 s warm.
+- In all: 2.66 M buffers, 20.8 s cold (54k reads), 6.5 s warm.
+
+**After: the Account rows.** `shop.account_listing_token` had 2,904 pages
+(23 MB), 75,827 rows and 73,703 rows on sale. The statements are the reader's
+own, rendered with its values and run as prepared statements. No signer's
+index had moved past the trade cursors, so the signer arrays were empty.
+
+| Statement | Plan | Buffers | Time |
+| --- | --- | ---: | ---: |
+| Scalars | | 24 hits | 0.7–0.9 ms |
+| Page and total, first shape: a page scan and a total scan | the page: an index-only scan of all of `account_listing_token_page` | 2,567 reads, 2,929 hits | 1,175 ms |
+| One scan, the offer probe inside it | a bitmap scan of all of `account_listing_token_page`, then the table | 5,349 hits | 123 ms warm |
+| One scan, the probe above `OFFSET 0` (shipped) | the table's sequential scan | 2,904 hits, 808 temp blocks | 124–134 ms warm |
+| The same, with the table out of shared buffers | the table's sequential scan | 2,904 reads in 60 ms, 808 temp blocks | 188 ms |
+| Sequential scan of the table, cold (the same day) | | 2,904 reads | 252 ms |
+
+- **The first shape's cost was the access path.** A full index scan reads one leaf page at a time: 2,567 reads in 1.05 s, 0.41 ms each. A sequential scan reads ahead: 87 µs a page.
+- **The shipped shape keeps the sequential scan.** It selects `kind`, which no covering index holds, so the index paths must also read the table. Its own columns' filter, below `OFFSET 0`, costs the scan at 9,094, against about 11,000 for the bitmap index scan alone.
+- **Windows.** `first=24&skip=0`, `first=100&skip=900` and `first=24&skip=976` took 124–134 ms: the scan and the sort cost the same in all of them.
+- **The temporary file.** The 73,703 rows on sale take 6.4 MB, past `work_mem`. Writing them took 8 ms, and reading them back 2 ms.
+- **Cold.** With the table out of shared buffers, the statement took 188 ms. Its 2,904 reads took 60 ms, about 21 µs each, so the operating system's cache probably held them. From disk, at the 87 µs a page of the cold scan, it would be 252 ms of reads plus 130 ms of work: about 0.38 s. The hydration of 24 keys took 44.8 ms cold (72 reads) for the Account page. A cold Account call took 0.33 s end to end with its page statement at 1 ms.
+- **The revisit point** is about 5,000 table pages, at about 130 µs a page cold plus 0.33 s for the rest of the call. The arithmetic is in DATABASE.md, under the Account on-sale rows.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
@@ -1398,7 +1433,7 @@ Each statement made 63,102 `trades_pkey` probes before. After, a primary read ma
 
 ### Item offers: the refresh and its revisit gauges (2026-12-07)
 
-The item offers (DATABASE.md, "The item offers") keep the grouped item reads' offers decided; no reader serves them yet. The index process exports:
+The item offers (DATABASE.md, "The item offers") keep the grouped item reads' offers decided. The index process exports:
 
 | Family | Kind | What it counts |
 | --- | --- | --- |
@@ -1410,7 +1445,15 @@ The item offers (DATABASE.md, "The item offers") keep the grouped item reads' of
 | `catalyst_shop_item_offer_heap_pages` | gauge | `shop.item_offer`'s heap pages after the last publication: what every grouped read will scan |
 | `catalyst_shop_item_offer_nft_offers` | gauge | stored NFT offers after the last publication |
 
-**Revisit thresholds; alert on both gauges.** About 250 heap pages and 0 stored NFT offers on the dev database today. Revisit the design when the heap passes 2,000 pages (about 2,000 buffers hot and 72 ms of sequential scan cold per read) or the stored NFT offers pass 16: each costs every grouped read up to four random touches of its token's checks, and about 25 would take the worst read the gate admits past a second cold. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` (`infra/monitoring/index.rules.yml`) warn the operators once either gauge stays past its threshold for 15 minutes.
+The API process exports the reads' paths:
+
+| Family | Kind | What it counts |
+| --- | --- | --- |
+| `catalyst_shop_item_offer_reads_total{path}` | counter | grouped item reads (`groupBy=item`): `offers` when the gate served them from the offers; otherwise the clause that sent them live (`state`, `trade_events`, `legs_state`, `over_journal`, `owed_rebuild`, `owed_collection`, `over_keys`, `over_rows`, `clock`), `legacy_secondary` for a read of MANA resales, or `off` while `ITEM_OFFER_READS` is off |
+
+**The reads' bar.** The offers should serve at least 99% of grouped reads over a day: `sum(rate(catalyst_shop_item_offer_reads_total{path="offers"}[1d])) / sum(rate(catalyst_shop_item_offer_reads_total{path!~"off|legacy_secondary"}[1d]))`. Each other path is today's statement, past a second cold. If `owed_collection` passes 0.5% of grouped reads, map collections at the gate in statements of their own (DATABASE.md, "A collection's change owes the read").
+
+**Revisit thresholds; alert on both gauges.** 294 heap pages and 0 stored NFT offers on the dev database (2026-12), where a read takes about 1,950 buffers and 65 ms warm. Revisit the design when the heap passes 1,000 pages (about 6,600 buffers and 0.26 s of CPU a read; DATABASE.md, "Known limit", gives the per-page and per-offer costs) or the stored NFT offers pass 16: each costs every grouped read up to four random touches of its token's checks. At 1,000 pages and 16 stored NFT offers, the worst read the gate admits is about 0.69 s cold in DATABASE.md's model, at 0.54 ms a cold read. `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` (`infra/monitoring/index.rules.yml`) warn the operators once either gauge stays past its threshold for 15 minutes, on the instance that holds the refresh's lease: its `dcl_job_last_success_timestamp_seconds{worker="item-offer-refresh"}` within 120 s. An instance that lost the lease keeps exporting the gauges of its last pass, frozen; it stops warning within 120 s, and the new holder's own gauges take over (`index.test.yml`).
 
 **The journal's input rate, on the dev database.** In three snapshots of every item and collection 76 s apart, 0 changed a column the offers decide on or store, 438 items and 42 collections changed other columns only (which journal nothing), and 9 items and 1 collection were inserted. In 119 of 120 one-second samples the legs journal held no visible entry.
 
@@ -2104,6 +2147,40 @@ Test fixture (`tests/snapshot_generation.rs`
 These are single warm samples. They do not measure a pass's total, a cold
 cache, or a node with many local tombstones.
 
+## Item neighbours rebuild schedule
+
+`item-neighbours` (`shop/src/market/neighbours.rs`) rebuilds
+`shop.item_neighbors` whole. It reads the holdings of every published network
+from `shop.nft`, computes the neighbours off the runtime, then deletes the
+table and inserts it again in one transaction.
+
+- **Before.** The first pass ran within 5 min of process start, then every
+  `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (6 h). The development deployment
+  restarts several times a day, so nearly every deploy rebuilt the table while
+  the new process served its first pages.
+- **After.** The interval defaults to 24 h and is counted from the `built_at`
+  of `shop.item_neighbors_meta`, not from process start. A pass rebuilds only
+  when no build exists, the last one was made by another algorithm, it left
+  out a network whose nft index has published since, or the interval has
+  passed. Otherwise it waits until then, plus up to 5 min. A restart reads the
+  meta row and the two nft cursors. A due pass that cannot rebuild (no
+  published nft index yet, or another replica rebuilding) tries again after
+  10 min. A build that left a network out, whether found at a restart or just
+  made, is looked at again after at most 10 min, with no jitter. A network
+  counts as published by its publish marker alone, as for the owned-items
+  reads of the nft index, so one that is serving is not left out while its
+  walk is ahead of its last fold. A pass that fails waits the interval, doubled for
+  each failure in a row and capped at 6 h (6 h at the default).
+
+One rebuild on the development deployment, as a `pg_stat_statements` delta over
+a page-guard window (2026-12-07, 11:30:50–11:32:26Z, build d47b85608):
+
+| Statement | Time | Buffers | Disk reads |
+| --- | --- | --- | --- |
+| Holdings read (`WITH held AS (… FROM shop.nft n …)`) | 49.4 s | 432,058 | 137,475 (about 1.1 GB) |
+| `DELETE FROM shop.item_neighbors` | — | 417,711 | — |
+| `INSERT INTO shop.item_neighbors`, 80 batches | — | 29,976 each | — |
+
 ## Wallet presence and world quota lookups
 
 On 100,000 synthetic memberships per table,
@@ -2494,3 +2571,75 @@ Over all 498,165 events with no statistics, the planner chose merge joins (5.4 s
 The generic plan scans the whole log. On the copy, with no estate event past the bound, it read 15,688 buffers in 40 ms, against 3 planned for its value.
 
 **After.** To be measured after the deploy with `pg_stat_statements`: the ANALYZE's calls per hour and its disk reads.
+
+## Items grid winners (2026-12-07)
+
+`/v3/catalog/items` and `/v1/search`'s items section on the development deployment (PostgreSQL 18.6), read-only and warm. The catalogue held:
+- 12,587 items (2,253 pages) over 6,298 collections (712 pages);
+- 1,485 open item orders, the winners of 684 items.
+
+**Method.**
+- Each request's statements were rendered from the route's builders, in two forms:
+  - today's, a lateral per item;
+  - this build's: the winners, then the page and the total over them.
+- Both forms ran on one `REPEATABLE READ` snapshot, at one clock and a rate of 0.1, and their outputs were compared byte for byte:
+  - 40 of 40 statements identical;
+  - 28 of 28 again with nested loops on and off.
+- Today's figures come from `pg_stat_statements` around single route calls, or from the rendered statement under `EXPLAIN (ANALYZE, BUFFERS)`.
+
+**The winners**, once per routed request: 24,186 buffers, 68–98 ms (69 ms typical).
+
+**Pages and totals.** This build's figures leave out the winners. Buffers are shared hits; nothing was read from disk.
+
+| Request | Today: page | Today: total | This build: page | This build: total |
+| --- | ---: | ---: | ---: | ---: |
+| wearables, cheapest | 17,872 ms, 2.18 M (the route answered 503) | 11 ms, 2,253 | 60–90 ms, 2,968 | 9.1 ms, 2,253 |
+| upper body, cheapest | 4,116 ms, 615,414 | 7.0 ms, 2,253 | 30.5 ms, 2,965 | 7.2 ms, 2,253 |
+| emotes, cheapest | 1,408 ms, 208,861 | 6.4 ms, 2,253 | 18.5 ms, 2,965 | 6.5 ms, 2,253 |
+| wearables, not for sale | 37.1 ms, 3,774 | 17,261 ms, 2,159,409 | 50–88 ms, 2,965 | 29–51 ms, 2,965 |
+| emotes, not for sale | 77 ms, 7,825 | 1,544 ms, 208,154 | 16.1 ms, 2,965 | 14.5 ms, 2,965 |
+| wearables on sale, newest | 82.9 ms, 10,263 | 14,469 ms, 1,723,502 | 40–53 ms, 2,968 | 26.7 ms, 2,965 |
+| credits 1–500, cheapest | 18,885 ms, 2,381,871 | 19,714 ms, 2,364,586 | 65.2 ms, 2,968 | 37.1 ms, 2,965 |
+| credits from 10, newest | 118.7 ms, 8,617 | 19,004 ms, 2,364,586 | 48–122 ms, 2,968 | 33.2 ms, 2,965 |
+| credits from 100,000, newest | 19,347 ms, 2,387,050 | not run | 44.4 ms, 2,965 | 32.5 ms, 2,965 |
+| wearables, credits up to 200, most expensive | 17,456 ms, 2,175,405 | 17,456 ms, 2,159,409 | 52.5 ms, 2,968 | 33.8 ms, 2,965 |
+| search "hat", relevance | 831 ms, 112,346 | 34.6 ms, 2,965 | 52.1 ms, 2,968 | 36.8 ms, 2,965 |
+| `/v1/search` "hat" | 958.6 ms, 112,366 | none | 50.9 ms, 2,968 | none |
+| one creator (869 items), cheapest | 1,992 ms, 217,626 | 0.8 ms, 281 | 12.0 ms, 999 | 0.9 ms, 281 |
+| one creator, not for sale | 100.8 ms, 11,414 | 1,967 ms, 215,940 | 10.4 ms, 999 | 9.0 ms, 999 |
+
+A total that doesn't read the order, as under the price sorts and the search, is today's statement, unchanged. Newest and name without an order filter keep today's page and total byte for byte. On this catalogue those were:
+- all items, newest: 13.6 ms and 7.9 ms;
+- wearables, newest: 15.0 ms and 8.8 ms;
+- wearables, name: 78 ms and 8.9 ms.
+
+**Nested loops.** With nested loops on, a page that walks the newest index to its LIMIT nests the winners, in the custom plan as in the generic one, and scans all 684 again for each item it walks:
+
+| Page | Nested loops on | Off |
+| --- | ---: | ---: |
+| credits from 100,000, newest (34 rows) | 2,808 ms, 43,231 buffers, the winners scanned 11,897 times | 44.4 ms, 2,965 |
+| credits from 10, newest | 108.9 ms, 700 buffers, 265 times | 48–122 ms, 2,968 |
+| wearables on sale, newest | 45.4 ms, 541 buffers, 128 times | 40–53 ms, 2,968 |
+| wearables, not for sale | 25.7 ms, 304 buffers, 70 times | 50–88 ms, 2,965 |
+
+The cost on: every walked item times every winner. The cost off: one hash of the winners, one pass over each table. Every other routed statement hashes either way, with the same plan and buffers.
+
+**Cold.** The winners' rows span 2,672 heap pages:
+
+| Table | Pages |
+| --- | ---: |
+| trades | 698 |
+| trade_assets | 524 |
+| items | 470 |
+| collections | 354 |
+| trade_chain_state | 328 |
+| trade_assets_erc20 | 254 |
+| trade_assets_item | 44 |
+
+Their index probes add about 2,080 leaf pages, at most 2,640. At this deployment's random-read cost (about 0.33 ms a page), that is 1.6–1.75 s if nothing is cached. It stays cached while the grouped on-sale reads verify the same trades on every grid and rail request. A page or a total adds two sequential scans, about 2,965 pages.
+
+**When to revisit:** the winners pass 100,000 buffers (about 6,000 open item orders), or a page or a total takes more than 250 ms warm.
+
+**After the deploy, in `pg_stat_statements`:**
+- The winners' statement starts `WITH unified_trade_cursors` and selects `DISTINCT ON (lower(u.network)`.
+- The routed pages and totals start `WITH item_trades AS (SELECT * FROM unnest(`, and get new query identifiers.

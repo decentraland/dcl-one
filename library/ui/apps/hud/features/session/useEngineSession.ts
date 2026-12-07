@@ -15,7 +15,8 @@ import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type 
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 import { useStoredProfile } from '../login/useStoredProfile'
-import { inShell, postToShell } from '@explorer-core/lib/shell'
+import { walletLoginFailure } from './walletLoginError'
+import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
 import type { FatalError } from '@explorer-core/features/error/fatalError'
@@ -59,7 +60,7 @@ import { risingIds, rowKeys } from '@explorer-core/features/chat/lineIds'
 import { communityChannel, communityIdOf } from '@explorer-core/engine/communityChannel'
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
-import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
+import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
 import { PARCEL_METERS, isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
 import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
 import { editorEntry } from '@explorer-core/features/editorHost/source'
@@ -1344,8 +1345,12 @@ export interface EngineSession {
   voiceChat: VoiceChatSession
   /** Trigger a sidebar nav action in the scene (open menu/popup, emotes, mic). */
   nav: (action: NavAction, options?: { preAuth?: true }) => void
-  /** `preset` is a LOBBY_STAGE_PRESETS id; `idleEmotes` applies to the lobby page alone. */
-  lobbyStage: { preset: string; set: (options: { preset?: string; idleEmotes?: boolean }) => void }
+  /** `offered` lists the LOBBY_STAGE_PRESETS ids this session offers, the default one first, as the
+   *  system scene last said (remembered from the session before until it says); empty when it never has.
+   *  `preset` is the one on show: the stored choice while it is offered, else the default; null
+   *  while nothing is known to be offered. `set` stores a choice; `idleEmotes` applies to the lobby
+   *  page alone. */
+  lobbyStage: { preset: string | null; offered: readonly string[]; set: (options: { preset?: string; idleEmotes?: boolean }) => void }
   /** Open an `https:` url in the user's browser through the engine; resolves whether it opened. */
   openExternalUrl: (url: string) => Promise<boolean>
   /** One deep-zoom satellite detail tile for the map, as base64 JPEG bytes; null when the engine
@@ -1496,6 +1501,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [lobby, setLobby] = useState(false)
   const lobbyRef = useRef(false)
   const [lobbyStageReady, setLobbyStageReady] = useState(false)
+  // What the engine last offered, remembered across sessions for the stand-in drawn before it answers.
+  const [lobbyStageOffered, setLobbyStageOffered] = useState<string[]>(() => {
+    try {
+      return knownStagePresets(JSON.parse(getPref(PREF.lobbyStageOffered) ?? '[]'))
+    } catch {
+      return []
+    }
+  })
   const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
   const [signinStageReady, setSigninStageReady] = useState(false)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
@@ -2830,6 +2843,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setLobbyStageReady(true)
           setAvatarLoaded(true)
           break
+        case 'lobbyStagePresets': {
+          const ids = knownStagePresets(msg.ids)
+          if (ids.length === 0) break
+          if (getPref(PREF.lobbyStageOffered) !== JSON.stringify(ids)) setPref(PREF.lobbyStageOffered, JSON.stringify(ids))
+          setLobbyStageOffered((current) => (current.length === ids.length && current.every((id, i) => id === ids[i]) ? current : ids))
+          break
+        }
         case 'signinStageReady':
           setSigninStageReady(true)
           break
@@ -5083,9 +5103,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // Where the Backpack's avatar shows through, so the lobby under its modal can open the same hole.
   const [avatarPreviewRect, setAvatarPreviewRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
-  const [lobbyStagePresetState, setLobbyStagePresetState] = useState(() => lobbyStagePreset(getPref(PREF.lobbyStagePreset)).id as string)
+  // The player's own choice, kept as stored even while it is not on offer.
+  const [lobbyStageStored, setLobbyStageStored] = useState(() => getPref(PREF.lobbyStagePreset))
+  const lobbyStagePresetState = useMemo(() => chosenStagePreset(lobbyStageStored, lobbyStageOffered), [lobbyStageStored, lobbyStageOffered])
   // Sent with every report of the lobby's region.
-  const lobbyStageOptions = useRef({ preset: lobbyStagePreset(getPref(PREF.lobbyStagePreset)).id as string, idleEmotes: false })
+  const lobbyStageOptions = useRef({ preset: getPref(PREF.lobbyStagePreset) ?? undefined, idleEmotes: false })
   const lastLobbyReport = useRef<{ rect: { x: number; y: number; width: number; height: number } | null; dpr?: number } | null>(null)
   const setEngineViewport = useCallback(
     (
@@ -5132,7 +5154,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       const { preset, idleEmotes } = lobbyStageOptions.current
       driverRef.current?.send({ kind: 'engineViewport', region: 'lobby', rect: last.rect, dpr: last.dpr, stagePreset: preset, idleEmotes })
     }
-    setLobbyStagePresetState(lobbyStageOptions.current.preset)
+    if (options.preset != null) setLobbyStageStored(options.preset)
   }, [])
 
   const setInteractableArea = useCallback((area: InteractableArea) => {
@@ -5356,10 +5378,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     window.addEventListener('pageshow', shown)
     return () => window.removeEventListener('pageshow', shown)
   }, [])
+  // Where its origin has no sign-in page the shell signs in with the browser wallet instead of
+  // leaving, and loads the page again once signed in. It answers only when that came to nothing,
+  // a wallet that never answered included: the methods are offered again.
+  useEffect(() => {
+    if (!inShell) return
+    return onShellMessage('bevy-shell:auth-login-failed', (m) => {
+      const failure = walletLoginFailure(m.code)
+      leavingForAuth.current = false
+      screenViewed('AUTH_ERROR', { error: `wallet sign-in: ${failure.code}` })
+      showToast(failure.message, { tone: 'error' })
+    })
+  }, [])
 
   // Fresh sign-in (or signing in with a different account). Web: bounce to the same-domain
   // auth site, which writes the identity back to this origin's localStorage and redirects
-  // here. Native (the driver has loginNew): that redirect would resolve against cef:// and
+  // here; on an origin without that site the shell signs in with the browser wallet itself.
+  // Native (the driver has loginNew): that redirect would resolve against cef:// and
   // 404 into the asset server — instead run the engine's remote-wallet flow, which opens the
   // auth site in the user's EXTERNAL browser and streams back a verification code to show.
   // The auth runs now (not deferred like Jump in — it needs the user at the code panel);
@@ -6123,7 +6158,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     openExternalUrl,
     fetchSatelliteTile,
     setEngineViewport,
-    lobbyStage: { preset: lobbyStagePresetState, set: setLobbyStage },
+    lobbyStage: { preset: lobbyStagePresetState, offered: lobbyStageOffered, set: setLobbyStage },
     setInteractableArea,
     logout,
     menuOpen,
