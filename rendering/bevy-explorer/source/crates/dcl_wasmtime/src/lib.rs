@@ -10,6 +10,7 @@ mod websocket;
 use std::{
     panic::{self, AssertUnwindSafe},
     sync::Mutex,
+    thread::JoinHandle,
 };
 
 use bevy::{log::error, platform::collections::HashMap};
@@ -48,11 +49,11 @@ pub fn spawn_scene(
     storage_root: String,
     super_user: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
     scene_origin: bevy::prelude::Vec3,
-) -> std::io::Result<UnboundedSender<RendererResponse>> {
+) -> std::io::Result<(UnboundedSender<RendererResponse>, JoinHandle<()>)> {
     let id = scene_context.scene_id;
     let (main_sx, thread_rx) = tokio::sync::mpsc::unbounded_channel::<RendererResponse>();
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(format!("scene thread {:?}", id.0))
         .stack_size(8388608)
         .spawn(move || {
@@ -101,7 +102,7 @@ pub fn spawn_scene(
             KILL_FLAGS.lock().unwrap().remove(&id);
         })?;
 
-    Ok(main_sx)
+    Ok((main_sx, thread))
 }
 
 /// Microseconds of CPU time consumed by the calling thread. The scene loop runs lockstep with

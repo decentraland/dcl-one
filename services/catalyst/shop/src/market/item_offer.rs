@@ -793,3 +793,313 @@ pub(super) async fn copy_consumed(
     }
     Ok(())
 }
+
+/// The most distinct visible journal entries, over the item journal and
+/// both networks' legs journal together, a gated read maps; past it the
+/// read is live. One change writes several rows (a new trade: its trade and
+/// assets on both networks' legs journal, and the drain's copy on the item
+/// journal), and a `trade` or `asset` entry maps the same on either
+/// network, its id being global, so the gate maps each distinct entry once,
+/// with the network of those two kinds left out: a new trade is three.
+pub(crate) const GATE_BUDGET: i64 = 8;
+
+/// The most journal rows, over both journals, a gated read scans for its
+/// [`GATE_BUDGET`] entries; past it the read is live. At most
+/// `trade_listing::REBUILD_PAST`, so a read whose journal clause passes is
+/// within the legs gate's own entry bound too.
+pub(crate) const JOURNAL_SCAN: i64 = 64;
+
+/// The most item keys a gated read takes live.
+pub(crate) const DIRTY_KEYS: i64 = 4;
+
+/// The most rows a gated read takes live: the live keys' open legs rows the
+/// partial index holds, plus the journaled trades.
+pub(crate) const DIRTY_ROWS: i64 = 16;
+
+/// The most rows each read of an `nft` entry's mapping takes: the token's
+/// stored NFT offers, and its item's open accepted legs.
+pub(crate) const MAP_ROWS: i64 = 8;
+
+const _: () =
+    assert!(GATE_BUDGET <= JOURNAL_SCAN && JOURNAL_SCAN <= super::trade_listing::REBUILD_PAST);
+
+/// Whether the grouped item reads serve the offers: `ITEM_OFFER_READS`
+/// (`serve`; `off`; any case), read once at startup, so a change needs a
+/// restart. Off by default; on in tests, which compare both paths. Off,
+/// every grouped read is today's statement.
+pub fn reads_served() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        match std::env::var("ITEM_OFFER_READS")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Ok("serve") => true,
+            Ok("off") => false,
+            _ => cfg!(test),
+        }
+    });
+    *ON
+}
+
+/// The clauses [`gate_sql`] names, in its order, then `legacy_secondary`
+/// (a read of legacy MANA resales, which the offers do not store) and
+/// `off` ([`reads_served`]): the paths a grouped read can take besides the
+/// offers.
+const GATE_CLAUSES: [&str; 11] = [
+    "state",
+    "trade_events",
+    "legs_state",
+    "over_journal",
+    "owed_rebuild",
+    "owed_collection",
+    "over_keys",
+    "over_rows",
+    "clock",
+    "legacy_secondary",
+    "off",
+];
+
+const READS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_shop_item_offer_reads_total",
+    "Grouped item reads by path: the offers, or what sent them live.",
+    Some(dcl_metrics::Unit::Count),
+    &["path"],
+);
+
+/// The reads' metric family, declared in the server's registry.
+pub const READ_FAMILIES: &[dcl_metrics::Descriptor] = &[READS.descriptor];
+
+/// Counts one grouped read on `path`: `offers`, or what sent it live
+/// ([`GATE_CLAUSES`]).
+pub(super) fn count_read(path: Option<&str>) {
+    let label = match path {
+        None => "offers",
+        Some(reason) => GATE_CLAUSES
+            .iter()
+            .copied()
+            .find(|clause| *clause == reason)
+            .unwrap_or("unknown"),
+    };
+    READS.handle([label]).increment(1);
+}
+
+/// What a grouped read's gate decided on its snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// The offers serve every key but `live`, whose rows the read takes live
+    /// (network, contract, item ID).
+    Serve { live: Vec<(String, String, String)> },
+    /// The read is today's statement, for the clause that failed.
+    Live(String),
+}
+
+/// The keys the visible journal entries `e` (`kind`, `network`, `trade_id`,
+/// `asset_id`, `contract_address`, `token_id`, `item_id`) can change the
+/// decision of, at the cutoff `c` (an SQL expression), the trades the
+/// entries name being `n` (`id`): the refresh's mapping
+/// ([`mapped_keys_sql`]), less `collection` (a gated read owes on it) and
+/// with each read of an `nft` entry capped at [`MAP_ROWS`] + 1 rows, its
+/// token's item mapped whenever the cap is reached.
+fn gate_mapping_sql(e: &str, n: &str, c: &str) -> String {
+    let token_num = uint_or_null("sent_erc721.token_id");
+    let item_num = uint_or_null("sent_item.item_id");
+    let shift = ITEM_ID_SHIFT;
+    let over = MAP_ROWS + 1;
+    let accepted = super::catalog::OFFER_ITEM_LEGS;
+    format!(
+        "SELECT d.network AS network_key, d.contract_address::text AS contract_address, d.item_id AS item_id \
+         FROM {e} d WHERE d.kind = 'item' \
+         UNION ALL \
+         SELECT o.network_key, o.contract_address, o.item_id FROM {n} n \
+         JOIN shop.item_offer o ON o.trade_id = n.id AND o.acquisition = 'trade' \
+         UNION ALL \
+         SELECT lower(t.network), sent.contract_address, COALESCE({item_num}, div({token_num}, {shift}::numeric)) \
+         FROM {n} n JOIN shop.trades t ON t.id = n.id \
+         JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' \
+         LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
+         LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
+         WHERE t.expires_at > {c} AND (t.type = 'public_item_order' OR (t.type = 'public_nft_order' AND EXISTS ( \
+                 SELECT 1 FROM shop.trade_assets recv WHERE recv.trade_id = t.id AND recv.direction = 'received' \
+                   AND recv.asset_type <> 1))) \
+         UNION ALL \
+         SELECT o.network_key, o.contract_address, o.item_id FROM {e} d \
+         JOIN shop.item_offer o ON o.acquisition = 'trade' AND (o.sent_asset_id = d.asset_id OR o.received_asset_id = d.asset_id) \
+         WHERE d.kind = 'asset' \
+         UNION ALL \
+         SELECT o.network_key, o.contract_address, o.item_id FROM {e} d \
+         CROSS JOIN LATERAL (SELECT o.network_key, o.contract_address, o.item_id FROM shop.item_offer o \
+                             WHERE o.network_key = d.network AND o.contract_address_sent = d.contract_address \
+                               AND o.token_num = d.token_id LIMIT {over}) o \
+         WHERE d.kind = 'nft' \
+         UNION ALL \
+         SELECT d.network, d.contract_address, div(d.token_id, {shift}::numeric) FROM {e} d \
+         WHERE d.kind = 'nft' AND (SELECT count(*) > {MAP_ROWS} OR COALESCE(bool_or(l.sells), false) FROM ( \
+             SELECT l.type = 'public_nft_order' AND l.token_num = d.token_id AS sells \
+             FROM shop.trade_listing_legs l \
+             WHERE lower(l.network) = d.network AND l.contract_address_sent = d.contract_address \
+               AND l.item_id = div(d.token_id, {shift}::numeric) AND l.expires_at > {c} AND {accepted} \
+             LIMIT {over}) l)"
+    )
+}
+
+/// The trades the visible journal entries `e` name: a `trade` entry's, an
+/// `asset` entry's current trade, and the trades of the legs that held it
+/// (both networks' legs, by `trade_listing_legs_sent_asset` and
+/// `_received_asset`).
+fn gate_named_sql(e: &str) -> String {
+    format!(
+        "SELECT d.trade_id AS id FROM {e} d WHERE d.kind = 'trade' \
+         UNION SELECT a.trade_id FROM {e} d JOIN shop.trade_assets a ON a.id = d.asset_id WHERE d.kind = 'asset' \
+         UNION SELECT l.trade_id FROM {e} d JOIN shop.trade_listing_legs l \
+               ON l.network_key IN ('ethereum', 'matic') AND l.sent_asset_id = d.asset_id WHERE d.kind = 'asset' \
+         UNION SELECT l.trade_id FROM {e} d JOIN shop.trade_listing_legs l \
+               ON l.network_key IN ('ethereum', 'matic') AND l.received_asset_id = d.asset_id WHERE d.kind = 'asset'"
+    )
+}
+
+/// The gate's statement at the read's clock `$1`, on the read's snapshot:
+/// the first clause that fails names the path the read takes live, NULL
+/// when every one holds; and the keys the read takes live, as three arrays
+/// (networks, contracts, item IDs):
+/// - `state`: the offers were built by this [`VERSION`], decision
+///   ([`decision_sha256`]) and served chains;
+/// - `trade_events`: each served network's trade-event log is caught up on
+///   its cursor, so no trade's events past the fold need reading;
+/// - `legs_state`: both networks' listing legs serve
+///   (`trade_listing::gate_ctes_sql`), so the drains copy what they consume
+///   and the live keys read through the legs;
+/// - `over_journal`, `owed_rebuild`, `owed_collection`: more than
+///   [`JOURNAL_SCAN`] visible rows or [`GATE_BUDGET`] distinct entries over
+///   the item journal and the legs journal, or a `rebuild` or `collection`
+///   entry among them (a
+///   collection's change owes globally: its keys are read only by the
+///   refresh, which maps it whole);
+/// - `over_keys`: the entries map ([`gate_mapping_sql`], at the snapshot's
+///   cutoff) to more than [`DIRTY_KEYS`] keys;
+/// - `over_rows`: those keys' open legs rows the partial index holds, plus
+///   the journaled trades, are more than [`DIRTY_ROWS`];
+/// - `clock`: the read's clock is before the cutoff.
+///
+/// The arrays are read only when every clause holds: a read sent live pays
+/// no mapping past the clause that sent it.
+fn gate_sql() -> String {
+    gate_sql_over(GATE_JOURNALS)
+}
+
+/// Both journals' visible rows, in the gate's columns: the item journal's,
+/// and the legs journal's with no item.
+const GATE_JOURNALS: &str = "SELECT d.kind, d.network, d.trade_id, d.asset_id, d.contract_address, d.token_id, d.item_id \
+     FROM shop.item_offer_dirty d \
+     UNION ALL \
+     SELECT d.kind, d.network, d.trade_id, d.asset_id, d.contract_address, d.token_id, NULL::numeric \
+     FROM shop.trade_listing_dirty d";
+
+/// [`gate_sql`] over `journal`, a relation of the journals' columns (`kind`,
+/// `network`, `trade_id`, `asset_id`, `contract_address`, `token_id`,
+/// `item_id`).
+fn gate_sql_over(journal: &str) -> String {
+    let (eth, matic) = served_chains();
+    let accepted = super::catalog::OFFER_ITEM_LEGS;
+    format!(
+        "WITH {legs}, \
+         item_offer_at AS MATERIALIZED (SELECT s.cutoff FROM shop.item_offer_state s), \
+         item_offer_journal AS MATERIALIZED (SELECT e.* FROM ({journal}) e LIMIT {scan}), \
+         item_offer_entries AS MATERIALIZED ( \
+           SELECT DISTINCT j.kind, CASE WHEN j.kind IN ('trade', 'asset') THEN NULL ELSE j.network END AS network, \
+                  j.trade_id, j.asset_id, j.contract_address, j.token_id, j.item_id \
+           FROM item_offer_journal j \
+           LIMIT {entries}), \
+         item_offer_named AS MATERIALIZED ({named}), \
+         item_offer_keys AS MATERIALIZED ( \
+           SELECT DISTINCT k.network_key, k.contract_address, k.item_id::text AS item_id FROM ({mapping}) k \
+           WHERE k.item_id IS NOT NULL AND k.contract_address IS NOT NULL AND k.network_key IN ('ethereum', 'matic') \
+           LIMIT {keys}) \
+         SELECT g.fallback, \
+           CASE WHEN g.fallback IS NULL THEN ARRAY(SELECT k.network_key FROM item_offer_keys k {order}) END AS networks, \
+           CASE WHEN g.fallback IS NULL THEN ARRAY(SELECT k.contract_address FROM item_offer_keys k {order}) END AS contracts, \
+           CASE WHEN g.fallback IS NULL THEN ARRAY(SELECT k.item_id FROM item_offer_keys k {order}) END AS items \
+         FROM (SELECT CASE \
+           WHEN s.version IS DISTINCT FROM {VERSION} OR s.decision_sha256 IS DISTINCT FROM '{sha}' \
+                OR s.ethereum_chain_id IS DISTINCT FROM {eth} OR s.matic_chain_id IS DISTINCT FROM {matic} THEN 'state' \
+           WHEN EXISTS (SELECT 1 FROM shop.chain_cursor t WHERE t.indexer = 'trade_events' \
+                        AND t.network IN ('ethereum', 'matic') AND NOT {caught_up}) THEN 'trade_events' \
+           WHEN EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) THEN 'legs_state' \
+           WHEN (SELECT count(*) FROM item_offer_journal) > {JOURNAL_SCAN} \
+                OR (SELECT count(*) FROM item_offer_entries) > {GATE_BUDGET} THEN 'over_journal' \
+           WHEN EXISTS (SELECT 1 FROM item_offer_entries WHERE kind = 'rebuild') THEN 'owed_rebuild' \
+           WHEN EXISTS (SELECT 1 FROM item_offer_entries WHERE kind = 'collection') THEN 'owed_collection' \
+           WHEN (SELECT count(*) FROM item_offer_keys) > {DIRTY_KEYS} THEN 'over_keys' \
+           WHEN (SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_legs l \
+                   WHERE (lower(l.network), l.contract_address_sent, l.item_id) IN ( \
+                           SELECT k.network_key, k.contract_address, k.item_id::numeric FROM item_offer_keys k) \
+                     AND l.expires_at > $1 AND {accepted} LIMIT {rows}) r) \
+                + (SELECT count(*) FROM (SELECT 1 FROM trade_listing_dirty_ids LIMIT {rows}) j) > {DIRTY_ROWS} \
+                THEN 'over_rows' \
+           WHEN $1 < s.cutoff THEN 'clock' \
+         END AS fallback \
+         FROM (SELECT 1) one LEFT JOIN shop.item_offer_state s ON true OFFSET 0) g",
+        legs = super::trade_listing::gate_ctes_sql(),
+        scan = JOURNAL_SCAN + 1,
+        entries = GATE_BUDGET + 1,
+        named = gate_named_sql("item_offer_entries"),
+        mapping = gate_mapping_sql(
+            "item_offer_entries",
+            "item_offer_named",
+            "(SELECT a.cutoff FROM item_offer_at a)"
+        ),
+        keys = DIRTY_KEYS + 1,
+        rows = DIRTY_ROWS + 1,
+        sha = decision_sha256(),
+        caught_up = super::trade_events::caught_up_sql("t"),
+        order = "ORDER BY k.network_key, k.contract_address, k.item_id",
+    )
+}
+
+/// [`gate_sql`], for the tests' plans and mutations.
+#[cfg(test)]
+pub(crate) fn gate_sql_for_tests() -> String {
+    gate_sql()
+}
+
+/// [`gate`] over `journal` in place of the journals ([`gate_sql_over`]).
+#[cfg(test)]
+pub(crate) async fn gate_over_for_tests(
+    conn: &mut PgConnection,
+    journal: &str,
+    now: NaiveDateTime,
+) -> sqlx::Result<Gate> {
+    run_gate(conn, gate_sql_over(journal), now).await
+}
+
+/// The reads' metric labels besides `offers`.
+#[cfg(test)]
+pub(crate) fn gate_clauses() -> &'static [&'static str] {
+    &GATE_CLAUSES
+}
+
+/// The gate of a grouped read on `conn`'s snapshot at the clock `now`
+/// ([`gate_sql`]). Not counted: the caller counts the read's path.
+pub(crate) async fn gate(conn: &mut PgConnection, now: NaiveDateTime) -> sqlx::Result<Gate> {
+    run_gate(conn, gate_sql(), now).await
+}
+
+async fn run_gate(conn: &mut PgConnection, sql: String, now: NaiveDateTime) -> sqlx::Result<Gate> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(now)
+        .fetch_one(conn)
+        .await?;
+    let fallback: Option<String> = row.try_get("fallback")?;
+    if let Some(reason) = fallback {
+        return Ok(Gate::Live(reason));
+    }
+    let networks: Vec<String> = row.try_get("networks")?;
+    let contracts: Vec<String> = row.try_get("contracts")?;
+    let items: Vec<String> = row.try_get("items")?;
+    let live = networks
+        .into_iter()
+        .zip(contracts)
+        .zip(items)
+        .map(|((n, c), i)| (n, c, i))
+        .collect();
+    Ok(Gate::Serve { live })
+}

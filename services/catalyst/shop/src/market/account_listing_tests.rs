@@ -647,26 +647,36 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
     db.drop().await;
 }
 
-/// The fast reader takes only the default Account page: an owner, on sale,
-/// 24 from 0, social emotes not excluded, on a mainnet catalogue. Any other
-/// filter, page or catalogue goes to the exact reader.
+/// The fast reader takes the default Account page (an owner, on sale, 24
+/// from 0) and every seller's on-sale page up to `first + skip` = 1,000,
+/// social emotes not excluded, on a mainnet catalogue. Any other filter,
+/// page or catalogue goes to the exact reader. Every page of those filters,
+/// in or past the window, keeps the account order.
 #[test]
-fn only_the_default_account_page_takes_the_rows() {
+fn only_the_account_pages_take_the_rows() {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
-    use crate::market::nft_reads::account_on_sale_page;
+    use crate::market::nft_reads::{account_on_sale_filters, account_on_sale_page};
     let base = format!("owner={SELLER}&isOnSale=true&first=24&skip=0");
-    let gate = |query: &str, land| {
+    let parse = |query: &str| {
         let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
             .collect();
-        let f = crate::market::nfts::parse_filters(&pairs)
-            .unwrap_or_else(|_| panic!("{query} does not parse"));
+        crate::market::nfts::parse_filters(&pairs)
+            .unwrap_or_else(|_| panic!("{query} does not parse"))
+    };
+    let gate = |query: &str, land| {
+        let f = parse(query);
         let (first, skip) = crate::market::nfts::index_page(&f);
         account_on_sale_page(&f, first, skip, land)
     };
+    let ordered = |query: &str| account_on_sale_filters(&parse(query), None);
     assert!(gate(&base, None));
     assert!(gate(&base, Some(LAND_MAINNET)));
     assert!(gate(&format!("{base}&includeSocialEmotes=true"), None));
+    // `newest` is the default sort, named or not.
+    assert!(gate(&format!("{base}&sortBy=newest"), None));
+    assert!(gate("isOnSale=true&first=24&skip=0&sortBy=newest", None));
+    assert!(ordered("isOnSale=true&first=24&skip=1000&sortBy=newest"));
     // `skip` defaults to 0; `first` defaults to 100.
     assert!(gate(
         &format!("owner={SELLER}&isOnSale=true&first=24"),
@@ -680,14 +690,57 @@ fn only_the_default_account_page_takes_the_rows() {
         format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
         format!("owner={SELLER}&isOnSale=false&first=24&skip=0"),
         format!("owner={SELLER}&first=24&skip=0"),
-        "isOnSale=true&first=24&skip=0".to_owned(),
     ] {
         assert!(!gate(&query, None), "{query}");
     }
+    // Every seller's page: any window up to first + skip = 1,000, `first`
+    // capped at 100 as every read caps it.
+    for query in [
+        "isOnSale=true",
+        "isOnSale=true&first=24&skip=0",
+        "isOnSale=true&first=1&skip=999",
+        "isOnSale=true&first=100&skip=900",
+        "isOnSale=true&first=500&skip=900",
+        "isOnSale=true&first=24&skip=48&includeSocialEmotes=true",
+    ] {
+        assert!(gate(query, None), "{query}");
+        assert!(gate(query, Some(LAND_MAINNET)), "{query}");
+        assert!(!gate(query, Some(LAND_SEPOLIA)), "{query}");
+    }
+    for query in [
+        "isOnSale=true&first=0&skip=0",
+        "isOnSale=true&first=2&skip=999",
+        "isOnSale=true&first=100&skip=901",
+        "isOnSale=false&first=24&skip=0",
+        "first=24&skip=0",
+    ] {
+        assert!(!gate(query, None), "{query}");
+    }
+    // Past the window the exact reader keeps the account order, so paging
+    // across the edge reads one order.
+    for query in [
+        "isOnSale=true&first=2&skip=999",
+        "isOnSale=true&first=24&skip=5000",
+        "isOnSale=true&first=0&skip=0",
+        &format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
+        &format!("owner={SELLER}&isOnSale=true"),
+    ] {
+        assert!(ordered(query), "{query}");
+    }
+    for query in [
+        "isOnSale=false&first=24&skip=1000",
+        "first=24&skip=1000",
+        "isOnSale=true&first=24&skip=1000&sortBy=recently_listed",
+        "isOnSale=true&first=24&skip=1000&includeSocialEmotes=false",
+    ] {
+        assert!(!ordered(query), "{query}");
+    }
     for extra in [
         "includeSocialEmotes=false",
-        "sortBy=newest",
         "sortBy=recently_listed",
+        "sortBy=cheapest",
+        "sortBy=name",
+        "sortBy=recently_sold",
         "category=wearable",
         "category=parcel",
         "network=MATIC",
@@ -723,6 +776,14 @@ fn only_the_default_account_page_takes_the_rows() {
         "id=0x00000000000000000000000000000000000000c1-1",
     ] {
         assert!(!gate(&format!("{base}&{extra}"), None), "{extra}");
+        assert!(
+            !gate(&format!("isOnSale=true&first=24&skip=0&{extra}"), None),
+            "{extra}"
+        );
+        assert!(
+            !ordered(&format!("isOnSale=true&first=24&skip=1000&{extra}")),
+            "{extra}"
+        );
     }
 }
 
@@ -1879,5 +1940,94 @@ async fn a_second_runner_supersedes_the_first_pass() {
     assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
     assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
     assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The node types under the CTE `listed` of the every-seller page's plan that
+/// read `shop.account_listing_token`, for the narrow and wide statements under
+/// both plan cache modes, at the default `random_page_cost` (4, as on the
+/// dev database) and at an SSD-tuned 1.1, where a full index-only scan of a
+/// covering index would cost less than the table's scan.
+async fn listed_token_reads(pool: &PgPool) -> Vec<(String, String)> {
+    fn walk(node: &serde_json::Value, under: bool, out: &mut Vec<String>) {
+        let under = under || node["Subplan Name"].as_str() == Some("CTE listed");
+        if under && node["Relation Name"].as_str() == Some("account_listing_token") {
+            out.push(node["Node Type"].as_str().unwrap_or_default().to_owned());
+        }
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            walk(child, under, out);
+        }
+    }
+    let types: Vec<&str> = LISTED_SCALARS.iter().map(|(_, ty)| *ty).collect();
+    let scalars = "100, 100, 100, 100, true, true, 100, 0, 0, '{}', '{}', '{}', '{}', '{}', '{}'";
+    let mut reads = Vec::new();
+    for wide in [false, true] {
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            for page_cost in ["4", "1.1"] {
+                let mut conn = pool.acquire().await.unwrap();
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "SET plan_cache_mode = {mode}; SET random_page_cost = {page_cost};
+                     PREPARE listed_plan(bigint, timestamp, timestamp, smallint[], bigint, bigint, {}) AS {}",
+                    types.join(", "),
+                    listed_page_sql(wide, TOTAL_CAP)
+                )))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "EXPLAIN (FORMAT JSON) EXECUTE listed_plan(4102444800000 - 1, '2026-01-01', NULL, '{{0,1,2}}', 24, 0, {scalars})"
+                )))
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+                sqlx::raw_sql(
+                    "DEALLOCATE listed_plan; RESET plan_cache_mode; RESET random_page_cost",
+                )
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                let mut nodes = Vec::new();
+                walk(&plan[0]["Plan"], false, &mut nodes);
+                reads.push((
+                    format!("wide={wide} {mode} random_page_cost={page_cost}"),
+                    nodes.join(", "),
+                ));
+            }
+        }
+    }
+    reads
+}
+
+/// The every-seller page reads the table once under `listed`, by its
+/// sequential scan, which reads ahead: a full scan of a page index reads its
+/// pages one at a time (about 1.2 s cold on a production-sized table). The
+/// plan holds while the CTE selects `kind`, which no index covers, not by a
+/// cost margin: with a covering index, or `kind_code` in its place, the
+/// narrow statement turns to an index-only scan at `random_page_cost` 1.1.
+#[tokio::test]
+async fn every_sellers_page_reads_the_table_by_one_sequential_scan() {
+    let Some(db) = OwnDb::create("account_listed_plan").await else {
+        return;
+    };
+    let pool = &db.pool;
+    // Production-shaped rows, written directly (the plan is the subject):
+    // 2,000 sellers, nearly every row on sale by a live legacy order.
+    exec(
+        pool,
+        "INSERT INTO shop.account_listing_token (seller, network, contract, token_id, kind, chain_id, owner_match,
+             minted, item_key, transferred_block, backing_owner_match, legacy_expires_ms)
+         SELECT decode(lpad(to_hex(g % 2000), 40, '0'), 'hex'), 'matic', '0x' || lpad(to_hex(g % 300), 40, '0'), g,
+             'collection', 137, true, 1000000 + g, 'matic:0x' || lpad(to_hex(g % 300), 40, '0') || ':0', 1, true,
+             CASE WHEN g % 33 = 0 THEN NULL ELSE 4102444800000 END
+         FROM generate_series(1, 30000) g",
+    )
+    .await;
+    exec(pool, "VACUUM ANALYZE shop.account_listing_token").await;
+    let reads = listed_token_reads(pool).await;
+    let wrong: Vec<_> = reads
+        .iter()
+        .filter(|(_, nodes)| nodes != "Seq Scan")
+        .collect();
+    assert!(wrong.is_empty(), "{reads:#?}");
     db.drop().await;
 }
