@@ -532,9 +532,8 @@ async fn ledger(pool: &PgPool, addr: &str, kind: &str) -> Vec<(String, String)> 
         .unwrap()
 }
 
-/// The settlement pass writes money (it retires stale pack orders and sends
-/// revocations): with the switch off it writes nothing, and resumes once
-/// the switch is on.
+/// The write switch gates the settlement pass. Unpaid orders remain pending
+/// until Stripe confirms their expiry.
 #[tokio::test]
 async fn the_settlement_pass_skips_while_the_switch_is_off() {
     use crate::shared::writes::PassGate;
@@ -564,12 +563,16 @@ async fn the_settlement_pass_skips_while_the_switch_is_off() {
         .await
         .unwrap();
     assert!(!ran);
-    assert_eq!(status().await, "pending", "off: nothing retired");
+    assert_eq!(status().await, "pending", "off: order remains pending");
     let ran = super::settlement::settlement_pass(&credits, None, &gate, true, None)
         .await
         .unwrap();
     assert!(ran);
-    assert_eq!(status().await, "abandoned");
+    assert_eq!(
+        status().await,
+        "pending",
+        "age alone never retires a checkout"
+    );
     own.drop().await;
 }
 
