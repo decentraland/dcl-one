@@ -68,10 +68,7 @@ finds the file, who may read it, and what must survive a pod replacement.
 World permissions, player storage, catalog records and upload receipts stay in
 PostgreSQL. Preserve domain-specific read policies for derived media, including
 moderation on content delivery. Determine the intended delivery scope of each
-MLS payload with its owner before assigning it to a restricted tree. Camera
-reel photos that are not public sit in the common content tree today, where
-the CID alone opens them. Moving them to a restricted tree is a separate
-change.
+MLS payload with its owner before assigning it to a restricted tree.
 
 ### Write and read contracts
 
