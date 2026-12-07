@@ -692,6 +692,35 @@ async fn a_renderer_that_cannot_start_gives_its_jobs_back_uncounted() {
 }
 
 #[tokio::test]
+async fn a_run_that_ended_on_a_failed_download_counts_against_no_avatar() {
+    let Some(f) = fixture(Stub::held(), 8).await else {
+        return;
+    };
+    *f.stub.fault.lock() = Some(Fault::DownloadFailed);
+    let (a, b) = (entity("a"), entity("b"));
+    deploy(&f.pool, &a, Some(&avatar()), 1).await;
+    deploy(&f.pool, &b, Some(&avatar()), 2).await;
+
+    let mut runs = JoinSet::new();
+    f.worker.fill(&mut runs).await.unwrap();
+    started(&f.stub, 1).await;
+    f.stub.release(1);
+    assert_eq!(
+        runs.join_next().await.unwrap().unwrap(),
+        Some(Fault::DownloadFailed)
+    );
+
+    // Nothing is counted; each runs alone next, since the exit does not say whose file it was.
+    for e in [&a, &b] {
+        let (state, attempts, alone, _) = job(&f.pool, e).await;
+        assert_eq!((state.as_str(), attempts, alone), ("queued", 0, true));
+    }
+    // Not due at once, and the renderer itself is fine: the worker stays ready.
+    f.worker.fill(&mut runs).await.unwrap();
+    assert!(runs.is_empty());
+}
+
+#[tokio::test]
 async fn after_a_renderer_that_could_not_start_the_worker_claims_nothing_for_a_while() {
     let Some(f) = fixture(Stub::default(), 1).await else {
         return;

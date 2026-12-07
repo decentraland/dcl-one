@@ -535,6 +535,7 @@ impl Worker {
         let result = match run.fault {
             Some(Fault::NotStarted) => "not_started",
             Some(Fault::Crashed) => "crashed",
+            Some(Fault::DownloadFailed) => "download_failed",
             None if run.pictures.len() == entries.len() => "complete",
             None if run.pictures.is_empty() => "nothing",
             None => "partial",
@@ -579,6 +580,10 @@ impl Worker {
                 // No renderer ran: no avatar is to blame and none is counted.
                 self.give_back(&missing, claim, false, FAULT_DELAY, error)
                     .await;
+            } else if run.fault == Some(Fault::DownloadFailed) {
+                // A file could not be downloaded: no avatar is to blame, so
+                // nothing is counted until that has happened too often.
+                self.wait_for_downloads(&missing, claim, error).await;
             } else if shared {
                 // The run failed, not necessarily each avatar: each runs
                 // again alone, where a failure is its own and is counted.
@@ -616,6 +621,22 @@ impl Worker {
         .await
         {
             tracing::warn!(entity, error = %e, "recording a failed profile image job failed; it returns when its lease ends");
+        }
+    }
+
+    /// Gives back the jobs of a run that ended on a failed download, to run
+    /// later and alone; one that has waited so too often is counted instead.
+    async fn wait_for_downloads(&self, entities: &[String], claim: uuid::Uuid, error: &str) {
+        let back = match jobs::retry_download(&self.pool, entities, claim, error, jobs::now()).await
+        {
+            Ok(back) => back,
+            Err(e) => {
+                tracing::warn!(jobs = entities.len(), error = %e, "giving profile image jobs back failed; they return when their lease ends");
+                return;
+            }
+        };
+        for entity in entities.iter().filter(|entity| !back.contains(entity)) {
+            self.failed(entity, claim, error).await;
         }
     }
 

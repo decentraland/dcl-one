@@ -1896,6 +1896,7 @@ CREATE TABLE social.profile_image_jobs (
     status text NOT NULL DEFAULT 'queued',
     attempts integer NOT NULL DEFAULT 0,
     failures integer NOT NULL DEFAULT 0,
+    download_retries integer NOT NULL DEFAULT 0,
     alone boolean NOT NULL DEFAULT false,
     next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     claim uuid,
@@ -1907,6 +1908,7 @@ CREATE TABLE social.profile_image_jobs (
     CONSTRAINT profile_image_jobs_priority_check CHECK (priority BETWEEN 0 AND 2),
     CONSTRAINT profile_image_jobs_attempts_check CHECK (attempts >= 0),
     CONSTRAINT profile_image_jobs_failures_check CHECK (failures >= 0),
+    CONSTRAINT profile_image_jobs_download_retries_check CHECK (download_retries >= 0),
     CONSTRAINT profile_image_jobs_status_check
         CHECK (status IN ('queued', 'rendering', 'done', 'reused', 'skipped', 'superseded', 'failed'))
 );
@@ -1958,6 +1960,8 @@ BEGIN
                 WHEN j.status IN ('queued', 'rendering') THEN j.attempts
                 WHEN j.status = 'failed' THEN GREATEST(j.attempts - 1, 0)
                 ELSE 0 END,
+            download_retries = CASE
+                WHEN j.status IN ('queued', 'rendering') THEN j.download_retries ELSE 0 END,
             next_attempt_at = CASE
                 WHEN j.status IN ('queued', 'rendering') THEN j.next_attempt_at
                 ELSE timezone('UTC', now()) END,

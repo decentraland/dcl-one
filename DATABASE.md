@@ -3964,6 +3964,10 @@ Writers, all through `social.enqueue_profile_image_job`:
   A `failed` one it reopens
   for one more attempt, and only an hour after it failed, twice as long after each further
   failure (`failures`, up to about ten days; a job that closes starts the count again);
+  reopening a closed job also clears `download_retries`, the number of runs in a row that
+  ended on a file the renderer could not download. The worker gives such a job back with no
+  attempt counted, due after a minute and twice as long after each further one up to 32
+  minutes, and counts the run as an attempt once the job has had eight;
 - `catalyst profile-images-backfill`, priority 2: it pages `content.active_pointers` by `pointer`
   (its primary key) for `entity_type = 'profile'`, joined to `content.deployments` on
   `entity_id`. A profile that has a job keeps it, so the command can be stopped and run again.

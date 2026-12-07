@@ -72,8 +72,12 @@ event bus and no separate service for social events.
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends
   `failed` after the third claim; a reader reopens a failed job after an hour, for one more
-  attempt. Only a renderer that could not start, or a worker that is stopped, gives its jobs
-  back uncounted. A read or a store that fails for one job fails that job, not the others
+  attempt. A renderer that could not start, or a worker that is stopped, gives its jobs
+  back uncounted. So does a run that ended on a file the renderer could not download (its
+  exit 4, decided on 2026-12-07): the avatar is not to blame, so its job waits a minute,
+  then twice as long after each further such run up to 32 minutes, and only the ninth in a
+  row counts as an attempt. A content server that is down for a while therefore fails no
+  drawable profile, and a file a server never sends still ends its job. A read or a store that fails for one job fails that job, not the others
   of its run. What a run wrote before its time limit is kept; stopping the worker kills
   every process a run started.
 

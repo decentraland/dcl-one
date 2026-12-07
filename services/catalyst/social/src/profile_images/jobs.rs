@@ -47,6 +47,14 @@ pub const READER_RETENTION: Duration = Duration::from_secs(86_400);
 const RETRY_BASE_SECONDS: f64 = 60.0;
 const RETRY_DOUBLINGS: i32 = 10;
 
+/// How many runs in a row may end on a file that could not be downloaded
+/// before the next such run counts as an attempt on the avatar.
+pub const DOWNLOAD_RETRIES: i32 = 8;
+/// The wait after the first such run; it doubles with each further one.
+const DOWNLOAD_RETRY_BASE_SECONDS: f64 = 60.0;
+/// How often that wait doubles: 1, 2, 4, 8, 16, then 32 minutes.
+const DOWNLOAD_RETRY_DOUBLINGS: i32 = 5;
+
 pub fn now() -> NaiveDateTime {
     chrono::Utc::now().naive_utc()
 }
@@ -131,6 +139,41 @@ pub async fn enqueue(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// Returns jobs whose run ended on a file that could not be downloaded, with
+/// no attempt counted: the avatar is not to blame. Each waits longer than
+/// after its last such run (a minute, doubling up to 32) and runs alone next.
+/// After [`DOWNLOAD_RETRIES`] such runs in a row a job is not returned: the
+/// caller counts the run against it, so a file a server never sends ends the
+/// job like any other failure. The entities returned are the ones given back.
+pub async fn retry_download(
+    pool: &PgPool,
+    entities: &[String],
+    claim: Uuid,
+    error: &str,
+    now: NaiveDateTime,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE social.profile_image_jobs \
+         SET status = 'queued', alone = true, attempts = GREATEST(attempts - 1, 0), \
+             download_retries = download_retries + 1, \
+             next_attempt_at = GREATEST($3, timezone('UTC', now())) + make_interval( \
+                 secs => $4 * power(2, LEAST(download_retries, $5))), \
+             last_error = $6, updated_at = $3 \
+         WHERE entity_id = ANY($1) AND status = 'rendering' AND claim = $2 \
+           AND download_retries < $7 \
+         RETURNING entity_id",
+    )
+    .bind(entities)
+    .bind(claim)
+    .bind(now)
+    .bind(DOWNLOAD_RETRY_BASE_SECONDS)
+    .bind(DOWNLOAD_RETRY_DOUBLINGS)
+    .bind(error)
+    .bind(DOWNLOAD_RETRIES)
+    .fetch_all(pool)
+    .await
 }
 
 /// Returns a reader's job that nobody waits for any more to the deployment
@@ -586,6 +629,74 @@ mod tests {
             .await
             .expect("a message within five seconds")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_is_not_counted_until_it_has_happened_too_often() {
+        let Some(pool) = pool().await else { return };
+        let waiting = entity("p");
+        deploy(&pool, &waiting, "profile", "0xabc", 1_700_000_000).await;
+        let lease = Duration::from_secs(120);
+        let row = |pool: PgPool, entity: String| async move {
+            sqlx::query_as::<_, (String, i32, i32, bool, i64)>(
+                "SELECT status, attempts, download_retries, alone, \
+                        round(EXTRACT(EPOCH FROM next_attempt_at - updated_at))::bigint \
+                 FROM social.profile_image_jobs WHERE entity_id = $1",
+            )
+            .bind(entity)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        // The worker's clock leads the database's, so the waits are exact.
+        let mut at = now() + chrono::Duration::seconds(1);
+        let mut waits = Vec::new();
+        for run in 1..=DOWNLOAD_RETRIES {
+            let claimed = claim(&pool, at, lease, Take::Shared, 1).await.unwrap();
+            let claimed = match claimed.first() {
+                Some(job) => job.claim,
+                None => claim(&pool, at, lease, Take::Alone, 1).await.unwrap()[0].claim,
+            };
+            let back = retry_download(&pool, std::slice::from_ref(&waiting), claimed, "520", at)
+                .await
+                .unwrap();
+            assert_eq!(back, vec![waiting.clone()]);
+            let (status, attempts, retries, alone, wait) = row(pool.clone(), waiting.clone()).await;
+            assert_eq!(
+                (status.as_str(), attempts, retries, alone),
+                ("queued", 0, run, true)
+            );
+            waits.push(wait);
+            at += chrono::Duration::seconds(wait);
+        }
+        assert_eq!(waits, [60, 120, 240, 480, 960, 1920, 1920, 1920]);
+
+        // Once more: the job is not returned, and the caller counts the run.
+        let again = claim(&pool, at, lease, Take::Alone, 1).await.unwrap()[0].claim;
+        let back = retry_download(&pool, std::slice::from_ref(&waiting), again, "520", at)
+            .await
+            .unwrap();
+        assert!(back.is_empty());
+        assert_eq!(row(pool.clone(), waiting.clone()).await.0, "rendering");
+        fail(&pool, std::slice::from_ref(&waiting), again, 1, "520", at)
+            .await
+            .unwrap();
+        assert_eq!(row(pool.clone(), waiting.clone()).await.0, "failed");
+
+        // A reader who reopens it after its wait starts the count again (the row's stamps are this test's clock, hours ahead).
+        sqlx::query(
+            "UPDATE social.profile_image_jobs SET updated_at = updated_at - interval '6 hours' \
+             WHERE entity_id = $1",
+        )
+        .bind(&waiting)
+        .execute(&pool)
+        .await
+        .unwrap();
+        enqueue(&pool, &waiting, "0xabc", now(), PRIORITY_READER)
+            .await
+            .unwrap();
+        let (status, _, retries, ..) = row(pool.clone(), waiting.clone()).await;
+        assert_eq!((status.as_str(), retries), ("queued", 0));
     }
 
     #[tokio::test]

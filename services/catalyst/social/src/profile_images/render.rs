@@ -9,7 +9,12 @@
 //! ([`INCOMPLETE_AVATAR_EXIT`]) with none written means an avatar of the run
 //! could not be drawn complete (a body, wearable model, wearable fetch or
 //! texture failed to load); 1 means avatars that never finished loading, a
-//! failed save or a missing standing clip; 2 bad arguments. After 3 or 1 the
+//! failed save or a missing standing clip; 2 bad arguments; 4
+//! ([`DOWNLOAD_FAILED_EXIT`]) means every failure of the run was a file that
+//! could not be downloaded and a later run may pass. After 4 the worker gives
+//! the run's jobs back uncounted, each to run alone after a growing wait, and
+//! counts such a run only once a job has had eight of them in a row; a
+//! renderer that does not have the code yet never sends it. After 3 or 1 the
 //! worker runs each avatar of the run alone, and one that stays broken is
 //! retried with a growing wait and ends its job `failed`, so it is not
 //! rendered again on every request. Any other end (2, a panic, a signal) is a
@@ -38,6 +43,10 @@ pub const FACE_H: u32 = 256;
 /// `avatar_render`'s exit code for an avatar that could not be drawn complete.
 pub const INCOMPLETE_AVATAR_EXIT: i32 = 3;
 
+/// `avatar_render`'s exit code for a run in which every failure is a file that
+/// could not be downloaded for a reason that may pass on a retry.
+pub const DOWNLOAD_FAILED_EXIT: i32 = 4;
+
 /// Whether a renderer's exit says an avatar cannot be drawn complete: only the
 /// engine's `avatar_render` has that code.
 fn is_incomplete_avatar(backend: RenderBackend, code: Option<i32>) -> bool {
@@ -49,6 +58,24 @@ fn is_incomplete_avatar(backend: RenderBackend, code: Option<i32>) -> bool {
 /// finished loading), as opposed to crashing.
 fn declined(backend: RenderBackend, code: Option<i32>) -> bool {
     matches!(code, Some(0 | 1)) || is_incomplete_avatar(backend, code)
+}
+
+/// What a finished run's exit says went wrong on the renderer's side, if
+/// anything: `complete` when every entry has its pictures, `nothing` when
+/// none has.
+fn fault_of(
+    backend: RenderBackend,
+    code: Option<i32>,
+    complete: bool,
+    nothing: bool,
+) -> Option<Fault> {
+    if !complete && backend == RenderBackend::Bevy && code == Some(DOWNLOAD_FAILED_EXIT) {
+        Some(Fault::DownloadFailed)
+    } else if nothing && !declined(backend, code) {
+        Some(Fault::Crashed)
+    } else {
+        None
+    }
 }
 
 /// What each avatar after the first adds to a run's time limit.
@@ -148,6 +175,9 @@ pub enum Fault {
     /// "done" nor "an avatar refused": a panic, a signal, a kill for memory,
     /// bad arguments. An avatar of the run may be the cause.
     Crashed,
+    /// The renderer could not download a file an avatar needs, and a later
+    /// run may pass ([`DOWNLOAD_FAILED_EXIT`]). No avatar is to blame.
+    DownloadFailed,
 }
 
 /// What draws avatars: the renderer process, or a stand-in under test.
@@ -313,9 +343,14 @@ impl AvatarRenderer {
                 )
             }),
             // 0 is every picture written; 3 and 1 are avatars the renderer
-            // could not draw; anything else is the renderer failing.
-            fault: (pictures.is_empty() && !declined(self.cfg.backend, output.status.code()))
-                .then_some(Fault::Crashed),
+            // could not draw; 4 is a download that failed, whatever the run
+            // wrote before it; anything else is the renderer failing.
+            fault: fault_of(
+                self.cfg.backend,
+                output.status.code(),
+                complete,
+                pictures.is_empty(),
+            ),
             pictures,
         })
     }
@@ -497,7 +532,32 @@ mod peer_base_tests {
     #[test]
     fn only_an_exit_the_contract_names_is_an_avatar_the_renderer_could_not_draw() {
         use super::RenderBackend::{Bevy, Godot};
-        use super::{INCOMPLETE_AVATAR_EXIT, declined, is_incomplete_avatar};
+        use super::{
+            DOWNLOAD_FAILED_EXIT, Fault, INCOMPLETE_AVATAR_EXIT, declined, fault_of,
+            is_incomplete_avatar,
+        };
+        // A download that failed is no crash and no refused avatar, with or
+        // without pictures of other entries; a run that wrote everything is fine.
+        for nothing in [true, false] {
+            assert_eq!(
+                fault_of(Bevy, Some(DOWNLOAD_FAILED_EXIT), false, nothing),
+                Some(Fault::DownloadFailed)
+            );
+        }
+        assert_eq!(
+            fault_of(Bevy, Some(DOWNLOAD_FAILED_EXIT), true, false),
+            None
+        );
+        assert_eq!(
+            fault_of(Godot, Some(DOWNLOAD_FAILED_EXIT), false, true),
+            Some(Fault::Crashed)
+        );
+        assert_eq!(
+            fault_of(Bevy, Some(INCOMPLETE_AVATAR_EXIT), false, true),
+            None
+        );
+        assert_eq!(fault_of(Bevy, Some(101), false, true), Some(Fault::Crashed));
+        assert_eq!(fault_of(Bevy, Some(101), false, false), None);
         assert!(is_incomplete_avatar(Bevy, Some(INCOMPLETE_AVATAR_EXIT)));
         assert!(!is_incomplete_avatar(Godot, Some(INCOMPLETE_AVATAR_EXIT)));
         for code in [Some(0), Some(1), Some(INCOMPLETE_AVATAR_EXIT)] {
