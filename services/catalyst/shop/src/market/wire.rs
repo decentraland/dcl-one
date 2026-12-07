@@ -149,8 +149,11 @@ impl From<InvalidParameterError> for ApiError {
     }
 }
 
+/// A cancelled statement is counted here as the read request's cut
+/// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        crate::db::read_scope::observe(&e);
         ApiError::Database(e)
     }
 }
@@ -192,6 +195,11 @@ impl std::fmt::Display for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::Database(e) = &self {
+            // Also counts a cut constructed without `From`; a read route's
+            // layer answers it with the statement bound's 503.
+            crate::db::read_scope::observe(e);
+        }
         let code = match &self {
             ApiError::Http { code, .. } => *code,
             ApiError::InvalidParameter(_) => 400,

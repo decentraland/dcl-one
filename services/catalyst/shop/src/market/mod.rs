@@ -122,6 +122,7 @@ pub mod prices;
 pub mod profiles;
 pub mod rankings;
 mod rates;
+mod read_route;
 pub mod readers;
 pub mod rentals;
 pub mod royalty_notices;
@@ -1389,7 +1390,10 @@ pub fn router(state: SharedState) -> Router {
         .route("/v1/trades/{id}", get(trades::get_trade))
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
-        .layer(axum::middleware::from_fn(lambdas_http::cors_middleware));
+        .layer(axum::middleware::from_fn(lambdas_http::cors_middleware))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            read_route::scoped(request_timeout, req, next)
+        }));
     if let Some(timeout) = request_timeout {
         app = app.layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
@@ -1599,7 +1603,10 @@ pub fn market_router(state: SharedState) -> Router {
         .layer(axum::middleware::from_fn(mirrors::stamp_copies))
         .layer(axum::middleware::from_fn(signed::mounted_path))
         .layer(axum::middleware::from_fn(nul_guard::nul_guard_middleware))
-        .layer(axum::middleware::from_fn(cors::cors_middleware));
+        .layer(axum::middleware::from_fn(cors::cors_middleware))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            read_route::scoped(request_timeout, req, next)
+        }));
     let app = if let Some(timeout) = request_timeout {
         app.layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,

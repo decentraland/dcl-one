@@ -137,8 +137,11 @@ impl Publications {
         if !walks_here(state) {
             return Ok(Self::default());
         }
-        let mut conn = state.pool.acquire().await?;
-        Self::read(&mut conn, state.settings.catalogue()).await
+        crate::db::read_scope::named("publications.current", async {
+            let mut conn = state.pool.acquire().await?;
+            Self::read(&mut conn, state.settings.catalogue()).await
+        })
+        .await
     }
 }
 
@@ -227,8 +230,11 @@ pub enum ReadError {
     Db(sqlx::Error),
 }
 
+/// A cancelled statement is counted here as the read request's cut
+/// ([`crate::db::read_scope::observe`]).
 impl From<sqlx::Error> for ReadError {
     fn from(e: sqlx::Error) -> Self {
+        crate::db::read_scope::observe(&e);
         Self::Db(e)
     }
 }
@@ -690,14 +696,17 @@ async fn read_tokens(conn: &mut PgConnection, r: &Requests) -> Result<OwnedToken
         }
         // The item ids are canonical decimals of at most 78 digits
         // (`parse_item_urn`), which the statement casts to numeric.
-        let rows = sqlx::query(TOKENS_V2_SQL)
-            .bind(&cols[0])
-            .bind(&cols[1])
-            .bind(&cols[2])
-            .bind(&cols[3])
-            .bind(&cols[4])
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = crate::db::read_scope::named(
+            "profiles.tokens_v2",
+            sqlx::query(TOKENS_V2_SQL)
+                .bind(&cols[0])
+                .bind(&cols[1])
+                .bind(&cols[2])
+                .bind(&cols[3])
+                .bind(&cols[4])
+                .fetch_all(&mut *conn),
+        )
+        .await?;
         collect_tokens(&mut owned, &rows);
     }
     if !r.v1.is_empty() {
@@ -715,13 +724,16 @@ async fn read_tokens(conn: &mut PgConnection, r: &Requests) -> Result<OwnedToken
             cols[2].push(collection_urn.clone());
             cols[3].push(wearable_id.clone());
         }
-        let rows = sqlx::query(TOKENS_V1_SQL)
-            .bind(&cols[0])
-            .bind(&cols[1])
-            .bind(&cols[2])
-            .bind(&cols[3])
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = crate::db::read_scope::named(
+            "profiles.tokens_v1",
+            sqlx::query(TOKENS_V1_SQL)
+                .bind(&cols[0])
+                .bind(&cols[1])
+                .bind(&cols[2])
+                .bind(&cols[3])
+                .fetch_all(&mut *conn),
+        )
+        .await?;
         collect_tokens(&mut owned, &rows);
     }
     Ok(owned)

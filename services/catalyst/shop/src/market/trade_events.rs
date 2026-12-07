@@ -1144,6 +1144,7 @@ fn unreadable(e: sqlx::Error) -> Response {
 
 /// [`unreadable`]'s source and reason.
 pub(super) fn unreadable_reason(e: sqlx::Error) -> (Source, String) {
+    crate::db::read_scope::observe(&e);
     tracing::warn!(error = %e, "cannot read shop.chain_cursor; treating the trade-events index as not current");
     (
         Source::TradeEventsIndex,
@@ -1566,7 +1567,10 @@ async fn accepted_event(
     .bind(published_block)
     .fetch_optional(&mut *conn)
     .await
-    .map_err(|e| super::wire::ApiError::internal(e.to_string()).into_response())?;
+    .map_err(|e| {
+        crate::db::read_scope::observe(&e);
+        super::wire::ApiError::internal(e.to_string()).into_response()
+    })?;
     if executed.is_none() {
         return Ok(None);
     }
@@ -1593,7 +1597,10 @@ async fn accepted_event(
             }
             _ => Ok(None),
         }
-        .map_err(|e| super::wire::ApiError::internal(e.to_string()).into_response())?;
+        .map_err(|e| {
+            crate::db::read_scope::observe(&e);
+            super::wire::ApiError::internal(e.to_string()).into_response()
+        })?;
         metas.extend(meta);
     }
     let base = state.settings.market.marketplace_base_url.as_str();
@@ -1644,7 +1651,10 @@ pub async fn get_trade_accepted_event(
                 format!("Trade with hashed signature {hashed_signature} not found"),
             );
         }
-        Err(e) => return super::wire::ApiError::internal(e.to_string()).into_response(),
+        Err(e) => {
+            crate::db::read_scope::observe(&e);
+            return super::wire::ApiError::internal(e.to_string()).into_response();
+        }
     };
     let Some(net) = ChainNet::parse(&trade.network) else {
         return envelope_error(
@@ -1707,10 +1717,13 @@ pub async fn get_trade_accepted_event(
 pub async fn status(pool: &PgPool, indexes: &chain_walk::IndexSettings) -> Value {
     let mut out = serde_json::Map::new();
     for net in ChainNet::ALL {
-        let c = chain_walk::cursor(pool, INDEXER_TRADE_EVENTS, net)
-            .await
-            .ok()
-            .flatten();
+        let c = crate::db::read_scope::named(
+            "indexes.status",
+            chain_walk::cursor(pool, INDEXER_TRADE_EVENTS, net),
+        )
+        .await
+        .ok()
+        .flatten();
         out.insert(
             net.db_name().to_string(),
             json!(c.map(|c| json!({
