@@ -911,6 +911,16 @@ together. Both
 request and listing SQL gate the history function behind a `CASE` membership
 check, so a wallet absent from `logsPermissions` does not pay for that probe.
 
+A refresh of an already published LAND index has a 60-second live deadline,
+including RPC, ingest and folding. Its fold sets PostgreSQL statement and
+transaction timeouts from the remaining deadline before taking locks; the
+transaction timeout releases locks even if the client abandons the query.
+Committed ingest ranges survive a timeout and the next pass resumes them, but a
+timed-out pass does not advance the publication. The initial unpublished replay
+retains its 1800-second per-statement fold budget. Repeated slow refreshes leave
+readers unavailable when their freshness windows expire (330 seconds for scene
+rewards, 10 minutes for Lambda LAND readers); they never renew stale evidence.
+
 Timestamp repair runs after live ingest and ownership publication, consuming
 only the remaining request budget within a 30-second deadline and applying
 multiple batches of up to 100 distinct blocks. Cancellation or the deadline
@@ -12956,3 +12966,68 @@ The sale fold and collections projection publish their network's contribution in
 Both writers use the native signal query. It caps each network before discarding sales without an attributable creator. The publisher counts that same materialized input and logs the network, window start and cap when the count reaches 50,000. Tomorrow’s window is a prefix of that same capped sequence. Attribution follows the latest eligible Issue at or before the sale’s position. Each valid u128 price contributes to an exact numeric sum. Only ordering and display clamp the sum to u128. A changed network replaces its contributions and removes withdrawn rows. Sales-only updates can reuse the previous approved roster. An advance over empty blocks can advance the proof without rebuilding either window.
 
 A relevant change to sale executions or assets, catalogue items, collection URNs, or historical Issues changes a transactional witness. The witness table uses at most 128 slots per network. Sales, items, collections and NFT writers use separate slot ranges. Each source statement marks its affected networks in network order, including multi-row updates and network moves. Writers whose backend IDs select the same slot in the same range serialize there. A transaction that modifies several source tables still follows its own statement order. The request first admits the catalogue, trades and both sale publications. On the same snapshot it checks all four markers, the exact UTC start, and the witnesses. Missing or obsolete coverage uses the existing tally. A repair also changes the native 30-day fallback memo key. If the coverage or page query fails, its savepoint rolls back and the request runs the tally on the admitted snapshot without memoizing it. Mirror and subgraph readers keep their existing admission and tally. Profile lookup happens after ranking and the sales freshness deadline is checked before the response.
+
+## Scene reward programs and receipts
+
+`credits.scene_reward_programs`, `credits.scene_reward_receipts` and
+`credits.scene_reward_name_days` hold what
+ops approved for a studio's scene to pay players and every reward paid
+(`shop::credits::scene_rewards`). All three arrive through the additive object pass.
+
+- Workload: programs are a handful per studio, written by operators a few
+  times a day. Receipts grow by one row per reward paid, bounded by each
+  program's ceiling and caps (estimate: thousands per program per day at
+  most, unmeasured). A grant reads one program and one receipt by primary
+  key, the studio's balance from `studio_budget_entries_studio_idx`, receipt
+  counts restricted to the active caps' day and recipient over
+  `(program_id, reward_day, recipient)` and `(program_id, recipient)`
+  (the optional daily and lifetime counts are skipped when their caps are
+  off), and, for a program requiring a NAME, the
+  recipient's tokens (at most 256) in `credits.scene_reward_name_days` by its
+  primary key. Its location evidence comes through the owners' queries that
+  `serve` attaches (`serve_adapters::SceneRewardEvidence`), on the grant's
+  own connection: the active scene at the pin (`worlds.world_scenes` by its
+  world key and parcel, joined to `worlds.worlds.blocked_since`, or
+  `content.active_pointers` and `content.deployments` for Genesis City,
+  unless denied). World rewards also apply the shared World name policy
+  (`BLOCKED_WORLD_NAMES` and the memoized `banned-names` list) and the
+  content denylist's authoritative read on that connection. A scene or
+  content authority read that fails leaves evidence unavailable; the name
+  list retains its shared refresh and fallback policy. These checks run
+  before preparation and again under the payment locks. Other location
+  evidence includes a world's owner and deployment or streaming permission
+  holders (two primary-key probes), and the LAND and Estate roles over at
+  most 400 approved parcels, at the current publication and five minutes
+  before the database clock, replayed
+  from `land_authz.authz_event` by `authz_event_token_idx` and
+  `authz_event_account_idx`. A single statement reads both histories and
+  readiness; transfers clear token approvals and update operators. Missing
+  history, unpublished authorization changes or a publication older than
+  `land_authz::SCENE_REWARD_FOLD_WINDOW` (330 seconds) leave eligibility
+  unknown. This covers the maximum 240-second pause, the 60-second live
+  pass deadline and 30 seconds of historical repair. A live pass exceeding
+  its deadline ends without extending the publication; an initial replay
+  with no published fold keeps its existing longer fold budget and cannot
+  supply eligibility. The publication follows the index
+  confirmation policy; it does not claim the unconfirmed chain head. The
+  Shop reads none of those tables itself.
+- Invariants: a reward is paid at most once per (program, outcome,
+  recipient), enforced by the receipt's primary key; its credit is one
+  `credits.ledger` row (unique `ledger_id`) and one `grant` entry of the
+  studio's budget, all written in one transaction with the program's
+  `issued_cents`, which never passes `ceiling_cents` (`CHECK`). A grant takes
+  the studio row, then the program row, then the wallet row, so concurrent
+  grants of one studio serialize and a budget is never overdrawn. A Genesis
+  City approval is all set or all null and only on a `main` program.
+  `credits.scene_reward_name_days` keys one NAME token to at most one
+  reward of a program per UTC reward day, whoever holds the token; its row
+  is written with the receipt it names, under the program's row lock, and
+  the receipt keeps the token and the block the NAME authority answered at.
+- Omitted relationship constraint: the receipt's `scene_id` and `deployer`
+  are the observation of the location's scene at payment time, kept as
+  facts without a foreign key, since the scene is retired by a later publish.
+  Neither table is ever deleted from.
+- Operator creates and changes record the authenticated actor and program
+  snapshot in `ops.admin_audit` in the same transaction. Audit failure rolls
+  back the configuration write.
+- Not imported: the TS import does not read or write these tables.
