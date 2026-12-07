@@ -43,6 +43,12 @@ flag, which a running guest meets every 100 ms (`crates/dcl_wasmtime/src/wasm_gu
 scenes of one sidecar use together: on a scene server that is the orchestrator's, by where it
 places scenes, and a client sets no limit on how many scenes it runs.
 
+The native IPC connection ends if a frame from the scene host is truncated, exceeds its size
+limit, or fails to decode. A full renderer response queue ends the desktop connection. The
+orchestrated headless server drops the response to keep the shared host running. The bundled
+scene host checks outbound frame size and open reply channels per scene and ends the scene that
+exceeds either limit.
+
 ## Rules
 
 **Privilege is granted in Rust, never checked in JS.** Anything a scene must not be able to do
