@@ -8,6 +8,7 @@ import type { SceneContext } from '../../babylon/decentraland/SceneContext';
 import type { CameraManager } from '../../babylon/decentraland/camera';
 import type { Gizmos } from '../../babylon/decentraland/GizmoManager';
 import { getPointerCoords } from '../../babylon/decentraland/mouse-utils';
+import { createBabylonToolSurface } from '../../babylon/decentraland/tool-surface';
 import { setupAxisHelper } from '../../babylon/setup/axisHelper';
 import { GROUND_MESH_PREFIX } from '../../utils/scene';
 import type { GizmoType } from '../../utils/gizmo';
@@ -21,6 +22,7 @@ import type {
   RendererEvents,
   RendererGizmos,
   RendererMetrics,
+  RendererToolSurface,
   RendererViewport,
   SpawnPointController,
   SpawnPointTarget,
@@ -56,7 +58,9 @@ export class BabylonRenderer implements IRenderer {
   readonly spawnPoints: SpawnPointController;
   readonly debug: RendererDebug;
   readonly activity: RendererActivityTracking;
+  readonly tools: RendererToolSurface;
 
+  #toolSurface: ReturnType<typeof createBabylonToolSurface>;
   #axisHelper: AxisHelperHandle;
   #disposeSpeedBridge: () => void;
   #disposeCameraBridge: () => void;
@@ -78,6 +82,8 @@ export class BabylonRenderer implements IRenderer {
     this.spawnPoints = createSpawnPointsFacade(spawnPoints, babylonGizmos);
     this.debug = createDebugFacade(scene);
     this.activity = createBabylonActivityTracking(scene, cameraManager.getCamera());
+    this.#toolSurface = createBabylonToolSurface(context, () => cameraManager.getCamera());
+    this.tools = this.#toolSurface;
 
     // The axis indicator is a renderer editor-visual: it draws an orientation
     // gizmo into a secondary scene and follows the editor camera. The inspector
@@ -149,7 +155,9 @@ export class BabylonRenderer implements IRenderer {
   }
 
   dispose(): void {
+    if (this.#disposed) return;
     this.#disposed = true;
+    this.#toolSurface.dispose();
     this.#disposeSpeedBridge();
     this.#disposeCameraBridge();
     this.#axisHelper.dispose();

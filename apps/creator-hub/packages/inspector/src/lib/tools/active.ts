@@ -1,0 +1,97 @@
+import { useSyncExternalStore } from 'react';
+
+import type { SdkContextValue } from '../sdk/context';
+import { getDataLayerInterface } from '../../redux/data-layer';
+import { getConfig } from '../logic/config';
+import type { ToolDataLayer } from './context';
+import { createToolContext } from './context';
+import type { EditorTool, ToolSession } from './types';
+
+/**
+ * The tool the creator is using, if any. A session is not serializable, so it lives here
+ * rather than in Redux; components read it through {@link useActiveTool}.
+ */
+export type ActiveTool = {
+  tool: EditorTool;
+  state: unknown;
+  perform(action: unknown): Promise<void>;
+};
+
+let active: ActiveTool | null = null;
+let session: ToolSession | null = null;
+let cleanup: (() => void) | null = null;
+/** Increments on every switch, so a slow activation that lost the race disposes itself. */
+let generation = 0;
+const listeners = new Set<() => void>();
+
+const notify = () => {
+  for (const listener of listeners) listener();
+};
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getActiveTool(): ActiveTool | null {
+  return active;
+}
+
+export function useActiveTool(): ActiveTool | null {
+  return useSyncExternalStore(subscribe, getActiveTool, getActiveTool);
+}
+
+export function deactivateTool(): void {
+  generation++;
+  cleanup?.();
+  cleanup = null;
+  session?.dispose();
+  session = null;
+  if (active) {
+    active = null;
+    notify();
+  }
+}
+
+function dataLayerFor(): ToolDataLayer {
+  const dataLayer = getDataLayerInterface();
+  if (!dataLayer) throw new Error('The data layer is not connected');
+  const onWsHost = !!getConfig().dataLayerRpcWsUrl;
+  return {
+    getFile: req => dataLayer.getFile(req),
+    getFilesSizes: req => dataLayer.getFilesSizes(req),
+    importAsset: req => dataLayer.importAsset(req),
+    // A WS host keeps its undo history across editor reloads, so an "orphan" there may
+    // still be what an undo step points back to.
+    removeFiles: async req => (onWsHost ? undefined : dataLayer.removeFiles(req)),
+  };
+}
+
+export async function activateTool(tool: EditorTool, sdk: SdkContextValue): Promise<void> {
+  deactivateTool();
+  const mine = ++generation;
+  const ctx = createToolContext({
+    manifest: tool.manifest,
+    engine: sdk.engine,
+    operations: sdk.operations,
+    dataLayer: dataLayerFor(),
+    surface: sdk.renderer.tools ?? null,
+  });
+
+  sdk.operations.updateSelectedEntity(sdk.engine.RootEntity, false);
+  await sdk.operations.dispatch();
+
+  const next = await tool.activate(ctx);
+  if (mine !== generation) {
+    next.dispose();
+    return;
+  }
+  session = next;
+  const perform = (action: unknown) => next.perform(action);
+  active = { tool, state: next.getState(), perform };
+  cleanup = next.onStateChange(state => {
+    active = { tool, state, perform };
+    notify();
+  });
+  notify();
+}

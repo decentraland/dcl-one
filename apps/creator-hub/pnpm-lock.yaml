@@ -518,6 +518,9 @@ importers:
       '@dcl/sdk':
         specifier: 7.29.0
         version: 7.29.0
+      '@gltf-transform/core':
+        specifier: ^4.3.0
+        version: 4.5.0
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0

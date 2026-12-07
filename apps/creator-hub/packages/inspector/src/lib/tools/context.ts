@@ -1,0 +1,234 @@
+import type { Entity, IEngine, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs';
+import { getComponentEntityTree, Name as NameEngine, Transform as TransformEngine } from '@dcl/ecs';
+
+import type { Operations } from '../sdk/operations';
+import type { EditorComponents } from '../sdk/components';
+import { EditorComponentNames } from '../sdk/components';
+import { getLatestVersionName } from '../sdk/components/versioning/registry';
+import type { RendererToolSurface } from '../renderer/types';
+import type { ToolManifest } from './manifest';
+import { assertComponentAllowed, assertFileAllowed, ToolPermissionError } from './manifest';
+import type { EcsEdit, EntityRef, ToolCommit, ToolContext } from './types';
+
+/** The slice of the data layer a tool context needs; every host has these methods. */
+export type ToolDataLayer = {
+  getFile(req: { path: string }): Promise<{ content: Uint8Array }>;
+  getFilesSizes(req: { path: string; ignore: string[] }): Promise<{ files: { path: string }[] }>;
+  importAsset(req: {
+    content: Map<string, Uint8Array>;
+    basePath: string;
+    assetPackageName: string;
+  }): Promise<unknown>;
+  removeFiles(req: { filePaths: string[] }): Promise<unknown>;
+};
+
+type AnyComponent = LastWriteWinElementSetComponentDefinition<any>;
+
+const TRANSFORM = TransformEngine.componentName;
+
+/** Editor components are versioned (`inspector::Lock` may live as `inspector::Lock-v1`). */
+function resolveComponentName(name: string): string {
+  if (!name.startsWith('inspector::')) return name;
+  try {
+    return getLatestVersionName(name);
+  } catch {
+    return name;
+  }
+}
+
+const isRef = (e: EntityRef): e is { ref: string } => typeof e === 'object' && e !== null;
+
+/**
+ * Build the context a tool runs with: every read and write is checked against the tool's
+ * manifest, values cross as copies, and `commit` turns files plus ECS edits into one
+ * undo step (one `importAsset`, whose file entry the host holds open for the CRDT changes
+ * that follow, then one dispatch).
+ */
+export function createToolContext(options: {
+  manifest: ToolManifest;
+  engine: IEngine;
+  operations: Pick<Operations, 'addChild' | 'removeEntity' | 'dispatch'>;
+  dataLayer: ToolDataLayer;
+  surface: RendererToolSurface | null;
+}): ToolContext {
+  const { manifest, engine, operations, dataLayer, surface } = options;
+
+  const component = (name: string): AnyComponent => {
+    assertComponentAllowed(manifest, name);
+    const found = engine.getComponentOrNull(resolveComponentName(name)) as AnyComponent | null;
+    if (!found) throw new Error(`Unknown component "${name}"`);
+    return found;
+  };
+
+  /** The entity and everything under it (removal takes the whole tree) is the tool's. */
+  const ownsWholeEntity = (entity: Entity) => {
+    const Transform = engine.getComponent(TRANSFORM) as typeof TransformEngine;
+    for (const member of getComponentEntityTree(engine, entity, Transform)) {
+      if (!ownsEntity(member)) return false;
+    }
+    return true;
+  };
+
+  const ownsEntity = (entity: Entity) => {
+    // What every entity the tool creates carries besides its own components.
+    const own = new Set([
+      ...manifest.permissions.components.map(resolveComponentName),
+      NameEngine.componentName,
+      EditorComponentNames.Nodes,
+      EditorComponentNames.Selection,
+    ]);
+    for (const c of engine.componentsIter()) {
+      if (c.has(entity) && !own.has(c.componentName)) return false;
+    }
+    return true;
+  };
+
+  const validate = (commit: ToolCommit) => {
+    for (const path of Object.keys(commit.files ?? {})) assertFileAllowed(manifest, path);
+    const refs = new Set<string>();
+    for (const edit of commit.ecs ?? []) {
+      if (edit.op === 'createEntity') {
+        if (refs.has(edit.ref)) throw new Error(`Duplicate entity ref "${edit.ref}"`);
+        refs.add(edit.ref);
+        for (const name of Object.keys(edit.components ?? {})) component(name);
+        component(TRANSFORM);
+      } else if (edit.op === 'put') {
+        component(edit.component);
+        if (isRef(edit.entity) && !refs.has(edit.entity.ref)) {
+          throw new Error(`Unknown entity ref "${edit.entity.ref}"`);
+        }
+      } else if (edit.op === 'removeEntity') {
+        if (!ownsWholeEntity(edit.entity)) {
+          throw new ToolPermissionError(
+            manifest.id,
+            `entity ${edit.entity}, which has components outside its permissions`,
+          );
+        }
+      }
+    }
+  };
+
+  const applyEcs = (edits: EcsEdit[]) => {
+    const created = new Map<string, Entity>();
+    const resolve = (e: EntityRef): Entity => (isRef(e) ? created.get(e.ref)! : e);
+    for (const edit of edits) {
+      switch (edit.op) {
+        case 'createEntity': {
+          const parent = edit.parent === undefined ? engine.RootEntity : resolve(edit.parent);
+          const entity = operations.addChild(parent, edit.name);
+          created.set(edit.ref, entity);
+          for (const [name, value] of Object.entries(edit.components ?? {})) {
+            const next = name === TRANSFORM ? { ...(value as object), parent } : value;
+            component(name).createOrReplace(entity, structuredClone(next));
+          }
+          break;
+        }
+        case 'put': {
+          const entity = resolve(edit.entity);
+          const target = component(edit.component);
+          const value =
+            edit.component === TRANSFORM
+              ? { ...(edit.value as object), parent: (target.getOrNull(entity) as any)?.parent }
+              : edit.value;
+          target.createOrReplace(entity, structuredClone(value));
+          break;
+        }
+        case 'removeEntity':
+          operations.removeEntity(edit.entity);
+          break;
+      }
+    }
+  };
+
+  return {
+    manifest,
+    surface,
+    scene: {
+      async layout() {
+        const Scene = engine.getComponent(EditorComponentNames.Scene) as EditorComponents['Scene'];
+        const { base, parcels } = Scene.get(engine.RootEntity).layout;
+        return { base: { ...base }, parcels: parcels.map(p => ({ x: p.x, y: p.y })) };
+      },
+      async query(name) {
+        const c = component(name);
+        return Array.from(engine.getEntitiesWith(c), ([entity, value]) => ({
+          entity,
+          value: structuredClone(value),
+        }));
+      },
+      async get(entity, name) {
+        const value = component(name).getOrNull(entity);
+        return value === null ? null : structuredClone(value);
+      },
+      onChange(names, cb) {
+        const watched = names.map(component);
+        const systemName = `editor-tool:${manifest.id}:${Math.random().toString(36).slice(2)}`;
+        let last = '';
+        const signature = () =>
+          watched
+            .map(c =>
+              Array.from(
+                engine.getEntitiesWith(c),
+                ([entity, value]) => `${entity}:${JSON.stringify(value)}`,
+              ).join('|'),
+            )
+            .join('#');
+        last = signature();
+        engine.addSystem(
+          () => {
+            const next = signature();
+            if (next === last) return;
+            last = next;
+            cb();
+          },
+          undefined,
+          systemName,
+        );
+        return () => engine.removeSystem(systemName);
+      },
+    },
+    files: {
+      async read(path) {
+        const normalized = assertFileAllowed(manifest, path);
+        try {
+          return (await dataLayer.getFile({ path: normalized })).content;
+        } catch {
+          return null;
+        }
+      },
+      async list(folder) {
+        const normalized = assertFileAllowed(manifest, `${folder.replace(/\/$/, '')}/x`).replace(
+          /\/x$/,
+          '',
+        );
+        try {
+          const { files } = await dataLayer.getFilesSizes({ path: normalized, ignore: [] });
+          return files.map(f => f.path).filter(p => p.startsWith(`${normalized}/`));
+        } catch {
+          return [];
+        }
+      },
+      async removeUntracked(paths) {
+        const normalized = paths.map(p => assertFileAllowed(manifest, p));
+        if (normalized.length > 0) await dataLayer.removeFiles({ filePaths: normalized });
+      },
+    },
+    async commit(commit) {
+      validate(commit);
+      const files = Object.entries(commit.files ?? {});
+      if (files.length > 0) {
+        await dataLayer.importAsset({
+          content: new Map(
+            files.map(([path, bytes]) => [assertFileAllowed(manifest, path), bytes]),
+          ),
+          basePath: '',
+          assetPackageName: '',
+        });
+      }
+      if (commit.ecs && commit.ecs.length > 0) {
+        applyEcs(commit.ecs);
+        await operations.dispatch();
+      }
+    },
+  };
+}

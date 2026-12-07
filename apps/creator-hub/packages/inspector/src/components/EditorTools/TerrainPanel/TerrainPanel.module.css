@@ -1,0 +1,109 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  color: var(--sub-text);
+  font-size: 13px;
+}
+
+.title {
+  margin: 0;
+  color: var(--title);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label {
+  color: var(--text-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.text,
+.hint,
+.error {
+  margin: 0;
+}
+
+.hint {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.error {
+  color: var(--error-main);
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--white-10);
+}
+
+.notice p {
+  margin: 0;
+}
+
+.brushes {
+  display: flex;
+  height: var(--controlHeight-small);
+  overflow: hidden;
+  border: 1px solid var(--palette-neutral-onyx);
+  border-radius: var(--r-control);
+}
+
+.brush {
+  flex: 1 1 0;
+  border: 0;
+  background: transparent;
+  color: var(--palette-neutral-gray3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.brush + .brush {
+  border-left: 1px solid var(--palette-neutral-onyx);
+}
+
+.brush:hover {
+  background: var(--row-hover-bg);
+}
+
+.brush[aria-checked="true"] {
+  background: var(--selected-item);
+  color: var(--title);
+}
+
+.brush:focus-visible {
+  outline: 2px solid var(--border-focused);
+  outline-offset: -2px;
+}
+
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.row > :first-child {
+  flex: 1;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}

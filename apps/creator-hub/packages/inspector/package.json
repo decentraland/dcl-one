@@ -29,6 +29,7 @@
     "@dcl/rpc": "^1.1.1",
     "@dcl/schemas": "26.5.0",
     "@dcl/sdk": "7.29.0",
+    "@gltf-transform/core": "^4.3.0",
     "@noble/hashes": "2.4.0",
     "@oxc-parser/wasm": "^0.60.0",
     "@playwright/test": "1.62.0",

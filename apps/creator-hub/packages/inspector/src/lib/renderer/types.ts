@@ -458,6 +458,53 @@ export interface RendererAnimation {
 }
 
 // ---------------------------------------------------------------------------
+// Tool surface: the generic viewport pieces editor tools (terrain, level editing)
+// build on. Tool-agnostic by design: the renderer reports pointer rays and draws
+// what it is handed; the tool computes its own hits against its own data.
+// Everything is plain data so an out-of-process renderer can implement it.
+// ---------------------------------------------------------------------------
+
+export type ToolRay = { origin: Vector3; direction: Vector3 };
+
+export type ToolPointerEvent = {
+  phase: 'down' | 'move' | 'up' | 'leave';
+  /** The ray under the pointer, in scene coordinates. */
+  ray: ToolRay;
+  /** `MouseEvent.button` for down/up, -1 for move/leave. */
+  button: number;
+  modifiers: { shift: boolean; ctrl: boolean; alt: boolean };
+};
+
+export type ToolOverlayShape =
+  | { kind: 'ring'; center: Vector3; radius: number; color: [number, number, number] }
+  | { kind: 'polyline'; points: Vector3[]; color: [number, number, number] };
+
+/** A mesh in scene coordinates, drawn editor-only (never part of the scene). */
+export type ToolPreviewMesh = {
+  positions: Float32Array;
+  normals?: Float32Array;
+  indices: Uint32Array;
+  /** Linear RGBA. */
+  color: [number, number, number, number];
+};
+
+export interface RendererToolSurface {
+  /**
+   * While on, a left-button press goes to the tool instead of selecting or starting a
+   * gizmo drag. Camera controls keep working.
+   */
+  capturePointer(on: boolean): void;
+  /** Pointer events over the viewport, delivered whether or not the pointer is captured. */
+  onPointer(cb: (event: ToolPointerEvent) => void): Unsubscribe;
+  /** Draw (or with null, remove) an editor-only overlay under an id the tool owns. */
+  setOverlay(id: string, shapes: ToolOverlayShape[] | null): void;
+  /** Draw (or with null, remove) an editor-only mesh under an id the tool owns. */
+  setPreviewMesh(id: string, mesh: ToolPreviewMesh | null): void;
+  /** Hide entities' rendering without touching the scene, e.g. while a preview replaces them. */
+  setEntitiesHidden(entities: Entity[], hidden: boolean): void;
+}
+
+// ---------------------------------------------------------------------------
 // The core interface every renderer implements.
 // ---------------------------------------------------------------------------
 
@@ -501,6 +548,8 @@ export interface IRenderer {
   readonly audio?: RendererAudio;
   /** Present when the renderer can report pointer/play activity for the session recorder. */
   readonly activity?: RendererActivityTracking;
+  /** Present when the renderer can host editor tools (see {@link RendererToolSurface}). */
+  readonly tools?: RendererToolSurface;
 
   /** Set the editor selection by entity ID (the renderer draws it however it likes). */
   setSelection(entities: Entity[]): void;

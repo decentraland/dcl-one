@@ -208,6 +208,37 @@ export function createRendererConformanceSuite(options: RendererConformanceOptio
       });
     }
 
+    describe('tool surface', () => {
+      it('is absent or complete, and accepts and clears overlays and previews', () => {
+        const tools = renderer.tools;
+        if (!tools) return;
+        for (const method of [
+          'capturePointer',
+          'onPointer',
+          'setOverlay',
+          'setPreviewMesh',
+          'setEntitiesHidden',
+        ] as const) {
+          expect(typeof tools[method]).toBe('function');
+        }
+        const off = tools.onPointer(() => {});
+        expect(typeof off).toBe('function');
+        off();
+        tools.setOverlay('conformance', [
+          { kind: 'ring', center: { x: 1, y: 0, z: 1 }, radius: 2, color: [1, 1, 1] },
+        ]);
+        tools.setOverlay('conformance', null);
+        tools.setPreviewMesh('conformance', {
+          positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2]),
+          color: [1, 1, 1, 1],
+        });
+        tools.setPreviewMesh('conformance', null);
+        tools.capturePointer(true);
+        tools.capturePointer(false);
+      });
+    });
+
     describe('teardown', () => {
       it('disposes idempotently without throwing', () => {
         renderer.dispose();

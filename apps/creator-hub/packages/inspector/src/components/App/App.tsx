@@ -9,6 +9,7 @@ import { useSyncSceneRunWithMode } from '../../hooks/useSyncSceneRunWithMode';
 import { useAutosaveAlwaysOn } from '../../hooks/useAutosaveAlwaysOn';
 import { useRestorePersistedMode } from '../../hooks/useRestorePersistedMode';
 import { useWindowSize } from '../../hooks/useWindowSize';
+import { useActiveTool } from '../../lib/tools/active';
 import { getConfig } from '../../lib/logic/config';
 import { useAppSelector } from '../../redux/hooks';
 import { selectDataLayerError, selectSceneInfo } from '../../redux/data-layer';
@@ -16,6 +17,7 @@ import { selectEngines } from '../../redux/sdk';
 import { getHiddenPanels } from '../../redux/ui';
 import { PanelName } from '../../redux/ui/types';
 
+import { EditorToolPanel } from '../EditorTools';
 import { EntityInspector } from '../EntityInspector';
 import { Hierarchy } from '../Hierarchy';
 import { Loading } from '../Loading';
@@ -37,6 +39,7 @@ import './App.css';
 
 const App = () => {
   const selectedEntity = useSelectedEntity();
+  const activeTool = useActiveTool();
   const { height } = useWindowSize();
 
   const sdkInitialized = useAppSelector(selectEngines).inspector;
@@ -150,20 +153,27 @@ const App = () => {
                 </Panel>
               </>
             )}
-            {!hiddenPanels[PanelName.COMPONENTS] && (isUIDesigner || selectedEntity !== null) && (
-              <>
-                <PanelResizeHandle className="horizontal-handle" />
-                <Panel
-                  defaultSize={25.5}
-                  minSize={20}
-                  order={4}
-                >
-                  <Box className="entity-inspector">
-                    {isUIDesigner ? <RightPanel /> : <EntityInspector />}
-                  </Box>
-                </Panel>
-              </>
-            )}
+            {!hiddenPanels[PanelName.COMPONENTS] &&
+              (isUIDesigner || activeTool !== null || selectedEntity !== null) && (
+                <>
+                  <PanelResizeHandle className="horizontal-handle" />
+                  <Panel
+                    defaultSize={25.5}
+                    minSize={20}
+                    order={4}
+                  >
+                    <Box className="entity-inspector">
+                      {isUIDesigner ? (
+                        <RightPanel />
+                      ) : activeTool ? (
+                        <EditorToolPanel />
+                      ) : (
+                        <EntityInspector />
+                      )}
+                    </Box>
+                  </Panel>
+                </>
+              )}
           </PanelGroup>
         </Panel>
         {!hiddenPanels[PanelName.ASSETS] && (

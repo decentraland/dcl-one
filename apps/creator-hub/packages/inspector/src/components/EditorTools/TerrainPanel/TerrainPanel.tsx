@@ -1,0 +1,199 @@
+import React, { useState } from 'react';
+
+import { Button } from '../../Button';
+import { CheckboxField, RangeField } from '../../ui';
+import type { ToolPanelProps } from '../../../lib/tools/types';
+import type { BrushKind } from '../../../lib/tools/terrain/brush';
+import type { TerrainAction, TerrainState } from '../../../lib/tools/terrain/session';
+
+import styles from './TerrainPanel.module.css';
+
+const BRUSHES: { kind: BrushKind; label: string; hint: string }[] = [
+  { kind: 'raise', label: 'Raise', hint: 'Lift the ground under the brush' },
+  { kind: 'lower', label: 'Lower', hint: 'Dig the ground under the brush' },
+  { kind: 'smooth', label: 'Smooth', hint: 'Even out bumps' },
+  { kind: 'flatten', label: 'Flatten', hint: 'Level to the height where the stroke starts' },
+];
+
+const numberOf = (e: { target: unknown }) => Number((e.target as HTMLInputElement).value);
+
+type Props = ToolPanelProps<TerrainState, TerrainAction>;
+
+const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
+  const [replaceGround, setReplaceGround] = useState(true);
+  const [fill, setFill] = useState(0);
+  const busy = state.saving || state.status === 'loading';
+
+  if (state.status === 'loading') {
+    return <div className={styles.root}>Loading terrain…</div>;
+  }
+
+  if (state.status === 'empty') {
+    return (
+      <div className={styles.root}>
+        <h2 className={styles.title}>Terrain</h2>
+        <p className={styles.text}>
+          Add ground you can sculpt across your {state.parcels} parcel
+          {state.parcels === 1 ? '' : 's'}. It is saved as ordinary models, so it shows in every
+          Decentraland client.
+        </p>
+        {state.hasGround && (
+          <CheckboxField
+            label="Replace the current ground tiles"
+            checked={replaceGround}
+            onChange={e => setReplaceGround(e.target.checked)}
+          />
+        )}
+        <Button
+          variant="primary"
+          disabled={busy}
+          onClick={() =>
+            void perform({ type: 'create', replaceGround: state.hasGround && replaceGround })
+          }
+        >
+          Create terrain
+        </Button>
+        {state.error && <p className={styles.error}>{state.error}</p>}
+      </div>
+    );
+  }
+
+  const overBudget = state.triangles > state.triangleBudget;
+
+  return (
+    <div className={styles.root}>
+      <h2 className={styles.title}>Terrain</h2>
+      {!state.canSculpt && (
+        <p className={styles.notice}>
+          This viewport can't sculpt yet. Switch to the Babylon viewport to edit the terrain.
+        </p>
+      )}
+      {state.layoutChanged && (
+        <div className={styles.notice}>
+          <p>The scene's parcels changed since the terrain was made.</p>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void perform({ type: 'sync' })}
+          >
+            Fit terrain to the parcels
+          </Button>
+        </div>
+      )}
+
+      <section className={styles.section}>
+        <span className={styles.label}>Brush</span>
+        <div
+          className={styles.brushes}
+          role="radiogroup"
+          aria-label="Brush"
+        >
+          {BRUSHES.map(brush => (
+            <button
+              key={brush.kind}
+              type="button"
+              role="radio"
+              aria-checked={state.brush.kind === brush.kind}
+              title={brush.hint}
+              className={styles.brush}
+              onClick={() => void perform({ type: 'setBrush', brush: { kind: brush.kind } })}
+            >
+              {brush.label}
+            </button>
+          ))}
+        </div>
+        <RangeField
+          label="Size (m)"
+          min={0.5}
+          max={16}
+          step={0.5}
+          value={state.brush.radius}
+          onChange={e => void perform({ type: 'setBrush', brush: { radius: numberOf(e) } })}
+        />
+        <RangeField
+          label="Strength"
+          min={0.05}
+          max={1}
+          step={0.05}
+          value={state.brush.strength}
+          onChange={e => void perform({ type: 'setBrush', brush: { strength: numberOf(e) } })}
+        />
+        <p className={styles.hint}>
+          Drag with the left mouse button to sculpt. Right or middle drag moves the camera. Esc
+          leaves the tool.
+        </p>
+      </section>
+
+      <section className={styles.section}>
+        <span className={styles.label}>Scene edges</span>
+        <CheckboxField
+          label="Keep the scene's outer edge at ground level"
+          checked={state.edges.lock}
+          disabled={busy}
+          onChange={e =>
+            void perform({ type: 'setEdges', edges: { ...state.edges, lock: e.target.checked } })
+          }
+        />
+        {state.edges.lock && (
+          <RangeField
+            label="Edge slope width (m)"
+            min={0}
+            max={8}
+            step={0.5}
+            value={state.edges.falloff}
+            disabled={busy}
+            onChange={e =>
+              void perform({ type: 'setEdges', edges: { ...state.edges, falloff: numberOf(e) } })
+            }
+          />
+        )}
+      </section>
+
+      <section className={styles.section}>
+        <span className={styles.label}>Fill</span>
+        <div className={styles.row}>
+          <RangeField
+            label="Height (m)"
+            min={0}
+            max={Math.max(1, Math.floor(state.maxHeight))}
+            step={0.5}
+            value={fill}
+            onChange={e => setFill(numberOf(e))}
+          />
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy || !state.canSculpt}
+            onClick={() => void perform({ type: 'fill', height: fill })}
+          >
+            Fill
+          </Button>
+        </div>
+      </section>
+
+      <section className={styles.section}>
+        <span className={styles.label}>Limits</span>
+        <p className={styles.text}>Highest point allowed: {state.maxHeight.toFixed(1)} m</p>
+        <p className={overBudget ? styles.error : styles.text}>
+          Triangles: {state.triangles.toLocaleString()} of {state.triangleBudget.toLocaleString()}
+        </p>
+      </section>
+
+      <div className={styles.footer}>
+        {state.saving && <span className={styles.hint}>Saving…</span>}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => void perform({ type: 'remove' })}
+        >
+          Remove terrain
+        </Button>
+      </div>
+      {state.error && <p className={styles.error}>{state.error}</p>}
+    </div>
+  );
+};
+
+export default TerrainPanel;

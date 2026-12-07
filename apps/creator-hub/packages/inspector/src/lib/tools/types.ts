@@ -1,0 +1,90 @@
+import type React from 'react';
+import type { Entity } from '@dcl/ecs';
+
+import type { RendererToolSurface, Unsubscribe } from '../renderer/types';
+import type { ToolManifest } from './manifest';
+
+/**
+ * The editor-tools contract. A tool talks to the editor only through {@link ToolContext}:
+ * async, plain data in and out, no live engine/Redux/renderer objects. That is what lets a
+ * built-in tool become a sandboxed plugin later. See
+ * `docs/adr/2026-12-07-creator-hub-editor-tools.md`.
+ */
+
+export type Coords = { x: number; y: number };
+
+/** An entity created earlier in the same commit, by its `ref`. */
+export type EntityRef = Entity | { ref: string };
+
+export type EcsEdit =
+  | {
+      op: 'createEntity';
+      /** Name later edits in the same commit use to point at this entity. */
+      ref: string;
+      name: string;
+      /** Defaults to the scene root. */
+      parent?: EntityRef;
+      /** Initial component values by component name; a Transform here keeps `parent`. */
+      components?: Record<string, unknown>;
+    }
+  | { op: 'put'; entity: EntityRef; component: string; value: unknown }
+  | { op: 'removeEntity'; entity: Entity };
+
+export type ToolCommit = {
+  /** Scene-relative path → new content. All files land in one undoable write. */
+  files?: Record<string, Uint8Array>;
+  ecs?: EcsEdit[];
+};
+
+export type ToolSceneEntry<T = unknown> = { entity: Entity; value: T };
+
+export interface ToolContext {
+  readonly manifest: ToolManifest;
+  readonly scene: {
+    /** The scene's parcels; `base` is the parcel at the scene origin. */
+    layout(): Promise<{ base: Coords; parcels: Coords[] }>;
+    /** Every entity with the component and its value (a copy). */
+    query<T = unknown>(component: string): Promise<ToolSceneEntry<T>[]>;
+    get<T = unknown>(entity: Entity, component: string): Promise<T | null>;
+    /** Called after any change to the named components, from the tool or not (undo, redo, panels). */
+    onChange(components: string[], cb: () => void): Unsubscribe;
+  };
+  readonly files: {
+    /** A file's bytes, or null when it doesn't exist. */
+    read(path: string): Promise<Uint8Array | null>;
+    /** Paths of the files under a folder. */
+    list(folder: string): Promise<string[]>;
+    /** Delete files outside the undo history (housekeeping such as orphaned outputs). */
+    removeUntracked(paths: string[]): Promise<void>;
+  };
+  /** Write files and apply ECS edits as one undo step. */
+  commit(commit: ToolCommit): Promise<void>;
+  /** The viewport's tool pieces, or null when the active viewport can't host tools. */
+  readonly surface: RendererToolSurface | null;
+}
+
+/**
+ * A running tool. Its state and actions are plain data, so its panel can live anywhere
+ * (today in the editor's React tree, later in a sandboxed iframe).
+ */
+export interface ToolSession<State = unknown, Action = unknown> {
+  getState(): State;
+  onStateChange(cb: (state: State) => void): Unsubscribe;
+  perform(action: Action): Promise<void>;
+  dispose(): void;
+}
+
+export type ToolPanelProps<State = any, Action = any> = {
+  state: State;
+  perform(action: Action): Promise<void>;
+};
+
+export interface EditorTool<State = any, Action = any> {
+  manifest: ToolManifest;
+  label: string;
+  icon: React.ComponentType<{ size?: number }>;
+  /** Shown only while this Creator Hub feature flag is on. */
+  featureFlag?: string;
+  activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
+  Panel: React.ComponentType<ToolPanelProps<State, Action>>;
+}
