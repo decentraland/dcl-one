@@ -185,41 +185,8 @@
 
   .filter_radio {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 40px;
-    padding: 4px 4px 4px 24px;
-    font-size: 14px;
-    line-height: 1.43;
-    color: var(--dcl-neutrals-gray);
-    cursor: pointer;
-  }
-  .filter_radio input[type='radio'] {
-    appearance: none;
-    flex: none;
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    border: 2px solid var(--dcl-text-primary);
-    border-radius: 50%;
-    background: transparent;
-    cursor: pointer;
-    transition:
-      border-color 0.15s ease,
-      background 0.15s ease;
-  }
-  @media (hover: hover) {
-    .filter_radio:hover input[type='radio'] {
-      border-color: var(--dcl-brand-ruby);
-    }
-  }
-  .filter_radio input[type='radio']:checked {
-    border-color: var(--dcl-brand-ruby);
-    background: radial-gradient(circle at center, var(--dcl-brand-ruby) 0 4px, transparent 4.5px);
-  }
-  .filter_radio input[type='radio']:focus-visible {
-    outline: 2px solid var(--dcl-brand-ruby);
-    outline-offset: 2px;
+    min-height: 40px;
+    padding-inline: var(--dcl-space-12) var(--dcl-space-4);
   }
 
   /* Checkboxes rather than switches, as decentraland.org's Shop: a switch reads as turning a feature on or off, a

@@ -18,9 +18,10 @@
 //   so neither is required nor forbidden. Unity logs that Map is absent from the rail by design;
 //   here Map is a rail button, which shows and hides the minimap. "Exactly these buttons" is not
 //   checked: a list cannot be scoped to the rail's `navigation` landmark.
-// - TestOpenAndCloseNotificationsPanel reads the panel title ("NOTIFICATIONS"); the title is a
-//   span with no role, so it cannot be read. The panel is recognised by its `Close notifications`
-//   button, and the bell reports `aria-pressed` while it is open.
+// - TestOpenAndCloseNotificationsPanel reads the panel title ("NOTIFICATIONS"). The title is a
+//   level-2 heading named "Notifications", but the bell, the heading and the panel's scrolling
+//   region share that name, so the panel is recognised by its `Close notifications` button, and the
+//   bell reports `aria-pressed` while it is open.
 // - TestOpenHelpMenu expects Mouse and Key Controls, FAQ, Contact Support and Discord. The System
 //   panel has FAQ, Report Bug, Contact Support and Discord under its Settings row, and no controls
 //   row. The rows are read, not pressed: each opens a browser tab.

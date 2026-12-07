@@ -2,7 +2,7 @@
 // the new ones its poll pushes (`notificationsNew`). Title/body/image come from `summary.ts`.
 // Mark-all-read clears the badge and persists through the bridge's signed PUT.
 
-import { EventEntry, eventEntryBadge } from '@dcl/one-ui'
+import { EventEntry, NotificationsPanel as SharedNotificationsPanel, eventEntryBadge } from '@dcl/one-ui'
 import { ControlButton } from '../../design'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
@@ -104,17 +104,22 @@ export function NotificationsPanel({
   if (!notifications.open) return null
   return (
     <div className={`${styles.root} ${anchor === 'rail' ? '' : styles[anchor]}`.trim()}>
-      <header className={styles.head}>
-        <span className={styles.heading}>Notifications</span>
-        {notifications.unread > 0 && (
-          <button type="button" className={styles.markRead} onClick={notifications.markAllRead}>
-            Mark all read
-          </button>
-        )}
-        <ControlButton variant="solid" className={styles.closeGlyph} aria-label="Close notifications" onClick={notifications.toggle}>
-          ×
-        </ControlButton>
-      </header>
+      <SharedNotificationsPanel
+        product="explorer"
+        title="Notifications"
+        actions={
+          <>
+            {notifications.unread > 0 && (
+              <button type="button" className={styles.markRead} onClick={notifications.markAllRead}>
+                Mark all read
+              </button>
+            )}
+            <ControlButton variant="solid" className={styles.closeGlyph} aria-label="Close notifications" onClick={notifications.toggle}>
+              ×
+            </ControlButton>
+          </>
+        }
+      >
       <div className={styles.body}>
         {notifications.list.length === 0 ? (
           <div className={styles.empty}>You’re all caught up.</div>
@@ -122,6 +127,7 @@ export function NotificationsPanel({
           notifications.list.map((n) => <NotificationRow key={n.id} n={n} friends={friends} voiceChat={voiceChat} chat={chat} platformBan={platformBan} openExternalUrl={openExternalUrl} />)
         )}
       </div>
+      </SharedNotificationsPanel>
     </div>
   )
 }

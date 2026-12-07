@@ -6,7 +6,13 @@ import {
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
+  DateRangeDropdown,
+  NotificationsPanel,
+  SpecialNotification,
+  Radio,
+  RadioLabel,
   SearchBar,
+  Stepper,
   Switch,
   WebSelect,
   WebTextarea,
@@ -219,6 +225,30 @@ function inputExamples(Input: InputComponent): GalleryEntry['examples'] {
   ]
 }
 
+const sampleDateRange = { start: '2026-09-27', end: '2026-10-26' }
+const rangePresets = [
+  { id: 'last-week', label: 'Last 7 days', range: { start: '2026-10-20', end: '2026-10-26' } },
+  { id: 'last-month', label: 'Last 30 days', range: sampleDateRange },
+  { id: 'this-year', label: 'This year', range: { start: '2026-01-01', end: '2026-10-26' } }
+]
+
+function DateRangeDemo() {
+  const [range, setRange] = useState(sampleDateRange)
+  const selected = rangePresets.find(
+    ({ range: preset }) => preset.start === range.start && preset.end === range.end
+  )
+  return (
+    <DateRangeDropdown
+      triggerLabel={selected?.label ?? 'Custom'}
+      value={range}
+      max="2026-10-26"
+      presets={rangePresets}
+      onApply={setRange}
+      onCancel={() => undefined}
+    />
+  )
+}
+
 export const formEntries: GalleryEntry[] = [
   {
     name: 'Checkbox',
@@ -292,6 +322,130 @@ export const formEntries: GalleryEntry[] = [
             help="Friends see the parcel you are in."
             helpLabel="About location sharing"
           />
+        )
+      }
+    ]
+  },
+  {
+    name: 'Radio',
+    group: 'Forms',
+    summary: 'A native, single-choice control.',
+    components: ['Radio'],
+    examples: [
+      {
+        id: 'variants',
+        title: 'Outline, filled and disabled',
+        render: () => (
+          <div className={layout.row}>
+            <Radio aria-label="Outline" variant="outline" size="sm" />
+            <Radio aria-label="Filled" variant="filled" defaultChecked />
+            <Radio aria-label="Unavailable" size="lg" disabled />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'RadioLabel',
+    group: 'Forms',
+    summary: 'A radio with a label before or after the control.',
+    components: ['RadioLabel'],
+    examples: [
+      {
+        id: 'positions',
+        title: 'Label positions',
+        render: () => (
+          <div aria-label="Visibility" role="radiogroup" className={layout.stack}>
+            <RadioLabel name="visibility-gallery" value="public" label="Public" defaultChecked />
+            <RadioLabel
+              name="visibility-gallery"
+              value="private"
+              label="Private"
+              labelPosition="start"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Stepper',
+    group: 'Forms',
+    summary: 'Shows completion and the current step of a multi-step activity.',
+    components: ['Step', 'StepConnector', 'StepIndicator', 'Stepper'],
+    examples: [
+      {
+        id: 'progress',
+        title: 'Current step',
+        render: () => (
+          <Stepper
+            steps={['Details', 'Media', 'Budget', 'Review']}
+            current={2}
+            label="Step 2 of 4"
+            summary="Step 2 of 4 · Media"
+          />
+        )
+      }
+    ]
+  },
+  {
+    name: 'DateRangeDropdown',
+    group: 'Forms',
+    summary: 'Selects an inclusive date interval or a preset, with a compact calendar on phones.',
+    components: [
+      'DateRangeDropdown',
+      'DateRangeTrigger',
+      'DateRangePicker',
+      'DateRangePickerMobile',
+      'DateCalendarDay',
+      'DatePresetItem'
+    ],
+    minHeight: 600,
+    examples: [{ id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> }]
+  },
+  {
+    name: 'NotificationsPanel',
+    group: 'Forms',
+    summary: 'The shared heading and content structure for the notification inbox.',
+    components: ['NotificationsPanel'],
+    examples: [
+      {
+        id: 'empty',
+        title: 'Web and Explorer',
+        render: () => (
+          <div className={layout.stack}>
+            <NotificationsPanel product="web" title="Notifications">
+              <p>No notifications yet.</p>
+            </NotificationsPanel>
+            <NotificationsPanel product="explorer" title="Notifications">
+              <p>No notifications yet.</p>
+            </NotificationsPanel>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'SpecialNotification',
+    group: 'Forms',
+    summary: 'A celebration message with optional artwork and action.',
+    components: ['SpecialNotification'],
+    examples: [
+      {
+        id: 'copy',
+        title: 'Badge, gift and credits messages',
+        render: () => (
+          <div className={layout.stack}>
+            <SpecialNotification
+              title="New badge unlocked!"
+              description="Welcome to Decentraland"
+            />
+            <SpecialNotification title="A friend sent you a gift!" />
+            <SpecialNotification
+              title="Weekly goal completed!"
+              description="Claim your Credits to unlock them"
+            />
+          </div>
         )
       }
     ]

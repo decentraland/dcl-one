@@ -4691,10 +4691,6 @@
           "kind": "regular"
         },
         {
-          "name": "GiftToast.module.css",
-          "kind": "regular"
-        },
-        {
           "name": "GiftToast.tsx",
           "kind": "regular"
         },
@@ -9483,6 +9479,10 @@
           "kind": "directory"
         },
         {
+          "name": "DateRangePicker",
+          "kind": "directory"
+        },
+        {
           "name": "DclLogo",
           "kind": "directory"
         },
@@ -9579,6 +9579,10 @@
           "kind": "directory"
         },
         {
+          "name": "NotificationsPanel",
+          "kind": "directory"
+        },
+        {
           "name": "OptionMenu",
           "kind": "directory"
         },
@@ -9619,6 +9623,14 @@
           "kind": "directory"
         },
         {
+          "name": "Radio",
+          "kind": "directory"
+        },
+        {
+          "name": "RadioLabel",
+          "kind": "directory"
+        },
+        {
           "name": "RailButton",
           "kind": "directory"
         },
@@ -9647,11 +9659,19 @@
           "kind": "directory"
         },
         {
+          "name": "SpecialNotification",
+          "kind": "directory"
+        },
+        {
           "name": "Spinner",
           "kind": "directory"
         },
         {
           "name": "StarWalletIcon",
+          "kind": "directory"
+        },
+        {
+          "name": "Stepper",
           "kind": "directory"
         },
         {
@@ -10222,6 +10242,23 @@
       ]
     },
     {
+      "path": "library/ui/components/DateRangePicker",
+      "entries": [
+        {
+          "name": "DateRangePicker.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "DateRangePicker.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "DateRangePicker.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/DclLogo",
       "entries": [
         {
@@ -10770,6 +10807,23 @@
       ]
     },
     {
+      "path": "library/ui/components/NotificationsPanel",
+      "entries": [
+        {
+          "name": "NotificationsPanel.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "NotificationsPanel.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "NotificationsPanel.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/OptionMenu",
       "entries": [
         {
@@ -10984,6 +11038,36 @@
       ]
     },
     {
+      "path": "library/ui/components/Radio",
+      "entries": [
+        {
+          "name": "Radio.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Radio.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Radio.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/RadioLabel",
+      "entries": [
+        {
+          "name": "RadioLabel.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "RadioLabel.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/RailButton",
       "entries": [
         {
@@ -11111,6 +11195,23 @@
       ]
     },
     {
+      "path": "library/ui/components/SpecialNotification",
+      "entries": [
+        {
+          "name": "SpecialNotification.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "SpecialNotification.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "SpecialNotification.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/Spinner",
       "entries": [
         {
@@ -11144,6 +11245,23 @@
         },
         {
           "name": "StarWalletIcon.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/Stepper",
+      "entries": [
+        {
+          "name": "Stepper.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Stepper.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Stepper.tsx",
           "kind": "regular"
         }
       ]
@@ -15854,12 +15972,8 @@
       "sha256": "64f2454f721ef723ae26dee29b47de0e79ed2337c7d611aba8b6d19cf16ce074"
     },
     {
-      "path": "library/ui/apps/hud/features/gifting/GiftToast.module.css",
-      "sha256": "d8c5cb2abafb26df19387534d092a5d52a6b047c9a035b3697519153b436a646"
-    },
-    {
       "path": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
-      "sha256": "3b0b4ef2e8abdaed5f8a1888332ec5ef108e51dd15090038840a26007dbaf620"
+      "sha256": "aeb9366033c44e99bb2a1d07918a8940056b2c916722870a57cfcdf61bd149b1"
     },
     {
       "path": "library/ui/apps/hud/features/gifting/GiftTransferPanel.module.css",
@@ -16143,11 +16257,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.module.css",
-      "sha256": "e683c8d1ca9ccb0a58ab96c8f5cf7e7cf1f376dcffa27c0cbb69bb19113016da"
+      "sha256": "24fd67c9dd01013b8c7516b94a2f81da3ef2630c1ef679a6819b402e5041606a"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
-      "sha256": "f008d8cfd5d10a8517c1e650f772b6e0a448c0b9829760838ead7fe86f40b726"
+      "sha256": "87f3a6ce4feaefc614042a610b483f404cf258329aaac3308b839e958a035e81"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/arrivalPopups.ts",
@@ -16627,7 +16741,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "82979f43ce6a233118849270217ff0324c6b672f78dcb06c99764e22db1a763f"
+      "sha256": "bdadeed9304ed67d7d294e081884f62c34c48b32268cc8b7d1dab857983a72da"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -17491,11 +17605,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
-      "sha256": "36782ab6ce61753b63ac0369edef0bad4cf6cd3492d4a997561abd940a088b59"
+      "sha256": "88432c29d7463ae6d890e196e498bc07a0ef26f697e10dec11c2b57cfdccd316"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "535a53c16629e668af53d5f9f5c497e63948ddbdde4659f2cfb6ee8262e82ff2"
+      "sha256": "e5dd3dcba4b0f874371959a4b313e7e786e1bb6c9877580e355d78ebcd6bbd3e"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -18843,11 +18957,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
-      "sha256": "e604cae03f790efb860b099caa04369ee428b51a32178f1cf598546dadb528f5"
+      "sha256": "d13e3e4b7cf7d9df3da474ded0d894d797c28c9cbc0088f5d23fae53aacfbfc7"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "799d8f32cbebf02e3d0d3f8983f08e31c3fdbd39a620dbfd58cbd0abea160ce5"
+      "sha256": "bb815e9ea83a286f3953f4fa05d6f0ae9bc75d2e2d899863d9f67919af31838f"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -19798,6 +19912,14 @@
       "sha256": "a148bf9b7b8b0febfb7ccb32b935317b7d8023863bed4df78edd589e3c5ad099"
     },
     {
+      "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
+      "sha256": "1dcfcb4bd3998f23d653d81a5abc6053a2c123b09bd8f02993719ca906d57d15"
+    },
+    {
+      "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "sha256": "74c2dc6fd0e70dfa320bcb267c94f35aee5d5cf5b8a58985ea77f3b33d036cff"
+    },
+    {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
       "sha256": "4bb8a97ae4dc5c22c749cfdbe20d1c07778a7eb93d985e0c27b10f9c8c907424"
     },
@@ -20006,6 +20128,14 @@
       "sha256": "6c2d4987ca2bd9fedfd9bdd7163a6623081343236019aa1b83c22b8cdd71e271"
     },
     {
+      "path": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "sha256": "2a57ec838d1250eb11ce922167fd41689fb3f7db13d1a5a88a25ed57e7f40098"
+    },
+    {
+      "path": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "sha256": "87e50e58cb2b1a0a77ffa5f16535f44ae5e2b77fdcc8f79bf5ab2c1dfe372c94"
+    },
+    {
       "path": "library/ui/components/OptionMenu/OptionMenu.module.css",
       "sha256": "912a1520933eaf2fd62ba09521b0092dcc832c029ade067327fdb530dd022c80"
     },
@@ -20106,6 +20236,22 @@
       "sha256": "73a805fe83953b2352af7351760bd1a9fdbd22bf323ac6cb70725b586b68d799"
     },
     {
+      "path": "library/ui/components/Radio/Radio.module.css",
+      "sha256": "d988ec054aa0401f88ba19627e87969b0faec2e32640f2e206f4e6556ba743e9"
+    },
+    {
+      "path": "library/ui/components/Radio/Radio.tsx",
+      "sha256": "4c3fd5ce20ea67f87cf12eef00752e8a4edef7dfb170009982e8f9fa81488b96"
+    },
+    {
+      "path": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "sha256": "b89fa937ee1666de4aa239ee3b62489f6ccf97d6b6cf4be9d9f1285f6ecf07ea"
+    },
+    {
+      "path": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "sha256": "6860ceaf20d8eab3395548aebfb38546b4b0b42539b1dc2adf6874b5ba67f46b"
+    },
+    {
       "path": "library/ui/components/RailButton/RailButton.module.css",
       "sha256": "0d9b5ba3d50ce410006a1005c987b7a380a28bb83b64235764d39936104651bc"
     },
@@ -20123,7 +20269,7 @@
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
-      "sha256": "5b2c5880ebd5b8984793993c85ac85253e56e29a3efa2e9c14edc9e79c7ed7cc"
+      "sha256": "8fc41535d10454806cfd8a200838b4c4714b4144fe93452eb0e0ea069c95e94f"
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
@@ -20162,6 +20308,14 @@
       "sha256": "a52efb5c9fb904688f3fe74aec3a4440fb859ea751b0e35dd6905a1905c428d8"
     },
     {
+      "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
+      "sha256": "758d86e76a8f81776c31f6de6e523a6d5f12ceb2e672d293e51db485f4c7ad2d"
+    },
+    {
+      "path": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "sha256": "3c70a828f5670bd1a8612dbb3f4fc4375a83958f6b66bc235390436aba563670"
+    },
+    {
       "path": "library/ui/components/Spinner/Spinner.module.css",
       "sha256": "2a5a6041c3804b0e86167dae9dfd36c1bf14e2da53351edf51479c9518d3d239"
     },
@@ -20176,6 +20330,14 @@
     {
       "path": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
       "sha256": "687e28b3f183718af86ea90bcfbf01f61dc3846e7eec9011d5dfc66c5c36e0bb"
+    },
+    {
+      "path": "library/ui/components/Stepper/Stepper.module.css",
+      "sha256": "00ea863d3b6592f9bedbf2560c1957d6991df17ff11440b420ddedf6ef67514f"
+    },
+    {
+      "path": "library/ui/components/Stepper/Stepper.tsx",
+      "sha256": "15c1cbc3ba7ae20cacf1ffbfbdae8f9fbca3228427040ff52a9e35cf7f0169ee"
     },
     {
       "path": "library/ui/components/SubmitField/SubmitField.module.css",
@@ -20195,11 +20357,11 @@
     },
     {
       "path": "library/ui/components/Switch/Switch.module.css",
-      "sha256": "880031146305df990254fb3908d1963ed7f32671ba6063f71a96c8b7090c969d"
+      "sha256": "3e5c2ae041661a5f07ee9a3c3bba9f922623d7a759aeaeb1afe95e4c9b103bcf"
     },
     {
       "path": "library/ui/components/Switch/Switch.tsx",
-      "sha256": "59f5930e273da5501faca8c9a769437165d469865b6f18faeb24ecf21032a6fd"
+      "sha256": "2d8b05cdbbc2338d8a453491828daafe9db003c2c63844e9ba0ed3746cd920d4"
     },
     {
       "path": "library/ui/components/Tabs/Tabs.module.css",
@@ -20411,7 +20573,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "cec554daad6bca1ce2734c7021e9d496288e3442967331f0fc365485b777bf67"
+      "sha256": "606d351df971bb7b5f24f575cfe6f537076a58e8a33a8df94964fea7890d89ed"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -35487,21 +35649,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
-      "to": "library/ui/apps/hud/features/gifting/GiftToast.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
-      "to": "library/ui/apps/hud/features/gifting/GiftToast.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
-      "to": "library/ui/apps/hud/features/gifting/GiftToast.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
       "to": "library/ui/apps/hud/features/gifting/giftTracking.ts",
       "kind": "native:runtime"
     },
@@ -35543,6 +35690,21 @@
     {
       "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
       "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gifting/GiftToast.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -60537,6 +60699,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/ui/components/Tooltip/Tooltip.tsx",
       "kind": "native:runtime"
     },
@@ -66042,6 +66219,21 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/foundations/icons/notifications.tsx",
       "kind": "native:runtime"
     },
@@ -74936,6 +75128,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Dropdown/Dropdown.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -75866,6 +76118,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/OptionMenu/OptionMenu.tsx",
       "to": "library/ui/components/OptionMenu/OptionMenu.module.css",
       "kind": "native:runtime"
@@ -76301,6 +76583,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Radio/Radio.tsx",
+      "to": "library/ui/components/Radio/Radio.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Radio/Radio.tsx",
+      "to": "library/ui/components/Radio/Radio.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Radio/Radio.tsx",
+      "to": "library/ui/components/Radio/Radio.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "to": "library/ui/components/RadioLabel/RadioLabel.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/RailButton/RailButton.tsx",
       "to": "library/ui/components/RailButton/RailButton.module.css",
       "kind": "native:runtime"
@@ -76496,6 +76838,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Spinner/Spinner.tsx",
       "to": "library/ui/components/Spinner/Spinner.module.css",
       "kind": "native:runtime"
@@ -76523,6 +76880,51 @@
     {
       "from": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
       "to": "library/ui/components/StarWalletIcon/StarWalletIcon.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.tsx",
+      "to": "library/ui/components/Stepper/Stepper.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.tsx",
+      "to": "library/ui/components/Stepper/Stepper.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.tsx",
+      "to": "library/ui/components/Stepper/Stepper.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Stepper/Stepper.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
@@ -77802,6 +78204,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/DclLogo/DclLogo.tsx",
       "kind": "native:runtime"
     },
@@ -78192,6 +78609,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/OptionMenu/OptionMenu.tsx",
       "kind": "native:runtime"
     },
@@ -78372,6 +78804,36 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/RailButton/RailButton.tsx",
       "kind": "native:runtime"
     },
@@ -78477,6 +78939,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/Spinner/Spinner.tsx",
       "kind": "native:runtime"
     },
@@ -78503,6 +78980,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
       "kind": "test:runtime"
     },
     {
@@ -84192,6 +84684,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/DclLogo/DclLogo.tsx",
       "kind": "type"
     },
@@ -84337,6 +84834,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/NotificationsPanel/NotificationsPanel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/OptionMenu/OptionMenu.tsx",
       "kind": "type"
     },
@@ -84402,6 +84904,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Radio/Radio.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RailButton/RailButton.tsx",
       "kind": "type"
     },
@@ -84437,12 +84949,22 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Spinner/Spinner.tsx",
       "kind": "type"
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Stepper/Stepper.tsx",
       "kind": "type"
     },
     {

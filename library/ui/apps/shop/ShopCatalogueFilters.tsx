@@ -16,6 +16,7 @@ import { RARITIES, rarityLabel } from '../../../shop/discovery/lib/rarity'
 
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
 import { Tooltip } from '../../components/Tooltip/Tooltip'
+import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
 import { ShopPriceRange } from './ShopPriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
@@ -60,10 +61,16 @@ function RadioGroup<T extends string>({
   return (
     <div role="radiogroup" aria-label={label}>
       {options.map(([v, text]) => (
-        <label key={v} className={styles.filter_radio}>
-          <input type="radio" name={name} checked={value === v} onChange={() => onChange(v)} />
-          <span>{text}</span>
-        </label>
+        <RadioLabel
+          key={v}
+          className={styles.filter_radio}
+          label={text}
+          name={name}
+          value={v}
+          checked={value === v}
+          size="sm"
+          onChange={() => onChange(v)}
+        />
       ))}
     </div>
   )
