@@ -1,7 +1,7 @@
 //! Single-flight per entity over the renderer: followers of an in-flight
 //! render receive the leader's outcome, a bounded semaphore caps concurrent
-//! renderer processes, and a bounded negative memo remembers profiles the
-//! database did not hold.
+//! renderer processes, and bounded negative memos remember profiles the
+//! database did not hold and avatars the renderer could not draw complete.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,17 +24,27 @@ pub enum RenderOutcome {
 }
 
 const NOT_FOUND_TTL: Duration = Duration::from_secs(300);
+/// A render work directory older than this was left by a render that never
+/// cleaned up (its process was killed); far past any render's timeout.
+const STALE_WORKDIR_AGE: Duration = Duration::from_secs(60 * 60);
 const NOT_FOUND_MAX: usize = 65536;
+const UNDRAWABLE_MESSAGE: &str =
+    "the avatar renderer could not draw this avatar complete; not rendered again for a while";
+/// How long an avatar the renderer could not draw complete is not rendered again.
+const UNDRAWABLE_TTL: Duration = Duration::from_secs(300);
 
-/// Bounded negative memo for profiles the resolver reported missing.
+/// Bounded negative memo, for profiles the resolver reported missing and for avatars the
+/// renderer could not draw complete.
 struct MissMemo {
     map: Mutex<HashMap<String, Instant>>,
+    ttl: Duration,
 }
 
 impl MissMemo {
-    fn new() -> Self {
+    fn new(ttl: Duration) -> Self {
         Self {
             map: Mutex::new(HashMap::new()),
+            ttl,
         }
     }
 
@@ -43,13 +53,13 @@ impl MissMemo {
             .lock()
             .get(entity)
             .copied()
-            .is_some_and(|at| at.elapsed() < NOT_FOUND_TTL)
+            .is_some_and(|at| at.elapsed() < self.ttl)
     }
 
     fn record(&self, entity: &str) {
         let mut m = self.map.lock();
         if m.len() >= NOT_FOUND_MAX {
-            m.retain(|_, at| at.elapsed() < NOT_FOUND_TTL);
+            m.retain(|_, at| at.elapsed() < self.ttl);
         }
         if m.len() < NOT_FOUND_MAX {
             m.insert(entity.to_string(), Instant::now());
@@ -60,6 +70,8 @@ impl MissMemo {
 struct Inner {
     inflight: Mutex<HashMap<String, broadcast::Sender<RenderOutcome>>>,
     not_found: MissMemo,
+    /// Avatars whose last render exited non-zero without writing the pictures.
+    undrawable: MissMemo,
     limiter: Semaphore,
     cache: ImageCache,
     pool: PgPool,
@@ -83,16 +95,22 @@ impl RenderQueue {
         max_concurrent: usize,
         workdir_root: impl Into<std::path::PathBuf>,
     ) -> Self {
+        let workdir_root = workdir_root.into();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let root = workdir_root.clone();
+            runtime.spawn_blocking(move || sweep_stale_workdirs(&root, STALE_WORKDIR_AGE));
+        }
         Self {
             inner: Arc::new(Inner {
                 inflight: Mutex::new(HashMap::new()),
-                not_found: MissMemo::new(),
+                not_found: MissMemo::new(NOT_FOUND_TTL),
+                undrawable: MissMemo::new(UNDRAWABLE_TTL),
                 limiter: Semaphore::new(max_concurrent.max(1)),
                 cache,
                 pool,
                 renderer,
                 content_base,
-                workdir_root: workdir_root.into(),
+                workdir_root,
             }),
         }
     }
@@ -103,6 +121,9 @@ impl RenderQueue {
         }
         if let Some(cached) = self.cached(entity).await {
             return cached;
+        }
+        if self.inner.undrawable.hit(entity) {
+            return RenderOutcome::Failed(UNDRAWABLE_MESSAGE.into());
         }
 
         let (leader, mut rx, tx) = {
@@ -164,10 +185,10 @@ impl RenderQueue {
             }
         };
 
-        let workdir =
-            self.inner
-                .workdir_root
-                .join(format!("render-{}-{}", entity, std::process::id()));
+        // Unique per render: every pod runs as process 1 and the in-flight
+        // guard is per process, so on a shared cache directory two processes
+        // rendering one entity would otherwise share, and delete, one directory.
+        let workdir = workdir_for(&self.inner.workdir_root, entity);
 
         let result = self
             .inner
@@ -187,6 +208,13 @@ impl RenderQueue {
                     }
                     _ => RenderOutcome::Failed("rendered png unreadable".into()),
                 }
+            }
+            Err(e) if e.is_incomplete_avatar() => {
+                // the renderer said the avatar cannot be drawn complete, and it would not be
+                // on the next poll either, each one a cold render through the limiter
+                tracing::error!(entity = %entity, error = %e, "avatar render failed; not rendered again for a while");
+                self.inner.undrawable.record(entity);
+                RenderOutcome::Failed(e.to_string())
             }
             Err(RenderError::OutputMissing { .. }) => {
                 tracing::warn!(entity = %entity, "the avatar renderer produced no usable output");
@@ -237,6 +265,41 @@ impl Drop for InflightGuard {
     }
 }
 
+/// A work directory no other render uses. Unique per render: every pod runs
+/// as process 1 and the in-flight guard is per process, so on a shared cache
+/// directory two processes rendering one entity would otherwise share, and
+/// delete, one directory.
+fn workdir_for(root: &std::path::Path, entity: &str) -> std::path::PathBuf {
+    root.join(format!("render-{entity}-{}", uuid::Uuid::new_v4().simple()))
+}
+
+/// Removes `render-*` work directories older than `max_age`, which a killed
+/// render left behind (a random name is never reused, so nothing else would).
+/// Age keeps a render still running in another process safe. Best effort.
+fn sweep_stale_workdirs(root: &std::path::Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let stale = entry.file_name().to_string_lossy().starts_with("render-")
+            && entry.metadata().is_ok_and(|m| {
+                m.is_dir()
+                    && m.modified()
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age >= max_age)
+            });
+        if stale && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, root = %root.display(), "removed abandoned render work directories");
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,8 +333,38 @@ mod tests {
     }
 
     #[test]
+    fn renders_of_one_entity_get_their_own_work_directories() {
+        let root = std::path::Path::new("/cache/.render-tmp");
+        assert_ne!(workdir_for(root, "bafy"), workdir_for(root, "bafy"));
+    }
+
+    #[test]
+    fn a_stale_work_directory_is_swept_and_a_fresh_one_kept() {
+        let root =
+            std::env::temp_dir().join(format!("render-sweep-{}", uuid::Uuid::new_v4().simple()));
+        let (old, fresh, other) = (
+            root.join("render-a-1"),
+            root.join("render-b-2"),
+            root.join("keep"),
+        );
+        for dir in [&old, &fresh, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let aged = std::time::SystemTime::now() - 2 * STALE_WORKDIR_AGE;
+        for dir in [&old, &other] {
+            std::fs::File::open(dir)
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+        }
+        assert_eq!(sweep_stale_workdirs(&root, STALE_WORKDIR_AGE), 1);
+        assert!(!old.exists() && fresh.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn miss_memo_remembers_recent_misses_only() {
-        let memo = MissMemo::new();
+        let memo = MissMemo::new(NOT_FOUND_TTL);
         assert!(!memo.hit("a"));
         memo.record("a");
         assert!(memo.hit("a"));
@@ -280,5 +373,36 @@ mod tests {
             .lock()
             .insert("old".into(), Instant::now() - NOT_FOUND_TTL * 2);
         assert!(!memo.hit("old"));
+    }
+
+    #[test]
+    fn a_failed_render_is_not_repeated_within_the_ttl_and_is_after_it() {
+        let memo = MissMemo::new(UNDRAWABLE_TTL);
+        assert!(!memo.hit("broken"), "nothing failed yet: render");
+        memo.record("broken");
+        assert!(memo.hit("broken"), "within the TTL: do not render again");
+        assert!(!memo.hit("fine"), "another avatar is unaffected");
+        memo.map.lock().insert(
+            "broken".into(),
+            Instant::now() - UNDRAWABLE_TTL - Duration::from_secs(1),
+        );
+        assert!(!memo.hit("broken"), "after the TTL: render again");
+    }
+
+    #[test]
+    fn the_failure_memo_stays_bounded() {
+        let memo = MissMemo::new(UNDRAWABLE_TTL);
+        for i in 0..NOT_FOUND_MAX + 10 {
+            memo.record(&i.to_string());
+        }
+        assert_eq!(memo.map.lock().len(), NOT_FOUND_MAX);
+        memo.map
+            .lock()
+            .insert("0".into(), Instant::now() - UNDRAWABLE_TTL * 2);
+        memo.record("new");
+        assert!(
+            memo.hit("new") && !memo.hit("0"),
+            "the expired entry makes room and is gone"
+        );
     }
 }

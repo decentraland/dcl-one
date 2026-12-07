@@ -1,5 +1,7 @@
 //! Polygon Third Party Registry snapshots, versioned by event position so
 //! readers can stay on the published cursor while another window is indexed.
+//! The walk runs on the node's Polygon chain, mainnet ([`POLYGON`]) or Amoy
+//! ([`AMOY`]).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -10,8 +12,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 use sqlx::types::Json as SqlJson;
 use sqlx::{PgConnection, PgPool};
 
@@ -21,9 +23,41 @@ use super::chain_walk::{
 use super::third_party::{ThirdPartyProvider, TpContract};
 use super::{MarketplaceState, SharedState, Source, lambdas_error, unavailable};
 use crate::chain_index::rpc::{RpcLog, hex_to_i64};
+use crate::chain_index::third_party_index::{self, Metadata, Provider, Receipt};
 
-pub const CONTRACT: &str = "0x1c436c1efb4608dffdc8bace99d2b03c314f3348";
-pub const START_BLOCK: u64 = 26_860_700;
+/// One Polygon chain's registry contract and the block a full history
+/// starts at, from the registry subgraph's config
+/// (`decentraland/tpr-graph` at 53b3e06, `address_tpr` and `startBlock_tpr`).
+#[derive(Clone, Copy)]
+pub struct ThirdPartyRegistryIndex {
+    chain: i64,
+    /// The registry contract, lowercased.
+    pub contract: &'static str,
+    pub start_block: u64,
+}
+
+/// Polygon mainnet (`config/matic.json`; `TPRProxy` under `matic` in
+/// `evm/addresses.json`).
+pub const POLYGON: ThirdPartyRegistryIndex = ThirdPartyRegistryIndex {
+    chain: 137,
+    contract: "0x1c436c1efb4608dffdc8bace99d2b03c314f3348",
+    start_block: 26_860_700,
+};
+
+/// Amoy (`config/amoy.json`; `TPRV3` under `amoy` in `evm/addresses.json`).
+pub const AMOY: ThirdPartyRegistryIndex = ThirdPartyRegistryIndex {
+    chain: 80_002,
+    contract: "0x7d7c0b9d97385bada5fec6861e97d0df414af3c3",
+    start_block: 12_126_197,
+};
+
+impl ThirdPartyRegistryIndex {
+    /// The index of the Polygon chain `chain_id`, or `None` for a chain with
+    /// no registry.
+    pub fn for_chain(chain_id: i64) -> Option<Self> {
+        [POLYGON, AMOY].into_iter().find(|i| i.chain == chain_id)
+    }
+}
 
 sol! {
     #[allow(clippy::too_many_arguments, reason = "generated event constructor")]
@@ -53,84 +87,102 @@ const TOPICS: [B256; 7] = [
     Registry::ItemSlotsConsumed::SIGNATURE_HASH,
 ];
 
-#[derive(Deserialize, Serialize)]
-struct Metadata {
-    name: String,
-    description: String,
-    contracts: Vec<TpContract>,
+fn refresh_metadata(provider: &mut Provider, raw: String, resolver: String) {
+    provider.resolver =
+        (resolver.starts_with("https://") || resolver.starts_with("http://")).then_some(resolver);
+    provider.raw_metadata = raw;
+    let parts = provider.raw_metadata.split(':').collect::<Vec<_>>();
+    let (name, description, contracts) = match parts.as_slice() {
+        ["tp", _, name, description] => (name, description, None),
+        ["tp", _, name, description, contracts] => (name, description, Some(*contracts)),
+        _ => {
+            provider.metadata = None;
+            return;
+        }
+    };
+    let contracts = match contracts {
+        Some(raw) => raw
+            .split(';')
+            .filter_map(
+                |part| match part.split('-').collect::<Vec<_>>().as_slice() {
+                    [network, address] if !network.is_empty() && !address.is_empty() => {
+                        Some(TpContract {
+                            network: network.to_lowercase(),
+                            address: address.to_lowercase(),
+                        })
+                    }
+                    _ => None,
+                },
+            )
+            .collect(),
+        None => provider
+            .metadata
+            .take()
+            .map(|m| m.contracts)
+            .unwrap_or_default(),
+    };
+    provider.metadata = Some(Metadata {
+        name: (*name).to_owned(),
+        description: (*description).to_owned(),
+        contracts,
+    });
 }
 
-#[derive(Deserialize, Serialize)]
-struct Provider {
+fn details(provider: Provider) -> anyhow::Result<ProviderDetails> {
+    let metadata = provider.metadata.map(|metadata| ProviderDescription {
+        name: metadata.name,
+        description: metadata.description,
+    });
+    ProviderFields {
+        id: provider.id,
+        managers: provider.managers,
+        is_approved: provider.approved,
+        is_programmatic: provider.programmatic,
+        max_items: provider.max_items,
+        consumed_slots: provider.consumed_slots,
+    }
+    .details(metadata)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderFields {
     id: String,
-    approved: bool,
-    root: Option<String>,
-    resolver: Option<String>,
-    raw_metadata: String,
-    metadata: Option<Metadata>,
     managers: BTreeSet<String>,
-    programmatic: bool,
+    is_approved: bool,
+    is_programmatic: bool,
     max_items: String,
     consumed_slots: String,
 }
 
-impl Provider {
-    fn refresh_metadata(&mut self, raw: String, resolver: String) {
-        self.resolver = (resolver.starts_with("https://") || resolver.starts_with("http://"))
-            .then_some(resolver);
-        self.raw_metadata = raw;
-        let parts = self.raw_metadata.split(':').collect::<Vec<_>>();
-        let (name, description, contracts) = match parts.as_slice() {
-            ["tp", _, name, description] => (name, description, None),
-            ["tp", _, name, description, contracts] => (name, description, Some(*contracts)),
-            _ => {
-                self.metadata = None;
-                return;
-            }
-        };
-        // The optional contract field replaces the previous linked list when supplied.
-        let contracts = match contracts {
-            Some(raw) => raw
-                .split(';')
-                .filter_map(
-                    |part| match part.split('-').collect::<Vec<_>>().as_slice() {
-                        [network, address] if !network.is_empty() && !address.is_empty() => {
-                            Some(TpContract {
-                                network: network.to_lowercase(),
-                                address: address.to_lowercase(),
-                            })
-                        }
-                        _ => None,
-                    },
-                )
-                .collect(),
-            None => self
-                .metadata
-                .take()
-                .map(|m| m.contracts)
-                .unwrap_or_default(),
-        };
-        self.metadata = Some(Metadata {
-            name: (*name).to_owned(),
-            description: (*description).to_owned(),
-            contracts,
-        });
-    }
+struct ProviderDescription {
+    name: String,
+    description: String,
+}
 
-    fn details(&self) -> anyhow::Result<Value> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderDetails {
+    #[serde(flatten)]
+    fields: ProviderFields,
+    name: Option<String>,
+    description: Option<String>,
+    available_slots: String,
+}
+
+impl ProviderFields {
+    fn details(self, description: Option<ProviderDescription>) -> anyhow::Result<ProviderDetails> {
         let max: U256 = self.max_items.parse()?;
         let consumed: U256 = self.consumed_slots.parse()?;
-        Ok(json!({
-            "id": self.id,
-            "name": self.metadata.as_ref().map(|m| &m.name),
-            "description": self.metadata.as_ref().map(|m| &m.description),
-            "managers": self.managers,
-            "isApproved": self.approved,
-            "isProgrammatic": self.programmatic,
-            "maxItems": self.max_items,
-            "consumedSlots": self.consumed_slots,
-            "availableSlots": max.saturating_sub(consumed).to_string(),
-        }))
+        let (name, description) = description
+            .map(|description| (Some(description.name), Some(description.description)))
+            .unwrap_or_default();
+        Ok(ProviderDetails {
+            fields: self,
+            name,
+            description,
+            available_slots: max.saturating_sub(consumed).to_string(),
+        })
     }
 }
 
@@ -159,17 +211,9 @@ struct Event {
     change: Change,
 }
 
-#[derive(Serialize)]
-struct Receipt {
-    hash: String,
-    quantity: String,
-    signer: String,
-    curator: String,
-}
-
-fn decode(log: &RpcLog) -> anyhow::Result<Event> {
+fn decode(contract: &str, log: &RpcLog) -> anyhow::Result<Event> {
     ensure!(
-        log.address.eq_ignore_ascii_case(CONTRACT),
+        log.address.eq_ignore_ascii_case(contract),
         "registry log from another contract"
     );
     let topics = log
@@ -311,7 +355,7 @@ fn apply(
                 max_items: slots.to_string(),
                 consumed_slots: "0".into(),
             };
-            provider.refresh_metadata(metadata, resolver);
+            refresh_metadata(&mut provider, metadata, resolver);
             return Ok(Some((provider, None)));
         }
         change => change,
@@ -335,7 +379,7 @@ fn apply(
                     provider.managers.remove(&manager);
                 }
             }
-            provider.refresh_metadata(event.metadata, event.resolver);
+            refresh_metadata(&mut provider, event.metadata, event.resolver);
             add_slots(&mut provider.max_items, event.slots)?;
         }
         Change::Bought(slots) => add_slots(&mut provider.max_items, slots)?,
@@ -358,15 +402,13 @@ fn apply(
     Ok(Some((provider, receipt)))
 }
 
-fn log_group() -> LogGroup {
+fn log_group(contract: &str) -> LogGroup {
     let topics: Vec<String> = TOPICS.iter().map(|topic| format!("{topic:#x}")).collect();
     LogGroup {
-        addresses: vec![CONTRACT.into()],
+        addresses: vec![contract.into()],
         topics: json!([topics]),
     }
 }
-
-pub struct ThirdPartyRegistryIndex;
 
 #[async_trait::async_trait]
 impl ChainIndex for ThirdPartyRegistryIndex {
@@ -378,8 +420,12 @@ impl ChainIndex for ThirdPartyRegistryIndex {
         ChainNet::Matic
     }
 
+    fn chain_id(&self) -> i64 {
+        self.chain
+    }
+
     fn start_block(&self) -> u64 {
-        START_BLOCK
+        self.start_block
     }
 
     async fn groups(
@@ -389,7 +435,7 @@ impl ChainIndex for ThirdPartyRegistryIndex {
         _: u64,
         _: (u64, i64),
     ) -> anyhow::Result<Vec<LogGroup>> {
-        Ok(vec![log_group()])
+        Ok(vec![log_group(self.contract)])
     }
 
     async fn write(
@@ -400,7 +446,7 @@ impl ChainIndex for ThirdPartyRegistryIndex {
     ) -> anyhow::Result<usize> {
         let mut events = logs
             .iter()
-            .map(decode)
+            .map(|log| decode(self.contract, log))
             .collect::<anyhow::Result<Vec<_>>>()?;
         events.sort_unstable_by_key(|event| (event.block, event.index));
         let mut written = 0;
@@ -454,7 +500,7 @@ impl ChainIndex for ThirdPartyRegistryIndex {
         window_blocks: u64,
         remaining: usize,
     ) -> anyhow::Result<usize> {
-        repair::backfill_reviews(pool, source, owner, window_blocks, remaining).await
+        repair::backfill_reviews(*self, pool, source, owner, window_blocks, remaining).await
     }
 
     async fn rewind(&self, conn: &mut PgConnection, to: i64) -> anyhow::Result<()> {
@@ -470,49 +516,67 @@ impl ChainIndex for ThirdPartyRegistryIndex {
     }
 }
 
-pub(super) fn enabled(state: &MarketplaceState) -> bool {
-    state.settings.market.indexes.third_party_registry_enabled
+fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
+    if !state.settings.market.indexes.third_party_registry_enabled {
+        return Err(ReadError::Disabled);
+    }
+    let indexed = polygon_chain(state);
+    if state.settings.catalogue_chain(ChainNet::Matic) != Some(indexed) {
+        return Err(ReadError::OtherChain(indexed));
+    }
+    Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReadError {
+    #[error("The third-party registry index is disabled")]
+    Disabled,
+    #[error("The third-party registry index has no current publication")]
+    Unpublished,
+    #[error("The third-party registry index walks chain {0}, which this node does not serve")]
+    OtherChain(i64),
+    #[error("third-party registry index: {0}")]
+    Query(#[from] anyhow::Error),
+}
+
+impl ReadError {
+    pub(super) fn response(self) -> Response {
+        let source = Source::ThirdPartyRegistryIndex;
+        match self {
+            Self::Query(error) => {
+                tracing::error!(%error, "third-party registry index query failed");
+                unavailable(source, "Cannot read the third-party registry index")
+            }
+            Self::Disabled | Self::Unpublished | Self::OtherChain(_) => {
+                unavailable(source, &self.to_string())
+            }
+        }
+    }
+}
+
+/// The node's Polygon chain: the one its registry walk indexes.
+pub(super) fn polygon_chain(state: &MarketplaceState) -> i64 {
+    state.settings.market.indexes.chain_id(ChainNet::Matic)
+}
+
+/// Every registry read answers from the index of the node's Polygon chain.
 async fn read(
-    pool: &PgPool,
+    state: &MarketplaceState,
     id: Option<&str>,
     manager: Option<&str>,
     approved: bool,
-) -> anyhow::Result<Option<Vec<Provider>>> {
-    let result = sqlx::query_scalar::<_, Option<SqlJson<Vec<Provider>>>>(
-        "WITH published AS (
-           SELECT folded_block FROM shop.chain_cursor
-           WHERE indexer = $1 AND network = 'matic' AND chain_id = 137 AND full_history
-             AND quarantined_at IS NULL AND diverged_at IS NULL AND folded_block IS NOT NULL
-             AND folded_at BETWEEN timezone('UTC', now()) - interval '30 minutes' AND timezone('UTC', now())
-         ), latest AS (
-           SELECT DISTINCT ON (e.provider_id) e.provider_id, e.state
-           FROM shop.third_party_registry_event e CROSS JOIN published p
-           WHERE e.block_number <= p.folded_block AND ($2::text IS NULL OR e.provider_id = $2)
-           ORDER BY e.provider_id, e.block_number DESC, e.log_index DESC
-         )
-         SELECT CASE WHEN EXISTS (SELECT 1 FROM published)
-           THEN coalesce(jsonb_agg(state ORDER BY provider_id), '[]'::jsonb)
-         END
-         FROM latest
-         WHERE ($3::text IS NULL OR state->'managers' ? $3)
-           AND (NOT $4 OR state->'approved' = 'true'::jsonb)",
-    )
-    .bind(INDEXER_THIRD_PARTY_REGISTRY)
-    .bind(id)
-    .bind(manager)
-    .bind(approved)
-    .fetch_one(pool)
-    .await?;
-    Ok(result.map(|rows| rows.0))
+) -> Result<Vec<Provider>, ReadError> {
+    configured(state)?;
+    third_party_index::providers(&state.pool, polygon_chain(state), id, manager, approved)
+        .await
+        .map_err(ReadError::Query)?
+        .ok_or(ReadError::Unpublished)
 }
 
-pub(super) async fn approved_providers(pool: &PgPool) -> Result<Vec<ThirdPartyProvider>, String> {
-    let providers = read(pool, None, None, true)
-        .await
-        .map_err(|err| format!("third-party registry index: {err}"))?
-        .ok_or_else(|| "third-party registry index has no current publication".to_owned())?;
+pub(super) async fn approved_providers(
+    state: &MarketplaceState,
+) -> Result<Vec<ThirdPartyProvider>, ReadError> {
+    let providers = read(state, None, None, true).await?;
     Ok(providers
         .into_iter()
         .map(|provider| {
@@ -534,37 +598,18 @@ pub(super) async fn approved_providers(pool: &PgPool) -> Result<Vec<ThirdPartyPr
         .collect())
 }
 
-async fn details(
+async fn manager_details(
     state: &MarketplaceState,
-    id: Option<&str>,
-    manager: Option<&str>,
-) -> Result<Vec<Value>, Response> {
-    if !enabled(state) {
-        return Err(unavailable(
-            Source::ThirdPartyRegistryIndex,
-            "The third-party registry index is disabled",
-        ));
-    }
-    match read(&state.pool, id, manager, false)
+    manager: &str,
+) -> Result<Vec<ProviderDetails>, Response> {
+    let providers = read(state, None, Some(manager), false)
         .await
-        .and_then(|providers| {
-            providers
-                .map(|providers| providers.iter().map(Provider::details).collect())
-                .transpose()
-        }) {
-        Ok(Some(providers)) => Ok(providers),
-        Ok(None) => Err(unavailable(
-            Source::ThirdPartyRegistryIndex,
-            "The third-party registry index has no current publication",
-        )),
-        Err(error) => {
-            tracing::error!(%error, "third-party registry index query failed");
-            Err(unavailable(
-                Source::ThirdPartyRegistryIndex,
-                "Cannot read the third-party registry index",
-            ))
-        }
-    }
+        .map_err(ReadError::response)?;
+    providers
+        .into_iter()
+        .map(details)
+        .collect::<anyhow::Result<_>>()
+        .map_err(|error| ReadError::Query(error).response())
 }
 
 pub(super) async fn managed_providers(
@@ -578,23 +623,30 @@ pub(super) async fn managed_providers(
             "Invalid manager address",
         );
     }
-    match details(&state, None, Some(&address.to_ascii_lowercase())).await {
+    match manager_details(&state, &address.to_ascii_lowercase()).await {
         Ok(providers) => Json(providers).into_response(),
         Err(response) => response,
     }
 }
 
 pub(super) async fn provider(State(state): State<SharedState>, Path(id): Path<String>) -> Response {
-    match details(&state, Some(&id), None).await {
-        Ok(mut providers) => match providers.pop() {
-            Some(provider) => Json(provider).into_response(),
-            None => lambdas_error(
-                StatusCode::NOT_FOUND,
-                "Not Found",
-                "No such third-party provider",
-            ),
-        },
-        Err(response) => response,
+    let found = async {
+        let mut providers = read(&state, Some(&id), None, false).await?;
+        providers
+            .pop()
+            .map(details)
+            .transpose()
+            .map_err(ReadError::Query)
+    }
+    .await;
+    match found {
+        Ok(Some(provider)) => Json(provider).into_response(),
+        Ok(None) => lambdas_error(
+            StatusCode::NOT_FOUND,
+            "Not Found",
+            "No such third-party provider",
+        ),
+        Err(error) => error.response(),
     }
 }
 
@@ -614,10 +666,12 @@ mod tests {
         rpc::{BlockHeader, RpcError},
     };
     use crate::market::tests::support::OwnDb;
+    use crate::market::third_party::FETCHER_ERROR;
     use crate::market::{Settings, router};
     use alloy_primitives::address;
     use axum::body::{Body, to_bytes};
-    use axum::http::Request;
+    use axum::http::{Request, header};
+    use serde_json::Value;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -625,12 +679,13 @@ mod tests {
     const LEGACY_ID: &str = "urn:decentraland:matic:collections-thirdparty:legacy";
     const MANAGER: Address = address!("d8da6bf26964af9d7eed9e03e53415d37aa96045");
     const NEW_MANAGER: Address = address!("0000000000000000000000000000000000000010");
-    const START: i64 = START_BLOCK as i64;
+    const START: i64 = POLYGON.start_block as i64;
+    const INTEGRATIONS: &str = "/lambdas/third-party-integrations";
 
     fn log(event: impl SolEvent, block: i64, index: i32) -> RpcLog {
         let log = event.encode_log_data();
         RpcLog {
-            address: CONTRACT.into(),
+            address: POLYGON.contract.into(),
             topics: log
                 .topics()
                 .iter()
@@ -645,11 +700,15 @@ mod tests {
         }
     }
 
-    async fn get(state: &SharedState, path: &str) -> (StatusCode, Value) {
-        let response = router(state.clone())
+    async fn request(state: &SharedState, path: &str) -> Response {
+        router(state.clone())
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn get(state: &SharedState, path: &str) -> (StatusCode, Value) {
+        let response = request(state, path).await;
         let status = response.status();
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         (status, serde_json::from_slice(&body).unwrap())
@@ -668,14 +727,49 @@ mod tests {
             START,
             0,
         );
-        let event = decode(&log).unwrap();
+        let event = decode(POLYGON.contract, &log).unwrap();
         assert!(
             matches!(event.change, Change::Consumed(e) if e.signer == MANAGER && e.sender == NEW_MANAGER)
         );
+        let mut on_amoy = log.clone();
+        on_amoy.address = AMOY.contract.into();
+        assert!(decode(AMOY.contract, &on_amoy).is_ok());
+        assert!(
+            decode(POLYGON.contract, &on_amoy).is_err(),
+            "Amoy's registry is not the mainnet walk's emitter"
+        );
+        assert!(
+            decode(AMOY.contract, &log).is_err(),
+            "mainnet's registry is not the Amoy walk's emitter"
+        );
         log.topics.pop();
-        assert!(decode(&log).is_err());
+        assert!(decode(POLYGON.contract, &log).is_err());
         log.address = format!("{MANAGER:#x}");
-        assert!(decode(&log).is_err());
+        assert!(decode(POLYGON.contract, &log).is_err());
+    }
+
+    /// Each Polygon chain walks the registry its subgraph config names
+    /// (`decentraland/tpr-graph` at 53b3e06), from that config's start block.
+    #[test]
+    fn each_polygon_chain_walks_its_own_registry() {
+        let pinned: serde_json::Value =
+            serde_json::from_str(include_str!("../evm/addresses.json")).unwrap();
+        let book = |net: &str, name: &str| pinned[net][name].as_str().unwrap().to_lowercase();
+        assert_eq!(POLYGON.contract, book("matic", "TPRProxy"));
+        assert_eq!(AMOY.contract, book("amoy", "TPRV3"));
+        assert_eq!(
+            (POLYGON.start_block, AMOY.start_block),
+            (26_860_700, 12_126_197)
+        );
+        assert_eq!(
+            ThirdPartyRegistryIndex::for_chain(137).unwrap().contract,
+            POLYGON.contract
+        );
+        assert_eq!(
+            ThirdPartyRegistryIndex::for_chain(80_002).unwrap().contract,
+            AMOY.contract
+        );
+        assert!(ThirdPartyRegistryIndex::for_chain(1).is_none());
     }
 
     #[test]
@@ -694,7 +788,7 @@ mod tests {
             START,
             0,
         );
-        let event = decode(&add).unwrap();
+        let event = decode(POLYGON.contract, &add).unwrap();
         let (mut provider, _) = apply(event.id, event.change, None).unwrap().unwrap();
         assert!(provider.approved && provider.root.is_none());
 
@@ -708,7 +802,7 @@ mod tests {
             START,
             1,
         );
-        let event = decode(&review).unwrap();
+        let event = decode(POLYGON.contract, &review).unwrap();
         let (provider, _) = apply(event.id, event.change, Some(provider))
             .unwrap()
             .unwrap();
@@ -781,8 +875,8 @@ mod tests {
             budget: usize,
         ) -> Result<Window, RpcError> {
             assert_eq!(groups.len(), 1);
-            assert_eq!(groups[0].addresses, log_group().addresses);
-            assert_eq!(groups[0].topics, log_group().topics);
+            assert_eq!(groups[0].addresses, log_group(POLYGON.contract).addresses);
+            assert_eq!(groups[0].topics, log_group(POLYGON.contract).topics);
             assert!(budget >= 1);
             Ok(Window {
                 logs: self
@@ -812,7 +906,7 @@ mod tests {
             return;
         };
         let pool = &db.pool;
-        let tip = START_BLOCK + 3;
+        let tip = POLYGON.start_block + 3;
         let mut logs = vec![
             log(
                 Registry::ThirdPartyAdded {
@@ -849,9 +943,9 @@ mod tests {
             ),
         ];
         for (offset, entry) in logs.iter_mut().enumerate() {
-            entry.block_hash = Some(repair_header(START_BLOCK + offset as u64).hash);
+            entry.block_hash = Some(repair_header(POLYGON.start_block + offset as u64).hash);
         }
-        let index = ThirdPartyRegistryIndex;
+        let index = POLYGON;
         let settings = crate::market::chain_walk::IndexSettings::default();
         let owner = crate::market::chain_walk::Holdings::default()
             .owner(pool, None, &index, &settings)
@@ -867,7 +961,7 @@ mod tests {
         let checkpoint =
             "INSERT INTO shop.chain_checkpoint(indexer,network,block_number,block_hash,block_time)
             VALUES ($1,'matic',$2,$3,$2)";
-        for block in [START_BLOCK, START_BLOCK + 1, tip] {
+        for block in [POLYGON.start_block, POLYGON.start_block + 1, tip] {
             sqlx::query(checkpoint)
                 .bind(index.indexer())
                 .bind(block as i64)
@@ -948,9 +1042,9 @@ mod tests {
             START + 1,
             0,
         );
-        other_branch[1].block_hash = Some(repair_header(START_BLOCK + 101).hash);
+        other_branch[1].block_hash = Some(repair_header(POLYGON.start_block + 101).hash);
         let forked_source = RepairArchive {
-            forked_block: Some(START_BLOCK + 1),
+            forked_block: Some(POLYGON.start_block + 1),
             ..archive(other_branch, None)
         };
         let error = index
@@ -993,7 +1087,7 @@ mod tests {
         sqlx::query(checkpoint)
             .bind(index.indexer())
             .bind(START + 1)
-            .bind(repair_header(START_BLOCK + 1).hash)
+            .bind(repair_header(POLYGON.start_block + 1).hash)
             .execute(pool)
             .await
             .unwrap();
@@ -1042,6 +1136,222 @@ mod tests {
         db.drop().await;
     }
 
+    async fn assert_registry_unavailable(state: &SharedState, path: &str, message: &str) {
+        let response = request(state, path).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{message}"
+        );
+        assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "error": "Service Unavailable",
+                "message": message,
+                "source": "third-party-registry-index",
+                "configure": "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn integrations_distinguish_disabled_from_published_empty() {
+        let Some(db) = OwnDb::create("third_party_integrations").await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor
+             (indexer, network, chain_id, start_block, last_block, full_history, folded_block, folded_at)
+             VALUES ($1, 'matic', 137, $2, $2, true, $2, timezone('UTC', now()))",
+        )
+        .bind(INDEXER_THIRD_PARTY_REGISTRY)
+        .bind(START)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let settings = Settings::for_tests();
+        let disabled = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        ));
+        for path in [
+            INTEGRATIONS,
+            "/lambdas/third-party-integrations/providers/missing",
+        ] {
+            assert_registry_unavailable(
+                &disabled,
+                path,
+                "The third-party registry index is disabled",
+            )
+            .await;
+        }
+
+        let mut settings = settings;
+        settings.market.indexes.third_party_registry_enabled = true;
+        let enabled = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        assert_eq!(
+            get(&enabled, INTEGRATIONS).await,
+            (StatusCode::OK, json!({"data": []}))
+        );
+        db.drop().await;
+    }
+
+    /// Every registry route reads the index of the node's Polygon chain, so
+    /// an Amoy publication answers them all, and a node indexing another
+    /// chain reads none of it.
+    #[tokio::test]
+    async fn an_amoy_publication_answers_every_registry_route() {
+        let Some(db) = OwnDb::create("third_party_registry_amoy").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let start = AMOY.start_block as i64;
+        let amoy_id = "urn:decentraland:amoy:collections-linked-wearables:test";
+        let mut added = log(
+            Registry::ThirdPartyAdded {
+                id: amoy_id.into(),
+                metadata: "tp:1:Amoy provider:On Amoy:AMOY-0xAbC".into(),
+                resolver: "https://example.org/resolve".into(),
+                approved: true,
+                managers: vec![MANAGER],
+                slots: U256::from(5),
+                programmatic: false,
+                sender: MANAGER,
+            },
+            start,
+            0,
+        );
+        added.address = AMOY.contract.into();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            AMOY.write(&mut tx, &[added], &HashMap::from([(start, 1234)]))
+                .await
+                .unwrap(),
+            1
+        );
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor
+             (indexer, network, chain_id, start_block, last_block, full_history, folded_block, folded_at)
+             VALUES ($1, 'matic', $2, $3, $3, true, $3, timezone('UTC', now()))",
+        )
+        .bind(INDEXER_THIRD_PARTY_REGISTRY)
+        .bind(AMOY.chain)
+        .bind(start)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut settings = Settings::for_tests();
+        settings.eth_network = "ethereum-sepolia".into();
+        settings.market.indexes.third_party_registry_enabled = true;
+        settings.market.indexes.chain_id_matic = AMOY.chain;
+        let amoy = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        ));
+        assert_eq!(
+            get(&amoy, INTEGRATIONS).await,
+            (
+                StatusCode::OK,
+                json!({"data": [
+                    {"name": "Amoy provider", "description": "On Amoy", "urn": amoy_id}
+                ]})
+            )
+        );
+        let path = format!("/lambdas/third-party-integrations/providers/{amoy_id}");
+        assert_eq!(
+            get(&amoy, &path).await,
+            (
+                StatusCode::OK,
+                json!({
+                    "id": amoy_id, "name": "Amoy provider", "description": "On Amoy",
+                    "managers": [format!("{MANAGER:#x}")], "isApproved": true,
+                    "isProgrammatic": false, "maxItems": "5", "consumedSlots": "0",
+                    "availableSlots": "5",
+                })
+            )
+        );
+        let managers = format!("/lambdas/third-party-integrations/managers/{MANAGER:#x}");
+        let (status, managed) = get(&amoy, &managers).await;
+        assert_eq!(status, StatusCode::OK, "{managed}");
+        assert_eq!(managed.as_array().unwrap().len(), 1, "{managed}");
+        assert_eq!(managed[0]["id"], amoy_id);
+        assert_eq!(
+            third_party_index::receipts(pool, AMOY.chain, amoy_id, "0x00")
+                .await
+                .unwrap(),
+            Some(vec![])
+        );
+
+        settings.eth_network = "mainnet".into();
+        settings.market.indexes.chain_id_matic = POLYGON.chain;
+        let on_mainnet = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        for route in [INTEGRATIONS, path.as_str(), managers.as_str()] {
+            assert_registry_unavailable(
+                &on_mainnet,
+                route,
+                "The third-party registry index has no current publication",
+            )
+            .await;
+        }
+        drop(amoy);
+        drop(on_mainnet);
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn registry_routes_fail_closed_on_a_query_error() {
+        let Some(db) = OwnDb::create("third_party_query_error").await else {
+            return;
+        };
+        let mut settings = Settings::for_tests();
+        settings.market.indexes.third_party_registry_enabled = true;
+        let state = Arc::new(MarketplaceState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        sqlx::query(
+            "ALTER TABLE shop.third_party_registry_event RENAME TO registry_event_unavailable",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        for path in [
+            INTEGRATIONS,
+            "/lambdas/third-party-integrations/providers/missing",
+            &format!("/lambdas/third-party-integrations/managers/{MANAGER:#x}"),
+        ] {
+            assert_registry_unavailable(&state, path, "Cannot read the third-party registry index")
+                .await;
+        }
+        let (status, body) = get(
+            &state,
+            &format!("/lambdas/users/{MANAGER:#x}/third-party-wearables"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_GATEWAY,
+            "an unreadable registry is lamb2's fetcher error, never an empty list: {body}"
+        );
+        assert_eq!(body["error"], FETCHER_ERROR);
+        db.drop().await;
+    }
+
     #[tokio::test]
     async fn provider_publication_is_versioned_and_rewindable() {
         let Some(db) = OwnDb::create("third_party_registry").await else {
@@ -1055,40 +1365,20 @@ mod tests {
             crate::http::Outbound::for_tests(),
             settings,
         ));
-        let mut fallback_settings = Settings::for_tests();
-        fallback_settings.eth_network = "sepolia".into();
-        fallback_settings
-            .market
-            .indexes
-            .third_party_registry_enabled = true;
-        fallback_settings.third_party_registry_subgraph_url =
-            Some(crate::market::tests::support::serve_empty_graph().await);
-        let fallback_state = Arc::new(MarketplaceState::new(
-            pool.clone(),
-            crate::http::Outbound::for_tests(),
-            fallback_settings,
-        ));
-        fallback_state
-            .test_allow_loopback
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(fallback_state.polygon_mainnet_rpc_url().is_none());
         let path = format!("/lambdas/third-party-integrations/providers/{ID}");
         let manager = format!("{MANAGER:#x}");
         let managers_path = format!(
             "/lambdas/third-party-integrations/managers/0x{}",
             manager[2..].to_ascii_uppercase()
         );
-        let integrations = "/lambdas/third-party-integrations";
-        assert_eq!(get(&state, &path).await.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(get(&state, integrations).await.0, StatusCode::BAD_GATEWAY);
-        assert_eq!(
-            get(&fallback_state, integrations).await,
-            (StatusCode::OK, json!({"data": []}))
-        );
-        assert_eq!(
-            get(&fallback_state, &path).await.0,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+        for path in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &state,
+                path,
+                "The third-party registry index has no current publication",
+            )
+            .await;
+        }
 
         let logs = [
             log(
@@ -1186,7 +1476,7 @@ mod tests {
             ),
         ];
 
-        let indexer = ThirdPartyRegistryIndex;
+        let indexer = POLYGON;
         let times = HashMap::from([(START, 1234), (START + 1, 1235)]);
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(indexer.write(&mut tx, &logs, &times).await.unwrap(), 8);
@@ -1208,12 +1498,63 @@ mod tests {
                 })
             )
         );
-        assert_eq!(
-            get(&fallback_state, integrations).await,
-            get(&state, integrations).await
-        );
-        let approved = approved_providers(pool).await.unwrap();
+        let mut sepolia_settings = state.settings.clone();
+        sepolia_settings.eth_network = "ethereum-sepolia".into();
+        assert!(!sepolia_settings.writes_catalogue());
+        sepolia_settings.check_writer_pair().unwrap();
+        let serving_sepolia = |settings: &Settings| {
+            Arc::new(MarketplaceState::new(
+                pool.clone(),
+                crate::http::Outbound::for_tests(),
+                settings.clone(),
+            ))
+        };
+        sepolia_settings.market.indexes.chain_id_matic = ChainNet::Matic.chain_id();
+        let on_mainnet_chain = serving_sepolia(&sepolia_settings);
+        for route in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &on_mainnet_chain,
+                route,
+                "The third-party registry index walks chain 137, which this node does not serve",
+            )
+            .await;
+        }
+        sepolia_settings.market.indexes.chain_id_matic = AMOY.chain;
+        let on_amoy = serving_sepolia(&sepolia_settings);
+        for route in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &on_amoy,
+                route,
+                "The third-party registry index has no current publication",
+            )
+            .await;
+        }
+        sepolia_settings.market.indexes.third_party_registry_enabled = false;
+        let switched_off = serving_sepolia(&sepolia_settings);
+        for route in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &switched_off,
+                route,
+                "The third-party registry index is disabled",
+            )
+            .await;
+        }
+        let approved = approved_providers(&state).await.unwrap();
         assert_eq!(approved.len(), 2);
+        let mut indexing_amoy = state.settings.clone();
+        indexing_amoy.market.indexes.chain_id_matic = AMOY.chain;
+        assert!(
+            matches!(
+                approved_providers(&MarketplaceState::new(
+                    pool.clone(),
+                    crate::http::Outbound::for_tests(),
+                    indexing_amoy,
+                ))
+                .await,
+                Err(ReadError::OtherChain(80_002))
+            ),
+            "a node serving mainnet reads no registry pinned to Amoy"
+        );
         assert_eq!(approved[1].id, LEGACY_ID);
         assert_eq!(approved[1].contracts.len(), 1);
         assert_eq!(
@@ -1230,7 +1571,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            get(&state, integrations).await.1,
+            get(&state, INTEGRATIONS).await.1,
             json!({
                 "data": [
                     {"name": "Provider", "description": "Example", "urn": ID},
@@ -1239,6 +1580,14 @@ mod tests {
             })
         );
 
+        let consumed = format!("{:#x}", B256::repeat_byte(2));
+        assert_eq!(
+            third_party_index::receipts(pool, POLYGON.chain, ID, &consumed)
+                .await
+                .unwrap(),
+            Some(vec![]),
+            "a receipt above the published block is not read"
+        );
         sqlx::query("UPDATE shop.chain_cursor SET folded_block = last_block WHERE indexer = $1")
             .bind(INDEXER_THIRD_PARTY_REGISTRY)
             .execute(pool)
@@ -1260,7 +1609,7 @@ mod tests {
             "removed manager retains just the legacy provider"
         );
         assert_eq!(managed[0]["id"], LEGACY_ID);
-        let approved = approved_providers(pool).await.unwrap();
+        let approved = approved_providers(&state).await.unwrap();
         let [legacy] = approved.as_slice() else {
             panic!("the approved legacy provider remains listed");
         };
@@ -1268,19 +1617,32 @@ mod tests {
         assert_eq!(legacy.name, None);
         assert_eq!(legacy.description, None);
         assert!(legacy.contracts.is_empty());
+
+        let uri = format!("/lambdas/users/{MANAGER:#x}/third-party-wearables/{LEGACY_ID}");
+        let (status, body) = get(&state, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["elements"], json!([]));
+
         assert_eq!(
-            get(&state, integrations).await.1,
+            get(&state, INTEGRATIONS).await.1,
             json!({"data": [{"urn": LEGACY_ID}]})
         );
-        let receipt: Value = sqlx::query_scalar(
-            "SELECT receipt FROM shop.third_party_registry_event WHERE block_number = $1 AND receipt IS NOT NULL",
-        ).bind(START + 1).fetch_one(pool).await.unwrap();
         assert_eq!(
-            receipt,
-            json!({
-                "hash": format!("{:#x}", B256::repeat_byte(2)), "quantity": "3",
-                "signer": format!("{NEW_MANAGER:#x}"), "curator": format!("{MANAGER:#x}"),
-            })
+            third_party_index::receipts(pool, POLYGON.chain, ID, &consumed)
+                .await
+                .unwrap(),
+            Some(vec![Receipt {
+                hash: consumed.clone(),
+                quantity: "3".into(),
+                signer: format!("{NEW_MANAGER:#x}"),
+                curator: format!("{MANAGER:#x}"),
+            }])
+        );
+        assert_eq!(
+            third_party_index::receipts(pool, POLYGON.chain, LEGACY_ID, &consumed)
+                .await
+                .unwrap(),
+            Some(vec![])
         );
 
         let mut tx = pool.begin().await.unwrap();
@@ -1318,8 +1680,20 @@ mod tests {
         sqlx::query(
             "UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' WHERE indexer = $1",
         ).bind(INDEXER_THIRD_PARTY_REGISTRY).execute(pool).await.unwrap();
-        assert_eq!(get(&state, &path).await.0, StatusCode::SERVICE_UNAVAILABLE);
-        drop(fallback_state);
+        for path in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &state,
+                path,
+                "The third-party registry index has no current publication",
+            )
+            .await;
+        }
+        assert_eq!(
+            third_party_index::receipts(pool, POLYGON.chain, ID, &consumed)
+                .await
+                .unwrap(),
+            None
+        );
         drop(state);
         db.drop().await;
     }

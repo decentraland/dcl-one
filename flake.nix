@@ -14,9 +14,10 @@
     let
       systems = [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ];
       eachSystem = nixpkgs.lib.genAttrs systems;
+      pnpmOverlay = import ./infra/dev/pnpm-overlay.nix;
       rustPackages = system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) pnpmOverlay ]; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
         in { inherit pkgs; craneLib = (crane.mkLib pkgs).overrideToolchain rust; };
       # Three chained layers: third-party crates, Bevy and the crates that use it, the Explorer.
@@ -25,10 +26,10 @@
       packages = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
         import ./infra/packages (rustPackages system // {
           revision = self.rev or self.dirtyRev or "unversioned";
-        })) // {
+        }) // import ./infra/packages/uuav.nix (rustPackages system)) // {
           # The tool environments: the macOS CI legs take ffmpeg from here. `cast-bot` too, for a
           # local node's CAST_BOT_BIN, and the message router for a local node's community chat
-          # (not built in CI).
+          # (not built in CI). The UUAV runtime set builds on macOS as well.
           aarch64-darwin = let
             darwin = rustPackages "aarch64-darwin";
             catalyst = import ./infra/packages/catalyst.nix darwin;
@@ -36,7 +37,7 @@
           in import ./infra/packages/tools.nix { pkgs = import nixpkgs { system = "aarch64-darwin"; }; } // {
             inherit cast-bot;
             message-router = import ./infra/packages/message-router.nix (darwin // { inherit catalyst cast-bot; });
-          };
+          } // import ./infra/packages/uuav.nix darwin;
         };
 
       # `nix build .#bevy-explorer` and `.#bevy-explorer.tests`. An evaluation of the Explorer
@@ -49,14 +50,15 @@
       };
 
       checks.x86_64-linux.dev-service = import ./infra/dev/service-test {
-        pkgs = import nixpkgs { system = "x86_64-linux"; };
+        pkgs = import nixpkgs { system = "x86_64-linux"; overlays = [ pnpmOverlay ]; };
         devShell = self.devShells.x86_64-linux.default;
         inputs = { inherit nixpkgs rust-overlay crane; };
       };
 
       devShells = eachSystem (system:
         let
-          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) ]; };
+          pkgs = import nixpkgs { inherit system; overlays = [ (import rust-overlay) pnpmOverlay ]; };
+          shellPnpm = pkgs.pnpm-fleet.override { pnpm_12 = pkgs.pnpm_12.override { nodejs-slim = pkgs.nodejs-slim_26; }; };
           rust = pkgs.rust-bin.fromRustupToolchainFile ./services/catalyst/rust-toolchain.toml;
           dev = pkgs.writeShellScriptBin "foundation-dev" ''
             exec python3 "''${FOUNDATION_DEV_ROOT:?Enter nix develop first}/tooling/dev.py" "$@"
@@ -69,11 +71,15 @@
           } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             # The prebuilt V8 the image build links (infra/packages/catalyst.nix), so a dev
             # build neither downloads it nor trusts a restored target cache to still hold it.
-            RUSTY_V8_ARCHIVE = "${pkgs.callPackage ./infra/packages/librusty-v8.nix { }}";
+            # Catalyst's entry points (Makefile, tooling/dev-test.sh, tooling/dev.py,
+            # tooling/ci-local.py, tooling/dev-regressions.py, tooling/catalyst-smoke-cache.py,
+            # tooling/capture-social-schema-v2.cjs) pass it on as RUSTY_V8_ARCHIVE; exported
+            # shell-wide it would link into any V8 build.
+            CATALYST_RUSTY_V8_ARCHIVE = "${pkgs.callPackage ./infra/packages/librusty-v8.nix { }}";
           };
           default = pkgs.mkShell (environment // {
             packages = with pkgs; [
-              rust nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
+              rust nodejs_26 shellPnpm
               postgresql_18 process-compose watchexec livekit livekit-ingress valkey nats-server python3 bashInteractive
               gitMinimal git-lfs gh ripgrep libarchive pkg-config cmake clang protobuf curl jq ffmpeg-headless dev
             ];
@@ -102,7 +108,7 @@
                 extensions = [ "rust-src" ];
               })
               just wasm-pack wasm-bindgen-cli_0_2_114 binaryen nodejs_26 python3 gitMinimal
-              (pnpm.override { nodejs-slim = nodejs-slim_26; })
+              shellPnpm
               pkg-config cmake clang protobuf
             ] ++ lib.optionals stdenv.hostPlatform.isLinux [ udev ];
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
@@ -118,7 +124,7 @@
           native = import ./infra/packages/bevy-explorer-native.nix { inherit pkgs; };
           explorerHook = builtins.readFile ./infra/dev/explorer-shell-hook.sh;
           explorerTools = with pkgs; native.tools ++ [
-            rust just python3 gitMinimal nodejs_26 (pnpm.override { nodejs-slim = nodejs-slim_26; })
+            rust just python3 gitMinimal nodejs_26 shellPnpm
           ];
           explorerNode = { PNPM = "pnpm"; pnpm_config_manage_package_manager_versions = "false"; };
           explorer =

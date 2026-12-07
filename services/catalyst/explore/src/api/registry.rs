@@ -7,11 +7,20 @@
 //! - any other URL is a public Registry upstream behind the usual source SSRF
 //!   guard; it receives only the request itself;
 //! - empty answers the boot reads (`/entities/active`, `/entities/versions`)
-//!   with `200 []`, `/denylist` with the node's own rows, and the other reads
-//!   with 503.
+//!   with `200 []`, `/denylist` with the node's own rows, a world this node
+//!   holds with its own manifest, and the other reads with 503.
 //!
 //! `GET /denylist` merges the source's list with this node's
 //! `content.denylist` rows ([`denylist`]), cached briefly in [`LocalDenylist`].
+//!
+//! `GET /worlds/{world_name}/manifest` ([`world_manifest`]) answers for a world
+//! this node holds as its own from the worlds area ([`WorldLayouts`], attached
+//! by `serve`): the occupied parcels of its local scenes and its spawn, or the
+//! Registry's empty layout for a world with no such scene, a refused name or a
+//! blocked world. A world held only as a mirrored copy, a world this node does
+//! not hold, a name the Registry refuses and a request without the interface
+//! are forwarded as every other read. The local answer needs no source; a
+//! failure to read it is the `502` of a failed source.
 //!
 //! The boot reads check the Registry's request rule first, with every source
 //! ([`pointers_rule`]): a body without a non-empty `pointers` answers the
@@ -33,11 +42,13 @@
 //! `/health/startup`) and holds the prefix's fallback, so a path neither half
 //! routes still gets the Registry's CORS and its `404 Not found`.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::shared::routing::{erase, get, post};
-use axum::extract::{DefaultBodyLimit, OriginalUri, State};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -90,7 +101,7 @@ pub fn routes(state: Shared) -> Router {
         )
         .route("/entities/status", get(read))
         .route("/entities/status/{id}", get(read))
-        .route("/worlds/{world_name}/manifest", get(read))
+        .route("/worlds/{world_name}/manifest", get(world_manifest))
         .route("/denylist", get(denylist))
         .route("/queues/status", get(read))
         .route("/status", get(status))
@@ -386,6 +397,7 @@ fn without_denylisted(body: &[u8], denylist: &crate::content::Denylist) -> Optio
                 .and_then(|entity| entity.id)
                 .map(|id| id.into_owned())
                 .unwrap_or_default(),
+            pointers: Vec::new(),
             json: Bytes::copy_from_slice(raw.get().as_bytes()),
         })
         .collect();
@@ -416,6 +428,121 @@ async fn read(
         Ok(answer) => answer.into_response(),
         Err(response) => response,
     }
+}
+
+/// A world's layout as the worlds area holds it: every occupied parcel of
+/// its local scenes as `x,y`, and its stored spawn.
+pub struct WorldLayout {
+    pub parcels: Vec<String>,
+    pub spawn: Option<String>,
+}
+
+/// The worlds area's read for the Registry's world manifest. `serve`
+/// implements it over the worlds core (`src/serve_adapters.rs`), as worlds
+/// sits above Explore.
+pub trait WorldLayouts: Send + Sync {
+    /// The layout of `world`; `None` when this node does not hold it as its
+    /// own, which the Registry source answers. Scenes whose entity id is on
+    /// `denylist` are left out.
+    fn layout<'a>(
+        &'a self,
+        world: &'a str,
+        denylist: &'a crate::content::Denylist,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<WorldLayout>>>;
+}
+
+/// `GET /worlds/{world_name}/manifest`: this node's layout for a world it
+/// holds as its own, else the source's answer. The occupied parcels and the
+/// spawn are what a client reads to ask for the world's scenes, so a forwarded
+/// layout of other scenes would send it to the wrong parcels. The answer is
+/// never cached: a publish changes it. A path that does not decode is a name
+/// the Registry refuses.
+async fn world_manifest(
+    State(state): State<Shared>,
+    name: Result<Path<String>, PathRejection>,
+    OriginalUri(original_uri): OriginalUri,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Ok(Path(name)) = &name
+        && is_world_name(name)
+        && let Some(layouts) = state.world_layouts.get()
+    {
+        match layouts.layout(name, &state.content.denylist).await {
+            Ok(Some(layout)) => {
+                let manifest = layout_manifest(&layout);
+                return ([(header::CACHE_CONTROL, "no-store")], Json(manifest)).into_response();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "world manifest read failed");
+                return message(StatusCode::BAD_GATEWAY, "Registry service unavailable");
+            }
+        }
+    }
+    read(State(state), OriginalUri(original_uri), method, uri, headers, body).await
+}
+
+/// Whether the Registry accepts `name` (`^[a-zA-Z0-9-]+(\.dcl)?\.eth$`); any
+/// other name is the source's to answer.
+fn is_world_name(name: &str) -> bool {
+    let Some(label) = name.strip_suffix(".eth") else {
+        return false;
+    };
+    let label = label.strip_suffix(".dcl").unwrap_or(label);
+    !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A parcel or spawn as `x,y` integers.
+fn coordinate(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// The Registry's manifest of a layout: the parcels (each once, by x then y)
+/// and the spawn, which is the stored one when it lies inside the bounds of
+/// the occupied parcels, else the occupied parcel nearest their centroid (the
+/// first of equals). Without a parcel it is the Registry's empty layout.
+fn layout_manifest(layout: &WorldLayout) -> Value {
+    let occupied: BTreeSet<(i32, i32)> = layout
+        .parcels
+        .iter()
+        .filter_map(|parcel| coordinate(parcel))
+        .collect();
+    let (Some(first), Some(last)) = (occupied.first(), occupied.last()) else {
+        return json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0});
+    };
+    let (x0, x1) = (first.0, last.0);
+    let ys = || occupied.iter().map(|&(_, y)| y);
+    let (y0, y1) = (ys().min().unwrap_or(0), ys().max().unwrap_or(0));
+    let count = i128::try_from(occupied.len()).unwrap_or(i128::MAX);
+    let (mut sum_x, mut sum_y) = (0i128, 0i128);
+    for &(x, y) in &occupied {
+        sum_x += i128::from(x);
+        sum_y += i128::from(y);
+    }
+    // The squared distance to the centroid, scaled by the parcel count.
+    let off_centre = |&(x, y): &(i32, i32)| {
+        (count * i128::from(x) - sum_x).pow(2) + (count * i128::from(y) - sum_y).pow(2)
+    };
+    let nearest = occupied
+        .iter()
+        .copied()
+        .min_by_key(off_centre)
+        .unwrap_or(*first);
+    let stored = layout
+        .spawn
+        .as_deref()
+        .and_then(coordinate)
+        .filter(|&(x, y)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y));
+    let (x, y) = stored.unwrap_or(nearest);
+    json!({
+        "occupied": occupied.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>(),
+        "spawn_coordinate": {"x": x, "y": y},
+        "total": occupied.len(),
+    })
 }
 
 /// How long [`LocalDenylist`] serves one read of `content.denylist`: the
@@ -1310,5 +1437,202 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    fn layout(parcels: &[&str], spawn: Option<&str>) -> super::WorldLayout {
+        super::WorldLayout {
+            parcels: parcels.iter().map(|parcel| parcel.to_string()).collect(),
+            spawn: spawn.map(str::to_string),
+        }
+    }
+
+    fn manifest_of(parcels: &[&str], spawn: Option<&str>) -> Value {
+        super::layout_manifest(&layout(parcels, spawn))
+    }
+
+    /// The parcels each once and ordered by x then y; the spawn is the stored
+    /// one inside the occupied bounds, else the occupied parcel nearest the
+    /// centroid, the first of equals.
+    #[test]
+    fn layout_manifest_orders_the_parcels_and_names_the_registrys_spawn() {
+        assert_eq!(
+            manifest_of(
+                &["-9,-8", "-10,-8", "-9,-7", "-9,-11", "-10,-7", "-9,-7"],
+                Some("-10,-8"),
+            ),
+            json!({
+                "occupied": ["-10,-8", "-10,-7", "-9,-11", "-9,-8", "-9,-7"],
+                "spawn_coordinate": {"x": -10, "y": -8},
+                "total": 5,
+            })
+        );
+        for (spawn, at) in [
+            (None, 1),
+            (Some("2,0"), 2),
+            (Some("9,9"), 1),
+            (Some("nowhere"), 1),
+        ] {
+            assert_eq!(
+                manifest_of(&["0,0", "1,0", "2,0"], spawn)["spawn_coordinate"],
+                json!({"x": at, "y": 0}),
+                "{spawn:?}"
+            );
+        }
+        // Inside the bounds of the occupied parcels, though not occupied.
+        assert_eq!(
+            manifest_of(&["0,0", "2,0", "0,2"], Some("2,2"))["spawn_coordinate"],
+            json!({"x": 2, "y": 2})
+        );
+        assert_eq!(
+            manifest_of(&["10,10", "0,0"], None)["spawn_coordinate"],
+            json!({"x": 0, "y": 0})
+        );
+    }
+
+    /// Without a parcel the layout is the Registry's empty one.
+    #[test]
+    fn layout_manifest_without_parcels_is_the_registrys_empty_layout() {
+        let empty = json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0});
+        assert_eq!(manifest_of(&[], Some("3,3")), empty);
+        assert_eq!(manifest_of(&["bad"], None), empty);
+    }
+
+    /// The names the Registry accepts (`^[a-zA-Z0-9-]+(\.dcl)?\.eth$`).
+    #[test]
+    fn is_world_name_follows_the_registrys_rule() {
+        for name in ["Example.dcl.eth", "example.eth", "EX-1.dcl.eth"] {
+            assert!(super::is_world_name(name), "{name}");
+        }
+        for name in [
+            "not_a_world",
+            "example",
+            "a.b.dcl.eth",
+            ".dcl.eth",
+            ".eth",
+            "..",
+            "ex ample.dcl.eth",
+        ] {
+            assert!(!super::is_world_name(name), "{name}");
+        }
+    }
+
+    const SOURCE_MANIFEST: &str =
+        r#"{"occupied":["7,7"],"spawn_coordinate":{"x":7,"y":7},"total":1}"#;
+
+    /// A Registry source that counts its reads and answers one fixed layout.
+    async fn counting_source() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::future::IntoFuture;
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        let source = axum::Router::new().fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::Relaxed);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    SOURCE_MANIFEST,
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, source).into_future());
+        (format!("http://{addr}"), hits)
+    }
+
+    /// The worlds area's answers by name, and the names it was asked.
+    #[derive(Default)]
+    struct StubLayouts {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl super::WorldLayouts for StubLayouts {
+        fn layout<'a>(
+            &'a self,
+            world: &'a str,
+            _denylist: &'a crate::content::Denylist,
+        ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<super::WorldLayout>>> {
+            self.asked.lock().unwrap().push(world.to_string());
+            let answer = match world {
+                "held.dcl.eth" => Ok(Some(layout(&["5,5", "0,0", "1,0"], Some("1,0")))),
+                "empty.dcl.eth" => Ok(Some(layout(&[], None))),
+                "broken.dcl.eth" => Err(anyhow::anyhow!("database unavailable")),
+                _ => Ok(None),
+            };
+            Box::pin(async move { answer })
+        }
+    }
+
+    /// A world the worlds area holds is answered from its layout, without
+    /// asking the source; a world it does not hold (not here, or only
+    /// mirrored), a name the Registry refuses, a path that does not decode and
+    /// a node without the interface are forwarded and answered as the source
+    /// answers; a failing read is the failed-source envelope.
+    #[tokio::test]
+    async fn world_manifest_is_the_supplied_layout_and_forwarded_otherwise() {
+        let (source, hits) = counting_source().await;
+        let (app, state) = denylist_app(source.clone()).await;
+        let stub = Arc::new(StubLayouts::default());
+        assert!(state.attach_world_layouts(stub.clone()));
+        let get = async |path: &str| denylist_request(&app, "GET", path, false).await;
+
+        let (status, headers, bytes) = get("/worlds/held.dcl.eth/manifest").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({
+                "occupied": ["0,0", "1,0", "5,5"],
+                "spawn_coordinate": {"x": 1, "y": 0},
+                "total": 3,
+            })
+        );
+        let (status, _, bytes) =
+            denylist_request(&app, "HEAD", "/worlds/held.dcl.eth/manifest", false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(bytes.is_empty());
+        let (status, _, bytes) = get("/worlds/empty.dcl.eth/manifest").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"occupied": [], "spawn_coordinate": {"x": 0, "y": 0}, "total": 0})
+        );
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        let (status, _, bytes) = get("/worlds/broken.dcl.eth/manifest").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"ok":false,"message":"Registry service unavailable"})
+        );
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+
+        let asked = stub.asked.lock().unwrap().len();
+        for (read, path) in [
+            "/worlds/other.dcl.eth/manifest",
+            "/worlds/not_a_world/manifest",
+            "/worlds/%FF/manifest",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (status, _, bytes) = get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(bytes, SOURCE_MANIFEST.as_bytes(), "{path}");
+            assert_eq!(hits.load(Ordering::Relaxed), read + 1, "{path}");
+        }
+        assert_eq!(
+            stub.asked.lock().unwrap().len(),
+            asked + 1,
+            "only a name the Registry accepts reaches the worlds area"
+        );
+
+        let (bare, _) = denylist_app(source).await;
+        let (status, _, bytes) =
+            denylist_request(&bare, "GET", "/worlds/held.dcl.eth/manifest", false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, SOURCE_MANIFEST.as_bytes());
+        assert_eq!(hits.load(Ordering::Relaxed), 4);
     }
 }

@@ -5,11 +5,11 @@ import {
   EventCardActionLink,
   type EventCardCreator as PublicCreator
 } from '../../../components/EventCard/EventCard'
+import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
 import { PlaceCard } from '../../../components/PlaceCard/PlaceCard'
 import {
   GeneralAddToCalendar,
-  GeneralCopy,
   GeneralReminderOff,
   GeneralReminderOn,
   MenusShare
@@ -109,13 +109,13 @@ function useCopyLink(href: string) {
       : status === 'failed'
         ? text("Couldn't copy the link. Try again.")
         : ''
-  return { status: message, copy }
+  return { status: message, copy, dismiss: () => setStatus('idle') }
 }
 
 /**
- * The public EventCard's actions. A day card: Remind me (with its label), Add to calendar and Copy link
- * at 20px. A small card: the same as icon-only 24px glyphs, or for a live event JUMP IN (when it has
- * somewhere to go) and Copy link.
+ * The public EventCard's actions, with 24px glyphs. A day card: Remind me (with its label), Add to
+ * calendar and Copy link. A small card: the same, icon-only. A live event: JUMP IN (when it has
+ * somewhere to go, 48px in a day card) and Copy link.
  */
 function EventActions({
   title,
@@ -124,32 +124,51 @@ function EventActions({
   jumpIn,
   remind,
   calendarHref,
-  onCopy
+  copyFeedback
 }: ActionProps & {
   size: 'small' | 'day'
   live?: boolean
   jumpIn?: JumpIn
-  onCopy: () => void
+  copyFeedback: ReturnType<typeof useCopyLink>
 }) {
   const { text } = useEventsCopy()
   const small = size === 'small'
-  const glyph = small ? 24 : 20
+  const glyph = 24
   const [requestedReminder, setRequestedReminder] = useState(false)
+  const [copyAnchor, setCopyAnchor] = useState<HTMLButtonElement | null>(null)
   const Reminder = remind?.active ? GeneralReminderOn : GeneralReminderOff
-  const Share = small ? MenusShare : GeneralCopy
+  const Share = MenusShare
   const share = (
-    <EventCardAction
-      aria-label={text('{action}: {title}', { action: text('Copy link'), title })}
-      icon={<Share size={glyph} aria-hidden="true" />}
-      onClick={onCopy}
-    />
+    <Tooltip
+      anchor={copyAnchor}
+      surface="dark-bold"
+      label={copyFeedback.status}
+      open={Boolean(copyFeedback.status)}
+      trigger="manual"
+      closeOnScroll
+      onOpenChange={(open) => {
+        if (!open) copyFeedback.dismiss()
+      }}
+      side="top"
+      keepInViewport
+      maxWidth={240}
+    >
+      <EventCardAction
+        aria-label={text('{action}: {title}', { action: text('Copy link'), title })}
+        icon={<Share size={glyph} aria-hidden="true" />}
+        onClick={(event) => {
+          setCopyAnchor(event.currentTarget)
+          void copyFeedback.copy()
+        }}
+      />
+    </Tooltip>
   )
   if (live)
     return (
       <>
         {jumpIn ? (
           <JumpInCTA
-            size="sm"
+            size={small ? 'sm' : 'lg'}
             label={text('Jump in')}
             href={jumpIn.href}
             onClick={jumpIn.onJumpIn}
@@ -213,7 +232,7 @@ function UpcomingCard({
   jumpIn
 }: DayListCardProps) {
   const { text } = useEventsCopy()
-  const { status, copy } = useCopyLink(href)
+  const copyFeedback = useCopyLink(href)
   return (
     <EventCard
       variant="small"
@@ -236,11 +255,10 @@ function UpcomingCard({
           jumpIn={jumpIn}
           remind={remind}
           calendarHref={calendarHref}
-          onCopy={() => void copy()}
+          copyFeedback={copyFeedback}
         />
       }
-      announcement={status}
-      showAnnouncement
+      announcement={copyFeedback.status}
     />
   )
 }
@@ -261,7 +279,7 @@ function DayCard({
   jumpIn
 }: ExperienceCardProps) {
   const { text } = useEventsCopy()
-  const { status, copy } = useCopyLink(href)
+  const copyFeedback = useCopyLink(href)
   return (
     <EventCard
       variant="day"
@@ -275,7 +293,7 @@ function DayCard({
       live={live}
       players={live ? users : undefined}
       playersLabel={live ? usersLabel : undefined}
-      time={live ? undefined : time}
+      time={time}
       actions={
         <EventActions
           size="day"
@@ -284,11 +302,10 @@ function DayCard({
           jumpIn={jumpIn}
           remind={remind}
           calendarHref={calendarHref}
-          onCopy={() => void copy()}
+          copyFeedback={copyFeedback}
         />
       }
-      announcement={status}
-      showAnnouncement
+      announcement={copyFeedback.status}
     />
   )
 }

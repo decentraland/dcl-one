@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SettingsPanel, resetSettingsTab } from '../../features/settings/SettingsPanel'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { SettingsState } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
@@ -35,7 +36,7 @@ function renderPanel(): SettingsState {
   const settings: SettingsState = { ...fakeSession().settings, open: true, list: [TOGGLE, SLIDER, SELECT, DESCRIBED, FLOAT], set: vi.fn() }
   render(
     <SettingsPanel
-      lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }}
+      lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }}
       settings={settings}
       bindings={fakeSession().bindings}
       profile={fakeProfileState()}
@@ -97,7 +98,7 @@ describe('settings panel controls', () => {
     cleanup()
     render(
       <SettingsPanel
-        lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }}
+        lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }}
         settings={{ ...settings, list: [{ ...SELECT, value: 2 }] }}
         bindings={fakeSession().bindings}
         profile={fakeProfileState()}
@@ -114,7 +115,7 @@ describe('settings panel unset controls', () => {
   it('a select with a negative value is disabled and does not set', async () => {
     const UNSET = base({ name: 'dm_privacy', category: 'chat', namedVariants: [{ name: 'Everyone', description: '' }, { name: 'Only friends', description: '' }], value: -1, default: 0, maxValue: 2 })
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [UNSET], set: vi.fn() }
-    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     // two named choices that are not off/on show their names, not a switch
     expect(screen.queryByRole('switch', { name: 'dm_privacy' })).toBeNull()
     const select = screen.getByRole('button', { name: 'dm_privacy' })
@@ -128,7 +129,7 @@ describe('settings panel unset controls', () => {
 describe('settings panel microphone', () => {
   const DEFAULT_ONLY = base({ name: 'Microphone', category: 'Audio', namedVariants: [{ name: 'System Default', description: '' }], maxValue: 1 })
   const panel = (settings: SettingsState): React.JSX.Element => (
-    <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
+    <SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
   )
 
   beforeEach(() => resetSettingsTab())
@@ -168,7 +169,7 @@ describe('settings panel disabled controls', () => {
   it('a disabled select keeps its value and does not set', async () => {
     const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: 'Overridden by another setting.' }, { name: '60 fps', description: 'Overridden by another setting.' }], value: 1, default: 1, maxValue: 2, disabled: true })
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [FPS], set: vi.fn() }
-    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     const select = screen.getByRole('button', { name: 'Target Frame Rate' })
     expect(select).toBeDisabled()
     expect(select.textContent).toContain('60 fps')
@@ -178,9 +179,16 @@ describe('settings panel disabled controls', () => {
     expect(settings.set).not.toHaveBeenCalled()
   })
 
+  it('a value none of the choices is (one past them) reads Other', () => {
+    const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: '' }, { name: '60 fps', description: '' }], value: 2, default: 1, maxValue: 2, disabled: true })
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [FPS], set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Target Frame Rate' }).textContent).toContain('Other')
+  })
+
   it('a disabled toggle and slider do not set', async () => {
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [{ ...TOGGLE, category: 'graphics', disabled: true }, { ...SLIDER, category: 'graphics', disabled: true }], set: vi.fn() }
-    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     const toggle = screen.getByRole('switch', { name: 'fullscreen' })
     expect(toggle).toBeDisabled()
     await userEvent.click(toggle)
@@ -193,7 +201,7 @@ describe('settings panel disabled controls', () => {
   it('greys out a shown control when only its disabled flag changes', () => {
     const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: '' }, { name: '60 fps', description: '' }], value: 1, default: 1, maxValue: 2 })
     const panel = (s: Setting): React.JSX.Element => (
-      <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={{ ...fakeSession().settings, open: true, list: [s] }} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
+      <SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={{ ...fakeSession().settings, open: true, list: [s] }} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
     )
     const { rerender } = render(panel(FPS))
     expect(screen.getByRole('button', { name: 'Target Frame Rate' })).toBeEnabled()
@@ -202,11 +210,43 @@ describe('settings panel disabled controls', () => {
   })
 })
 
+describe('performance tab sections', () => {
+  beforeEach(() => resetSettingsTab())
+
+  it('groups the rows under General, Avatars and Scene Loading, in that order', async () => {
+    const distant = base({ name: 'Distant Scene Rendering', category: 'performance', namedVariants: ['Off', 'Normal', 'Ultra'].map((name) => ({ name, description: '' })), value: 1, maxValue: 2 })
+    const list = [distant, ...['Far LOD Ring', 'Scene Threads', 'Max Avatars'].map((name) => base({ name, category: 'performance' }))]
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
+    const card = screen.getByRole('group', { name: 'Performance settings' })
+    expect(within(card).getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['General', 'Avatars', 'Scene Loading'])
+    // each row sits in the section under its heading, and only there
+    const section = (title: string): HTMLElement => screen.getByRole('heading', { level: 2, name: title }).closest('section') as HTMLElement
+    for (const [title, name] of [['General', 'Scene Threads'], ['Avatars', 'Max Avatars'], ['Scene Loading', 'Far LOD Ring']]) {
+      expect(within(section(title)).getAllByRole('slider')).toEqual([screen.getByRole('slider', { name })])
+    }
+    // the switch that turns the far rings off sits with them
+    expect(within(section('Scene Loading')).getByRole('button', { name: 'Distant Scene Rendering' })).toBeTruthy()
+  })
+
+  it('a scene loading ring counts parcels, and the imposter ring\'s last value reads No limit', async () => {
+    const ring = (name: string, value: number): Setting => base({ name, category: 'performance', value, minValue: 0, maxValue: 150 })
+    const list = [ring('Live Scene Ring', 1), ring('Near LOD Ring', 3), ring('Imposter Ring', 150)]
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
+    expect(screen.getByText('1 parcel')).toBeTruthy()
+    expect(screen.getByText('3 parcels')).toBeTruthy()
+    expect(screen.getByText('No limit')).toBeTruthy()
+  })
+})
+
 describe('compact settings', () => {
   beforeEach(() => resetSettingsTab())
 
   const compact = (settings: SettingsState): React.JSX.Element => (
-    <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} compact />
+    <SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} compact />
   )
 
   it('shows the same tabs without the menu bar, even while the full page is closed, and re-reads the settings', () => {
@@ -222,8 +262,21 @@ describe('compact settings', () => {
     render(compact(settings))
     await userEvent.click(screen.getByRole('tab', { name: 'General' }))
     cleanup()
-    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+describe('the Lobby tab reset', () => {
+  beforeEach(() => resetSettingsTab())
+
+  it("clears the player's choice instead of storing the look that is the default today", async () => {
+    const set = vi.fn()
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [SELECT], set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'game-world', offered: ['holidays-2026', 'game-world'], set }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Lobby' }))
+    await userEvent.click(screen.getByRole('button', { name: /Reset all defaults/i }))
+    expect(set).toHaveBeenCalledExactlyOnceWith({ preset: NO_STAGE_CHOICE })
   })
 })
 
@@ -233,7 +286,7 @@ describe('ask before leaving the page', () => {
 
   it('is off, only in the Gameplay tab, stored when turned on, and off again after the tab reset', async () => {
     const settings: SettingsState = { ...fakeSession().settings, open: true, list: [SELECT, base({ name: 'Constrain Scene Uis', category: 'Gameplay' })], set: vi.fn() }
-    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     const name = 'Ask Before Leaving the Page'
     expect(screen.queryByRole('switch', { name })).toBeNull()
     await userEvent.click(screen.getByRole('tab', { name: 'Gameplay' }))

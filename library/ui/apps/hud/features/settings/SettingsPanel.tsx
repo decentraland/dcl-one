@@ -7,11 +7,11 @@ import { Slider, Switch, Tooltip } from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { BindingsState, EngineSession, ProfileState, SettingsState } from '../session/useEngineSession'
 import { KeyBindingsTab } from './KeyBindingsTab'
 import { LobbyStageTab } from './LobbyStageTab'
-import { LOBBY_STAGE_PRESETS } from '@explorer-core/engine/lobbyStage'
 import { clearAutoTranslate, setAutoTranslateDefault } from '@explorer-core/features/chat/translation'
 import { useTranslationPrefs } from '../chat/useTranslation'
 import { PING_MODES, clearPingMode, setPingDefault, usePingPrefs, type PingMode } from '../chat/ping'
@@ -93,13 +93,16 @@ function TabGlyph({ category }: { category: string }): React.JSX.Element {
 // takes goes under the heading without a `match` (the last heading if every one has a `match`), so
 // no row is ever left out. A category without a table is one unheaded grid (as the reference's
 // Chat tab is).
+// The four scene loading rings, which count parcels; their section also holds the switch above them.
+const RING_NAMES = '(live scene|near lod|far lod|imposter) ring'
+const SCENE_LOADING_ROWS = new RegExp(`^${RING_NAMES}$`, 'i')
 const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
   graphics: [
     { title: 'Experimental', match: /experimental/i },
     { title: 'General', match: /graphics quality|preset/i },
     { title: 'Display', match: /resolution|fullscreen|window|v[ -]?sync|fps|frame[ -]?rate|monitor/i },
     { title: 'Post Processing', match: /msaa|anti[ -]?alias|\baa\b|hdr|bloom|outline|ssao|occlusion|depth of field|\bdof\b|fog|cel shad/i },
-    { title: 'Landscape and Foliage', match: /grass|foliage|landscape|scene (load )?distance|lod|environment/i },
+    { title: 'Landscape and Foliage', match: /grass|foliage|landscape|environment/i },
     { title: 'Sun', match: /\bsun\b|\bsky\b/i },
     { title: 'Scene Lighting', match: /light|ambient/i },
     { title: 'Shadows', match: /shadow|^quality$|texture/i },
@@ -107,7 +110,11 @@ const SECTIONS: Record<string, { title: string; match?: RegExp }[]> = {
     { title: 'Physics', match: /jiggle|physics|bones/i }
   ],
   audio: [{ title: 'Volume' }, { title: 'Voice Chat & Streams', match: /microphone|\bmic\b|device|mute|^voice[ _]chat$/i }],
-  performance: [{ title: 'Avatars', match: /avatars/i }, { title: 'General' }],
+  performance: [
+    { title: 'General' },
+    { title: 'Avatars', match: /avatars/i },
+    { title: 'Scene Loading', match: new RegExp(`^(${RING_NAMES}|distant scene rendering)$`, 'i') }
+  ],
   controls: [{ title: 'Mouse' }, { title: 'Point At', match: /point|marker/i }]
 }
 function sections(category: string, items: Setting[]): { title: string | null; items: Setting[] }[] {
@@ -178,10 +185,20 @@ function hint(s: Setting): string {
   return first.trim().toLowerCase() === s.name.trim().toLowerCase() ? rest.join('\n').trim() : text
 }
 
+// What a slider's value reads as beside its label. A scene loading ring counts parcels, and the
+// imposter ring's last value has no limit.
+function valueText(s: Setting): string {
+  if (SCENE_LOADING_ROWS.test(s.name)) {
+    if (/^imposter ring$/i.test(s.name) && s.value >= s.maxValue) return 'No limit'
+    return `${formatValue(s)} ${s.value === 1 ? 'parcel' : 'parcels'}`
+  }
+  return `${formatValue(s)}${isPercent(s) ? '%' : ''}`
+}
 function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, value: number) => void; describedBy?: string }): React.JSX.Element {
   // A negative value is the engine saying the setting is not known yet (e.g. a server-owned
   // one before the service answers): shown, but not editable. A disabled one shows its value,
-  // greyed out.
+  // greyed out. A choice one past the list is a value none of them is (a run's `--fps 1000`):
+  // Other.
   const unset = s.value < 0
   const locked = unset || s.disabled
   if (isBinary(s)) {
@@ -194,6 +211,7 @@ function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, 
         value={unset ? '' : String(s.value)}
         disabled={locked}
         options={s.namedVariants.map((v, i) => ({ value: String(i), label: v.name }))}
+        placeholder={unset ? undefined : 'Other'}
         onChange={(v) => onSet(s.name, Number(v))}
         aria-label={s.name}
         aria-describedby={describedBy}
@@ -222,7 +240,7 @@ const SettingField = memo(
           ) : (
             label
           )}
-          {isSlider(s) && <span className={styles.value}>{formatValue(s)}{isPercent(s) ? '%' : ''}</span>}
+          {isSlider(s) && <span className={styles.value}>{valueText(s)}</span>}
         </div>
         <div className={styles.control}>
           <Control s={s} onSet={onSet} describedBy={s.disabled && description ? reasonId : undefined} />
@@ -350,7 +368,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
         confirmLabel: 'Reset'
       }).then((ok) => ok && bindings.reset())
     }
-    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: LOBBY_STAGE_PRESETS[0].id })
+    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: NO_STAGE_CHOICE })
     if (asksHere) setAskBeforeLeaving(false)
     if (isChat) {
       setAutoTranslateDefault(false)
@@ -380,7 +398,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
     <div className={styles.scroll}>
       {activeTab === LOBBY_TAB ? (
         <div className={styles.card} role="group" aria-label="Lobby settings">
-          <LobbyStageTab preset={lobbyStage.preset} onPick={(preset) => lobbyStage.set({ preset })} />
+          <LobbyStageTab preset={lobbyStage.preset} offered={lobbyStage.offered} onPick={(preset) => lobbyStage.set({ preset })} />
         </div>
       ) : (
         (items.length > 0 || !isControls) && (

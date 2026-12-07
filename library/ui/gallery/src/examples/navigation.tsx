@@ -15,6 +15,8 @@ import {
   NavNotificationsButton,
   NavProfileButton,
   SearchBar,
+  SectionSubnav,
+  sectionField,
   ShopCart,
   Tabs,
   TabsBar,
@@ -24,6 +26,7 @@ import {
   type TitleBarSection,
   PagedRail,
   Pager,
+  PaginationDots,
   BrowseControl,
   BrowseLoading,
   BrowsePanel,
@@ -197,6 +200,27 @@ function PanelTabsDemo({ variant }: { variant: 'underline' | 'compact' | 'pill' 
   )
 }
 
+function VerticalTabsDemo() {
+  const [selected, setSelected] = useState('faq')
+  return (
+    <TabsBar label="Vertical tabs" variant="pill" orientation="vertical">
+      {[
+        ['faq', 'FAQ'],
+        ['fund', 'Creator fund'],
+        ['updates', 'Support updates']
+      ].map(([id, label]) => (
+        <Tabs
+          key={id}
+          label={label!}
+          variant="pill"
+          selected={selected === id}
+          onClick={() => setSelected(id!)}
+        />
+      ))}
+    </TabsBar>
+  )
+}
+
 // Selecting runs the tabs' selection motion; a demo link selects in place instead of navigating the canvas.
 function stay(event: MouseEvent) {
   if ((event.target as Element).closest('a')) event.preventDefault()
@@ -277,6 +301,24 @@ function RouteTabsBarDemo({
       ) : (
         <TabsBar mode="navigation" {...common} />
       )}
+    </div>
+  )
+}
+
+function SectionSubnavDemo({ washed }: { washed: boolean }) {
+  const [activeId, setActiveId] = useState('collections')
+  return (
+    <div className={`${layout.sectionField} ${sectionField}`} onClick={stay}>
+      <SectionSubnav pageField={false} washed={washed}>
+        <TabsBar
+          mode="navigation"
+          page="create"
+          label="Section tabs"
+          items={routeItems}
+          activeId={activeId}
+          onSelect={setActiveId}
+        />
+      </SectionSubnav>
     </div>
   )
 }
@@ -501,6 +543,12 @@ export const navigationEntries: GalleryEntry[] = [
       { id: 'compact', title: 'Panel, compact', render: () => <PanelTabsDemo variant="compact" /> },
       { id: 'pill', title: 'Panel, pill', render: () => <PanelTabsDemo variant="pill" /> },
       {
+        id: 'vertical',
+        title: 'Panel, pill, vertical',
+        note: 'A column from 1024px, where Up and Down also move between the tabs; narrower, the tabs wrap onto rows that keep Left and Right only.',
+        render: () => <VerticalTabsDemo />
+      },
+      {
         id: 'navigation-create',
         title: 'Navigation, create page',
         note: 'The last route is hidden on narrow layouts.',
@@ -523,6 +571,22 @@ export const navigationEntries: GalleryEntry[] = [
           />
         )
       }
+    ]
+  },
+  {
+    name: 'SectionSubnav',
+    group: 'Navigation',
+    summary:
+      "A section's sub nav under the Sites top bar, shared by the Shop and Create, over the section's violet field.",
+    components: ['SectionSubnav'],
+    examples: [
+      {
+        id: 'washed',
+        title: 'Washed, at rest',
+        note: 'The wash deepens once the page scrolls past 24px. On a page, pageField paints the field behind the whole layout.',
+        render: () => <SectionSubnavDemo washed />
+      },
+      { id: 'plain', title: 'Without the wash', render: () => <SectionSubnavDemo washed={false} /> }
     ]
   },
   {
@@ -769,6 +833,21 @@ export const navigationEntries: GalleryEntry[] = [
         render: () => <PagerExample />
       }
     ]
+  },
+  {
+    name: 'PaginationDots',
+    group: 'Navigation',
+    summary: 'A dot per page under a carousel or a rail; the current page is marked.',
+    components: ['PaginationDots'],
+    examples: [
+      {
+        id: 'appearances',
+        title:
+          'The default and plain appearances, and the yellow tone, on the second of four pages',
+        note: "Press a dot to move the current page. The plain look is the one decentraland.org draws under its carousels. The yellow tone is the Explorer loading screen's.",
+        render: () => <PaginationDotsExample />
+      }
+    ]
   }
 ]
 
@@ -778,6 +857,36 @@ function railCards(count: number) {
       Card {index + 1}
     </div>
   ))
+}
+
+function PaginationDotsExample() {
+  const [page, setPage] = useState(1)
+  return (
+    <div className={layout.rows}>
+      <div className={layout.strip}>
+        <PaginationDots count={4} current={page} onSelect={setPage} label="Default pages" />
+      </div>
+      <div className={layout.strip}>
+        <PaginationDots
+          appearance="plain"
+          count={4}
+          current={page}
+          onSelect={setPage}
+          label="Plain pages"
+        />
+      </div>
+      <div className={layout.strip}>
+        <PaginationDots
+          appearance="lobby"
+          tone="yellow"
+          count={4}
+          current={page}
+          onSelect={setPage}
+          label="Yellow pages"
+        />
+      </div>
+    </div>
+  )
 }
 
 function PagerExample() {

@@ -253,7 +253,7 @@ pub fn index_for(indexer: &str, net: ChainNet) -> anyhow::Result<Box<dyn ChainIn
             chain_id: net.chain_id(),
         }),
         (chain_walk::INDEXER_COMMITTEE, ChainNet::Matic) => {
-            Box::new(super::committee_index::CommitteeIndex)
+            Box::new(super::committee_index::POLYGON)
         }
         (chain_walk::INDEXER_COLLECTIONS, ChainNet::Matic) => {
             Box::new(super::collections_index::CollectionsIndex::new())
@@ -262,7 +262,7 @@ pub fn index_for(indexer: &str, net: ChainNet) -> anyhow::Result<Box<dyn ChainIn
             Box::new(super::collections_v1::CollectionsV1Index::default())
         }
         (chain_walk::INDEXER_THIRD_PARTY_REGISTRY, ChainNet::Matic) => {
-            Box::new(super::third_party_registry::ThirdPartyRegistryIndex)
+            Box::new(super::third_party_registry::POLYGON)
         }
         (chain_walk::INDEXER_MANA, _) => {
             Box::new(super::mana_transfers::ManaTransfersIndex { net })
@@ -724,6 +724,7 @@ pub fn read_only_pool(database_url: &str) -> Result<PgPool, String> {
     let opts = sqlx::postgres::PgConnectOptions::from_str(database_url)
         .map_err(|_| "DATABASE_URL is not a PostgreSQL connection URL".to_string())?
         .options([("default_transaction_read_only", "on")]);
+    crate::db::check_tls(database_url, &opts).map_err(|e| e.to_string())?;
     Ok(sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(10))

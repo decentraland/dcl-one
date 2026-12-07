@@ -1,4 +1,4 @@
-//! Shop: the unified Shop that absorbs the Marketplace, the credits checkout
+//! Shop: the unified Shop that absorbs the Marketplace, the credits program
 //! and treasury (SHOP.md, "One implementation"). One module tree, one
 //! canonical router ([`router`], nested at `/shop-api`), the legacy prefixes
 //! (`/marketplace-api`, `/credits`, `/transactions-api`, `/signatures-api`,
@@ -10,8 +10,8 @@
 //! | --- | --- | --- |
 //! | [`market`] | the marketplace-server surface (catalog, items, nfts, orders, bids, sales, trades, lists, picks, moderation, federation), the mirrors, the chain indexes, the subgraph readers, and the Catalyst lambdas that share its state | `shop.*` (schemas/30_shop.sql) |
 //! | [`coupons`] | creator discount coupons (`/v1/coupons`) and the CouponManager state reader, over the market's state | `shop.coupons`, `shop.coupon_state` |
-//! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, the cart checkout, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
-//! | [`checkout`] | the broker, escrow and NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.escrow_actions`, `shop.name_transfers`, `shop.usage_grants` |
+//! | [`credits`] | the credits program: wallets, ledger, packs, Stripe, authorizations, the CreditUsed index | `credits.*` (the accounting namespace, schemas/60_ops.sql) |
+//! | [`checkout`] | the NAME custody settlement the node executes itself, over `crate::evm`'s signers | `shop.broker_purchases`, `shop.name_transfers` |
 //! | [`treasury`] | what the relayer account holds and receives (the MANA payment readers and verifier) | none yet |
 //! | [`outfits`] | the curated shoppable looks of shop-server (authoring behind the creator allowlist, thumbnails in the blob store) | `shop.outfits`, `shop.outfit_thumbnails` |
 //! | [`subscriptions`] | the "notify me when available" waitlist of shop-server (signed subscriptions, the availability watcher, the delivery outbox) | `shop.item_notify_requests`, `shop.item_notify_outbox`, `shop.item_availability_watch` |
@@ -39,7 +39,6 @@ pub(crate) use catalyst_chain_index as chain_index;
 pub(crate) use catalyst_comms as comms;
 pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
-#[cfg(test)]
 pub(crate) use catalyst_db as db;
 pub(crate) use catalyst_fed as fed;
 pub(crate) use catalyst_jobs as jobs;
@@ -169,10 +168,6 @@ pub fn pending_router() -> Router {
         .route(
             "/v2/credit-program/seasons",
             pending("shop-credits-program"),
-        )
-        .route(
-            "/v1/credit-authorizations/publication",
-            pending("shop-credit-authorizations"),
         )
         .route("/v1/iap/quote", pending("shop-credits-iap"))
         .route("/v1/iap/register", pending("shop-credits-iap"))

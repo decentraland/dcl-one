@@ -181,6 +181,518 @@ impl Database {
     }
 }
 #[tokio::test]
+async fn existing_trade_item_keys_follow_their_assets_after_upgrade() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER trade_item_parent_contract ON shop.trade_assets_item;
+        DROP FUNCTION shop.trade_item_parent_contract();
+        ALTER TABLE shop.trade_assets_item DROP COLUMN contract_address;
+        ALTER TABLE shop.trade_assets DROP CONSTRAINT trade_assets_id_contract_key;
+        DELETE FROM meta.schema_steps WHERE step='0119_shop_trade_item_contract';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    // Before 0119 every item-detail update journals its old and new assets.
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION shop.note_trade_listing_asset_details_moved() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            IF (SELECT count(*) FROM (SELECT 1 FROM new_rows LIMIT 10001) x) > 10000 THEN
+                INSERT INTO shop.trade_listing_dirty (network, kind) VALUES ('ethereum', 'rebuild'), ('matic', 'rebuild');
+            ELSE
+                INSERT INTO shop.trade_listing_dirty (network, kind, asset_id)
+                SELECT n.network, 'asset', w.asset_id
+                FROM (SELECT o.asset_id FROM old_rows o UNION SELECT n.asset_id FROM new_rows n) w
+                CROSS JOIN (VALUES ('ethereum'), ('matic')) AS n(network);
+            END IF;
+            RETURN NULL;
+        END;
+        $$;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let asset: uuid::Uuid = sqlx::query_scalar("WITH t AS (
+        INSERT INTO shop.trades(network,chain_id,signature,hashed_signature,checks,signer,type,expires_at,effective_since)
+        VALUES ('MATIC',137,'signature','hash','{}','seller','public_item_order',now(),now()) RETURNING id),
+        a AS (INSERT INTO shop.trade_assets(trade_id,direction,asset_type,contract_address)
+        SELECT id,'sent',4,'first' FROM t RETURNING id)
+        INSERT INTO shop.trade_assets_item(asset_id,item_id) SELECT id,'7' FROM a RETURNING asset_id")
+        .fetch_one(pool).await.unwrap();
+    let journal = "SELECT id, network, kind FROM shop.trade_listing_dirty ORDER BY id";
+    let before: Vec<(i64, String, String)> = sqlx::query_as(journal).fetch_all(pool).await.unwrap();
+    assert!(!before.is_empty());
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, ["0119_shop_trade_item_contract"]);
+    let after: Vec<(i64, String, String)> = sqlx::query_as(journal).fetch_all(pool).await.unwrap();
+    assert_eq!(after, before);
+    sqlx::query("UPDATE shop.trade_assets_item SET item_id='8' WHERE asset_id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM shop.trade_listing_dirty WHERE id>$1 AND kind='asset' AND asset_id=$2",
+        )
+        .bind(before.last().unwrap().0)
+        .bind(asset)
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
+    let key =
+        "SELECT contract_address FROM shop.trade_assets_item WHERE asset_id=$1 AND item_id='8'";
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "first"
+    );
+    sqlx::query("UPDATE shop.trade_assets SET contract_address='second' WHERE id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "second"
+    );
+    sqlx::query("DELETE FROM shop.trade_assets WHERE id=$1")
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, String>(key)
+            .bind(asset)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+/// `shop.nft` from before its autovacuum settings: the step sets on an
+/// existing database what the bootstrap's `WITH (...)` declares, and a second
+/// migration applies nothing.
+#[tokio::test]
+async fn the_nft_autovacuum_settings_reach_an_existing_database() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    let options = || async move {
+        let mut options: Vec<String> = sqlx::query_scalar(
+            "SELECT coalesce(reloptions, '{}') FROM pg_class WHERE oid = 'shop.nft'::regclass",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        options.sort();
+        options
+    };
+    let fresh = options().await;
+    assert_eq!(
+        fresh,
+        [
+            "autovacuum_analyze_scale_factor=0",
+            "autovacuum_analyze_threshold=10000",
+            "autovacuum_vacuum_insert_scale_factor=0",
+            "autovacuum_vacuum_insert_threshold=10000",
+            "autovacuum_vacuum_scale_factor=0",
+            "autovacuum_vacuum_threshold=10000",
+        ]
+    );
+    sqlx::raw_sql(
+        "ALTER TABLE shop.nft RESET (autovacuum_vacuum_scale_factor, autovacuum_vacuum_threshold,
+             autovacuum_vacuum_insert_scale_factor, autovacuum_vacuum_insert_threshold,
+             autovacuum_analyze_scale_factor, autovacuum_analyze_threshold);
+        DELETE FROM meta.schema_steps WHERE step='0122_shop_nft_autovacuum';",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(options().await.is_empty());
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, ["0122_shop_nft_autovacuum"]);
+    assert_eq!(options().await, fresh);
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+/// LAND offers that predate `map_mana`: the step adds the column and keeps
+/// the rows, and the object pass then adds the map's indexes over it.
+#[tokio::test]
+async fn the_land_offers_gain_their_map_column_on_upgrade() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::raw_sql(
+        "DROP INDEX shop.land_listing_map_expires_idx, shop.land_listing_map_effective_idx,
+             shop.land_listing_map_mirrored_idx, shop.land_listing_map_verdict_idx;
+        ALTER TABLE shop.land_listing DROP COLUMN map_mana;
+        DELETE FROM meta.schema_steps WHERE step='0121_shop_land_listing_map_mana';
+        INSERT INTO shop.land_listing (kind, token_address, token_id, category, owner, order_id, legacy_expires_at, generation)
+        VALUES ('legacy', '0x01', 1, 'parcel', '0x02', 'o1', 1, 1);",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(changes.steps, ["0121_shop_land_listing_map_mana"]);
+    let (rows, column, indexes): (i64, bool, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM shop.land_listing),
+                EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = 'shop' AND table_name = 'land_listing' AND column_name = 'map_mana'),
+                (SELECT count(*) FROM pg_indexes WHERE schemaname = 'shop' AND indexname LIKE 'land_listing_map_%')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((rows, column, indexes), (1, true, 4));
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+/// A database from before the profile ownership index, already holding a
+/// 4,096-byte `wearable_id`: the migration builds the index concurrently
+/// over it (it holds bounded columns only); a second long row still writes;
+/// an index prebuilt concurrently with the layout's definition is kept, and
+/// one prebuilt without `transferred_block >= 0` is built again.
+#[tokio::test]
+async fn the_nft_owner_items_index_reaches_an_existing_database_with_long_wearable_ids() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    catalyst_db::apply_schema(pool).await.unwrap();
+    let long_row = |token: i64| {
+        format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, wearable_id, minted_block, minted_at, \
+                 transferred_block, transferred_log, transferred_at) \
+             SELECT 'ethereum', '0x00000000000000000000000000000000000000e1', {token}, '0x00000000000000000000000000000000000000aa', \
+                 string_agg(md5((k * {token})::text), '' ORDER BY k), 1, 0, 1, 0, 0 FROM generate_series(1, 128) k"
+        )
+    };
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP INDEX shop.nft_owner_items_idx; {};",
+        long_row(1)
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let valid = "SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('shop.nft_owner_items_idx')), false)";
+    assert!(
+        !sqlx::query_scalar::<_, bool>(valid)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    let changes = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(changes.steps.is_empty(), "{:?}", changes.steps);
+    assert_eq!(
+        changes.built_concurrently,
+        [schema_migrate::Object::Index(
+            "shop.nft_owner_items_idx".into()
+        )]
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(valid)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        "the migration built the index over the long row"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(long_row(2)))
+        .execute(pool)
+        .await
+        .unwrap();
+    // An operator's concurrent prebuild of the layout's definition: kept.
+    sqlx::query("DROP INDEX shop.nft_owner_items_idx")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX CONCURRENTLY nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id) \
+         INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL AND transferred_block >= 0",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(valid)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    );
+    // A prebuild without `transferred_block >= 0`: built again to the layout's.
+    sqlx::raw_sql(
+        "DROP INDEX shop.nft_owner_items_idx; \
+         CREATE INDEX nft_owner_items_idx ON shop.nft (owner, network, contract_address, item_id) \
+         INCLUDE (transferred_block, transferred_log, token_id) WHERE owner IS NOT NULL",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let rebuilt = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(
+        rebuilt.built_concurrently,
+        [schema_migrate::Object::Index(
+            "shop.nft_owner_items_idx".into()
+        )]
+    );
+    let def: String =
+        sqlx::query_scalar("SELECT pg_get_indexdef('shop.nft_owner_items_idx'::regclass)")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(def.contains("transferred_block >= 0"), "{def}");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pending_builder_terms_acceptance_survives_claim_upgrade_and_replay() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let step = "0118_builder_terms_forward_claim";
+    catalyst_db::apply_schema(pool).await.unwrap();
+    sqlx::query("ALTER TABLE builder.terms_acceptances DROP COLUMN forward_claim")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(step)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO builder.terms_acceptances (id, collection_id, signer, event, body, attempts, next_attempt_at)
+         VALUES (gen_random_uuid(), gen_random_uuid(), 'creator', 'publish_collection_tos',
+                 '{\"email\":\"creator@example.org\"}', 5, '2026-12-01 03:04:05')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let before: String =
+        sqlx::query_scalar("SELECT to_jsonb(t)::text FROM builder.terms_acceptances t")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let applied = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(applied.steps, [step]);
+    let replay = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert!(replay.is_empty());
+    let after: (String, Option<uuid::Uuid>) = sqlx::query_as(
+        "SELECT (to_jsonb(t) - 'forward_claim')::text, forward_claim FROM builder.terms_acceptances t",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(after, (before, None));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn earlier_webhook_retry_receipt_survives_the_renumbered_noop() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    catalyst_db::apply_schema(&db.pool).await.unwrap();
+    let pool = &db.pool;
+    // Model an installation that applied the identical retry SQL under both
+    // earlier names, retaining each hash, origin and application time.
+    sqlx::query("UPDATE meta.schema_steps SET step='0106_livekit_webhook_retry',created_fresh=false,applied_at='2026-12-01 01:02:03' WHERE step='0108_livekit_webhook_retry'")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO meta.schema_steps(step,sha256,created_fresh,applied_at) SELECT '0107_livekit_webhook_retry',sha256,false,'2026-12-02 01:02:03' FROM meta.schema_steps WHERE step='0106_livekit_webhook_retry'")
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes,attempts) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345,17)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_budget(singleton,events,payload_bytes) VALUES(true,1,345)").execute(pool).await.unwrap();
+    let facts = "SELECT jsonb_build_array(to_jsonb(e),(SELECT jsonb_agg(to_jsonb(f)) FROM social.livekit_webhook_effects f WHERE f.event_id=e.event_id),(SELECT to_jsonb(b) FROM social.livekit_webhook_budget b WHERE singleton))::text FROM social.livekit_webhook_events e WHERE e.event_id='preserved'";
+    let before: String = sqlx::query_scalar(facts).fetch_one(pool).await.unwrap();
+    let ledger = "SELECT step,sha256,created_fresh,applied_at FROM meta.schema_steps ORDER BY step";
+    let before_ledger: Vec<(String, String, bool, chrono::NaiveDateTime)> =
+        sqlx::query_as(ledger).fetch_all(pool).await.unwrap();
+    for name in ["0106_livekit_webhook_retry", "0107_livekit_webhook_retry"] {
+        assert!(before_ledger.iter().any(|row| row.0 == name));
+    }
+    let migrated = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(migrated.steps, ["0108_livekit_webhook_retry"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    let after_ledger: Vec<(String, String, bool, chrono::NaiveDateTime)> =
+        sqlx::query_as(ledger).fetch_all(pool).await.unwrap();
+    assert_eq!(after_ledger.len(), before_ledger.len() + 1);
+    for row in &before_ledger {
+        assert!(
+            after_ledger.contains(row),
+            "historical receipt changed: {row:?}"
+        );
+    }
+    let recorded = after_ledger
+        .iter()
+        .find(|row| row.0 == "0108_livekit_webhook_retry")
+        .unwrap();
+    let earlier = before_ledger
+        .iter()
+        .find(|row| row.0 == "0106_livekit_webhook_retry")
+        .unwrap();
+    assert_eq!(recorded.1, earlier.1, "the SQL bytes are identical");
+    assert!(!recorded.2);
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, String, bool, chrono::NaiveDateTime)>(ledger)
+            .fetch_all(pool)
+            .await
+            .unwrap(),
+        after_ledger
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn populated_webhook_retry_upgrade_preserves_receipts_and_replays_once() {
+    let Some(db) = Database::with_schema("").await else {
+        return;
+    };
+    catalyst_db::apply_schema(&db.pool).await.unwrap();
+    let pool = &db.pool;
+    // This disposable fixture models the schema stamped before the retry column.
+    sqlx::raw_sql("ALTER TABLE social.livekit_webhook_events DROP COLUMN attempts; DELETE FROM meta.schema_steps WHERE step='0108_livekit_webhook_retry';").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,session,superseded,required_receivers,accepted_receivers,retain_until,storage_bytes) VALUES('preserved','{\"event\":\"participant_joined\"}','{\"participant_sid\":\"PA_preserved\"}',false,3,1,123456789,345)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_effects(event_id,effect,payload,attempts) VALUES('preserved','room_event','[[1,2,3],true]',7)").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.livekit_webhook_budget(singleton,events,payload_bytes) VALUES(true,1,345)").execute(pool).await.unwrap();
+    let facts = "SELECT jsonb_build_array(e.event_id,e.payload,e.session,e.superseded,e.required_receivers,e.accepted_receivers,e.completed,e.claim,e.claimed_until,e.retry_at,e.created_at,e.retain_until,e.storage_bytes,(SELECT jsonb_agg(to_jsonb(f)) FROM social.livekit_webhook_effects f WHERE f.event_id=e.event_id),(SELECT to_jsonb(b) FROM social.livekit_webhook_budget b WHERE singleton))::text FROM social.livekit_webhook_events e WHERE e.event_id='preserved'";
+    let before: String = sqlx::query_scalar(facts).fetch_one(pool).await.unwrap();
+    let started = std::time::Instant::now();
+    let migrated = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    eprintln!(
+        "populated webhook retry migration: one receipt, one effect, {:?}",
+        started.elapsed()
+    );
+    assert_eq!(migrated.steps, ["0108_livekit_webhook_retry"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT attempts FROM social.livekit_webhook_events WHERE event_id='preserved'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        0
+    );
+    sqlx::query("UPDATE social.livekit_webhook_events SET attempts=17 WHERE event_id='preserved'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT attempts FROM social.livekit_webhook_events WHERE event_id='preserved'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        17
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(facts)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        before
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_ledger() {
     let Some(db) = Database::new().await else {
         return;
@@ -197,6 +709,18 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
     .await
     .unwrap();
     sqlx::query("INSERT INTO social.community_members(community_id,member_address,role) VALUES($1,$2,'owner')").bind(id).bind(owner).execute(pool).await.unwrap();
+    let call = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,$2,'0x2222222222222222222222222222222222222222')")
+        .bind(call).bind(owner).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES($1,$2,'connected')")
+        .bind(call).bind(owner).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status,sid) VALUES($1,$2,true,'connected','PA_existing')")
+        .bind(id).bind(owner).execute(pool).await.unwrap();
+    let voice_facts_sql = "SELECT jsonb_agg(fact ORDER BY fact::text)::text FROM (SELECT to_jsonb(p)-'webhook_version' AS fact FROM social.private_voice_chat_participants p UNION ALL SELECT to_jsonb(c)-'webhook_version' FROM social.community_voice_chat_users c) facts";
+    let voice_facts: String = sqlx::query_scalar(voice_facts_sql)
+        .fetch_one(pool)
+        .await
+        .unwrap();
     // Null facts remain absent; live and expired generations retain their exact
     // scope, UUID and TTL without refreshing either during the release.
     sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address,voice_notification_scope,voice_notification_generation,voice_notification_expires_at) VALUES ('a1111111-b111-4111-8111-e11111111111','Live generation','owner','all','11111111-1111-4111-8111-111111111111','2100-01-02 03:04:05.123456'),('a2222222-b222-4222-8222-e22222222222','Expired generation','owner','members','22222222-2222-4222-8222-222222222222','2000-01-02 03:04:05.654321')")
@@ -257,7 +781,48 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0073_land_authz_transfer_parties",
             "0078_shop_nft_last_sale",
             "0079_credits_seasonal_visit_goals",
+            "0080_builder_scenes_retired",
+            "0081_shop_items_content_hash",
+            "0082_builder_collection_flags_retired",
+            "0083_builder_collection_listings",
+            "0084_builder_item_contents_order",
+            "0085_builder_item_contents_named_by",
+            "0086_builder_item_video_named_by",
+            "0087_builder_collection_lock",
+            "0088_builder_collection_forum",
+            "0089_builder_collection_forum_claim",
+            "0090_builder_linked_publications_retired",
+            "0091_builder_uploaded_video_size",
+            "0092_builder_validation_retry",
+            "0093_builder_slot_cheques_outlive_collections",
             "0094_shop_historical_holdings",
+            "0095_builder_collection_contract_lowercase",
+            "0096_credits_revocation_recorded_sends",
+            "0097_builder_uploaded_video_checked",
+            "0098_shop_curation_strict",
+            "0099_credits_publication_fee_line",
+            "0101_shop_escrow_name_recorded_sends",
+            "0102_fleet_host_authority",
+            "0103_livekit_webhook_sessions",
+            "0104_display_cache_revisions",
+            "0105_display_revision_changes",
+            "0106_explore_place_ranking_highlighted_image",
+            "0107_explore_place_ingestion_notices",
+            "0108_livekit_webhook_retry",
+            "0109_content_item_history_replay_retired",
+            "0110_shop_broker_recorded_at",
+            "0111_shop_escrow_name_write_ahead",
+            "0112_shop_escrow_reclaim_retry",
+            "0113_world_admission_redemption",
+            "0115_job_projection_revisions",
+            "0116_rate_limit_buckets_unlogged",
+            "0117_land_authz_token_rank",
+            "0118_builder_terms_forward_claim",
+            "0119_shop_trade_item_contract",
+            "0121_shop_land_listing_map_mana",
+            "0122_shop_nft_autovacuum",
+            "0123_shop_land_listing_geography",
+            "0125_shop_land_listing_minted_at",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)
@@ -269,6 +834,28 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
     );
     let after: String = sqlx::query_scalar(facts_sql).fetch_one(pool).await.unwrap();
     assert_eq!(after, facts);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(voice_facts_sql)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        voice_facts,
+        "membership values survive the additive stamp migration"
+    );
+    let old_private:uuid::Uuid=sqlx::query_scalar("SELECT webhook_version FROM social.private_voice_chat_participants WHERE call_id=$1 AND address=$2")
+        .bind(call).bind(owner).fetch_one(pool).await.unwrap();
+    let old_community:uuid::Uuid=sqlx::query_scalar("SELECT webhook_version FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2")
+        .bind(id).bind(owner).fetch_one(pool).await.unwrap();
+    assert_ne!(
+        old_private, old_community,
+        "each old membership receives its own stamp"
+    );
+    let new_private:uuid::Uuid=sqlx::query_scalar("UPDATE social.private_voice_chat_participants SET status=status WHERE call_id=$1 AND address=$2 RETURNING webhook_version")
+        .bind(call).bind(owner).fetch_one(pool).await.unwrap();
+    let new_community:uuid::Uuid=sqlx::query_scalar("UPDATE social.community_voice_chat_users SET status=status WHERE community_id=$1 AND address=$2 RETURNING webhook_version")
+        .bind(id).bind(owner).fetch_one(pool).await.unwrap();
+    assert_ne!(old_private, new_private);
+    assert_ne!(old_community, new_community);
     let member: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM social.community_members WHERE community_id=$1 AND member_address=$2",
     )
@@ -321,6 +908,10 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
         .unwrap();
     assert!(replay.steps.is_empty());
     assert!(replay.created.is_empty());
+    assert_eq!(sqlx::query_scalar::<_,uuid::Uuid>("SELECT webhook_version FROM social.private_voice_chat_participants WHERE call_id=$1 AND address=$2")
+        .bind(call).bind(owner).fetch_one(pool).await.unwrap(),new_private,"migration replay does not mint another stamp");
+    assert_eq!(sqlx::query_scalar::<_,uuid::Uuid>("SELECT webhook_version FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2")
+        .bind(id).bind(owner).fetch_one(pool).await.unwrap(),new_community);
     catalyst_db::bootstrap(pool).await.unwrap();
     let event = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO social.event_payloads(id,payload,expires_at) VALUES($1,decode('01','hex'),now()+interval '24 hours')").bind(event).execute(pool).await.unwrap();
@@ -374,7 +965,7 @@ async fn real_main_v2_release_rolls_back_at_each_boundary_then_migrates_without_
         let pool = &db.pool;
         sqlx::raw_sql("INSERT INTO social.communities(id,name,owner_address) VALUES ('a1111111-b111-4111-8111-e11111111111','main community','owner'); INSERT INTO social.community_members(community_id,member_address,role) VALUES ('a1111111-b111-4111-8111-e11111111111','owner','owner'); INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES ('11111111-1111-4111-8111-111111111111','pending-caller','pending-callee'),('22222222-2222-4222-8222-222222222222','media-caller','media-callee'); INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES ('22222222-2222-4222-8222-222222222222','media-caller','connection_interrupted'),('22222222-2222-4222-8222-222222222222','media-callee','not_connected')")
             .execute(pool).await.unwrap();
-        let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p) ORDER BY call_id,address) FROM social.private_voice_chat_participants p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY community_id,member_address) FROM social.community_members m))::text";
+        let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY community_id,member_address) FROM social.community_members m))::text";
         let before: String = sqlx::query_scalar(snapshot).fetch_one(pool).await.unwrap();
         let ledger_sql =
             "SELECT step,sha256,created_fresh,applied_at FROM meta.schema_steps ORDER BY step";
@@ -426,6 +1017,16 @@ async fn real_main_v2_release_rolls_back_at_each_boundary_then_migrates_without_
         assert_eq!(
             before, after,
             "every call, participant and membership value survives"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(DISTINCT webhook_version) FROM social.private_voice_chat_participants"
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            2,
+            "each preserved participant receives its own initial webhook stamp"
         );
         let after: Vec<(String, String, bool, chrono::NaiveDateTime)> =
             sqlx::query_as(ledger_sql).fetch_all(pool).await.unwrap();

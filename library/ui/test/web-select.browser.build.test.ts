@@ -7,20 +7,20 @@ const b = productionBrowser('test/consumer/web-select-browser.tsx')
 
 type Frame = { x: number; y: number; width: number; height: number }
 
-async function ready() {
+async function ready(profile = false) {
   const errorStart = b.session.runtimeErrors.length
   await b.session.send('Emulation.setDeviceMetricsOverride', {
-    width: 1440,
+    width: profile ? 390 : 1440,
     height: 900,
     deviceScaleFactor: 1,
     mobile: false
   })
-  await b.session.navigate(b.origin)
+  await b.session.navigate(profile ? b.origin + '?profile' : b.origin)
   await waitForFixture(
     'WebSelect fixture',
     () =>
       b.evaluate<boolean>(
-        `Boolean(document.querySelector('[data-case="wide"]')?.getBoundingClientRect().width && document.fonts.status === 'loaded')`
+        `Boolean(document.querySelector('${profile ? 'button[aria-label="Account: Ada"]' : '[data-case="wide"]'}')?.getBoundingClientRect().width && document.fonts.status === 'loaded')`
       ),
     Boolean,
     () => b.evaluate('new Promise(resolve=>requestAnimationFrame(()=>resolve(null)))'),
@@ -92,4 +92,95 @@ describe('when a WebSelect shows its selected option beside the native arrow', (
       expect(box.width - arrow[1] - 1).toBeGreaterThanOrEqual(16)
     }
   )
+})
+
+describe('when a keyboard user opens the profile network select', () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.setEmulatedMedia', { features: [] })
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  it.each(['none', 'active'])(
+    'should paint one focus ring with forced colors %s',
+    async (forcedColors) => {
+      await b.session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'forced-colors', value: forcedColors }]
+      })
+      await ready(true)
+      await b.evaluate(`document.querySelector('button[aria-label="Account: Ada"]').click()`)
+      await b.evaluate(`document.querySelector('button[aria-label="Copy user ID"]').focus()`)
+      for (const type of ['keyDown', 'keyUp']) {
+        await b.session.send('Input.dispatchKeyEvent', {
+          type,
+          key: 'Tab',
+          code: 'Tab',
+          windowsVirtualKeyCode: 9
+        })
+      }
+      const ring = await b.evaluate<{
+        focused: boolean
+        inner: string
+        outer: string
+        shadow: string
+      }>(`(() => {
+      const select = document.querySelector('select[aria-label="Network"]')
+      const frame = getComputedStyle(select.parentElement)
+      return { focused: select.matches(':focus-visible'), inner: getComputedStyle(select).outlineStyle, outer: frame.outlineStyle, shadow: frame.boxShadow }
+    })()`)
+      expect(ring.focused).toBe(true)
+      expect(ring.inner).toBe('none')
+      expect(ring.outer).toBe(forcedColors === 'active' ? 'solid' : 'none')
+      if (forcedColors === 'active') expect(ring.shadow).toBe('none')
+      else expect(ring.shadow).toMatch(/ 0px 0px 0px 2px inset$/)
+    }
+  )
+})
+
+type LabelBox = { label: Frame; frame: Frame; font: string; color: string; inner: Frame | null }
+
+function labelled(name: string) {
+  return b.evaluate<LabelBox>(
+    `(() => {
+      const control = document.querySelector('[data-case="${name}"]')
+      const box = (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
+      const label = control.labels[0]
+      const style = getComputedStyle(label)
+      return {
+        label: box(label),
+        frame: box(control.parentElement),
+        font: style.fontSize + '/' + style.lineHeight + ' ' + style.fontWeight,
+        color: style.color,
+        inner: label.firstElementChild ? box(label.firstElementChild) : null
+      }
+    })()`
+  )
+}
+
+describe('when a WebSelect or WebTextarea shows a visible label', () => {
+  afterEach(async () => {
+    await b.session.send('Emulation.clearDeviceMetricsOverride')
+  })
+
+  it.each(['labelled-select', 'labelled-textarea'])(
+    'should draw the %s label as InputWebCreatorTools draws its own, 8px above the frame',
+    async (name) => {
+      await ready()
+      const input = await labelled('labelled-input')
+      const field = await labelled(name)
+      expect(field.font).toBe(input.font)
+      expect(field.color).toBe(input.color)
+      expect(field.label.height).toBe(input.label.height)
+      expect(field.label.width).toBe(input.label.width)
+      expect(field.frame.y - (field.label.y + field.label.height)).toBe(8)
+      expect(input.frame.y - (input.label.y + input.label.height)).toBe(8)
+    }
+  )
+
+  it('should size a label given as an element by that element, not by the label line', async () => {
+    await ready()
+    const field = await labelled('node-label')
+    expect(field.inner).not.toBeNull()
+    expect(field.label.height).toBe(field.inner!.height)
+    expect(field.label.height).toBeLessThan(18)
+  })
 })

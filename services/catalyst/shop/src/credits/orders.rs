@@ -134,25 +134,6 @@ impl Credits {
         }))
     }
 
-    /// The order behind a session id, for the unauthenticated cancel return.
-    pub async fn order_status_by_session(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<(String, String)>, ApiError> {
-        let row = sqlx::query(
-            "SELECT order_id, status FROM credits.purchases WHERE stripe_checkout_session = $1",
-        )
-        .bind(session_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| {
-            (
-                r.get::<Option<String>, _>("order_id").unwrap_or_default(),
-                r.get("status"),
-            )
-        }))
-    }
-
     /// Retires pending Checkout Session orders older than `after` (upstream
     /// `markAbandonedCheckouts`); a paid one is never touched, and neither is
     /// one whose payment is processing (its payment intent is recorded): a

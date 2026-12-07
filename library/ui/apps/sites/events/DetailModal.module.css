@@ -27,13 +27,6 @@
   );
 }
 
-.close {
-  position: absolute;
-  top: var(--dcl-space-16);
-  right: var(--dcl-space-16);
-  z-index: 1;
-}
-
 .location:focus-visible {
   outline: 2px solid var(--dcl-neutrals-snow);
   outline-offset: 2px;
@@ -98,7 +91,7 @@ a.location:hover {
   gap: var(--dcl-space-12);
 }
 
-.copyNotice {
+.actionNotice {
   composes: text626f64792f736d from '../../../foundations/typography/text-styles.module.css';
   overflow-wrap: anywhere;
 }

@@ -86,6 +86,17 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
+  it('focuses Reject before Accept on an invitation card', async () => {
+    renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    screen.getByRole('button', { name: 'Open community: Invited' }).focus()
+
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
+  })
+
   it('accepts an invite, and rejects one only after asking', async () => {
     const c = renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
@@ -276,7 +287,7 @@ describe('the Invite to Community submenu', () => {
     expect(vi.mocked(s.communities.invite)).toHaveBeenCalledWith('c8', '0xfriend')
   })
 
-  it('opens from the keyboard, Tab moves through it, and Cancel closes it before the card', async () => {
+  it('opens from the keyboard, Down moves through it, and Cancel closes it before the card', async () => {
     renderProfileCard((s) => {
       s.communities.invitable = { kind: 'invitableCommunities', address: '0xfriend', communities: [{ id: 'c8', name: 'Builders' }, { id: 'c9', name: 'Crafters' }] }
     })
@@ -284,7 +295,8 @@ describe('the Invite to Community submenu', () => {
     row.focus()
     await userEvent.keyboard('{Enter}')
     expect(screen.getByRole('menuitem', { name: 'Builders' })).toHaveFocus()
-    await userEvent.tab()
+    // the list is one Tab stop: the arrows move through it
+    await userEvent.keyboard('{ArrowDown}')
     expect(screen.getByRole('menuitem', { name: 'Crafters' })).toHaveFocus()
     // Cancel reaches the HUD through the cancel-layer stack: the submenu is the top layer
     act(() => {

@@ -115,7 +115,7 @@ pub const DEFAULT_INTERVAL_HOURS: u64 = 6;
 pub const JOB_NAME: &str = "content-snapshots";
 
 /// The job wakes this often to see whether a pass is due or was requested;
-/// a wake that finds neither is two atomic loads.
+/// each wake reads durable requested and completed generations.
 const TICK: Duration = Duration::from_secs(15);
 
 /// A failed pass is tried again after this long (or the interval, when shorter).
@@ -130,10 +130,14 @@ pub enum GenerationError {
     Db(#[from] sqlx::Error),
     #[error("storage: {0}")]
     Storage(#[from] crate::storage::StorageError),
+    #[error("store lock: {0}")]
+    StoreLock(#[from] crate::storage::gc::GcError),
     #[error("{0}")]
     Invalid(String),
     #[error("cancelled")]
     Cancelled,
+    #[error("{0}")]
+    Fenced(#[from] crate::jobs::FenceError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,8 +147,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `None` for 0: generation off (the job is not spawned and the console's
-    /// regenerate answers the old 501).
+    /// `None` for 0: this process does not execute snapshot generation.
     pub fn from_hours(hours: u64) -> Option<Self> {
         (hours > 0).then(|| Self {
             interval: Duration::from_secs(hours.saturating_mul(3600)),
@@ -238,17 +241,7 @@ impl SnapshotGenerator {
         !self.sync_attached || self.content.sync.state() == SyncState::Syncing
     }
 
-    /// The console's regenerate: at its next wake (within the tick), once the
-    /// gate is open, the job rebuilds every window from the current rows
-    /// instead of reusing any. This is the rebuild path of the derived rows:
-    /// it also refreshes a window whose entity was overwritten, which a pass
-    /// leaves until the window's row is a month old.
-    /// A window whose lines did not change keeps its CID.
-    pub fn request_regeneration(&self) -> GeneratorReport {
-        self.requested.store(true, Ordering::SeqCst);
-        self.report()
-    }
-
+    /// This process's last observation; durable queued intent is read separately.
     pub fn report(&self) -> GeneratorReport {
         let last = self.last.lock();
         GeneratorReport {
@@ -280,21 +273,61 @@ impl SnapshotGenerator {
     }
 
     async fn tick(&self, ctx: JobContext) -> anyhow::Result<()> {
-        if !self.ready() {
+        let intent = crate::operator_control::read_snapshot(&self.content.pool).await?;
+        let forced = intent.requested_generation > intent.completed_generation;
+        self.requested.store(forced, Ordering::SeqCst);
+        if ctx.is_cancelled() || !self.ready() {
             return Ok(());
         }
-        let forced = self.requested.swap(false, Ordering::SeqCst);
         // A window the deleter repair marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
-        if !forced && !self.due() {
+        if !self.due() {
             let succeeded = self.last.lock().succeeded;
-            if !succeeded || !any_marked_window(&self.content.pool).await? {
+            if !succeeded || (!forced && !any_marked_window(&self.content.pool).await?) {
                 return Ok(());
             }
         }
         let end_ms = chrono::Utc::now().timestamp_millis();
-        match self.run_pass(end_ms, forced, Some(&ctx.cancel)).await {
+        match self
+            .run_pass(end_ms, forced, Some(&ctx.cancel), ctx.fence())
+            .await
+        {
             Ok(summary) => {
+                let completion = async {
+                    if forced && !ctx.is_cancelled() {
+                        let generation = intent.requested_generation;
+                        // A transaction of the pool that commits only while
+                        // this job's lease is the latest claim: a pass another
+                        // process replaced acknowledges nothing.
+                        tokio::time::timeout(crate::operator_control::TIMEOUT, async {
+                            let mut tx = self.content.pool.begin().await?;
+                            if ctx.is_cancelled() {
+                                return Ok(());
+                            }
+                            crate::operator_control::complete_snapshot(&mut tx, generation).await?;
+                            ctx.check_fence(&mut tx).await?;
+                            tx.commit().await?;
+                            Ok::<_, anyhow::Error>(())
+                        })
+                        .await
+                        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+                        let current =
+                            crate::operator_control::read_snapshot(&self.content.pool).await?;
+                        self.requested.store(
+                            current.requested_generation > current.completed_generation,
+                            Ordering::SeqCst,
+                        );
+                    }
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await;
+                if let Err(error) = completion {
+                    let mut last = self.last.lock();
+                    last.attempt = Some(Instant::now());
+                    last.succeeded = false;
+                    last.error = Some(format!("snapshot acknowledgment: {error}"));
+                    return Err(error);
+                }
                 ctx.progress(format!(
                     "{} windows: {} reused, {} generated, {} pruned",
                     summary.windows, summary.reused, summary.generated, summary.pruned
@@ -313,7 +346,7 @@ impl SnapshotGenerator {
         &self,
         end_ms: Timestamp,
     ) -> Result<(Vec<SnapshotMetadata>, PassSummary), GenerationError> {
-        let summary = self.run_pass(end_ms, false, None).await?;
+        let summary = self.run_pass(end_ms, false, None, None).await?;
         Ok((all_snapshots(&self.content.pool).await?, summary))
     }
 
@@ -322,7 +355,7 @@ impl SnapshotGenerator {
         &self,
         end_ms: Timestamp,
     ) -> Result<(Vec<SnapshotMetadata>, PassSummary), GenerationError> {
-        let summary = self.run_pass(end_ms, true, None).await?;
+        let summary = self.run_pass(end_ms, true, None, None).await?;
         Ok((all_snapshots(&self.content.pool).await?, summary))
     }
 
@@ -331,6 +364,7 @@ impl SnapshotGenerator {
         end_ms: Timestamp,
         rebuild: bool,
         cancel: Option<&CancellationToken>,
+        fence: Option<&crate::jobs::Fence>,
     ) -> Result<PassSummary, GenerationError> {
         let _running = self.running.lock().await;
         {
@@ -339,7 +373,7 @@ impl SnapshotGenerator {
             last.started_ms = Some(chrono::Utc::now().timestamp_millis());
         }
         let started = Instant::now();
-        let outcome = self.pass(end_ms, rebuild, cancel).await;
+        let outcome = self.pass(end_ms, rebuild, cancel, fence).await;
         let mut last = self.last.lock();
         last.finished_ms = Some(chrono::Utc::now().timestamp_millis());
         match &outcome {
@@ -382,6 +416,7 @@ impl SnapshotGenerator {
         end_ms: Timestamp,
         rebuild: bool,
         cancel: Option<&CancellationToken>,
+        fence: Option<&crate::jobs::Fence>,
     ) -> Result<PassSummary, GenerationError> {
         let pool = &self.content.pool;
         // Nothing deployed, nothing to snapshot: an empty database writes no
@@ -478,7 +513,10 @@ impl SnapshotGenerator {
             summary.bytes_written += written.bytes;
         }
 
-        summary.pruned = prune_outside(pool, &division.intervals).await?;
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(GenerationError::Cancelled);
+        }
+        summary.pruned = prune_outside(pool, &division.intervals, end_ms, fence).await?;
         if summary.generated + summary.rekeyed + summary.pruned > 0 {
             self.content.deployments_cache.clear();
         }
@@ -679,49 +717,160 @@ const WINDOW_SQL: &str = concat!(
 "#
 );
 
+/// Leg 1 of the outdated probe: an active deployment of the window that
+/// landed after the generation (the old `snapshot_is_outdated`, inclusive
+/// window, strict `>`). `$1`, `$2`: the window; `$3`: the generation time.
+/// Planned per call (`persistent(false)`): with the values, the planner walks
+/// `deployments_local_timestamp_lower_entity_id_idx` from the generation time,
+/// so the cost is the rows landed since that window's own generation (12,697
+/// for a window generated four days earlier on the development deployment), and
+/// a window regenerated seldom pays more. The generic plan a cached statement
+/// falls back to scans the window's active rows instead.
+pub const OUTDATED_LATE_ARRIVAL_SQL: &str = "SELECT EXISTS (
+         SELECT 1 FROM content.deployments
+         WHERE deleter_deployment IS NULL
+           AND entity_timestamp BETWEEN $1 AND $2
+           AND local_timestamp > $3)";
+
+/// Leg 2, first read: every pointer of a scene this node tombstoned after the
+/// generation (`$1`), one row, NULL when there is none. Each tombstone's own
+/// deployment is a correlated subquery on `deployments_entity_id_key`, so the
+/// read is driven from `local_entities_tombstoned_idx` whatever the planner
+/// estimates for `content.local_entities` (a table autovacuum never analyzes
+/// at its size): with no recent tombstone it reads no `content.deployments`
+/// page. A tombstone without a deployment row adds nothing; NULL elements are
+/// left out (array overlap never matches through one).
+pub const OUTDATED_TOMBSTONED_POINTERS_SQL: &str = "SELECT array_agg(DISTINCT p)
+         FROM content.local_entities le
+         CROSS JOIN LATERAL unnest((
+             SELECT t.entity_pointers FROM content.deployments t
+             WHERE t.entity_id = le.entity_id)) AS p
+         WHERE le.tombstoned_at > $1
+           AND p IS NOT NULL";
+
+/// Leg 2, second read: whether a deployment of the window (`$1`, `$2`) shares a
+/// pointer with those scenes (`$3`, bound as `text[]`). See
+/// [`snapshot_is_outdated`] for why the array is a bound value and why the CTE
+/// is `MATERIALIZED`.
+pub const OUTDATED_POINTER_PROBE_SQL: &str = "WITH hits AS MATERIALIZED (
+         SELECT 1 FROM content.deployments d
+         WHERE d.entity_pointers && $3
+           AND d.entity_timestamp BETWEEN $1 AND $2)
+     SELECT EXISTS (SELECT 1 FROM hits)";
+
+/// What [`probe_outdated`] answered and whether it read the window for leg 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutdatedProbe {
+    pub outdated: bool,
+    /// The pointer probe ran: false when leg 1 answered or no scene was
+    /// tombstoned since the generation.
+    pub window_probed: bool,
+}
+
 /// Whether an active deployment in the window landed after `generation_ms`
 /// (the old `snapshot_is_outdated`, inclusive window, strict `>`), or a
 /// local unpublish since then touched it: a scene tombstoned after the
 /// generation shares a pointer with a deployment of the window (the scene
 /// itself, which the windows leave out once tombstoned), or the row is
 /// stamped at the epoch (the deleter repair's mark before the `outdated`
-/// column; a pass checks that column before calling this). The
-/// second leg reads the tombstones since the generation
-/// (`local_entities_tombstoned_idx`, a handful) and the GIN pointer index. Planned
-/// per call (`persistent(false)`): with the values, the planner walks
-/// `deployments_local_timestamp_lower_entity_id_idx` from the generation
-/// time (the rows landed since, a handful) and filters the window; the
-/// generic plan a cached statement falls back to after five calls scans the
-/// whole window's range of the `entity_timestamp` index instead (161,758
-/// rows and 19,715 buffers against 3 in `METRICS.md`, "Snapshot generator").
+/// column; a pass checks that column before calling this).
+///
+/// Up to three reads, each planned per call (`persistent(false)`), in the
+/// order of [`OUTDATED_LATE_ARRIVAL_SQL`], [`OUTDATED_TOMBSTONED_POINTERS_SQL`]
+/// and [`OUTDATED_POINTER_PROBE_SQL`]; each stops the probe when it answers.
+/// A pass calls this once per saved window, so a window that is not outdated
+/// and has no recent tombstone costs leg 1 and an index read of
+/// `content.local_entities`.
+///
+/// Leg 2 was one statement joining the tombstones to the window on `&&`. The
+/// planner drove it from the window, because `content.local_entities` is
+/// near empty and, without statistics, priced at hundreds of rows, while an
+/// EXISTS with no recent tombstone cannot stop early: each call read every
+/// deployment of the window (27k buffers for a month window, a sequential
+/// scan of the table for a year window, about 19k disk reads per call on the
+/// development deployment). Now the tombstones are read first and the window
+/// only with their pointers, bound as a value: a custom plan prices `&&`
+/// against the column's element statistics and takes
+/// `deployments_entity_pointers_index`. A parameter there (a correlated
+/// probe, or a generic plan, which a named statement may switch to after five
+/// calls) gets the default selectivity instead, which is why the reads stay
+/// unnamed. The probe is a `MATERIALIZED` CTE because a plain EXISTS is
+/// planned for its first row: with many pointers (one large scene) the planner
+/// expects an early match and picks a sequential or window scan, which reads
+/// to the end when nothing matches, the usual answer. Planned for all its rows, the CTE takes the
+/// pointer index, or for many pointers a bitmap AND of it with the window's
+/// timestamp index, and the EXISTS still stops at the first row.
+///
+/// Costs (`METRICS.md`, "Snapshot outdated probe"): with recent tombstones the
+/// probe reads the pointers' posting lists and the heap rows of their whole
+/// deployment history (no `deleter_deployment` filter), the window applied
+/// after; every scan of the pointer index also reads its pending list, up to
+/// `gin_pending_list_limit` (4 MB, 512 pages, by default) whatever the window.
+/// For a large array the planner's estimate keeps it within one window scan,
+/// the cost of the old statement. The reads take their own snapshots: a
+/// tombstone committed between them is found at the next pass, since its
+/// `tombstoned_at` stays after the generation until the window is rebuilt.
 pub async fn snapshot_is_outdated(
     pool: &PgPool,
     window: &TimeRange,
     generation_ms: Timestamp,
 ) -> Result<bool, GenerationError> {
+    Ok(probe_outdated(pool, window, generation_ms).await?.outdated)
+}
+
+/// [`snapshot_is_outdated`], with whether the pointer probe ran.
+pub async fn probe_outdated(
+    pool: &PgPool,
+    window: &TimeRange,
+    generation_ms: Timestamp,
+) -> Result<OutdatedProbe, GenerationError> {
     // Rows the deleter repair marked before `content.snapshots.outdated` existed.
     if generation_ms == 0 {
-        return Ok(true);
+        return Ok(OutdatedProbe {
+            outdated: true,
+            window_probed: false,
+        });
     }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM content.deployments
-             WHERE deleter_deployment IS NULL
-               AND entity_timestamp BETWEEN $1 AND $2
-               AND local_timestamp > $3)
-          OR EXISTS (
-             SELECT 1 FROM content.local_entities le
-             JOIN content.deployments t ON t.entity_id = le.entity_id
-             JOIN content.deployments d ON d.entity_pointers && t.entity_pointers
-             WHERE le.tombstoned_at > $3
-               AND d.entity_timestamp BETWEEN $1 AND $2)",
-    )
-    .persistent(false)
-    .bind(naive(window.init_timestamp)?)
-    .bind(naive(window.end_timestamp)?)
-    .bind(naive(generation_ms)?)
-    .fetch_one(pool)
-    .await?)
+    let (init, end, generation) = (
+        naive(window.init_timestamp)?,
+        naive(window.end_timestamp)?,
+        naive(generation_ms)?,
+    );
+    let late: bool = sqlx::query_scalar(OUTDATED_LATE_ARRIVAL_SQL)
+        .persistent(false)
+        .bind(init)
+        .bind(end)
+        .bind(generation)
+        .fetch_one(pool)
+        .await?;
+    if late {
+        return Ok(OutdatedProbe {
+            outdated: true,
+            window_probed: false,
+        });
+    }
+    let pointers: Option<Vec<String>> = sqlx::query_scalar(OUTDATED_TOMBSTONED_POINTERS_SQL)
+        .persistent(false)
+        .bind(generation)
+        .fetch_one(pool)
+        .await?;
+    let Some(pointers) = pointers.filter(|p| !p.is_empty()) else {
+        return Ok(OutdatedProbe {
+            outdated: false,
+            window_probed: false,
+        });
+    };
+    let shared: bool = sqlx::query_scalar(OUTDATED_POINTER_PROBE_SQL)
+        .persistent(false)
+        .bind(init)
+        .bind(end)
+        .bind(&pointers)
+        .fetch_one(pool)
+        .await?;
+    Ok(OutdatedProbe {
+        outdated: shared,
+        window_probed: true,
+    })
 }
 
 /// Upstream's inactive-entities check (`snapshotHasInactiveEntities`): a row
@@ -764,16 +913,9 @@ async fn has_inactive_entities(
 /// sessions are visible because every writer of `content.deployments` runs
 /// as this pool's role.
 async fn read_horizon_ms(pool: &PgPool) -> Result<Timestamp, GenerationError> {
-    let ms: i64 = sqlx::query_scalar(
-        "SELECT floor(EXTRACT(EPOCH FROM LEAST(now(), min(xact_start))) * 1000)::bigint
-         FROM pg_stat_activity
-         WHERE datname = current_database()
-           AND pid <> pg_backend_pid()
-           AND xact_start IS NOT NULL",
-    )
-    .fetch_one(pool)
-    .await?;
-    Ok(ms - 1)
+    let horizon =
+        crate::read_horizon::read_horizon(pool, crate::read_horizon::Scope::AnyTransaction).await?;
+    Ok(horizon.ms)
 }
 
 /// Whether the deleter repair marked a window (`outdated`, or the epoch an
@@ -827,13 +969,20 @@ async fn generate_window(
             .await
             .map_err(|e| GenerationError::Invalid(format!("hashing task: {e}")))?;
     let size = bytes.len() as u64;
-    storage.store(&hash, Bytes::from(bytes)).await?;
+    let bytes = Bytes::from(bytes);
+    storage.store(&hash, bytes.clone()).await?;
 
     let mut tx = pool.begin().await?;
+    // The rows lock first: the deleter repair holds it exclusive for a long scan, and the store
+    // lock's shared side held across that wait would keep unlink batches and evictions out.
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
         .await?;
+    // As a deploy does: under the shared store lock until the row commits, the file is stored
+    // again if an unlink batch removed an old orphan with this hash since the store above; a
+    // later batch sees the row.
+    crate::storage::gc::store_for_row(&mut tx, storage, &hash, bytes).await?;
     // A repair that committed since the read may have superseded rows the file lists: keep its mark.
     let outdated = deleter_repair_runs(&mut *tx).await? != repairs_before;
     let gone: Vec<Option<String>> = sqlx::query_scalar(
@@ -985,8 +1134,17 @@ async fn update_snapshot_hash(
 
 /// Deletes every row whose window is not one of `windows` (a division from
 /// another genesis, a remainder-era row); their contents were folded into a
-/// current window, whose row replaced them, or were never whole days.
-async fn prune_outside(pool: &PgPool, windows: &[TimeRange]) -> Result<usize, GenerationError> {
+/// current window, whose row replaced them, or were never whole days. A row
+/// whose window ends after `end_ms`, the pass's own horizon, is a later
+/// pass's and stays; and nothing is deleted once `fence` is no longer the
+/// lease's latest claim, so a pass another process replaced prunes none of
+/// the windows that process wrote.
+async fn prune_outside(
+    pool: &PgPool,
+    windows: &[TimeRange],
+    end_ms: Timestamp,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<usize, GenerationError> {
     let inits = windows
         .iter()
         .map(|w| naive(w.init_timestamp))
@@ -995,17 +1153,24 @@ async fn prune_outside(pool: &PgPool, windows: &[TimeRange]) -> Result<usize, Ge
         .iter()
         .map(|w| naive(w.end_timestamp))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut tx = pool.begin().await?;
     let pruned = sqlx::query(
         "DELETE FROM content.snapshots s
-         WHERE NOT EXISTS (
+         WHERE s.end_timestamp <= $3
+           AND NOT EXISTS (
              SELECT 1 FROM unnest($1::timestamp[], $2::timestamp[]) AS w(init_timestamp, end_timestamp)
              WHERE w.init_timestamp = s.init_timestamp AND w.end_timestamp = s.end_timestamp)",
     )
     .bind(&inits)
     .bind(&ends)
-    .execute(pool)
+    .bind(naive(end_ms)?)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    if let Some(fence) = fence {
+        fence.check(&mut tx).await?;
+    }
+    tx.commit().await?;
     if pruned > 0 {
         info!(pruned, "Pruned snapshot rows outside the division windows");
     }
@@ -1024,6 +1189,276 @@ fn naive(ms: Timestamp) -> Result<NaiveDateTime, GenerationError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    async fn one_tick(generator: Arc<SnapshotGenerator>) -> anyhow::Result<()> {
+        let jobs = Jobs::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        jobs.spawn("test-tick", move |ctx| async move {
+            let result = generator.tick(ctx).await;
+            tx.send(result).unwrap();
+            Ok(())
+        });
+        let result = rx.await.unwrap();
+        jobs.shutdown(Duration::from_secs(2)).await;
+        result
+    }
+
+    #[tokio::test]
+    async fn a_failed_forced_pass_keeps_its_generation_and_failure_backoff() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-failure-backoff",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE content.deployments RENAME TO deployments_held")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(one_tick(generator.clone()).await.is_err());
+        let failed_at = generator.last.lock().attempt.unwrap();
+        sqlx::query("ALTER TABLE content.deployments_held RENAME TO deployments")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            assert!(one_tick(generator.clone()).await.is_ok());
+            assert_eq!(generator.last.lock().attempt, Some(failed_at));
+            assert_eq!(
+                crate::operator_control::read_snapshot(&pool)
+                    .await
+                    .unwrap()
+                    .completed_generation,
+                0
+            );
+        }
+        // New requests coalesce without bypassing a failed pass's cooldown.
+        crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert!(one_tick(generator.clone()).await.is_ok());
+        assert_eq!(generator.last.lock().attempt, Some(failed_at));
+        generator.last.lock().attempt = Some(Instant::now() - RETRY_AFTER_FAILURE);
+        assert!(one_tick(generator).await.is_ok());
+        let intent = crate::operator_control::read_snapshot(&pool).await.unwrap();
+        assert_eq!(intent.requested_generation, intent.completed_generation);
+    }
+
+    #[tokio::test]
+    async fn failed_generation_acknowledgment_keeps_the_failure_cooldown() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-ack-backoff",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        crate::operator_control::request_snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE FUNCTION content.reject_snapshot_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.completed_generation > OLD.completed_generation THEN RAISE EXCEPTION 'ack unavailable'; END IF; RETURN NEW; END; $$; \
+            CREATE TRIGGER reject_snapshot_ack BEFORE UPDATE ON content.snapshot_control FOR EACH ROW EXECUTE FUNCTION content.reject_snapshot_ack();")
+            .execute(&pool).await.unwrap();
+        assert!(one_tick(generator.clone()).await.is_err());
+        let failed_at = generator.last.lock().attempt.unwrap();
+        for _ in 0..3 {
+            assert!(one_tick(generator.clone()).await.is_ok());
+            assert_eq!(generator.last.lock().attempt, Some(failed_at));
+            assert_eq!(
+                crate::operator_control::read_snapshot(&pool)
+                    .await
+                    .unwrap()
+                    .completed_generation,
+                0
+            );
+        }
+        sqlx::query("DROP TRIGGER reject_snapshot_ack ON content.snapshot_control")
+            .execute(&pool)
+            .await
+            .unwrap();
+        generator.last.lock().attempt = Some(Instant::now() - RETRY_AFTER_FAILURE);
+        assert!(one_tick(generator).await.is_ok());
+        assert_eq!(
+            crate::operator_control::read_snapshot(&pool)
+                .await
+                .unwrap()
+                .completed_generation,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_during_a_pass_remains_pending_and_a_successor_finishes_it() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let replica = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-generation-race",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        let mut command = replica.acquire().await.unwrap();
+        let first = crate::operator_control::request_snapshot(&mut command)
+            .await
+            .unwrap();
+        let mut blocked = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.deployments IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocked)
+            .await
+            .unwrap();
+        let jobs = Jobs::new();
+        jobs.spawn("snapshot-race", {
+            let generator = generator.clone();
+            move |ctx| async move { generator.tick(ctx).await }
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'content.deployments'::regclass AND NOT granted AND mode = 'AccessShareLock')",
+                ).fetch_one(&pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let second = crate::operator_control::request_snapshot(&mut command)
+            .await
+            .unwrap();
+        blocked.rollback().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !jobs
+                .report()
+                .iter()
+                .any(|j| j.name == "snapshot-race" && j.state == crate::jobs::JobState::Finished)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let after = crate::operator_control::read_snapshot(&pool).await.unwrap();
+        assert_eq!(after.completed_generation, first.requested_generation);
+        assert_eq!(after.requested_generation, second.requested_generation);
+        assert!(generator.report().requested);
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+
+        // A fresh generator has no in-memory request, but still observes the
+        // outstanding command. Its successful pass completes only that generation.
+        let successor =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        let jobs = Jobs::new();
+        jobs.spawn("snapshot-successor", move |ctx| async move {
+            successor.tick(ctx).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let state = crate::operator_control::read_snapshot(&replica)
+                    .await
+                    .unwrap();
+                if state.completed_generation == second.requested_generation {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+    }
+
+    /// The acknowledgment is a write of the pass, so it commits only while the
+    /// job's lease is the latest claim: a pass another process replaced leaves
+    /// the request pending for that process.
+    #[tokio::test]
+    async fn an_acknowledgment_after_the_lease_was_taken_again_keeps_the_request_pending() {
+        let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
+            return;
+        };
+        let node = crate::tests::support::TestNode::with_pool_settings(
+            "snapshot-ack-fenced",
+            pool.clone(),
+            crate::Settings::for_tests(),
+        )
+        .await;
+        let generator =
+            SnapshotGenerator::new(node.state.clone(), false, Settings::from_hours(6).unwrap());
+        let mut conn = pool.acquire().await.unwrap();
+        let requested = crate::operator_control::request_snapshot(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let namespace = format!("snapshot-ack-fenced-{}", std::process::id());
+        let jobs = Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                namespace: namespace.clone(),
+                keepalive: Duration::from_secs(30),
+                ..Default::default()
+            },
+        );
+        let (context_tx, context_rx) = tokio::sync::oneshot::channel();
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let mut start = Some((context_tx, go_rx, done_tx));
+        jobs.spawn_leased("snapshot-ack-fenced", {
+            let generator = generator.clone();
+            move |ctx| {
+                let start = start.take();
+                let generator = generator.clone();
+                async move {
+                    let Some((context_tx, go_rx, done_tx)) = start else {
+                        return Ok(());
+                    };
+                    context_tx.send(()).unwrap();
+                    go_rx.await.unwrap();
+                    let outcome = generator.tick(ctx).await;
+                    done_tx.send(outcome.map_err(|e| format!("{e:#}"))).unwrap();
+                    Ok(())
+                }
+            }
+        });
+        context_rx.await.unwrap();
+        let claimed = sqlx::query(
+            "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+             WHERE namespace = $1 AND name = 'snapshot-ack-fenced'",
+        )
+        .bind(&namespace)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(claimed.rows_affected(), 1);
+        go_tx.send(()).unwrap();
+        let refused = tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect_err("the stale pass acknowledges nothing");
+        assert!(refused.contains("was taken again"), "{refused}");
+        assert_eq!(
+            crate::operator_control::read_snapshot(&pool).await.unwrap(),
+            requested
+        );
+        jobs.shutdown(Duration::from_secs(2)).await;
+    }
 
     /// The old generator serialized its `SnapshotSyncDeployment` (these five
     /// fields in this order, camelCase) with `serde_json::to_string` and a
@@ -1159,5 +1594,195 @@ mod tests {
         let t = naive(1_577_836_800_123).unwrap();
         assert_eq!(t.to_string(), "2020-01-01 00:00:00.123");
         assert_eq!(t.and_utc().timestamp_millis(), 1_577_836_800_123);
+    }
+
+    /// A pass prunes only rows inside its own horizon, and none once its
+    /// lease was taken again: the window a later pass wrote stays listed.
+    #[tokio::test]
+    async fn a_prune_spares_later_windows_and_a_stale_pass_prunes_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let day = 86_400_000;
+        let horizon = SNAPSHOTS_INIT_TIMESTAMP_MS + 10 * day;
+        let window = |from: i64, to: i64| TimeRange {
+            init_timestamp: SNAPSHOTS_INIT_TIMESTAMP_MS + from * day,
+            end_timestamp: SNAPSHOTS_INIT_TIMESTAMP_MS + to * day,
+        };
+        let (kept, replaced, later) = (window(0, 7), window(7, 8), window(10, 11));
+        let seed = || async {
+            for w in [&kept, &replaced, &later] {
+                sqlx::query(
+                    "INSERT INTO content.snapshots
+                         (hash, init_timestamp, end_timestamp, replaced_hashes, number_of_entities, generation_time)
+                     VALUES ('h', $1, $2, '{}', 0, timezone('UTC', now()))
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(naive(w.init_timestamp).unwrap())
+                .bind(naive(w.end_timestamp).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let rows = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM content.snapshots")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        seed().await;
+        let pruned = prune_outside(&pool, std::slice::from_ref(&kept), horizon, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            pruned, 1,
+            "the window past the pass's horizon is a later pass's"
+        );
+        assert_eq!(rows().await, 2);
+
+        seed().await;
+        let namespace = format!("snapshot-prune-{}", std::process::id());
+        let jobs = Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                namespace: namespace.clone(),
+                ..Default::default()
+            },
+        );
+        let guard = jobs
+            .leases()
+            .unwrap()
+            .try_acquire("content-snapshots")
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query(
+            "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1",
+        )
+        .bind(&namespace)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = prune_outside(
+            &pool,
+            std::slice::from_ref(&kept),
+            horizon,
+            Some(guard.fence()),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("was taken again"), "{refused}");
+        assert_eq!(rows().await, 3, "the stale pass deleted nothing");
+        jobs.shutdown(Duration::from_secs(2)).await;
+    }
+
+    /// A window waiting behind the deleter repair's rows lock holds no store lock: an unlink batch
+    /// takes the exclusive side meanwhile, and the window is written once the repair ends.
+    #[tokio::test]
+    async fn a_window_waiting_for_the_rows_lock_leaves_the_store_lock_free() {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+        crate::tests::support::require_test_db!(
+            Some(db) = OwnedDatabase::new("snapshot-rows", Schema::Full, 4).await
+        );
+        let (storage, root) = crate::sync_test_support::temp_storage("snapshot-rows").await;
+        let _root = crate::sync_test_support::RemoveOnDrop(root);
+        let window = TimeRange {
+            init_timestamp: 0,
+            end_timestamp: 86_400_000,
+        };
+
+        let mut repair = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SNAPSHOT_ROWS_LOCK)
+            .execute(&mut *repair)
+            .await
+            .unwrap();
+        let generating = tokio::spawn({
+            let (pool, storage) = (db.pool.clone(), storage.clone());
+            async move { generate_window(&pool, &storage, window, None).await }
+        });
+        let waiting = || async {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE locktype = 'advisory' AND mode = 'ShareLock' AND NOT granted
+                   AND (classid::bigint << 32 | objid::bigint) = $1)",
+            )
+            .bind(SNAPSHOT_ROWS_LOCK)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        while !waiting().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let unlinking =
+            crate::storage::gc::lock_store_exclusive_within(&db.pool, Duration::from_secs(1))
+                .await
+                .expect("the waiting window holds no store lock");
+        unlinking.rollback().await.unwrap();
+
+        repair.rollback().await.unwrap();
+        let written = generating.await.unwrap().unwrap();
+        assert!(storage.exist(&written.hash).await.unwrap());
+    }
+
+    /// A window's file is checked again under the shared store lock with its row: an unlink batch
+    /// holding the exclusive side when the file was stored (removing an old orphan with the same
+    /// hash) holds the row back, and the file is stored again once the batch ends.
+    #[tokio::test]
+    async fn a_window_file_an_unlink_batch_removed_is_stored_again_with_its_row() {
+        use crate::db::scratch::{OwnedDatabase, Schema};
+        // Its own database: the store lock is per database, and no other test may hold it.
+        crate::tests::support::require_test_db!(
+            Some(db) = OwnedDatabase::new("snapshot-lock", Schema::Full, 4).await
+        );
+        let (storage, root) = crate::sync_test_support::temp_storage("snapshot-lock").await;
+        let _root = crate::sync_test_support::RemoveOnDrop(root);
+        let window = TimeRange {
+            init_timestamp: 0,
+            end_timestamp: 86_400_000,
+        };
+
+        let unlinking = crate::storage::gc::lock_store_exclusive(&db.pool)
+            .await
+            .unwrap();
+        let generating = tokio::spawn({
+            let (pool, storage) = (db.pool.clone(), storage.clone());
+            async move { generate_window(&pool, &storage, window, None).await }
+        });
+        while crate::tests::support::store_lock_waiters(&db.pool, "ShareLock")
+            .await
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM content.snapshots")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0, "no row while the batch holds the lock");
+        let mut stored = Vec::new();
+        let mut ids = storage.all_file_ids(None);
+        while let Some(id) = ids.next().await.unwrap() {
+            stored.push(id);
+        }
+        let [hash] = stored.as_slice() else {
+            panic!("one window file: {stored:?}");
+        };
+        storage.delete_strict(hash).await.unwrap();
+        unlinking.rollback().await.unwrap();
+
+        let written = generating.await.unwrap().unwrap();
+        assert_eq!(&written.hash, hash);
+        assert!(storage.exist(hash).await.unwrap(), "stored again");
+        let named: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM content.snapshots WHERE hash = $1")
+                .bind(hash)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(named, 1);
     }
 }

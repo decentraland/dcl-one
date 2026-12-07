@@ -1,17 +1,19 @@
-//! What `serve` hands Shop from Social, Shop's answer Comms asks for, the
-//! live participants Comms gives Explore, Shop's LAND listings Explore's
-//! map grid reads and Shop's catalogue Social's first-wear notices read:
-//! those crates build without each other, so these wrappers connect them
-//! here.
+//! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
+//! asks for, the live participants Comms gives Explore, Shop's LAND listings
+//! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
+//! route and Shop's catalogue Social's first-wear notices read: those crates
+//! build without each other, so these wrappers connect them here.
 
 use std::sync::Arc;
 
+use crate::explore::api::registry::{WorldLayout, WorldLayouts};
 use crate::shared::identity::Address;
 use crate::shared::notifications::SendFailure;
-use crate::{comms, explore, shop, social};
+use crate::{builder, comms, content, explore, shop, social, worlds};
+use comms::gatekeeper::events::{RoomEventReceiver, RoomEventReceivers};
 
-/// Fan out durable room input. Both receivers deduplicate the webhook ID,
-/// so a failed second write is safe to retry after the first has committed.
+/// Route durable room input to its named admitted owner. Each owner applies its
+/// existing idempotency rules if a write commits before Comms checkpoints it.
 pub(super) struct CreditsRoomEvents {
     pub(super) credits: shop::credits::SharedState,
     pub(super) events_mirror: Option<String>,
@@ -20,13 +22,32 @@ pub(super) struct CreditsRoomEvents {
 
 #[async_trait::async_trait]
 impl comms::gatekeeper::events::RoomEventStore for CreditsRoomEvents {
+    fn receivers(&self) -> RoomEventReceivers {
+        RoomEventReceivers {
+            badges: self
+                .badges
+                .as_ref()
+                .is_some_and(|store| store.receivers().badges),
+            credits: self.credits.settings.writes_enabled,
+        }
+    }
+
     async fn store_room_event(
         &self,
         event: &comms::protocol::bus::room_events::RoomEvent,
+        receiver: RoomEventReceiver,
     ) -> anyhow::Result<()> {
         use comms::protocol::bus::room_events::{RoomEventKind, RoomType};
-        if let Some(badges) = &self.badges {
-            badges.store_room_event(event).await?;
+        anyhow::ensure!(
+            self.receivers().contains(receiver),
+            "Required room receiver is disabled"
+        );
+        if receiver == RoomEventReceiver::Badges {
+            let badges = self
+                .badges
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Badge receiver is disabled"))?;
+            return badges.store_room_event(event, receiver).await;
         }
         let world = match event.room_type() {
             RoomType::World => true,
@@ -71,6 +92,136 @@ impl explore::places::live::Participants for CommsParticipants {
     }
 }
 
+/// The worlds core's layout of a world, for Explore's Registry world manifest.
+pub(super) struct WorldsLayouts(pub(super) worlds::core::SharedState);
+
+impl WorldLayouts for WorldsLayouts {
+    fn layout<'a>(
+        &'a self,
+        world: &'a str,
+        denylist: &'a content::Denylist,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<WorldLayout>>> {
+        Box::pin(async move {
+            let layout = worlds::core::manifest::registry_layout(&self.0, world, denylist)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            Ok(layout.map(|manifest| WorldLayout {
+                parcels: manifest.parcels,
+                spawn: manifest.spawn_coordinates,
+            }))
+        })
+    }
+}
+
+/// Shop's refusal as the map's.
+fn land_market_error(
+    e: shop::market::land_map::LandMarketError,
+) -> explore::api::map::LandMarketError {
+    use explore::api::map::LandMarketError as Map;
+    use shop::market::land_map::LandMarketError as Shop;
+    match e {
+        Shop::Unready(source, why) => Map::Unready(source, why),
+        Shop::Failed(e) => Map::Failed(e),
+    }
+}
+
+/// Shop's LAND market rows as the map's.
+fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::LandMarketSnapshot {
+    use explore::api::map::build;
+    use shop::market::land_map;
+    // Every field named on both sides: one added to either fails to build.
+    let land_map::LandMarket {
+        orders,
+        trades,
+        rentals,
+        data,
+    } = m;
+    build::LandMarketSnapshot {
+        orders: orders
+            .into_iter()
+            .map(|o| {
+                let land_map::LandOrder {
+                    contract_address,
+                    token_id,
+                    open,
+                    seller,
+                    price,
+                    expires_at_ms,
+                    created_at,
+                    updated_at,
+                } = o;
+                build::LandOrder {
+                    contract_address,
+                    token_id,
+                    open,
+                    seller,
+                    price,
+                    expires_at_ms,
+                    created_at,
+                    updated_at,
+                }
+            })
+            .collect(),
+        trades: trades
+            .into_iter()
+            .map(|t| {
+                let land_map::LandTrade {
+                    id,
+                    contract_address,
+                    token_id,
+                    signer,
+                    price,
+                    created_at_ms,
+                } = t;
+                build::LandTrade {
+                    id,
+                    contract_address,
+                    token_id,
+                    signer,
+                    price,
+                    created_at_ms,
+                }
+            })
+            .collect(),
+        rentals: rentals
+            .into_iter()
+            .map(|r| {
+                let land_map::LandRental {
+                    contract_address,
+                    token_id,
+                    expiration_ms,
+                    updated_at_ms,
+                    periods,
+                } = r;
+                build::LandRental {
+                    contract_address,
+                    token_id,
+                    expiration_ms,
+                    updated_at_ms,
+                    periods,
+                }
+            })
+            .collect(),
+        data: data
+            .into_iter()
+            .map(|d| {
+                let land_map::LandData {
+                    contract_address,
+                    token_id,
+                    name,
+                    updated_at,
+                } = d;
+                build::LandData {
+                    contract_address,
+                    token_id,
+                    name,
+                    updated_at,
+                }
+            })
+            .collect(),
+    }
+}
+
 /// Shop's LAND and Estate orders, trades, names and rentals as the map
 /// grid's [`explore::api::map::LandMarket`].
 pub(super) struct ShopLandMarket(pub(super) Arc<shop::market::MarketplaceState>);
@@ -87,107 +238,70 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         'a,
         Result<explore::api::map::LandMarketSnapshot, explore::api::map::LandMarketError>,
     > {
+        use shop::market::land_map;
+        Box::pin(async move {
+            land_map::land_market(&self.0, conn, chain_id, land, estate, now)
+                .await
+                .map(market_snapshot)
+                .map_err(land_market_error)
+        })
+    }
+
+    fn snapshot_since<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        chain_id: i64,
+        land: &'a str,
+        estate: &'a str,
+        now: chrono::DateTime<chrono::Utc>,
+        held: Option<explore::api::map::build::MarketGeneration>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<explore::api::map::build::LandMarketRead, explore::api::map::LandMarketError>,
+    > {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let m = land_map::land_market(&self.0, conn, chain_id, land, estate, now)
-                .await
-                .map_err(|e| match e {
-                    land_map::LandMarketError::Unready(source, why) => {
-                        build::LandMarketError::Unready(source, why)
-                    }
-                    land_map::LandMarketError::Failed(e) => build::LandMarketError::Failed(e),
-                })?;
-            // Every field named on both sides: one added to either fails to build.
-            let land_map::LandMarket {
+            let held = held.map(|g| {
+                let build::MarketGeneration {
+                    rewrites,
+                    orders,
+                    data,
+                } = g;
+                land_map::LandMarketGeneration {
+                    rewrites,
+                    orders,
+                    data,
+                }
+            });
+            let land_map::LandMarketDelta {
+                complete,
+                rows,
+                generation,
+            } = land_map::land_market_since(
+                &self.0,
+                conn,
+                chain_id,
+                land,
+                estate,
+                now,
+                held.as_ref(),
+            )
+            .await
+            .map_err(land_market_error)?;
+            let land_map::LandMarketGeneration {
+                rewrites,
                 orders,
-                trades,
-                rentals,
                 data,
-            } = m;
-            Ok(build::LandMarketSnapshot {
-                orders: orders
-                    .into_iter()
-                    .map(|o| {
-                        let land_map::LandOrder {
-                            contract_address,
-                            token_id,
-                            open,
-                            seller,
-                            price,
-                            expires_at_ms,
-                            created_at,
-                            updated_at,
-                        } = o;
-                        build::LandOrder {
-                            contract_address,
-                            token_id,
-                            open,
-                            seller,
-                            price,
-                            expires_at_ms,
-                            created_at,
-                            updated_at,
-                        }
-                    })
-                    .collect(),
-                trades: trades
-                    .into_iter()
-                    .map(|t| {
-                        let land_map::LandTrade {
-                            id,
-                            contract_address,
-                            token_id,
-                            signer,
-                            price,
-                            created_at_ms,
-                        } = t;
-                        build::LandTrade {
-                            id,
-                            contract_address,
-                            token_id,
-                            signer,
-                            price,
-                            created_at_ms,
-                        }
-                    })
-                    .collect(),
-                rentals: rentals
-                    .into_iter()
-                    .map(|r| {
-                        let land_map::LandRental {
-                            contract_address,
-                            token_id,
-                            expiration_ms,
-                            updated_at_ms,
-                            periods,
-                        } = r;
-                        build::LandRental {
-                            contract_address,
-                            token_id,
-                            expiration_ms,
-                            updated_at_ms,
-                            periods,
-                        }
-                    })
-                    .collect(),
-                data: data
-                    .into_iter()
-                    .map(|d| {
-                        let land_map::LandData {
-                            contract_address,
-                            token_id,
-                            name,
-                            updated_at,
-                        } = d;
-                        build::LandData {
-                            contract_address,
-                            token_id,
-                            name,
-                            updated_at,
-                        }
-                    })
-                    .collect(),
+            } = generation;
+            Ok(build::LandMarketRead {
+                complete,
+                rows: market_snapshot(rows),
+                generation: Some(build::MarketGeneration {
+                    rewrites,
+                    orders,
+                    data,
+                }),
             })
         })
     }
@@ -209,13 +323,32 @@ impl explore::api::map::LandMarket for ShopLandMarket {
             let land_map::LandMarketMarks { ready, marks } =
                 land_map::land_market_marks(&self.0, conn, chain_id, land, estate, now)
                     .await
-                    .map_err(|e| match e {
-                        land_map::LandMarketError::Unready(source, why) => {
-                            build::LandMarketError::Unready(source, why)
-                        }
-                        land_map::LandMarketError::Failed(e) => build::LandMarketError::Failed(e),
-                    })?;
+                    .map_err(land_market_error)?;
             Ok(build::Marks { ready, marks })
+        })
+    }
+
+    fn parcel_data<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        chain_id: i64,
+        land: &'a str,
+        token_id: &'a str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Option<explore::api::map::ParcelData>, explore::api::map::LandMarketError>,
+    > {
+        use explore::api::map::build;
+        use shop::market::land_map;
+        Box::pin(async move {
+            let data = land_map::parcel_data(conn, chain_id, land, token_id, now)
+                .await
+                .map_err(land_market_error)?;
+            Ok(data.map(|d| {
+                let land_map::ParcelData { name, description } = d;
+                build::ParcelData { name, description }
+            }))
         })
     }
 }
@@ -277,6 +410,94 @@ pub(super) struct ShopNameOwners(pub(super) Arc<shop::market::MarketplaceState>)
 impl comms::interfaces::NameOwnerReader for ShopNameOwners {
     async fn name_owner(&self, name: &str) -> Result<Option<Address>, String> {
         self.0.name_owner(name).await
+    }
+}
+
+/// Builder's publication fee as what a publication paid with Shop credits
+/// costs and whose it is.
+pub(super) struct BuilderPublications(pub(super) builder::SharedState);
+
+#[async_trait::async_trait]
+impl shop::credits::publication::Publications for BuilderPublications {
+    async fn quote(
+        &self,
+        signer: &crate::shared::signed_fetch::Signer,
+        data: &[u8],
+    ) -> Result<shop::credits::publication::PublicationQuote, shop::credits::errors::ApiError> {
+        use shop::credits::errors::ApiError;
+        let fee = builder::publication_fee::for_call(&self.0, signer, data)
+            .await
+            .map_err(publication_refusal)?;
+        let contract = shop::EvmAddress::parse(&fee.contract)
+            .map_err(|e| ApiError::Internal(format!("the collection's contract: {e}")))?;
+        Ok(shop::credits::publication::PublicationQuote {
+            contract,
+            usd_cents: fee.usd_cents,
+            mana_wei: fee.mana_wei,
+        })
+    }
+}
+
+/// A builder refusal as the credits route answers it: each status stays
+/// itself, so a collection the node is already publishing reaches the app as
+/// locked rather than as a conflict it can only call generic.
+fn publication_refusal(refusal: builder::http::ApiError) -> shop::credits::errors::ApiError {
+    use shop::credits::errors::ApiError;
+    let message = refusal.to_string();
+    match refusal.status() {
+        400 => ApiError::bad_request(message),
+        401 | 403 => ApiError::forbidden(message),
+        404 => ApiError::not_found(message),
+        409 => ApiError::conflict(message),
+        423 => ApiError::locked(message),
+        429 | 503 => ApiError::service_unavailable(message),
+        _ => ApiError::Internal(message),
+    }
+}
+
+#[cfg(test)]
+mod publication_refusal_tests {
+    use super::*;
+    use builder::http::{ApiError as BuilderError, Subject};
+
+    /// Each refusal the fee reader can answer keeps its status on the way to
+    /// the credits route, so the app tells a locked collection, a conflict
+    /// and a source it must wait for apart.
+    #[test]
+    fn a_builder_refusal_keeps_its_status_for_the_credits_route() {
+        for (case, refusal, status) in [
+            (
+                "a collection the node is publishing",
+                BuilderError::locked_subject(Subject::Collection, "c1", "published"),
+                423,
+            ),
+            (
+                "a price the chain gave that is not a number",
+                BuilderError::service_unavailable("The price of the rarity rare is not a number."),
+                503,
+            ),
+            (
+                "a call that is not a publication",
+                BuilderError::bad_request("The call is not a publication"),
+                400,
+            ),
+            (
+                "another wallet's draft",
+                BuilderError::forbidden("The publication names another wallet as its creator"),
+                403,
+            ),
+            (
+                "no collection of the signer's",
+                BuilderError::not_found("No collection of yours publishes with this call"),
+                404,
+            ),
+        ] {
+            assert_eq!(
+                publication_refusal(refusal).status().as_u16(),
+                status,
+                "{case}"
+            );
+        }
     }
 }
 
@@ -355,6 +576,87 @@ mod credits_revenue_events_tests {
 }
 
 #[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use alloy_sol_types::SolCall;
+
+    use super::BuilderPublications;
+    use crate::shared::signed_fetch::test_support::signer;
+    use crate::shop::credits::errors::ApiError;
+    use crate::shop::credits::publication::{Publications, createCollectionCall};
+    use crate::{builder, http, storage};
+
+    const CREATOR: &str = "0x00000000000000000000000000000000000000c1";
+
+    async fn publications(pool: sqlx::PgPool) -> BuilderPublications {
+        let dir = std::env::temp_dir().join(format!(
+            "catalyst-publication-fee-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let storage = Arc::new(storage::Storage::from_config(&dir).await.unwrap());
+        BuilderPublications(Arc::new(
+            builder::State::new(
+                pool,
+                storage.clone(),
+                storage.denylist().clone(),
+                http::Outbound::for_tests(),
+                http::Outbound::for_tests(),
+                None,
+                None,
+                std::sync::Arc::default(),
+                builder::Settings::default(),
+            )
+            .unwrap(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn shop_is_refused_a_publication_the_builder_refuses_with_the_builders_reason() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let builder = publications(pool).await;
+
+        let refused = builder
+            .quote(&signer(CREATOR), &[0u8; 7])
+            .await
+            .expect_err("bytes that are no createCollection arguments");
+        assert!(matches!(refused, ApiError::BadRequest(_)), "{refused:?}");
+
+        let network = builder::network::POLYGON;
+        let unknown = createCollectionCall {
+            forwarder: network.forwarder.parse().unwrap(),
+            factory: network.collection_factory.parse().unwrap(),
+            salt: Default::default(),
+            name: "No such draft".into(),
+            symbol: "DCL-NSCHDRFT".into(),
+            baseURI: network.base_uri.into(),
+            creator: CREATOR.parse().unwrap(),
+            items: Vec::new(),
+        };
+        let refused = builder
+            .quote(&signer(CREATOR), &unknown.abi_encode()[4..])
+            .await
+            .expect_err("a publication without items");
+        assert!(matches!(refused, ApiError::BadRequest(_)), "{refused:?}");
+
+        let mut one_item = unknown.clone();
+        one_item.items = vec![crate::shop::credits::publication::PublicationItem {
+            rarity: "common".into(),
+            price: Default::default(),
+            beneficiary: Default::default(),
+            metadata: "1:w:Hat::hat:BaseMale".into(),
+        }];
+        let refused = builder
+            .quote(&signer(CREATOR), &one_item.abi_encode()[4..])
+            .await
+            .expect_err("a publication of no stored draft");
+        assert!(matches!(refused, ApiError::NotFound(_)), "{refused:?}");
+    }
+}
+
+#[cfg(test)]
 mod credits_room_event_tests {
     use super::*;
     use axum::{
@@ -371,19 +673,25 @@ mod credits_room_event_tests {
             gatekeeper, rooms,
             world_identity::{RealmId, WorldName},
         };
-        let Some(db) = OwnedDatabase::new("credits_room_events", Schema::Full, 4).await else {
-            return;
-        };
-        let pool = &db.pool;
-        let owner = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let world = WorldName::parse("party.dcl.eth").unwrap();
-        let room = rooms::worlds_service_world_room(&world);
-        sqlx::query("INSERT INTO credits.wallets(address,has_started_program) VALUES($1,true)")
-            .bind(owner)
-            .execute(pool)
-            .await
-            .unwrap();
-        sqlx::raw_sql(
+        for admitted in [
+            RoomEventReceivers::ALL,
+            RoomEventReceivers::BADGES,
+            RoomEventReceivers::CREDITS,
+            RoomEventReceivers::default(),
+        ] {
+            let Some(db) = OwnedDatabase::new("credits_room_events", Schema::Full, 4).await else {
+                return;
+            };
+            let pool = &db.pool;
+            let owner = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let world = WorldName::parse("party.dcl.eth").unwrap();
+            let room = rooms::worlds_service_world_room(&world);
+            sqlx::query("INSERT INTO credits.wallets(address,has_started_program) VALUES($1,true)")
+                .bind(owner)
+                .execute(pool)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
             "INSERT INTO credits.seasons(id,name,start_date,end_date,max_mana_wei)
              VALUES (1,'Test',timezone('UTC',now())-interval '1 day',timezone('UTC',now())+interval '1 day',0);
              INSERT INTO credits.season_goals(season_id,goal_id,title,thumbnail,total_steps,reward_wei,start_week,end_week)
@@ -400,85 +708,155 @@ mod credits_room_event_tests {
         .await
         .unwrap();
 
-        let outbound = crate::http::Outbound::for_tests();
-        let credits = Arc::new(shop::credits::State::new(
-            pool.clone(),
-            outbound.clone(),
-            shop::credits::Settings::for_tests(),
-            shop::credits::Sources {
-                market: None,
-                price: None,
-                economy: None,
-            },
-            None,
-        ));
-        let settings = gatekeeper::Settings::for_tests();
-        let body = serde_json::to_vec(&serde_json::json!({
+            if admitted == RoomEventReceivers::BADGES {
+                sqlx::query("ALTER TABLE social.presence_events ADD CONSTRAINT reject_badge_event CHECK(false)").execute(pool).await.unwrap();
+            }
+
+            let outbound = crate::http::Outbound::for_tests();
+            let settings = gatekeeper::Settings::for_tests();
+            let body = serde_json::to_vec(&serde_json::json!({
             "id": "EV_retry", "createdAt": chrono::Utc::now().timestamp(), "event": "participant_joined",
             "room": {"name": room}, "participant": {"identity": owner, "sid": "PA_one", "metadata": "{}"}
         })).unwrap();
-        let auth = gatekeeper::webhook::test_support::webhook_jwt(
-            &body,
-            &settings.livekit.api_key,
-            &settings.livekit.api_secret,
-        );
-        let node = gatekeeper::CommsState::new(
-            pool.clone(),
-            outbound,
-            settings,
-            None,
-            None,
-            Arc::new(StubPolicy::default()),
-            Arc::new(StubScenes {
-                room: Ok(rooms::ResolvedRoom {
-                    room,
-                    realm: RealmId::World(world),
-                    scene_id: None,
-                    deployment: None,
-                }),
-                scene: Ok(None),
-            }),
-            Arc::new(comms::presence::Presence::new()),
-            Arc::new(StubDirectory::default()),
-        )
-        .with_room_event_store(Arc::new(CreditsRoomEvents {
-            credits,
-            events_mirror: None,
-            badges: Some(Arc::new(social::badges::presence::EventSink::new(
-                pool.clone(),
-                Default::default(),
-            ))),
-        }));
-        let app = gatekeeper::router(Arc::new(node));
-        let post = || {
-            app.clone().oneshot(
-                Request::post("/livekit-webhook")
-                    .header("authorization", &auth)
-                    .header("content-type", "application/webhook+json")
-                    .body(Body::from(body.clone()))
-                    .unwrap(),
-            )
-        };
-        assert_eq!(
-            post().await.unwrap().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        let facts = || {
-            sqlx::query_as::<_, (i64, i64)>(
-                "SELECT (SELECT count(*) FROM social.presence_events),
+            let auth = gatekeeper::webhook::test_support::webhook_jwt(
+                &body,
+                &settings.livekit.api_key,
+                &settings.livekit.api_secret,
+            );
+            let make_app = |pool: sqlx::PgPool, enabled: RoomEventReceivers| {
+                let mut credit_settings = shop::credits::Settings::for_tests();
+                credit_settings.writes_enabled = enabled.credits;
+                let credits = Arc::new(shop::credits::State::new(
+                    pool.clone(),
+                    outbound.clone(),
+                    credit_settings,
+                    shop::credits::Sources {
+                        market: None,
+                        price: None,
+                        economy: None,
+                    },
+                    None,
+                ));
+                let mut node = gatekeeper::CommsState::new(
+                    pool.clone(),
+                    outbound.clone(),
+                    settings.clone(),
+                    None,
+                    None,
+                    Arc::new(StubPolicy::default()),
+                    Arc::new(StubScenes {
+                        room: Ok(rooms::ResolvedRoom {
+                            room: room.clone(),
+                            realm: RealmId::World(world.clone()),
+                            scene_id: None,
+                            deployment: None,
+                        }),
+                        scene: Ok(None),
+                    }),
+                    Arc::new(comms::presence::Presence::new()),
+                    Arc::new(StubDirectory::default()),
+                );
+                let badges = enabled.badges.then(|| {
+                    Arc::new(social::badges::presence::EventSink::new(
+                        pool.clone(),
+                        Default::default(),
+                    )) as Arc<dyn gatekeeper::events::RoomEventStore>
+                });
+                node.room_event_store = if enabled.credits {
+                    Some(Arc::new(CreditsRoomEvents {
+                        credits,
+                        events_mirror: None,
+                        badges,
+                    })
+                        as Arc<dyn gatekeeper::events::RoomEventStore>)
+                } else {
+                    badges
+                };
+                gatekeeper::router(Arc::new(node))
+            };
+            let app = make_app(pool.clone(), admitted);
+            let post = |app: &axum::Router| {
+                app.clone().oneshot(
+                    Request::post("/livekit-webhook")
+                        .header("authorization", &auth)
+                        .header("content-type", "application/webhook+json")
+                        .body(Body::from(body.clone()))
+                        .unwrap(),
+                )
+            };
+            assert_eq!(
+                post(&app).await.unwrap().status(),
+                if admitted == RoomEventReceivers::default() {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            );
+            let facts = || {
+                sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT (SELECT count(*) FROM social.presence_events),
                         (SELECT count(*) FROM credits.goal_room_events)",
-            )
-            .fetch_one(pool)
-        };
-        assert_eq!(facts().await.unwrap(), (1, 0));
-        sqlx::query("ALTER TABLE credits.goal_room_events DROP CONSTRAINT reject_goal_event")
-            .execute(pool)
-            .await
-            .unwrap();
-        assert_eq!(post().await.unwrap().status(), StatusCode::OK);
-        assert_eq!(post().await.unwrap().status(), StatusCode::OK);
-        assert_eq!(facts().await.unwrap(), (1, 1));
-        db.drop().await;
+                )
+                .fetch_one(pool)
+            };
+            assert_eq!(
+                facts().await.unwrap(),
+                (i64::from(admitted == RoomEventReceivers::ALL), 0)
+            );
+            sqlx::query("ALTER TABLE credits.goal_room_events DROP CONSTRAINT reject_goal_event")
+                .execute(pool)
+                .await
+                .unwrap();
+            if admitted == RoomEventReceivers::BADGES {
+                sqlx::query(
+                    "ALTER TABLE social.presence_events DROP CONSTRAINT reject_badge_event",
+                )
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+            drop(app);
+            let replica_pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(pool.connect_options().as_ref().clone())
+                .await
+                .unwrap();
+            let none = make_app(replica_pool.clone(), RoomEventReceivers::default());
+            assert_eq!(
+                post(&none).await.unwrap().status(),
+                if admitted == RoomEventReceivers::default() {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            );
+            sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(pool).await.unwrap();
+            let badges = make_app(replica_pool.clone(), RoomEventReceivers::BADGES);
+            assert_eq!(
+                post(&badges).await.unwrap().status(),
+                if admitted.credits {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                }
+            );
+            sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(pool).await.unwrap();
+            let credits_only = make_app(replica_pool.clone(), RoomEventReceivers::CREDITS);
+            assert_eq!(post(&credits_only).await.unwrap().status(), StatusCode::OK);
+            let restarted = make_app(replica_pool.clone(), RoomEventReceivers::ALL);
+            assert_eq!(post(&restarted).await.unwrap().status(), StatusCode::OK);
+            assert_eq!(post(&restarted).await.unwrap().status(), StatusCode::OK);
+            let bits = i16::from(admitted.badges) | (i16::from(admitted.credits) << 1);
+            let progress:(i16,i16,bool)=sqlx::query_as("SELECT required_receivers,accepted_receivers,completed FROM social.livekit_webhook_events WHERE event_id='EV_retry'").fetch_one(pool).await.unwrap();
+            assert_eq!(progress, (bits, bits, true));
+            drop((none, badges, credits_only, restarted));
+            replica_pool.close().await;
+            assert_eq!(
+                facts().await.unwrap(),
+                (i64::from(admitted.badges), i64::from(admitted.credits))
+            );
+            db.drop().await;
+        }
     }
 }
 

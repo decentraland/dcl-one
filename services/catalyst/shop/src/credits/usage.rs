@@ -42,7 +42,8 @@
 //! is ready (503 envelope naming this source otherwise), and the expiry
 //! sweep never expires a pledge whose `expires_at` is past the index's
 //! `folded_block_time` (the reservation holds until the chain has been read
-//! past the credit's expiry).
+//! past the credit's expiry; a node without the index reads nothing, so it
+//! expires no pledge).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -168,6 +169,10 @@ pub enum IndexError {
     Malformed(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode the log at block {block} index {index}: {detail}")]
     Decode {
         block: i64,
@@ -387,22 +392,27 @@ pub async fn ensure_cursor(
     Ok(row)
 }
 
-/// Advances the cursor of `contract`'s log. A cursor rebound to another
-/// manager meanwhile is not this pass's: no row matches, and the window's
-/// transaction rolls back.
+/// Advances the cursor of `contract`'s log from `previous`, the block the
+/// window was read on top of, to `block`. A cursor rebound to another manager
+/// meanwhile is not this pass's, and neither is one that no longer stands at
+/// `previous` (a replay rewound it, or another pass advanced it: committing
+/// the window would leave usages between the two unread): no row matches,
+/// and the window's transaction rolls back.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     chain_id: i64,
     contract: &str,
+    previous: i64,
     block: i64,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE credits.usage_index_cursor SET last_block = $2, updated_at = timezone('UTC', now()) \
-         WHERE chain_id = $1 AND contract = $3",
+         WHERE chain_id = $1 AND contract = $3 AND last_block = $4",
     )
     .bind(chain_id)
     .bind(block)
     .bind(contract)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -449,8 +459,8 @@ pub async fn begin_replay(
 
 /// Publishes a completed fold on the row whose `last_block` is the block
 /// the fold covered and whose history was replayed in full.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     chain_id: i64,
     contract: &str,
     through: BlockRef,
@@ -534,6 +544,18 @@ pub async fn fold(
     through: i64,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
     super::settlement::settle(credits, chain_id, contract, since, through).await
+}
+
+/// [`fold`] under the index job's lease (`settlement::settle_fenced`).
+async fn fold_fenced(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    since: i64,
+    through: i64,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    super::settlement::settle_fenced(credits, chain_id, contract, since, through, fence).await
 }
 
 /// What one pass did; the job trace and the tests read it.
@@ -688,7 +710,19 @@ impl UsageIndex {
             let upper_col = block_column(upper)?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, chain_id, &usages).await?;
-            set_cursor(&mut tx, chain_id, contract, upper_col).await?;
+            set_cursor(
+                &mut tx,
+                chain_id,
+                contract,
+                block_column(next)? - 1,
+                upper_col,
+            )
+            .await?;
+            // Last before the commit: a pass whose lease another process
+            // took commits nothing ([`crate::jobs::Fence::check`]).
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
             tx.commit().await?;
             outcome.usages_written += written;
             outcome.indexed_to = upper_col;
@@ -842,12 +876,13 @@ impl UsageIndex {
         }
         let target_col = block_column(target)?;
         let since = row.folded_block.unwrap_or(-1).min(target_col);
-        let diffs = fold(
+        let diffs = fold_fenced(
             &self.credits,
             settings.chain_id,
             contract,
             since,
             target_col,
+            ctx.and_then(JobContext::fence),
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
@@ -885,10 +920,20 @@ impl UsageIndex {
         } else {
             block_at(&rpc, target).await.context("the target block")?
         };
-        outcome.published =
-            mark_folded(&self.pool, settings.chain_id, contract, through, Utc::now())
-                .await
-                .context("publishing the fold")?;
+        // The publication commits under the fence too: a pass that lost its
+        // lease does not open the authorize lane on its own reading.
+        outcome.published = async {
+            let mut tx = self.pool.begin().await?;
+            let published =
+                mark_folded(&mut *tx, settings.chain_id, contract, through, Utc::now()).await?;
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, IndexError>(published)
+        }
+        .await
+        .context("publishing the fold")?;
         if !outcome.published {
             tracing::warn!(
                 chain_id = settings.chain_id,
@@ -906,10 +951,16 @@ impl UsageIndex {
     }
 }
 
-/// The expiry bound of `credits.authorizations`: `$now`, or with the index
-/// configured the chain time it has folded through (never a pledge whose
-/// expiry the chain has not been read past; `-infinity` before a first
-/// fold). Spliced into the sweep statements with the chain as `$chain`.
+/// The expiry bound of `credits.authorizations`: the chain time the
+/// CreditUsed index of `$chain` has folded through, never past `$now`.
+/// Spliced into the sweep statements.
+///
+/// A signed credit can be used on chain until its expiry whatever this
+/// database says, so a pledge stays held until the index has read past that
+/// expiry. Nothing else stands in for that reading: the bound is `-infinity`
+/// before a first fold, while a replay rebuilds the fold, and on a node with
+/// no index configured (`$chain` NULL), so no pledge is ever released by the
+/// clock alone. It is released once an index folds past it.
 ///
 /// The fold only speaks for its own manager's log. A credit signed for
 /// another manager (`credits.authorizations.contract`, kept from before a
@@ -918,10 +969,10 @@ impl UsageIndex {
 /// it is settled against that manager's log or released by hand.
 pub(crate) fn expiry_bound_sql(now_param: &str, chain_param: &str) -> String {
     format!(
-        "LEAST({now_param}, CASE WHEN {chain_param}::bigint IS NULL THEN {now_param} ELSE \
+        "LEAST({now_param}, \
          COALESCE((SELECT c.folded_block_time FROM credits.usage_index_cursor c WHERE c.chain_id = {chain_param}::bigint \
                    AND (credits.authorizations.contract IS NULL OR c.contract = credits.authorizations.contract)), \
-                  '-infinity'::timestamp) END)"
+                  '-infinity'::timestamp))"
     )
 }
 

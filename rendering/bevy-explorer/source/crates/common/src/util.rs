@@ -479,13 +479,23 @@ pub fn camera_to_render_layers<'a>(
     })
 }
 
+/// The User-Agent every client of this engine sends, scene fetch and WebSocket included.
+pub const USER_AGENT: &str = "DCLExplorer/0.1";
+
+/// `host` without the brackets of an IPv6 literal.
+pub fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 // convenient non-pooled client use for infrequent requests
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reqwest_client() -> reqwest::Client {
     platform::http_client_builder()
         .timeout(std::time::Duration::from_secs(5))
         .use_native_tls()
-        .user_agent("DCLExplorer/0.1")
+        .user_agent(USER_AGENT)
         .build()
         .unwrap()
 }
@@ -493,7 +503,7 @@ pub fn reqwest_client() -> reqwest::Client {
 #[cfg(target_arch = "wasm32")]
 pub fn reqwest_client() -> reqwest::Client {
     platform::http_client_builder()
-        .user_agent("DCLExplorer/0.1")
+        .user_agent(USER_AGENT)
         .build()
         .unwrap()
 }
@@ -678,32 +688,18 @@ pub fn is_loopback_url(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|url| url.is_loopback())
 }
 
-/// Replace every `access_token` query value with `REDACTED`, keeping the rest of the text: a
-/// LiveKit room url carries its credential there, and neither scenes nor logs may see it. A value
-/// ends at `&` or at anything that closes it in `Debug` output (a quote, bracket or whitespace), so
-/// this works on a formatted value as well as on a bare url.
-pub fn redact_access_token(text: &str) -> String {
-    const KEY: &str = "access_token=";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(KEY) {
-        let (head, tail) = rest.split_at(at + KEY.len());
-        out.push_str(head);
-        out.push_str("REDACTED");
-        let end = tail
-            .find(|c: char| {
-                matches!(c, '&' | '"' | '\'' | ')' | ']' | '}' | ',') || c.is_whitespace()
-            })
-            .unwrap_or(tail.len());
-        rest = &tail[end..];
-    }
-    out.push_str(rest);
-    out
+/// Formats the host and effective port shown in a scene network permission prompt.
+pub fn prompt_origin(url: &url::Url) -> Option<String> {
+    let host = url.host_str().filter(|host| !host.is_empty())?;
+    let port = url.port_or_known_default().filter(|port| *port != 0)?;
+    Some(format!("{}://{host}:{port}", url.scheme()))
 }
 
 /// True if an IP must never be reachable from scene-controlled requests (SSRF guard):
 /// loopback, private RFC1918, CGNAT, link-local (incl. cloud metadata 169.254.169.254),
-/// unique-local/link-local v6, unspecified, and v4-mapped v6 forms of the above.
+/// IETF protocol assignments, reserved, multicast, unique-local/link-local/site-local v6,
+/// Teredo, benchmarking and documentation ranges, unspecified, and IPv6 addresses that carry a
+/// forbidden IPv4 address (see [`embedded_ipv4`]).
 pub fn is_forbidden_ip(ip: &std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -712,25 +708,58 @@ pub fn is_forbidden_ip(ip: &std::net::IpAddr) -> bool {
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
-                || v4.is_broadcast()
                 || v4.is_unspecified()
                 || v4.is_documentation()
+                || v4.is_multicast()
                 || o[0] == 0
+                // reserved 240.0.0.0/4, broadcast included
+                || o[0] >= 240
                 // carrier-grade NAT 100.64.0.0/10
                 || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                // IETF protocol assignments 192.0.0.0/24, DS-Lite AFTR/B4 included
+                || o[..3] == [192, 0, 0]
         }
         IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_forbidden_ip(&IpAddr::V4(mapped));
+            if let Some(v4) = embedded_ipv4(v6) {
+                return is_forbidden_ip(&IpAddr::V4(v4));
             }
             let seg = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
+                || v6.is_multicast()
                 // unique local fc00::/7
                 || (seg[0] & 0xfe00) == 0xfc00
                 // link local fe80::/10
                 || (seg[0] & 0xffc0) == 0xfe80
+                // local-use NAT64 64:ff9b:1::/48; where the IPv4 address sits is site-chosen
+                || seg[..3] == [0x64, 0xff9b, 1]
+                // Teredo 2001::/32, whatever client address it carries
+                || seg[..2] == [0x2001, 0]
+                // benchmarking 2001:2::/48
+                || seg[..3] == [0x2001, 2, 0]
+                // documentation 2001:db8::/32 and 3fff::/20
+                || seg[..2] == [0x2001, 0xdb8]
+                || (seg[0] == 0x3fff && seg[1] < 0x1000)
+                // deprecated site-local fec0::/10
+                || (seg[0] & 0xffc0) == 0xfec0
         }
+    }
+}
+
+/// The IPv4 address an IPv6 address carries to a translator or tunnel: v4-mapped
+/// `::ffff:0:0/96`, SIIT `::ffff:0:0:0/96`, v4-compatible `::/96`, NAT64 `64:ff9b::/96`
+/// and 6to4 `2002::/16`.
+fn embedded_ipv4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let seg = v6.segments();
+    let o = v6.octets();
+    let low = || std::net::Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    match seg {
+        [0, 0, 0, 0, 0, 0xffff, ..]
+        | [0, 0, 0, 0, 0xffff, 0, ..]
+        | [0, 0, 0, 0, 0, 0, ..]
+        | [0x64, 0xff9b, 0, 0, 0, 0, ..] => Some(low()),
+        [0x2002, ..] => Some(std::net::Ipv4Addr::new(o[2], o[3], o[4], o[5])),
+        _ => None,
     }
 }
 
@@ -739,8 +768,8 @@ pub fn is_forbidden_ip(ip: &std::net::IpAddr) -> bool {
 /// non-public (defeats a literal private IP and static-DNS pointers to internal hosts).
 /// `allow_private` permits the local network for preview and trusted native system scenes,
 /// while excluding link-local and cloud metadata addresses.
-/// Native-only: it is invoked exclusively from the native request-executing ops; the
-/// wasm/web client relies on the browser's own network sandbox.
+/// Native-only: it resolves the host. A browser resolves and dials by itself, so the web
+/// client checks what a URL says without a resolver ([`assert_public_literal`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn assert_public_url(url_str: &str, allow_private: bool) -> Result<(), anyhow::Error> {
     let url = url::Url::parse(url_str)?;
@@ -760,11 +789,37 @@ pub async fn assert_public_url(url_str: &str, allow_private: bool) -> Result<(),
     Ok(())
 }
 
+/// The part of [`assert_public_url`] that needs no resolver, which every scene request and
+/// socket passes on either platform: the scheme, and a host that is an address or a name for
+/// this machine (`localhost`), held to the same rule as a resolved address. Any other name
+/// passes here: natively the resolver vets what it resolves to, and in a browser nothing can.
+pub fn assert_public_literal(url_str: &str, allow_private: bool) -> Result<(), anyhow::Error> {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    let url = url::Url::parse(url_str)?;
+    match url.scheme() {
+        "https" | "http" | "wss" | "ws" => {}
+        other => anyhow::bail!("scheme `{other}` is not allowed"),
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("request URL has no host"))?
+        .trim_end_matches('.');
+    let ip = match strip_ipv6_brackets(host).parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) if host == "localhost" || host.ends_with(".localhost") => {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        }
+        Err(_) => return Ok(()),
+    };
+    validate_public_addrs(&[SocketAddr::new(ip, 0)], allow_private)
+}
+
 /// True for addresses on this machine or its local network: loopback and RFC1918 / IPv6
 /// unique-local. Deliberately EXCLUDES link-local (`169.254/16`, `fe80::/10`) so cloud
 /// metadata (`169.254.169.254` and `fd00:ec2::254`) stays unreachable even where local
 /// network access is permitted. This is the set that `allow_private` opens up.
-#[cfg(not(target_arch = "wasm32"))]
+/// Preview recognizes IPv4-mapped addresses. Other embedded IPv4 forms do not
+/// qualify for local network access.
 pub fn is_private_lan(ip: &std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
@@ -782,25 +837,21 @@ pub fn is_private_lan(ip: &std::net::IpAddr) -> bool {
 
 /// The error [`validate_public_addrs`] returns, so callers can tell a policy refusal from a
 /// network failure.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct NonPublicAddress;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Display for NonPublicAddress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("request to a non-public address is not allowed")
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl std::error::Error for NonPublicAddress {}
 
 /// Reject the set unless EVERY address is public (or, under `allow_private`, on the local
 /// network) with [`NonPublicAddress`]. Whole-set rejection is deliberate — see
 /// [`resolve_public_addrs`]. This is the pure validation step, shared by the fetch resolver
 /// and the scene WebSocket, which re-validates its resolver's answer before dialling it.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn validate_public_addrs(
     addrs: &[std::net::SocketAddr],
     allow_private: bool,
@@ -823,8 +874,8 @@ pub fn validate_public_addrs(
 /// and silently dropping the private ones would let the request proceed looking legitimate.
 ///
 /// This is the shared primitive behind [`assert_public_url`] (pre-flight, by URL) and the
-/// connect-time resolver used by every scene http client, so both reach the same verdict
-/// from the same code. `allow_private` (preview, or a non-server super-user scene) permits
+/// connect-time resolver used by every scene http client and the scene WebSocket, so all
+/// reach the same verdict from the same code. `allow_private` (preview, or a non-server super-user scene) permits
 /// [`is_private_lan`] addresses but never link-local, so metadata stays blocked in every mode.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn resolve_public_addrs(
@@ -922,25 +973,6 @@ impl Curve {
 mod tests {
     use super::*;
 
-    #[test]
-    fn redacts_only_the_access_token() {
-        assert_eq!(
-            redact_access_token("livekit:wss://x/room?access_token=secret&x=1"),
-            "livekit:wss://x/room?access_token=REDACTED&x=1"
-        );
-        assert_eq!(
-            redact_access_token("livekit:wss://x?access_token=secret"),
-            "livekit:wss://x?access_token=REDACTED"
-        );
-        assert_eq!(redact_access_token("livekit:wss://x"), "livekit:wss://x");
-        assert_eq!(
-            redact_access_token(
-                r#"SpawnRoom("livekit:wss://x?access_token=a.b-c") and Some("y?access_token=d")"#
-            ),
-            r#"SpawnRoom("livekit:wss://x?access_token=REDACTED") and Some("y?access_token=REDACTED")"#
-        );
-    }
-
     /// The egress policy hinges on this split: `allow_private` opens loopback and
     /// the local network, but link-local — including cloud metadata `169.254.169.254` — is
     /// NOT `is_private_lan`, so it stays `is_forbidden_ip` and is refused in every mode.
@@ -972,6 +1004,138 @@ mod tests {
         let pubip: IpAddr = "8.8.8.8".parse().unwrap();
         assert!(!is_private_lan(&pubip));
         assert!(!is_forbidden_ip(&pubip));
+    }
+
+    /// What a URL says without resolving anything: an address in any of the forms a URL can
+    /// write one, and a name for this machine, are held to the address rule; a name that has
+    /// to be resolved passes, as does a public address.
+    #[test]
+    fn a_url_naming_a_non_public_address_is_refused_without_a_resolver() {
+        let refused = [
+            "http://127.0.0.1/",
+            "https://127.0.0.1:8443/path",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://[::1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "ws://10.0.0.1/",
+            "wss://192.168.1.1/",
+            "http://100.64.0.1/",
+            "http://localhost/",
+            "http://LOCALHOST./",
+            "https://scene.localhost:3000/",
+        ];
+        for url in refused {
+            assert!(assert_public_literal(url, false).is_err(), "{url}");
+            // the local network is the privileged scene's to reach
+            assert!(
+                assert_public_literal(url, true).is_ok() || url.contains("100.64"),
+                "{url}"
+            );
+        }
+        // link-local and metadata stay refused for a privileged scene too
+        for url in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fd00:ec2::254]/",
+            "http://[fe80::1]/",
+            "http://100.64.0.1/",
+        ] {
+            assert!(assert_public_literal(url, false).is_err(), "{url}");
+            assert!(assert_public_literal(url, true).is_err(), "{url}");
+        }
+        for url in [
+            "https://example.org/",
+            "http://8.8.8.8/",
+            "wss://echo.example:443/socket",
+            "https://localhost.example/",
+        ] {
+            assert!(assert_public_literal(url, false).is_ok(), "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "data:text/plain,hi",
+            "ftp://example.org/",
+            "nonsense",
+        ] {
+            assert!(assert_public_literal(url, true).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn permission_prompt_requires_a_host_and_a_usable_port() {
+        for raw in ["https://example.org:0/", "wss://example.org:0/", "file:///"] {
+            assert_eq!(prompt_origin(&url::Url::parse(raw).unwrap()), None);
+        }
+    }
+
+    #[test]
+    fn special_purpose_ranges_are_forbidden() {
+        for address in [
+            // IETF protocol assignments, reserved, broadcast, multicast
+            "192.0.0.1",
+            "192.0.0.255",
+            "240.0.0.1",
+            "255.255.255.255",
+            "224.0.0.1",
+            "239.255.255.250",
+            "ff02::1",
+            "ff0e::1",
+            // NAT64 64:ff9b::/96 to private, loopback and metadata
+            "64:ff9b::a00:5",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a9fe:a9fe",
+            // local-use NAT64, whatever the embedding
+            "64:ff9b:1::a00:5",
+            "64:ff9b:1:808:808::",
+            // SIIT
+            "::ffff:0:a00:5",
+            "::ffff:0:7f00:1",
+            "::ffff:0:a9fe:a9fe",
+            // v4-compatible
+            "::a00:5",
+            "::7f00:1",
+            "::a9fe:a9fe",
+            // 6to4 to private and metadata
+            "2002:a00:5::1",
+            "2002:a9fe:a9fe::",
+            "2002:c0a8:101::1",
+            // Teredo, here with an obfuscated loopback client
+            "2001:0:4136:e378:8000:63bf:80ff:fffe",
+            "2001::1",
+            // benchmarking, documentation, site-local
+            "2001:2::1",
+            "2001:db8::1",
+            "3fff::1",
+            "3fff:fff::1",
+            "fec0::1",
+            "feff::1",
+        ] {
+            let ip: std::net::IpAddr = address.parse().unwrap();
+            assert!(is_forbidden_ip(&ip), "{address} must be forbidden");
+        }
+        for address in [
+            "8.8.8.8",
+            // fake-IP proxies (Clash, sing-box, Surge) resolve every hostname here
+            "198.18.0.1",
+            "198.19.255.255",
+            "192.0.1.1",
+            "223.255.255.255",
+            "64:ff9b::808:808",
+            "::ffff:0:808:808",
+            "::808:808",
+            "2002:808:808::1",
+            "2001:4860:4860::8888",
+            "2001:1::1",
+            "2001:2:1::1",
+            "2001:db9::1",
+            "3ffe::1",
+            "3fff:1000::1",
+            "4000::1",
+            "2a00:1450::1",
+        ] {
+            let ip: std::net::IpAddr = address.parse().unwrap();
+            assert!(!is_forbidden_ip(&ip), "{address} is public");
+        }
     }
 
     /// End-to-end on the shared primitive both the fetch resolver and the scene WebSocket

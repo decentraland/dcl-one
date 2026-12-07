@@ -35,11 +35,12 @@ pub fn curate_offset(offset: Option<i64>) -> i64 {
     }
 }
 
-/// An active entity as the JSON document a response carries, with its id
-/// alongside so the denylist check needs no parse.
+/// An active entity as the JSON document a response carries, with its id and
+/// pointers alongside so denylist and read-through checks need no parse.
 #[derive(Debug, Clone)]
 pub struct EntityDoc {
     pub id: String,
+    pub pointers: Vec<String>,
     pub json: Bytes,
 }
 
@@ -51,6 +52,16 @@ impl EntityDoc {
                 .and_then(|id| id.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            pointers: value
+                .get("pointers")
+                .and_then(Value::as_array)
+                .map(|ps| {
+                    ps.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             json: Bytes::from(serde_json::to_vec(value).unwrap_or_default()),
         }
     }
@@ -184,6 +195,7 @@ fn serialize_row<M, S: serde::Serialize>(
     Ok(EntityDoc {
         json: Bytes::from(serde_json::to_vec(&doc).map_err(|e| sqlx::Error::Decode(Box::new(e)))?),
         id: doc.id,
+        pointers: doc.pointers,
     })
 }
 
@@ -870,13 +882,18 @@ const POINTER_CHANGES_SELECT: &str = r#"
     FROM content.deployments AS dep1
     "#;
 
-pub async fn get_pointer_changes(
-    pool: &PgPool,
+/// The page's SQL and the binds that precede the `entity_types`, limit and
+/// offset ones. Rows stamped after `horizon_ms` are left out whatever the sort
+/// field: a transaction still open may commit a row stamped before them, and a
+/// reader paging by `local_timestamp` past them would never see it
+/// ([`crate::read_horizon`]). Paging by `entity_timestamp` has no such
+/// guarantee, as the signer sets that timestamp. The cap is a condition of its
+/// own, so `filters.to` echoes the request and the `lastId` keyset keeps its
+/// bound.
+fn pointer_changes_sql(
     options: &PointerChangesQueryOptions,
-) -> Result<PointerChangesQueryResult, sqlx::Error> {
-    let offset = curate_offset(options.offset);
-    let limit = curate_limit(options.limit);
-    let fetch_limit = limit + 1;
+    horizon_ms: i64,
+) -> (String, Vec<Bind>) {
     let (ts_col, order) = sort_spec(
         options.sorting_field.as_deref(),
         options.sorting_order.as_deref(),
@@ -909,6 +926,11 @@ pub async fn get_pointer_changes(
         conditions.push(bound.condition);
         binds.extend(bound.binds);
     }
+    conditions.push(format!(
+        "dep1.local_timestamp <= to_timestamp(${param_idx} / 1000.0)"
+    ));
+    binds.push(Bind::Millis(horizon_ms.approx_f64()));
+    param_idx += 1;
     if !options.entity_types.is_empty() {
         conditions.push(format!("dep1.entity_type = ANY(${param_idx})"));
         param_idx += 1;
@@ -927,14 +949,25 @@ pub async fn get_pointer_changes(
         "NOT EXISTS (SELECT 1 FROM content.deployments del JOIN content.local_entities le ON le.entity_id = del.entity_id AND le.tombstoned_at IS NOT NULL WHERE del.id = dep1.deleter_deployment)"
             .to_string(),
     );
-    if !conditions.is_empty() {
-        sql.push_str(" WHERE ");
-        sql.push_str(&conditions.join(" AND "));
-    }
+    sql.push_str(" WHERE ");
+    sql.push_str(&conditions.join(" AND "));
     sql.push_str(&format!(
         " ORDER BY dep1.\"{ts_col}\" {order}, LOWER(dep1.entity_id) {order}"
     ));
     sql.push_str(&format!(" LIMIT ${param_idx} OFFSET ${}", param_idx + 1));
+    (sql, binds)
+}
+
+pub async fn get_pointer_changes(
+    pool: &PgPool,
+    options: &PointerChangesQueryOptions,
+) -> Result<PointerChangesQueryResult, sqlx::Error> {
+    let offset = curate_offset(options.offset);
+    let limit = curate_limit(options.limit);
+    let fetch_limit = limit + 1;
+    // Its own statement, so it is read before the page's snapshot is taken.
+    let horizon = crate::read_horizon::writer_horizon(pool).await?;
+    let (sql, binds) = pointer_changes_sql(options, horizon.ms);
 
     #[derive(sqlx::FromRow)]
     struct PointerChangeRow {
@@ -1240,6 +1273,47 @@ mod tests {
         );
     }
 
+    /// The horizon caps `local_timestamp` whatever the sort field, as its own
+    /// condition after the keyset bounds, and the later placeholders shift.
+    #[test]
+    fn pointer_changes_cap_local_timestamp_at_the_horizon() {
+        let options = PointerChangesQueryOptions {
+            entity_types: vec!["scene".into()],
+            from: Some(7),
+            to: Some(9),
+            sorting_field: Some("entity_timestamp".into()),
+            sorting_order: Some("ASC".into()),
+            last_id: Some("bafyx".into()),
+            ..Default::default()
+        };
+        let (sql, binds) = pointer_changes_sql(&options, 1_234);
+        assert!(
+            sql.contains("(dep1.entity_timestamp, LOWER(dep1.entity_id)) > (COALESCE(")
+                && sql.contains("dep1.entity_timestamp <= to_timestamp($3 / 1000.0)")
+                && sql.contains("dep1.local_timestamp <= to_timestamp($4 / 1000.0)")
+                && sql.contains("dep1.entity_type = ANY($5)")
+                && sql.ends_with(
+                    "ORDER BY dep1.\"entity_timestamp\" ASC, LOWER(dep1.entity_id) ASC LIMIT $6 OFFSET $7"
+                ),
+            "{sql}"
+        );
+        assert!(matches!(
+            &binds[..],
+            [Bind::Text(_), Bind::Millis(f), Bind::Millis(t), Bind::Millis(h)]
+                if *f == 7.0 && *t == 9.0 && *h == 1_234.0
+        ));
+
+        let (sql, binds) = pointer_changes_sql(&PointerChangesQueryOptions::default(), 5);
+        assert!(
+            sql.contains(" WHERE dep1.local_timestamp <= to_timestamp($1 / 1000.0) AND NOT EXISTS")
+                && sql.ends_with(
+                    "ORDER BY dep1.\"local_timestamp\" DESC, LOWER(dep1.entity_id) DESC LIMIT $2 OFFSET $3"
+                ),
+            "{sql}"
+        );
+        assert!(matches!(&binds[..], [Bind::Millis(h)] if *h == 5.0));
+    }
+
     #[test]
     fn entity_doc_json_array_matches_serde() {
         let a = EntityDoc::from_value(&json!({"id": "a", "x": 1}));
@@ -1264,6 +1338,11 @@ mod tests {
             content_json: json!([{"key": "a", "hash": "h"}]),
         });
         assert_eq!(doc.id, "bafy");
+        assert_eq!(doc.pointers, vec!["0,0"]);
+        assert_eq!(
+            EntityDoc::from_value(&json!({"id": "c", "pointers": ["0,0", "1,1"]})).pointers,
+            vec!["0,0", "1,1"]
+        );
         assert_eq!(
             std::str::from_utf8(&doc.json).unwrap(),
             r#"{"id":"bafy","type":"scene","pointers":["0,0"],"content":[{"file":"a","hash":"h"}],"version":"v3","timestamp":1700000000000,"metadata":{"k":1}}"#

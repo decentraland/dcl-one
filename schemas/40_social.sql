@@ -203,6 +203,7 @@ CREATE TABLE social.private_voice_chat_participants (
     call_id uuid NOT NULL REFERENCES social.private_voice_chats (id) ON DELETE CASCADE,
     address text NOT NULL,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT private_voice_chat_participants_pkey PRIMARY KEY (call_id, address),
@@ -272,6 +273,563 @@ CREATE TABLE social.community_ranking_events (
 );
 -- Community deletion probes the referencing side of its cascading foreign key.
 CREATE INDEX community_ranking_events_community_idx ON social.community_ranking_events (community_id);
+
+-- The community ranking job's event occurrences (`communities::ranking`):
+-- writers append what changed to a journal; the job, the only consumer,
+-- drains it into the occurrences each event could credit (`..._due` for the
+-- deterministic dates, `..._live` for the clock-relative ones) and credits
+-- the due ones, verified against the event as it is now. A credit reads what
+-- is due, never the whole catalogue (DATABASE.md, "Social community ranking
+-- and compliance workload").
+-- What owes the pending set a recompute, appended by the writers in their
+-- own transactions. Writers read nothing derived; the consumer drains it.
+CREATE TABLE social.community_ranking_dirty (
+    id bigserial PRIMARY KEY,
+    event_id text,
+    community_id uuid,
+    rebuild boolean NOT NULL DEFAULT false,
+    -- An event entry's window of ordinals: a recompute that would not fit
+    -- the statement timeout resumes from `from_ordinal`, `max_ordinals` at a
+    -- time (halved down to 1 when even that does not fit).
+    from_ordinal integer NOT NULL DEFAULT 0,
+    max_ordinals integer NOT NULL DEFAULT 1000,
+    CHECK (num_nonnulls(event_id, community_id) + rebuild::int = 1),
+    CHECK (from_ordinal >= 0 AND max_ordinals >= 1)
+);
+-- An event's queued continuations, which its next window 0 drops.
+CREATE INDEX community_ranking_dirty_continuation_idx ON social.community_ranking_dirty (event_id) WHERE from_ordinal > 0;
+
+-- Every occurrence the scan could credit, less the clock, as of the
+-- consumer's last recompute of its event. Written only by the consumer
+-- (and the community foreign key's cascade).
+CREATE TABLE social.community_ranking_due (
+    community_id uuid NOT NULL REFERENCES social.communities(id) ON DELETE CASCADE,
+    event_key text NOT NULL,
+    event_id text NOT NULL,
+    ends_at timestamp without time zone NOT NULL,
+    event_start_at timestamp without time zone,
+    -- The first ordinal of the event's dates that yields the key: the
+    -- credit verifies this one date, not the series.
+    ordinal integer NOT NULL,
+    PRIMARY KEY (community_id, event_key)
+);
+CREATE INDEX community_ranking_due_ends_idx ON social.community_ranking_due (ends_at, community_id, event_key);
+CREATE INDEX community_ranking_due_event_idx ON social.community_ranking_due (event_id);
+
+-- Dates whose value depends on the clock (PostgreSQL's relative inputs:
+-- `now`, `today`, `tomorrow`, `yesterday`), one row per (event, ordinal):
+-- evaluated at every credit pass, as today's scan evaluates them. Every
+-- other valid date is deterministic under the job's pinned settings and is
+-- stored in the pending set.
+-- One row per distinct (event, relative value): equal values give equal
+-- occurrences at any clock, so they are one candidate. It carries what its
+-- evaluation needs (as of the drain that wrote it; a change journals the
+-- event), so evaluating it reads no `raw`.
+CREATE TABLE social.community_ranking_live (
+    event_id text NOT NULL,
+    value text NOT NULL,
+    ordinal integer NOT NULL,
+    community_id uuid NOT NULL REFERENCES social.communities(id) ON DELETE CASCADE,
+    duration_ms bigint NOT NULL,
+    event_start_at timestamp without time zone,
+    tracking_since timestamp without time zone NOT NULL,
+    PRIMARY KEY (event_id, value)
+);
+-- The community deletion's cascade.
+CREATE INDEX community_ranking_live_community_idx ON social.community_ranking_live (community_id);
+
+-- `CASE WHEN pg_input_is_valid(t, 'uuid') THEN t::uuid END`, immutable.
+CREATE FUNCTION social.ranking_community_of(t text) RETURNS uuid LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+BEGIN
+    RETURN t::uuid;
+EXCEPTION WHEN invalid_text_representation THEN
+    RETURN NULL;
+END $$;
+CREATE INDEX event_local_community_idx ON explore.event (social.ranking_community_of(community_id)) WHERE origin = 'local';
+CREATE INDEX event_attendance_local_going_idx ON explore.event_attendance_local (event_id) WHERE action = 'going';
+
+-- The scan's expansion (ENDED_OCCURRENCES_SQL), every ordinal, no clock,
+-- no limit, less receipts. Session-dependent text: the consumer pins
+-- DateStyle and TimeZone to the job's (sqlx's) before calling it.
+-- A date the scan reads whose value depends on the clock.
+CREATE FUNCTION social.ranking_relative_date(v text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT v ~* '\m(now|today|tomorrow|yesterday)\M'
+$$;
+
+-- The scan's expansion (ENDED_OCCURRENCES_SQL) over ordinals [from_ordinal,
+-- from_ordinal + max_ordinals) of each event's dates, no clock, no limit,
+-- less receipts: the deterministic dates (`relative` false) or the relative
+-- ones (`relative` true, evaluated at the caller's clock). Each event's `raw`
+-- is detoasted once (`|| '{}'` makes an in-memory copy every later access
+-- reads), and the window is sliced out by index (`jsonb_path_query_array`),
+-- so a window costs one detoast plus its own dates, whatever the series'
+-- length. Session-dependent text: the consumer pins DateStyle and TimeZone
+-- to the job's (sqlx's).
+CREATE FUNCTION social.ranking_rows(ids text[], from_ordinal integer, max_ordinals integer, relative boolean)
+RETURNS TABLE (community_id uuid, event_key text, event_id text, ends_at timestamp, event_start_at timestamp, ordinal integer)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    ev record;
+    doc jsonb;
+    dates jsonb;
+    last_ordinal bigint;
+BEGIN
+    FOR ev IN
+        SELECT e.id, e.raw, e.duration_ms, e.start_at, c.id AS cid, c.ranking_tracking_since
+        FROM explore.event e JOIN social.communities c ON c.id = CASE WHEN pg_input_is_valid(e.community_id, 'uuid') THEN e.community_id::uuid END
+        WHERE e.id = ANY(ids) AND e.origin = 'local' AND c.origin = 'local' AND e.approved AND e.duration_ms >= 0
+        AND e.finish_at >= c.ranking_tracking_since
+    LOOP
+        doc := ev.raw || '{}'::jsonb;
+        CONTINUE WHEN COALESCE(doc->>'rejected', 'false') = 'true'
+            OR COALESCE(doc->>'deleted_by_user', 'false') = 'true' OR COALESCE(doc->>'deleted_by_admin', 'false') = 'true';
+        dates := CASE WHEN jsonb_typeof(doc->'recurrent_dates') = 'array' AND doc->'recurrent_dates' <> '[]'::jsonb
+                      THEN doc->'recurrent_dates' ELSE jsonb_build_array(doc->'start_at') END;
+        last_ordinal := least(jsonb_array_length(dates) - 1, from_ordinal::bigint + max_ordinals - 1);
+        CONTINUE WHEN last_ordinal < from_ordinal;
+        RETURN QUERY
+            SELECT DISTINCT ON (k.key) ev.cid, k.key, ev.id::text, o.starts + ev.duration_ms * interval '1 millisecond', ev.start_at, o.ord
+            FROM (SELECT from_ordinal + (x.i - 1)::int AS ord,
+                         CASE WHEN pg_input_is_valid(x.v, 'timestamp with time zone') THEN x.v::timestamptz AT TIME ZONE 'UTC' END AS starts
+                  FROM jsonb_array_elements_text(jsonb_path_query_array(dates,
+                           format('strict $[%s to %s]', from_ordinal, last_ordinal)::jsonpath)) WITH ORDINALITY x(v, i)
+                  WHERE coalesce(social.ranking_relative_date(x.v), false) = relative) o
+            CROSS JOIN LATERAL (SELECT ev.id || ':' || o.starts::text AS key) k
+            WHERE o.starts + ev.duration_ms * interval '1 millisecond' >= ev.ranking_tracking_since
+            -- one primary-key probe per date (OFFSET 0), as in ranking_verify
+            AND NOT EXISTS (SELECT 1 FROM social.community_ranking_events r WHERE r.kind = 'event'
+                AND r.event_key = k.key AND r.community_id = ev.cid OFFSET 0)
+            ORDER BY k.key, o.ord;
+    END LOOP;
+END $$;
+
+-- The relative dates of each eligible event in the window, as live rows:
+-- the event's conditions only (their values move with the clock), one row
+-- per distinct value, at its first ordinal.
+CREATE FUNCTION social.ranking_live_rows(ids text[], from_ordinal integer, max_ordinals integer)
+RETURNS TABLE (event_id text, value text, ordinal integer, community_id uuid, duration_ms bigint,
+               event_start_at timestamp, tracking_since timestamp)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    ev record;
+    doc jsonb;
+    dates jsonb;
+    last_ordinal bigint;
+BEGIN
+    FOR ev IN
+        SELECT e.id, e.raw, e.duration_ms, e.start_at, c.id AS cid, c.ranking_tracking_since FROM explore.event e
+        JOIN social.communities c ON c.id = CASE WHEN pg_input_is_valid(e.community_id, 'uuid') THEN e.community_id::uuid END
+        WHERE e.id = ANY(ids) AND e.origin = 'local' AND c.origin = 'local' AND e.approved AND e.duration_ms >= 0
+        AND e.finish_at >= c.ranking_tracking_since
+    LOOP
+        doc := ev.raw || '{}'::jsonb;
+        CONTINUE WHEN COALESCE(doc->>'rejected', 'false') = 'true'
+            OR COALESCE(doc->>'deleted_by_user', 'false') = 'true' OR COALESCE(doc->>'deleted_by_admin', 'false') = 'true';
+        dates := CASE WHEN jsonb_typeof(doc->'recurrent_dates') = 'array' AND doc->'recurrent_dates' <> '[]'::jsonb
+                      THEN doc->'recurrent_dates' ELSE jsonb_build_array(doc->'start_at') END;
+        last_ordinal := least(jsonb_array_length(dates) - 1, from_ordinal::bigint + max_ordinals - 1);
+        CONTINUE WHEN last_ordinal < from_ordinal;
+        RETURN QUERY
+            SELECT DISTINCT ON (x.v) ev.id::text, x.v, from_ordinal + (x.i - 1)::int, ev.cid, ev.duration_ms, ev.start_at, ev.ranking_tracking_since
+            FROM jsonb_array_elements_text(jsonb_path_query_array(dates,
+                     format('strict $[%s to %s]', from_ordinal, last_ordinal)::jsonpath)) WITH ORDINALITY x(v, i)
+            WHERE pg_input_is_valid(x.v, 'timestamp with time zone') AND social.ranking_relative_date(x.v)
+            ORDER BY x.v, x.i;
+    END LOOP;
+END $$;
+
+-- The credit's verification of chosen ordinals of one event: the scan's
+-- predicate for each listed ordinal, one detoast for all of them (relative:
+-- evaluated at the caller's clock), less receipts.
+CREATE FUNCTION social.ranking_verify(the_event text, ordinals integer[], relative boolean)
+RETURNS TABLE (community_id uuid, event_key text, ends_at timestamp, event_start_at timestamp, ordinal integer, value text)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    ev record;
+    doc jsonb;
+    dates jsonb;
+BEGIN
+    SELECT e.id, e.raw, e.duration_ms, e.start_at, c.id AS cid, c.ranking_tracking_since INTO ev
+    FROM explore.event e JOIN social.communities c ON c.id = CASE WHEN pg_input_is_valid(e.community_id, 'uuid') THEN e.community_id::uuid END
+    WHERE e.id = the_event AND e.origin = 'local' AND c.origin = 'local' AND e.approved AND e.duration_ms >= 0
+    AND e.finish_at >= c.ranking_tracking_since;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    doc := ev.raw || '{}'::jsonb;
+    IF COALESCE(doc->>'rejected', 'false') = 'true' OR COALESCE(doc->>'deleted_by_user', 'false') = 'true'
+       OR COALESCE(doc->>'deleted_by_admin', 'false') = 'true' THEN
+        RETURN;
+    END IF;
+    dates := CASE WHEN jsonb_typeof(doc->'recurrent_dates') = 'array' AND doc->'recurrent_dates' <> '[]'::jsonb
+                  THEN doc->'recurrent_dates' ELSE jsonb_build_array(doc->'start_at') END;
+    -- OFFSET 0 keeps the receipt check one primary-key probe per ordinal: as
+    -- an anti-join, the session's generic plan can read every receipt of the
+    -- community for each ordinal.
+    RETURN QUERY
+        SELECT ev.cid, k.key, t.starts + ev.duration_ms * interval '1 millisecond', ev.start_at, o.ord, o.v
+        FROM (SELECT x.ord, dates->>x.ord AS v FROM unnest(ordinals) x(ord)) o
+        CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(o.v, 'timestamp with time zone') THEN o.v::timestamptz AT TIME ZONE 'UTC' END AS starts) t
+        CROSS JOIN LATERAL (SELECT ev.id || ':' || t.starts::text AS key) k
+        WHERE coalesce(social.ranking_relative_date(o.v), false) = relative
+        AND t.starts + ev.duration_ms * interval '1 millisecond' >= ev.ranking_tracking_since
+        AND NOT EXISTS (SELECT 1 FROM social.community_ranking_events rc WHERE rc.kind = 'event'
+            AND rc.event_key = k.key AND rc.community_id = ev.cid OFFSET 0);
+END $$;
+
+-- The number of dates the scan reads for an event.
+CREATE FUNCTION social.ranking_date_count(raw jsonb) RETURNS integer LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN jsonb_typeof(raw->'recurrent_dates') = 'array' AND raw->'recurrent_dates' <> '[]'::jsonb
+        THEN jsonb_array_length(raw->'recurrent_dates') ELSE 1 END
+$$;
+
+-- Writers: append only.
+CREATE FUNCTION social.note_ranking_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        INSERT INTO social.community_ranking_dirty (event_id) VALUES (OLD.id);
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        IF ROW(OLD.id, OLD.origin, OLD.approved, OLD.duration_ms, OLD.finish_at, OLD.start_at, OLD.community_id,
+               OLD.raw->'recurrent_dates', OLD.raw->'start_at', OLD.raw->>'rejected',
+               OLD.raw->>'deleted_by_user', OLD.raw->>'deleted_by_admin')
+           IS NOT DISTINCT FROM
+           ROW(NEW.id, NEW.origin, NEW.approved, NEW.duration_ms, NEW.finish_at, NEW.start_at, NEW.community_id,
+               NEW.raw->'recurrent_dates', NEW.raw->'start_at', NEW.raw->>'rejected',
+               NEW.raw->>'deleted_by_user', NEW.raw->>'deleted_by_admin') THEN
+            RETURN NULL;
+        END IF;
+        IF OLD.id <> NEW.id THEN
+            INSERT INTO social.community_ranking_dirty (event_id) VALUES (OLD.id);
+        END IF;
+    END IF;
+    INSERT INTO social.community_ranking_dirty (event_id) VALUES (NEW.id);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER event_ranking_dirty_insert AFTER INSERT ON explore.event
+FOR EACH ROW WHEN (NEW.origin = 'local' AND NEW.community_id IS NOT NULL) EXECUTE FUNCTION social.note_ranking_event();
+CREATE TRIGGER event_ranking_dirty_update
+AFTER UPDATE OF id, origin, approved, duration_ms, finish_at, start_at, community_id, raw ON explore.event
+FOR EACH ROW WHEN (OLD.origin = 'local' OR NEW.origin = 'local') EXECUTE FUNCTION social.note_ranking_event();
+CREATE TRIGGER event_ranking_dirty_delete AFTER DELETE ON explore.event
+FOR EACH ROW WHEN (OLD.origin = 'local') EXECUTE FUNCTION social.note_ranking_event();
+
+CREATE FUNCTION social.note_ranking_community() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO social.community_ranking_dirty (community_id) VALUES (NEW.id);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER communities_ranking_dirty_insert AFTER INSERT ON social.communities
+FOR EACH ROW EXECUTE FUNCTION social.note_ranking_community();
+CREATE TRIGGER communities_ranking_dirty_update AFTER UPDATE OF origin, ranking_tracking_since ON social.communities
+FOR EACH ROW WHEN (OLD.origin IS DISTINCT FROM NEW.origin OR OLD.ranking_tracking_since IS DISTINCT FROM NEW.ranking_tracking_since)
+EXECUTE FUNCTION social.note_ranking_community();
+
+-- Receipts written by anyone but the consumer (which keeps the pending set
+-- itself in the same transaction): each touched community, old and new.
+CREATE FUNCTION social.note_ranking_receipts() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('social.ranking_consumer', true) = 'on' THEN
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO social.community_ranking_dirty (community_id)
+        SELECT DISTINCT n.community_id FROM new_rows n WHERE n.kind = 'event';
+    ELSIF TG_OP = 'DELETE' THEN
+        INSERT INTO social.community_ranking_dirty (community_id)
+        SELECT DISTINCT o.community_id FROM old_rows o WHERE o.kind = 'event';
+    ELSE
+        INSERT INTO social.community_ranking_dirty (community_id)
+        SELECT community_id FROM old_rows WHERE kind = 'event'
+        UNION SELECT community_id FROM new_rows WHERE kind = 'event';
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER community_ranking_events_dirty_insert AFTER INSERT ON social.community_ranking_events
+REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_receipts();
+CREATE TRIGGER community_ranking_events_dirty_update AFTER UPDATE ON social.community_ranking_events
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_receipts();
+CREATE TRIGGER community_ranking_events_dirty_delete AFTER DELETE ON social.community_ranking_events
+REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_receipts();
+
+CREATE FUNCTION social.note_ranking_rebuild() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO social.community_ranking_dirty (rebuild) VALUES (true);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER event_ranking_dirty_truncate AFTER TRUNCATE ON explore.event
+FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_rebuild();
+CREATE TRIGGER community_ranking_events_dirty_truncate AFTER TRUNCATE ON social.community_ranking_events
+FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_rebuild();
+CREATE TRIGGER community_ranking_due_truncate AFTER TRUNCATE ON social.community_ranking_due
+FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_rebuild();
+-- The journal and the live set are the only record of owed work: a reset of
+-- either leaves a rebuild in the same transaction (an AFTER TRUNCATE trigger
+-- fires once every table of the statement is truncated).
+CREATE TRIGGER community_ranking_dirty_truncate AFTER TRUNCATE ON social.community_ranking_dirty
+FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_rebuild();
+CREATE TRIGGER community_ranking_live_truncate AFTER TRUNCATE ON social.community_ranking_live
+FOR EACH STATEMENT EXECUTE FUNCTION social.note_ranking_rebuild();
+
+-- Installation: one rebuild entry. The consumer, in the job's session
+-- settings, computes every key; the object pass computes none.
+INSERT INTO social.community_ranking_dirty (rebuild) VALUES (true);
+
+-- The consumer's drain (`communities::ranking`, the `community-ranking-events`
+-- job): serialized, settings pinned, entries consumed in id order. An
+-- event entry covers its window of ordinals and classifies only those dates;
+-- a longer series re-appends its continuation. Window 0 first drops the
+-- event's stored and live rows. The client halves `chunk` on a statement
+-- timeout and, for a single entry, halves its window (`ranking_shrink_head`).
+CREATE FUNCTION social.ranking_window(ids text[], from_ordinal integer, max_ordinals integer) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    started timestamptz := clock_timestamp();
+    next_max integer;
+BEGIN
+    IF from_ordinal = 0 THEN
+        DELETE FROM social.community_ranking_due d WHERE d.event_id = ANY(ids);
+        DELETE FROM social.community_ranking_live l WHERE l.event_id = ANY(ids);
+        -- an earlier chain's continuations: this one covers their ordinals
+        DELETE FROM social.community_ranking_dirty j WHERE j.event_id = ANY(ids) AND j.from_ordinal > 0;
+    END IF;
+    INSERT INTO social.community_ranking_due (community_id, event_key, event_id, ends_at, event_start_at, ordinal)
+    SELECT * FROM social.ranking_rows(ids, from_ordinal, max_ordinals, false)
+    ON CONFLICT (community_id, event_key) DO UPDATE SET event_id = EXCLUDED.event_id, ends_at = EXCLUDED.ends_at,
+        event_start_at = EXCLUDED.event_start_at, ordinal = EXCLUDED.ordinal;
+    INSERT INTO social.community_ranking_live SELECT * FROM social.ranking_live_rows(ids, from_ordinal, max_ordinals)
+    ON CONFLICT (event_id, value) DO UPDATE SET ordinal = least(social.community_ranking_live.ordinal, EXCLUDED.ordinal),
+        community_id = EXCLUDED.community_id, duration_ms = EXCLUDED.duration_ms,
+        event_start_at = EXCLUDED.event_start_at, tracking_since = EXCLUDED.tracking_since;
+    -- The next window doubles (up to 65,536 ordinals) while a window takes
+    -- under a tenth of the statement timeout in force (2 s in the job).
+    next_max := CASE WHEN clock_timestamp() - started
+                          < coalesce(nullif(current_setting('statement_timeout'), '0')::interval, interval '2 seconds') / 10
+                     THEN least(max_ordinals * 2, 65536) ELSE max_ordinals END;
+    INSERT INTO social.community_ranking_dirty (event_id, from_ordinal, max_ordinals)
+    SELECT e.id, from_ordinal + max_ordinals, next_max FROM explore.event e
+    WHERE e.id = ANY(ids) AND social.ranking_date_count(e.raw) > from_ordinal + max_ordinals;
+END $$;
+
+CREATE FUNCTION social.ranking_drain(chunk int) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+    entry record;
+    rebuild boolean := false;
+    consumed int := 0;
+    whole text[] := '{}';
+    restarted text[] := '{}';
+    communities uuid[] := '{}';
+    ids text[];
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('social.community_ranking_due', 0));
+    PERFORM set_config('DateStyle', 'ISO, MDY', true), set_config('TimeZone', 'UTC', true);
+    FOR entry IN
+        WITH d AS (DELETE FROM social.community_ranking_dirty WHERE id IN (
+                       SELECT id FROM social.community_ranking_dirty ORDER BY id LIMIT chunk) RETURNING *)
+        SELECT * FROM d ORDER BY id
+    LOOP
+        consumed := consumed + 1;
+        IF entry.rebuild THEN
+            rebuild := true;
+        ELSIF entry.community_id IS NOT NULL THEN
+            communities := communities || entry.community_id;
+        ELSIF entry.from_ordinal = 0 AND entry.max_ordinals >= 1000 THEN
+            whole := whole || entry.event_id;
+        ELSIF entry.from_ordinal > 0 AND (rebuild OR entry.event_id = ANY(whole || restarted)) THEN
+            -- an earlier chain's continuation, claimed with this batch: a window
+            -- 0 or a rebuild earlier in the batch already restarts the event,
+            -- and window 0's own drop cannot see an entry the batch claimed
+            NULL;
+        ELSE
+            PERFORM social.ranking_window(ARRAY[entry.event_id], entry.from_ordinal, entry.max_ordinals);
+            IF entry.from_ordinal = 0 THEN
+                restarted := restarted || entry.event_id;
+            END IF;
+        END IF;
+    END LOOP;
+    IF rebuild THEN
+        DELETE FROM social.community_ranking_due;
+        DELETE FROM social.community_ranking_live;
+        INSERT INTO social.community_ranking_dirty (event_id)
+        SELECT e.id FROM explore.event e WHERE e.origin = 'local' AND e.community_id IS NOT NULL;
+    END IF;
+    SELECT coalesce(array_agg(DISTINCT x), '{}') INTO ids FROM (
+        SELECT unnest(whole) AS x
+        UNION SELECT e.id FROM explore.event e
+        WHERE e.origin = 'local' AND social.ranking_community_of(e.community_id) = ANY(communities)) s;
+    IF cardinality(ids) > 0 THEN
+        PERFORM social.ranking_window(ids, 0, 1000);
+    END IF;
+    RETURN consumed;
+END $$;
+
+-- After a single entry timed out: the head entry goes to the tail with half
+-- its window (a community entry becomes its events' entries).
+CREATE FUNCTION social.ranking_shrink_head() RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    head record;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('social.community_ranking_due', 0));
+    DELETE FROM social.community_ranking_dirty WHERE id = (SELECT min(id) FROM social.community_ranking_dirty) RETURNING * INTO head;
+    IF head.community_id IS NOT NULL THEN
+        INSERT INTO social.community_ranking_dirty (event_id)
+        SELECT e.id FROM explore.event e WHERE e.origin = 'local' AND social.ranking_community_of(e.community_id) = head.community_id;
+    ELSIF head.event_id IS NOT NULL THEN
+        INSERT INTO social.community_ranking_dirty (event_id, from_ordinal, max_ordinals)
+        VALUES (head.event_id, head.from_ordinal, greatest(head.max_ordinals / 2, 1));
+    ELSIF head.rebuild THEN
+        INSERT INTO social.community_ranking_dirty (rebuild) VALUES (true);
+    END IF;
+END $$;
+
+-- The credit (`communities::ranking`, after the drain). One batch's candidates:
+-- - stored: up to 4 x `n` pending rows due at `now` in (end, community, key)
+--   order, whose community the job can lock now (`SKIP LOCKED`), outside
+--   `skip`, verified on their ordinal; a stale row (verification fails)
+--   cannot hold the cap;
+-- - live: one page of at most `live_page` live keys after the cursor
+--   (`live_after`, by (event, value)), taken before any lock, so a page
+--   examines at most `live_page` rows whichever communities are held; of
+--   those, the rows whose community the job can lock now, pre-filtered at
+--   `now` by arithmetic on the row (no `raw`), then verified per event: the
+--   verification's current end and start decide due-ness, order and the
+--   receipt's time, outside `skip`;
+-- merged and deduplicated by key (a stored and a live date can name the same
+-- occurrence), first `n` by (end, community, key). Each credit runs in a
+-- savepoint under a short `lock_timeout` (another writer's uncommitted
+-- receipt defers the key); `local_delta`'s semantics; on an inserted receipt
+-- the matching pending row goes, whichever input named it, and a live row
+-- stays (it recurs). The counters change once per community after the loop,
+-- in the same transaction: one row version per community a pass, however
+-- many of its occurrences the pass credits, so a held xmin horizon (which
+-- keeps every version) never grows a community's row by a pass's credits. The last row returns the live cursor to resume from
+-- (`outcome` 'cursor', `event_key` its event, `value` its value; NULLs: an
+-- empty live set): the last key the page examined, locked or not; when that
+-- key's community is held, the event's last value (one backward seek of the
+-- primary key), since every row of an event names its one community.
+CREATE FUNCTION social.ranking_credit(now timestamp, n int, skip text[], live_after_event text, live_after_value text, live_page int)
+RETURNS TABLE (event_key text, outcome text, value text) LANGUAGE plpgsql AS $$
+DECLARE
+    r record;
+    inserted uuid;
+    page social.community_ranking_live[];
+    last_event text;
+    last_value text;
+    last_held boolean;
+    credited_communities uuid[] := '{}';
+    credited_attendees bigint[] := '{}';
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('social.community_ranking_due', 0));
+    PERFORM set_config('DateStyle', 'ISO, MDY', true), set_config('TimeZone', 'UTC', true),
+            set_config('social.ranking_consumer', 'on', true), set_config('lock_timeout', '100ms', true);
+    -- The live page: up to `live_page` keys after the cursor, then from the
+    -- start (a wrap within the batch), read by the primary key before any
+    -- lock; then the rows of those keys whose community is lockable now.
+    WITH raw AS MATERIALIZED (
+        SELECT q.l, q.wrapped FROM (
+            (SELECT l, false AS wrapped FROM social.community_ranking_live l
+             WHERE live_after_event IS NULL OR (l.event_id, l.value) > (live_after_event, live_after_value)
+             ORDER BY l.event_id, l.value LIMIT live_page)
+            UNION ALL
+            (SELECT l, true FROM social.community_ranking_live l
+             WHERE live_after_event IS NOT NULL AND (l.event_id, l.value) <= (live_after_event, live_after_value)
+             ORDER BY l.event_id, l.value LIMIT live_page)) q
+        ORDER BY q.wrapped, (q.l).event_id, (q.l).value LIMIT live_page),
+    locked AS MATERIALIZED (
+        SELECT w.l, w.wrapped FROM raw w JOIN social.communities c ON c.id = (w.l).community_id
+        FOR NO KEY UPDATE OF c SKIP LOCKED),
+    last_raw AS (SELECT (w.l).event_id AS event_id, (w.l).value AS value FROM raw w
+                 ORDER BY w.wrapped DESC, (w.l).event_id DESC, (w.l).value DESC LIMIT 1)
+    SELECT (SELECT array_agg(k.l ORDER BY k.wrapped, (k.l).event_id, (k.l).value) FROM locked k),
+           x.event_id, x.value,
+           NOT EXISTS (SELECT 1 FROM locked k WHERE (k.l).event_id = x.event_id AND (k.l).value = x.value)
+    INTO page, last_event, last_value, last_held
+    FROM (SELECT 1) one LEFT JOIN last_raw x ON true;
+    IF last_held AND last_event IS NOT NULL THEN
+        -- The examined key's community is held: so is every row of its event.
+        SELECT l.value INTO last_value FROM social.community_ranking_live l
+        WHERE l.event_id = last_event ORDER BY l.event_id DESC, l.value DESC LIMIT 1;
+    END IF;
+    FOR r IN
+        WITH stored_pick AS (
+            SELECT d.community_id, d.event_key, d.event_id, d.ordinal, d.ctid AS row_id
+            FROM social.community_ranking_due d JOIN social.communities c ON c.id = d.community_id
+            WHERE d.ends_at < now AND d.event_start_at <= now AND NOT (d.event_key = ANY(skip))
+            ORDER BY d.ends_at, d.community_id, d.event_key
+            LIMIT 4 * n FOR NO KEY UPDATE OF c SKIP LOCKED),
+        stored AS (
+            SELECT p.community_id, p.event_key, p.event_id, v.ends_at, p.row_id FROM stored_pick p
+            JOIN (SELECT g.event_id, x.* FROM (SELECT event_id, array_agg(ordinal) AS ords FROM stored_pick GROUP BY event_id) g
+                  CROSS JOIN LATERAL social.ranking_verify(g.event_id, g.ords, false) x) v
+              ON v.event_id = p.event_id AND v.ordinal = p.ordinal AND v.community_id = p.community_id AND v.event_key = p.event_key
+            WHERE v.ends_at < now AND v.event_start_at <= now
+            ORDER BY v.ends_at, p.community_id, p.event_key LIMIT n),
+        live_eval AS (
+            SELECT l.community_id, l.event_id, l.ordinal, l.value, l.event_id || ':' || t.starts::text AS event_key,
+                   t.starts + l.duration_ms * interval '1 millisecond' AS ends_at, l.event_start_at, l.tracking_since
+            FROM unnest(coalesce(page, '{}')) l CROSS JOIN LATERAL (SELECT l.value::timestamptz AT TIME ZONE 'UTC' AS starts) t),
+        live_due AS (
+            SELECT e.* FROM live_eval e
+            WHERE e.ends_at < now AND e.event_start_at <= now AND e.ends_at >= e.tracking_since AND NOT (e.event_key = ANY(skip))),
+        live AS (
+            -- the row's cached times only pre-filter; the verification's
+            -- current end and start decide, order and become the receipt's time
+            SELECT e.community_id, e.event_key, e.event_id, v.ends_at, NULL::tid AS row_id FROM live_due e
+            JOIN (SELECT g.event_id, x.* FROM (SELECT event_id, array_agg(ordinal) AS ords FROM live_due GROUP BY event_id) g
+                  CROSS JOIN LATERAL social.ranking_verify(g.event_id, g.ords, true) x) v
+              ON v.event_id = e.event_id AND v.ordinal = e.ordinal AND v.value = e.value
+             AND v.community_id = e.community_id AND v.event_key = e.event_key
+            WHERE v.ends_at < now AND v.event_start_at <= now
+            ORDER BY v.ends_at, e.community_id, e.event_key LIMIT n),
+        candidates AS (
+            SELECT DISTINCT ON (u.community_id, u.event_key) u.* FROM (SELECT * FROM stored UNION ALL SELECT * FROM live) u
+            ORDER BY u.community_id, u.event_key, u.row_id IS NULL),
+        chosen AS (SELECT * FROM candidates ORDER BY ends_at, community_id, event_key LIMIT n)
+        SELECT k.*, LEAST((SELECT count(*) FROM explore.event_attendance_local a
+                           WHERE a.event_id = k.event_id AND a.action = 'going'), 1000) AS attendees
+        FROM chosen k ORDER BY k.ends_at, k.community_id, k.event_key
+    LOOP
+        BEGIN
+            INSERT INTO social.community_ranking_events (kind, event_key, community_id, occurred_at)
+            SELECT 'event', r.event_key, c.id, r.ends_at FROM social.communities c WHERE c.id = r.community_id AND c.origin = 'local'
+            ON CONFLICT DO NOTHING RETURNING community_id INTO inserted;
+            IF inserted IS NOT NULL THEN
+                -- the table lock the counters' UPDATE takes, taken here so a
+                -- conflicting lock defers this key; the pass already holds the
+                -- community's row, so the UPDATE after the loop waits on nothing
+                LOCK TABLE social.communities IN ROW EXCLUSIVE MODE;
+                -- the occurrence's pending row, whichever input named it: by
+                -- the row selected when it came from the pending set (only the
+                -- job writes it, under the advisory lock), else by its key
+                IF r.row_id IS NOT NULL THEN
+                    DELETE FROM social.community_ranking_due d WHERE d.ctid = r.row_id;
+                ELSE
+                    DELETE FROM social.community_ranking_due d WHERE d.community_id = r.community_id AND d.event_key = r.event_key;
+                END IF;
+                -- last, since a rolled-back savepoint keeps variables
+                credited_communities := credited_communities || r.community_id;
+                credited_attendees := credited_attendees || r.attendees;
+                event_key := r.event_key; outcome := 'credited'; value := NULL; RETURN NEXT;
+            END IF;
+        EXCEPTION WHEN lock_not_available THEN
+            event_key := r.event_key; outcome := 'deferred'; value := NULL; RETURN NEXT;
+        END;
+        inserted := NULL;
+    END LOOP;
+    -- Increments are non-negative, so clamping the sum equals clamping each.
+    -- Only after a credit: an UPDATE takes the table lock even when it
+    -- matches nothing, and a pass whose keys a table lock deferred returns.
+    IF cardinality(credited_communities) > 0 THEN
+        UPDATE social.communities c SET
+            ranking_events_count = LEAST(c.ranking_events_count::bigint + a.credits, 2147483647)::int4,
+            ranking_events_total_attendees = LEAST(c.ranking_events_total_attendees::bigint + a.attendees, 2147483647)::int4
+        FROM (SELECT u.community_id, count(*) AS credits, sum(u.attendees) AS attendees
+              FROM unnest(credited_communities, credited_attendees) u(community_id, attendees)
+              GROUP BY u.community_id) a
+        WHERE c.id = a.community_id;
+    END IF;
+    event_key := last_event; outcome := 'cursor'; value := last_value; RETURN NEXT;
+END $$;
 
 -- Two-hour provider results, keyed exactly as the source Redis cache. Cached
 -- rejections carry their full issue lists; expiry uses a bounded indexed job.
@@ -410,6 +968,7 @@ CREATE TABLE social.community_voice_chat_users (
     address text NOT NULL,
     is_moderator boolean NOT NULL DEFAULT false,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     sid text,
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
@@ -649,6 +1208,24 @@ CREATE TABLE social.world_secret_attempts (
 );
 -- The expiry sweep.
 CREATE INDEX world_secret_attempts_window_idx ON social.world_secret_attempts (window_start);
+
+-- Comms charges each original player token to its World lobby or to the
+-- aggregate of the World's scenes. LiveKit identities are unique within a room.
+CREATE TABLE social.world_admission_reservations (
+    world_name text NOT NULL,
+    scenes boolean NOT NULL,
+    room text NOT NULL,
+    identity text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    grant_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    source_key bytea NOT NULL DEFAULT ''::bytea,
+    redeemed_at timestamp with time zone,
+    PRIMARY KEY (world_name, scenes, room, identity)
+);
+CREATE INDEX world_admission_reservations_scope_idx ON social.world_admission_reservations (world_name, scenes, expires_at);
+CREATE UNIQUE INDEX world_admission_reservations_grant_idx ON social.world_admission_reservations (grant_id);
+CREATE INDEX world_admission_reservations_expiry_idx ON social.world_admission_reservations (expires_at);
 
 -- Keep the latest edit cutoff even after successful enforcement: refreshed tokens can reconnect.
 CREATE TABLE social.world_access_rechecks (
@@ -1575,6 +2152,225 @@ CREATE TABLE social.archipelago_v4_assignments (
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT archipelago_v4_assignments_pkey PRIMARY KEY (deployment_audience, owner_address, lane_key)
 );
+-- Verified LiveKit events retain their ordering facts across replicas and restarts.
+-- Capacity is backpressure, never eviction of an active watermark or pending work.
+CREATE TABLE social.livekit_webhook_budget (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    events bigint NOT NULL DEFAULT 0 CHECK (events >= 0),
+    payload_bytes bigint NOT NULL DEFAULT 0 CHECK (payload_bytes >= 0)
+);
+CREATE TABLE social.livekit_webhook_rooms (
+    room text PRIMARY KEY,
+    sid text,
+    creation_time_ms bigint,
+    event_at bigint NOT NULL,
+    revision bigint NOT NULL DEFAULT 0,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0,
+    finished boolean NOT NULL DEFAULT false
+);
+CREATE TABLE social.livekit_webhook_sessions (
+    identity_key text PRIMARY KEY,
+    room text NOT NULL,
+    participant_sid text NOT NULL,
+    joined_at_ms bigint,
+    event_at bigint NOT NULL,
+    left_room boolean NOT NULL,
+    event_id text NOT NULL,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE social.livekit_webhook_ingress (
+    ingress_id text PRIMARY KEY,
+    event_at bigint NOT NULL,
+    ended boolean NOT NULL,
+    event_id text NOT NULL
+);
+CREATE TABLE social.livekit_webhook_events (
+    event_id text PRIMARY KEY,
+    payload jsonb NOT NULL,
+    session jsonb,
+    superseded boolean NOT NULL,
+    -- Admitted receiver set is immutable; acceptance is checkpointed per owner.
+    required_receivers smallint NOT NULL DEFAULT 0 CHECK (required_receivers BETWEEN 0 AND 3),
+    accepted_receivers smallint NOT NULL DEFAULT 0 CHECK (accepted_receivers BETWEEN 0 AND 3 AND (accepted_receivers & required_receivers) = accepted_receivers),
+    completed boolean NOT NULL DEFAULT false,
+    claim uuid,
+    claimed_until timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT now(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    retain_until bigint NOT NULL,
+    -- Initial JSON text bytes plus reserved space for every deferred checkpoint.
+    storage_bytes bigint NOT NULL,
+    CONSTRAINT livekit_webhook_payload_bound CHECK (pg_column_size(payload) <= 524288)
+);
+CREATE INDEX livekit_webhook_events_due_idx
+    ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
+CREATE INDEX livekit_webhook_events_retention_idx
+    ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
+CREATE TABLE social.livekit_webhook_effects (
+    event_id text NOT NULL REFERENCES social.livekit_webhook_events(event_id) ON DELETE CASCADE,
+    effect text NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}',
+    completed boolean NOT NULL DEFAULT false,
+    superseded boolean NOT NULL DEFAULT false,
+    attempt uuid,
+    attempts bigint NOT NULL DEFAULT 0,
+    started_at timestamptz,
+    PRIMARY KEY (event_id, effect),
+    CONSTRAINT livekit_webhook_effect_bound CHECK (pg_column_size(payload) <= 524288)
+);
+
+-- Every membership mutation, including token preparation and direct SQL imports,
+-- changes the stamp used by a delayed webhook's conditional finalization.
+CREATE FUNCTION social.stamp_voice_webhook_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.webhook_version := gen_random_uuid();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER private_voice_webhook_version
+    BEFORE UPDATE ON social.private_voice_chat_participants
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+CREATE TRIGGER community_voice_webhook_version
+    BEFORE UPDATE ON social.community_voice_chat_users
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+-- Internal HMAC requests share two bounded replay domains across all serve replicas.
+-- The original scope rows retain the inherited clock floor and nonce FK parents.
+CREATE TABLE social.internal_request_authority (
+    scope text NOT NULL PRIMARY KEY,
+    clock_second bigint NOT NULL DEFAULT 0 CHECK (clock_second >= 0),
+    nonce_count bigint NOT NULL DEFAULT 0,
+    CONSTRAINT internal_request_authority_scope_check
+        CHECK (scope IN ('pulse-room-authority-v1', 'message-router-token-v1')),
+    CONSTRAINT internal_request_authority_count_check CHECK (
+        nonce_count >= 0 AND nonce_count <= CASE scope
+            WHEN 'pulse-room-authority-v1' THEN 262144 ELSE 1024 END)
+);
+CREATE TABLE social.internal_request_nonce (
+    scope text NOT NULL REFERENCES social.internal_request_authority(scope),
+    nonce bytea NOT NULL CHECK (octet_length(nonce) = 16),
+    expires_second bigint NOT NULL CHECK (expires_second > 0),
+    PRIMARY KEY (scope, nonce)
+);
+CREATE INDEX internal_request_nonce_expiry_idx
+    ON social.internal_request_nonce (scope, expires_second);
+
+-- Hold out old replay writers before the seed reads their accounting and facts.
+-- Reapplication leaves the established partition authority untouched.
+DO $replay_migration$
+BEGIN
+    IF to_regclass('social.internal_request_shard') IS NULL THEN
+        LOCK TABLE social.internal_request_authority, social.internal_request_nonce
+            IN SHARE ROW EXCLUSIVE MODE;
+    END IF;
+END;
+$replay_migration$;
+
+-- Fixed nonce partitions retain exact capacity without a route-wide write lock.
+CREATE TABLE social.internal_request_shard (
+    scope text NOT NULL CHECK (scope IN ('pulse-room-authority-v1', 'message-router-token-v1')),
+    shard integer NOT NULL,
+    clock_second bigint NOT NULL DEFAULT 0 CHECK (clock_second >= 0),
+    nonce_count bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, shard),
+    CHECK (shard >= 0 AND shard < CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END),
+    CHECK (nonce_count >= 0 AND nonce_count <= CASE scope WHEN 'pulse-room-authority-v1' THEN 1024 ELSE 64 END)
+);
+-- The object installer runs this only when creating the shard relation. All
+-- partitions inherit the old clock, including ones with no retained nonces.
+-- Invalid old accounting or an overfull partition aborts the whole migration.
+INSERT INTO social.internal_request_shard(scope, shard, clock_second, nonce_count)
+SELECT domains.scope, shards.shard, coalesce(authority.clock_second, 0),
+    CASE WHEN coalesce(authority.nonce_count, 0) <> coalesce(facts.total, 0) THEN -1
+         ELSE coalesce(counts.retained, 0) END
+FROM (VALUES ('pulse-room-authority-v1', 256), ('message-router-token-v1', 16)) AS domains(scope, partitions)
+CROSS JOIN LATERAL generate_series(0, domains.partitions - 1) AS shards(shard)
+LEFT JOIN social.internal_request_authority authority ON authority.scope = domains.scope
+LEFT JOIN (SELECT scope, count(*) AS total FROM social.internal_request_nonce GROUP BY scope) facts
+    ON facts.scope = domains.scope
+LEFT JOIN (SELECT scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END) AS shard, count(*) AS retained
+    FROM social.internal_request_nonce GROUP BY scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END)) counts
+    ON counts.scope = domains.scope AND counts.shard = shards.shard;
+CREATE INDEX internal_request_nonce_shard_expiry_idx ON social.internal_request_nonce
+    (scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END), expires_second);
+
+-- 0 = admitted, 1 = stale, 2 = seen, 3 = full. Await transaction completion.
+CREATE FUNCTION social.admit_internal_request_ff7f44ab39da(
+    requested_scope text, requested_nonce bytea, requested_timestamp bigint
+) RETURNS smallint LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
+    SET enable_seqscan = off SET enable_bitmapscan = off AS $replay$
+DECLARE
+    skew_seconds bigint;
+    capacity bigint;
+    requested_shard integer;
+    previous_second bigint;
+    stored_count bigint;
+    effective_second bigint;
+    removed_count bigint;
+    original_count bigint;
+    decision smallint;
+BEGIN
+    CASE requested_scope
+        WHEN 'pulse-room-authority-v1' THEN skew_seconds := 5; capacity := 1024;
+        WHEN 'message-router-token-v1' THEN skew_seconds := 30; capacity := 64;
+        ELSE RAISE EXCEPTION 'unknown replay authority' USING ERRCODE = '22023';
+    END CASE;
+    IF requested_nonce IS NULL OR octet_length(requested_nonce) <> 16
+       OR requested_timestamp IS NULL OR requested_timestamp < 0 THEN
+        RAISE EXCEPTION 'invalid replay request' USING ERRCODE = '22023';
+    END IF;
+    requested_shard := get_byte(sha256(requested_nonce), 0) %
+        CASE requested_scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END;
+    SELECT clock_second INTO STRICT previous_second FROM social.internal_request_shard
+        WHERE scope = requested_scope AND shard = requested_shard;
+    effective_second := greatest(previous_second, floor(extract(epoch FROM clock_timestamp()))::bigint);
+    IF requested_timestamp < effective_second - skew_seconds
+       OR requested_timestamp > effective_second + skew_seconds THEN RETURN 1; END IF;
+    IF EXISTS (SELECT 1 FROM social.internal_request_nonce
+        WHERE scope = requested_scope AND nonce = requested_nonce) THEN RETURN 2; END IF;
+
+    SELECT clock_second, nonce_count INTO STRICT previous_second, stored_count
+        FROM social.internal_request_shard
+        WHERE scope = requested_scope AND shard = requested_shard FOR UPDATE;
+    effective_second := greatest(previous_second, floor(extract(epoch FROM clock_timestamp()))::bigint);
+    IF requested_timestamp < effective_second - skew_seconds
+       OR requested_timestamp > effective_second + skew_seconds THEN RETURN 1; END IF;
+    IF EXISTS (SELECT 1 FROM social.internal_request_nonce
+        WHERE scope = requested_scope AND nonce = requested_nonce) THEN RETURN 2; END IF;
+    original_count := stored_count;
+    -- The ordered index bounds candidate work even before ANALYZE. Physical row
+    -- locations are consumed within this statement and never retained.
+    DELETE FROM social.internal_request_nonce
+        WHERE ctid = ANY(ARRAY(
+            SELECT ctid FROM social.internal_request_nonce
+            WHERE scope = requested_scope AND (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END) = requested_shard
+                AND expires_second <= effective_second
+            ORDER BY expires_second LIMIT 1024));
+    GET DIAGNOSTICS removed_count = ROW_COUNT;
+    stored_count := stored_count - removed_count;
+    IF stored_count >= capacity THEN
+        decision := 3;
+    ELSE
+        -- Only a previously unused domain needs its original FK parent created.
+        IF NOT EXISTS (SELECT 1 FROM social.internal_request_authority WHERE scope = requested_scope) THEN
+            INSERT INTO social.internal_request_authority(scope) VALUES (requested_scope) ON CONFLICT DO NOTHING;
+        END IF;
+        INSERT INTO social.internal_request_nonce(scope, nonce, expires_second)
+            VALUES (requested_scope, requested_nonce, effective_second + 2 * skew_seconds + 1);
+        stored_count := stored_count + 1;
+        decision := 0;
+    END IF;
+    IF stored_count <> original_count OR (decision = 0 OR removed_count > 0) AND previous_second <> effective_second THEN
+        UPDATE social.internal_request_shard SET clock_second = effective_second, nonce_count = stored_count
+            WHERE scope = requested_scope AND shard = requested_shard;
+    END IF;
+    RETURN decision;
+END;
+$replay$;
+
 -- ==== end section: comms ====
 
 -- ==== section: notifications ====
@@ -1951,3 +2747,58 @@ BEGIN
         WHERE world_name = $1 AND subject = $2 AND window_start = $3;
     END IF;
 END $admission$;
+
+
+-- Comms owns incarnation-bound presenter authority and repair progress. A claim
+-- coordinates workers; LiveKit's room-name API cannot fence delayed requests.
+CREATE TABLE social.room_metadata_projection (
+    room_name text PRIMARY KEY,
+    room_sid text NOT NULL CHECK (length(room_sid) BETWEEN 1 AND 128),
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    claim_id uuid,
+    claim_until timestamptz,
+    verified_at timestamptz,
+    CHECK ((claim_id IS NULL) = (claim_until IS NULL))
+);
+CREATE INDEX room_metadata_projection_due_idx
+    ON social.room_metadata_projection(next_attempt_at, room_name);
+
+CREATE TABLE social.room_presenters (
+    room_name text NOT NULL REFERENCES social.room_metadata_projection(room_name) ON DELETE CASCADE,
+    room_sid text NOT NULL,
+    identity text NOT NULL,
+    position bigserial NOT NULL,
+    enabled boolean NOT NULL DEFAULT false,
+    manual_revision bigint NOT NULL DEFAULT 0,
+    manual_event_id text,
+    suppressed_sid text,
+    observed_suppressed_sid text,
+    participant_sid text,
+    PRIMARY KEY (room_name, room_sid, identity)
+);
+CREATE INDEX room_presenters_authority_idx
+    ON social.room_presenters(room_name, room_sid, lower(identity)) WHERE enabled;
+
+-- Logical World lobby moderation survives physical room recreation. Only
+-- authorized scene operations or World removal register a projection scope.
+CREATE TABLE social.world_lobby_metadata (
+    room_name text PRIMARY KEY,
+    initialized boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    removal_cutoff timestamp without time zone
+);
+CREATE INDEX world_lobby_metadata_due_idx
+    ON social.world_lobby_metadata(next_attempt_at, room_name);
+
+CREATE TABLE social.world_lobby_members (
+    room_name text NOT NULL REFERENCES social.world_lobby_metadata(room_name) ON DELETE CASCADE,
+    field text NOT NULL CHECK (field IN ('sceneAdmins', 'bannedAddresses')),
+    address text NOT NULL,
+    enabled boolean NOT NULL,
+    explicit_at timestamp without time zone,
+    PRIMARY KEY (room_name, field, address)
+);

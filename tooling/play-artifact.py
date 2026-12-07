@@ -18,6 +18,8 @@ SOURCE = 'rendering/bevy-explorer/source/'
 # dependencies: Cargo.lock, under SOURCE, names their revisions.
 VENDOR = 'rendering/bevy-explorer/vendor/'
 PROTO = 'library/protocol/proto/'
+# Both the shell and the compiled engine read the commerce receipt contract.
+COMMERCE_WIRE = 'library/explorer-core/features/shop/commerceWire.json'
 # The avatar preview: its own workspace, compiled from the engine's crates (tools/package.py lays
 # it out under content-hashed names). Its modules depend on the engine's inputs and its crate; the
 # page and its packaging change only the assembled artifact. Its build outputs are never inputs.
@@ -28,6 +30,21 @@ PREVIEW_OUTPUTS = (PREVIEW + 'target/', PREVIEW + 'web/pkg/', PREVIEW + 'web/pkg
 # load, and Creator Hub's zip-extract, which its pnpm-workspace.yaml puts in place of extract-zip.
 BRIDGE_INPUTS = ('library/hashing/', 'apps/creator-hub/packages/zip-extract/')
 HUD = SOURCE + 'react-web/src/'
+# What the scene runtime in the package is built from (apps/bevy-explorer/build-scene-runtime.py,
+# which keys its build by these): the interpreter guest and the rewrite, the two sets of protocol
+# definitions the guest describes its calls from, and the SDK sources the rewrite's library is.
+RUNTIME = 'rendering/bevy-explorer/scene-runtime/'
+SDK = 'library/js-sdk-toolchain/'
+SCENE_RUNTIME = (RUNTIME + 'js-guest/', RUNTIME + 'ui-nodes/', RUNTIME + 'scene_rewrite/',
+                 RUNTIME + 'rewrite-library/', RUNTIME + 'build_js_guest.sh',
+                 SOURCE + 'crates/dcl_js/proto/', PROTO,
+                 'library/protocol/package.json', 'library/protocol/pnpm-lock.yaml',
+                 'library/protocol/pnpm-workspace.yaml', 'library/protocol/scripts/',
+                 SDK + 'packages/@dcl/ecs/', SDK + 'packages/@dcl/react-ecs/', SDK + 'scripts/',
+                 SDK + 'Makefile', SDK + 'package.json', SDK + 'pnpm-lock.yaml', SDK + 'pnpm-workspace.yaml',
+                 'apps/bevy-explorer/build-scene-runtime.py',
+                 # the toolchain it is built with in CI
+                 '.github/actions/bevy-explorer-scene-runtime/action.yml')
 # The ts-rs bindings both HUD hosts compile (scripts/gen-ts-bindings.sh writes them; tracked).
 BINDINGS = 'library/explorer-core/engine/generated'
 # Shared inputs come from the checked compiler/resolver graph, never a directory allowlist.
@@ -37,11 +54,11 @@ _SPEC.loader.exec_module(shared_inputs)
 
 
 MANIFEST = 'sites-play.json'
-PARTS = ('engine', 'bridge-scene', 'service_worker.js', 'preview_realm.js', 'avatar-preview')
+PARTS = ('engine', 'bridge-scene', 'movement-scene', 'service_worker.js', 'preview_realm.js', 'avatar-preview')
 # Source is maintained here. Hash its tracked files directly, alongside the build tools and
 # configuration (the flake lock and package set pin the protoc and wasm-pack the web job
 # builds with); generated outputs and local overrides are excluded.
-INPUTS = ('apps/bevy-explorer/build-web.py',
+INPUTS = (COMMERCE_WIRE, 'apps/bevy-explorer/build-web.py',
           'apps/bevy-explorer/install-web-tools.py',
           'apps/bevy-explorer/install-linux-deps.py', 'apps/bevy-explorer/install-tools.sh',
           '.github/actions/bevy-explorer-tools/action.yml', 'flake.lock', 'infra/packages/default.nix', 'infra/packages/tools.nix',
@@ -53,7 +70,10 @@ TOOLCHAINS = ('rust-toolchain', 'rust-toolchain.toml')
 BUILD_ENV = ('BEVY_SEGMENT_WRITE_KEY', 'BEVY_ANALYTICS_DEV')
 REQUIRED = ('engine/pkg/webgpu_build_bg.wasm', 'engine/pkg/webgpu_build.js',
             'engine/pkg/manifest.json', 'engine/pkg-scene/dcl_scene_wasm_bg.wasm',
+            'engine/pkg-guest/js_guest.wasm', 'engine/pkg-rewrite/scene_rewrite.wasm',
+            'engine/pkg-rewrite/tables.txt', 'engine/pkg-rewrite/library.js',
             'engine/headless.html', 'bridge-scene/static/BevyExplorerUI/about',
+            'movement-scene/static/MovementScene/about',
             'service_worker.js', 'preview_realm.js', 'avatar-preview/index.html')
 ENGINE_PARTS = {
     'pkg': SOURCE + 'deploy/web/engine/pkg',
@@ -78,6 +98,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+LFS_POINTER = re.compile(rb'version https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize [0-9]+\n?')
+
+
+def input_digest(data):
+    """A source input's identity: a Git LFS file is its object id whether the bytes or only the
+    pointer are at hand (the web build pulls the movement scene's files, Sites and a commit's blobs
+    have the pointers), like the shared UI's (hud_shared_inputs.py)."""
+    pointer = LFS_POINTER.fullmatch(data)
+    return pointer[1].decode() if pointer else digest(data)
+
+
 def read_json(path):
     return json.loads(path.read_text())
 
@@ -90,10 +121,15 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
         # tracked copy with the ones it built.
         if path.startswith((SOURCE + 'deploy/headless/', BINDINGS + '/')):
             return False
-        if engine_only and (path.startswith(SOURCE + 'react-web/') or path in (
-                SOURCE + 'deploy/web/package.json', SOURCE + 'deploy/web/package-lock.json')):
+        # The movement scene is a scene the engine loads, exported beside it (by the scenes' export
+        # script), not compiled into it.
+        if engine_only and (path.startswith((SOURCE + 'react-web/', SOURCE + 'movement-scene/')) or path in (
+                SOURCE + 'deploy/web/package.json', SOURCE + 'deploy/web/package-lock.json',
+                SOURCE + 'scripts/scene-export.mjs')):
             # Web npm metadata still invalidates the assembled artifact, not WASM.
             return False
+        if not engine_only and path.startswith(SCENE_RUNTIME):
+            return True
         if path.startswith(PREVIEW):
             # The engine never reads the preview; markdown selects no lane in bevy-ci.py.
             if (engine_only and not preview) or path.endswith('.md') or path.startswith(PREVIEW_OUTPUTS):
@@ -131,7 +167,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             actual, kind, size = stream.readline().decode().split()
             if actual != oid or kind != 'blob':
                 raise ValueError(f'Invalid Explorer source blob: {path}')
-            hashes[path] = digest(stream.read(int(size)))
+            hashes[path] = input_digest(stream.read(int(size)))
             if stream.read(1) != b'\n':
                 raise ValueError(f'Invalid Explorer source blob framing: {path}')
     else:
@@ -146,8 +182,9 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             if not engine_only or preview:
                 tracked += [p.relative_to(root).as_posix() for p in (root / PREVIEW).rglob('*') if p.is_file()]
             if not engine_only:
-                tracked += [p.relative_to(root).as_posix() for base in BRIDGE_INPUTS
-                            for p in (root / base).rglob('*') if p.is_file()]
+                tracked += [p.relative_to(root).as_posix() for base in (*BRIDGE_INPUTS, *SCENE_RUNTIME)
+                            for p in ([root / base] if (root / base).is_file() else (root / base).rglob('*'))
+                            if p.is_file()]
                 if (root / 'tooling/check-local-hashing.mjs').is_file():
                     tracked.append('tooling/check-local-hashing.mjs')
             tracked += [name for name in TOOLCHAINS if (root / name).is_file()]
@@ -156,7 +193,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             source = root / path
             if source.is_symlink() or not source.is_file():
                 raise ValueError(f'Missing or linked Explorer source input: {path}')
-            hashes[path] = digest(source.read_bytes())
+            hashes[path] = input_digest(source.read_bytes())
     if not any(path.startswith(SOURCE) for path in hashes) or any(
             path not in hashes for path in INPUTS):
         raise ValueError('Incomplete Explorer source inputs')
