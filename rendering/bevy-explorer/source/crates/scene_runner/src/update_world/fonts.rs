@@ -90,7 +90,8 @@ struct SceneFontFamily {
 const REFERENCE_LINE_HEIGHT: f32 = 1.2;
 
 /// Ascent + descent + line gap (in ems) shared by every built-in Noto face; a font with this
-/// line metric gets [`REFERENCE_LINE_HEIGHT`].
+/// line metric gets [`REFERENCE_LINE_HEIGHT`]. The built-in Inter faces have a smaller one and
+/// take the floor, which is the same line height.
 const BUILTIN_LINE_METRIC: f32 = 1.362;
 
 /// Vertical metrics of a family, in ems.
@@ -198,6 +199,16 @@ enum SlotSource {
     Done,
 }
 
+/// The built-in family a scene's `font` is drawn in, and falls back to when its `font_src`
+/// gives no face. The sans-serif one is scene text's own; the engine's UI has another.
+fn builtin_family(font: ProtoFont) -> FontName {
+    match font {
+        ProtoFont::FSansSerif => FontName::SceneSans,
+        ProtoFont::FSerif => FontName::Serif,
+        ProtoFont::FMonospace => FontName::Mono,
+    }
+}
+
 #[derive(SystemParam)]
 pub struct SceneFontServer<'w, 's> {
     families: ResMut<'w, SceneFonts>,
@@ -217,11 +228,7 @@ impl SceneFontServer<'_, '_> {
         font: ProtoFont,
         font_src: Option<&str>,
     ) -> TextFontFamily {
-        let fallback = match font {
-            ProtoFont::FSansSerif => FontName::Sans,
-            ProtoFont::FSerif => FontName::Serif,
-            ProtoFont::FMonospace => FontName::Mono,
-        };
+        let fallback = builtin_family(font);
         match font_src.map(str::trim).filter(|src| !src.is_empty()) {
             None => TextFontFamily::Builtin(fallback),
             Some(src) => TextFontFamily::Scene {
@@ -536,5 +543,67 @@ fn update_scene_fonts(mut fonts: SceneFontServer, scenes: Query<(), With<Rendere
             assets.insert(slot.handle.id(), font);
             slot.source = SlotSource::Done;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    use bevy::text::CosmicFontSystem;
+    use ui_core::init_fonts;
+
+    use super::*;
+
+    /// The built-in fonts' assets. `init_fonts` fills a process-wide table once, so every test
+    /// that reads a built-in face shares this one set.
+    fn builtin_fonts() -> &'static Assets<Font> {
+        static FONTS: OnceLock<Assets<Font>> = OnceLock::new();
+        FONTS.get_or_init(|| {
+            let mut fonts = Assets::default();
+            init_fonts(&mut fonts, &mut CosmicFontSystem::default());
+            fonts
+        })
+    }
+
+    /// The weight class and the italic flag of a built-in face.
+    fn style(name: FontName, weight: WeightName) -> (u16, bool) {
+        let font = builtin_fonts().get(user_font(name, weight).id());
+        let font = font.expect("a built-in face");
+        let face = ttf_parser::Face::parse(&font.data, 0).expect("a font file");
+        (face.weight().to_number(), face.is_italic())
+    }
+
+    #[test]
+    fn scene_text_in_the_sans_serif_font_is_semi_bold_and_bold_in_bold() {
+        let sans = builtin_family(ProtoFont::FSansSerif);
+
+        assert_eq!(style(sans, WeightName::Regular), (600, false));
+        assert_eq!(style(sans, WeightName::Bold), (700, false));
+        assert_eq!(style(sans, WeightName::Italic), (600, true));
+        assert_eq!(style(sans, WeightName::BoldItalic), (700, true));
+    }
+
+    #[test]
+    fn the_other_scene_fonts_and_the_engine_ui_keep_their_regular_weight() {
+        for name in [
+            builtin_family(ProtoFont::FSerif),
+            builtin_family(ProtoFont::FMonospace),
+            FontName::Sans,
+        ] {
+            assert_eq!(style(name, WeightName::Regular), (400, false), "{name:?}");
+            assert_eq!(style(name, WeightName::Bold).0, 700, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_sans_serif_font_keeps_the_reference_line_height() {
+        let font = builtin_fonts().get(user_font(FontName::SceneSans, WeightName::Regular).id());
+        let face = font.and_then(FaceMetrics::parse).expect("a built-in face");
+
+        assert_eq!(
+            FamilyMetrics::from_face(&face).line_height,
+            REFERENCE_LINE_HEIGHT
+        );
     }
 }

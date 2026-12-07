@@ -1774,6 +1774,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene can see and override it. The label spacing is an engine default that a scene cannot
   override; if react-ecs starts sending a default label margin and padding, both clients drop
   theirs at the same time, or new scenes get the spacing twice.
+- **Scene text has its own sans-serif family, a step heavier than its weights' names (#3684).**
+  The protocol's `Font` names a kind of font, and each client picks the files. Scene UI and
+  `TextShape` draw `F_SANS_SERIF`, the default, in Inter at its 24 pt optical size: SemiBold for
+  plain text and Bold inside `<b>`, with their italics inside `<i>` (`FontName::SceneSans`, chosen
+  by `builtin_family` in `update_world/fonts.rs`). Inter SemiBold is what the Unity client draws
+  plain scene text in, and scenes are authored against that weight: in a regular weight a HUD's
+  labels look thin beside it. The engine's own UI keeps Noto Sans (`FontName::Sans`), so the two
+  families give `Regular` and `Bold` different weights on purpose. A `fontSrc` that gives no face
+  falls back to the same family as its `font`. `F_SERIF` is Noto Serif in both clients.
+  `F_MONOSPACE` is Noto Sans Mono here and Atkinson Hyperlegible Mono in the Unity client, so
+  monospace text still differs between them.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
