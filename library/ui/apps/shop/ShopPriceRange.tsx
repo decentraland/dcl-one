@@ -1,8 +1,8 @@
 // The design system's price-range (product=web), shared by the Shop's filters: Min and Max (input-semi-transparent)
 // either side of "to", over the range slider and the range's two ends. The caller owns the values, the slider's
-// scale and when they apply.
+// scale and when they apply. Without fields it is the slider and its ends alone (LAND's distance from a plaza).
 
-import type { InputHTMLAttributes, ReactNode } from 'react'
+import type { InputHTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 
 import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
 import { RangeSlider, type RangeSliderProps } from '../../components/RangeSlider/RangeSlider'
@@ -15,13 +15,17 @@ type FieldProps = {
   value: string
   onChange: (value: string) => void
   placeholder?: string
+  /** For a caller that applies a typed bound on blur or Enter (LAND's). */
+  onBlur?: () => void
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
 }
 
 export type ShopPriceRangeProps = {
-  min: FieldProps
-  max: FieldProps
+  /** The typed bounds over the slider. Without both, the slider stands alone, with no space over it. */
+  min?: FieldProps
+  max?: FieldProps
   /** The word between the fields ("to"). */
-  to: string
+  to?: string
   /** `number` (whole amounts, the catalogue's Credits) or `text` with a decimal keypad (MANA). */
   inputType?: 'number' | 'text'
   inputMode?: InputHTMLAttributes<HTMLInputElement>['inputMode']
@@ -45,16 +49,20 @@ export function ShopPriceRange({ min, max, to, inputType = 'number', inputMode =
       placeholder={f.placeholder ?? '0'}
       value={f.value}
       onChange={(e) => f.onChange(e.target.value)}
+      onBlur={f.onBlur}
+      onKeyDown={f.onKeyDown}
     />
   )
   return (
     <div className={styles.range}>
-      <div className={styles.inputs}>
-        {field(min)}
-        <span className={styles.to}>{to}</span>
-        {field(max)}
-      </div>
-      <div className={styles.slider}>
+      {min && max ? (
+        <div className={styles.inputs}>
+          {field(min)}
+          <span className={styles.to}>{to}</span>
+          {field(max)}
+        </div>
+      ) : null}
+      <div className={styles.slider} data-alone={!(min && max) || undefined}>
         <RangeSlider {...slider} />
         <div className={styles.ends}>
           <span>{ends[0]}</span>
