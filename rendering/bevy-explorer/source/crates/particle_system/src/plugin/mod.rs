@@ -585,7 +585,7 @@ mod tests {
     }
 
     /// The simulate and render variants of every orientation path compile. Needs a GPU, so
-    /// `#[ignore]`d and skipped by CI:
+    /// `#[ignore]`d; CI runs it on Linux with Mesa's Vulkan driver:
     ///
     /// ```text
     /// cargo test -p particle_system orientation_variants_compile -- --ignored --nocapture
