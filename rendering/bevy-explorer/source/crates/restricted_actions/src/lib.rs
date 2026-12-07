@@ -3778,6 +3778,41 @@ mod signed_fetch_body_tests {
     }
 
     #[test]
+    fn server_signs_the_request_rerouted_to_an_in_cluster_service_with_its_delegation() {
+        let internal = "http://gateway-storage.catalyst.svc.cluster.local:8081";
+        let mut ephemeral = Wallet::default();
+        ephemeral.finalize_as_guest_with_seed([7; 32]);
+        let delegations = wallet::delegation::StorageDelegations {
+            by_scene: std::collections::HashMap::from([(
+                "scene".to_owned(),
+                wallet::delegation::StorageDelegation {
+                    wallet: ephemeral,
+                    scope_header: "scope".to_owned(),
+                    meta: "{}".to_owned(),
+                    world: "world.dcl.eth".to_owned(),
+                    scene_id: "scene".to_owned(),
+                    parcel: "0,0".to_owned(),
+                    expiration: i64::MAX,
+                },
+            )]),
+            fallback: None,
+        };
+        let (uri, _) = routed(
+            "https://storage.decentraland.org/values/k?x=1",
+            false,
+            internal,
+        )
+        .unwrap();
+        assert_eq!(uri.to_string(), format!("{internal}/values/k?x=1"));
+        assert!(storage_delegation(&delegations, "scene", &uri, internal, true, 0).is_some());
+        // asked for directly, the internal service is refused outside preview
+        let error = routed(&format!("{internal}/values/k"), false, internal).unwrap_err();
+        assert!(error.contains("HTTPS"), "{error}");
+        // a client never delegates over http
+        assert!(storage_delegation(&delegations, "scene", &uri, internal, false, 0).is_none());
+    }
+
+    #[test]
     fn refused_storage_request_is_not_signed() {
         for (uri, preview) in [
             ("http://storage.decentraland.org/values/k", true),

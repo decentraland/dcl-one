@@ -4,6 +4,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 #[cfg(test)]
 mod cancel_tests;
 mod fetch_response_body_resource;
+mod in_cluster;
 mod request_budget;
 #[cfg(test)]
 mod storage_route_tests;
@@ -75,6 +76,9 @@ struct FetchRequestResource {
     requested_url: String,
     /// It counts as a storage request (`common::storage_route::route_scene_request`).
     is_storage: bool,
+    /// The route rewrote it to an in-cluster storage service: it goes through that service's
+    /// client and pre-flight check.
+    in_cluster: Option<in_cluster::InClusterTarget>,
     range_request: bool,
 }
 impl deno_core::Resource for FetchRequestResource {}
@@ -109,18 +113,33 @@ pub fn op_fetch(
         Ok(parsed) => route_scene_request(storage_service.as_deref(), is_server, &parsed),
         Err(_) => Ok(SceneRequest {
             rewritten: None,
+            in_cluster: None,
             storage: false,
         }),
     };
     // a refused request counts as a failed storage request
-    let (url, is_storage, refused) = match routed {
-        Ok(SceneRequest { rewritten, storage }) => (
+    let (url, is_storage, in_cluster, refused) = match routed {
+        Ok(SceneRequest {
+            rewritten,
+            in_cluster,
+            storage,
+        }) => (
             rewritten.map_or_else(|| requested_url.clone(), String::from),
             storage,
+            in_cluster,
             None,
         ),
-        Err(why) => (requested_url.clone(), true, Some(why)),
+        Err(why) => (requested_url.clone(), true, None, Some(why)),
     };
+    // decided by the rewrite alone, never by the final URL
+    let in_cluster = in_cluster.map(|host| in_cluster::InClusterTarget {
+        host,
+        lookup: state
+            .try_borrow::<in_cluster::StorageLookup>()
+            .cloned()
+            .unwrap_or_default()
+            .0,
+    });
 
     {
         let counters = state.borrow_mut::<SceneResourceCounters>();
@@ -153,7 +172,17 @@ pub fn op_fetch(
     // client still follows them, but under the public-only redirect policy (see
     // `build_scene_client` / `public_only_redirect`).
     let allow_private = allow_private_network(state);
-    let client = if let Some(rid) = client_rid {
+    let client = if let Some(target) = &in_cluster {
+        // a scene's own client never carries a rewritten request
+        match state.try_borrow::<StorageHttpClient>() {
+            Some(client) => client.0.clone(),
+            None => {
+                let client = in_cluster::client(target.clone());
+                state.put(StorageHttpClient(client.clone()));
+                client
+            }
+        }
+    } else if let Some(rid) = client_rid {
         let r = state.resource_table.get::<ClientResource>(rid)?;
         r.0.clone()
     } else {
@@ -215,6 +244,7 @@ pub fn op_fetch(
         url,
         requested_url,
         is_storage,
+        in_cluster,
         range_request,
     });
 
@@ -363,13 +393,20 @@ async fn send_request(
         url,
         requested_url,
         range_request,
+        in_cluster,
         ..
     } = resource;
 
     // Scenes are untrusted code running with the host's network position. Check both
     // here and in the connect-time resolver so DNS rebinding cannot widen the scene's
     // allowance. Link-local and metadata remain forbidden in every mode.
-    common::util::assert_public_url(&url, allow_private).await?;
+    match &in_cluster {
+        Some(target) => in_cluster::assert_in_cluster_url(&url, target).await?,
+        None => common::util::assert_public_url(&url, allow_private).await?,
+    }
+    // errors name the URL the scene asked for, never a rewritten one
+    let transport_error =
+        |err: reqwest::Error| type_error(format!("{} ({requested_url})", err.without_url()));
 
     let request = if let Some(body) = request_body {
         let mut buf = Vec::new();
@@ -380,10 +417,7 @@ async fn send_request(
     } else {
         request
     };
-    let mut res = request
-        .send()
-        .await
-        .map_err(|err| type_error(err.to_string()))?;
+    let mut res = request.send().await.map_err(transport_error)?;
 
     let status = res.status();
     let mut headers = Vec::new();
@@ -405,7 +439,7 @@ async fn send_request(
 
     if let (Some(cap), Some(declared)) = (body_cap, content_length) {
         if declared > cap {
-            bail!("response body exceeds {cap} bytes (declared {declared}) ({url})");
+            bail!("response body exceeds {cap} bytes (declared {declared}) ({requested_url})");
         }
     }
 
@@ -417,17 +451,17 @@ async fn send_request(
                 Ok(Some(c)) => {
                     total += c.len() as u64;
                     if total > cap {
-                        bail!("response body exceeds {cap} bytes ({url})");
+                        bail!("response body exceeds {cap} bytes ({requested_url})");
                     }
                     collected.extend_from_slice(&c);
                 }
                 Ok(None) => break,
-                Err(err) => return Err(type_error(err.to_string())),
+                Err(err) => return Err(transport_error(err)),
             }
         }
         collected.freeze()
     } else {
-        res.bytes().await?
+        res.bytes().await.map_err(transport_error)?
     };
 
     state
@@ -490,6 +524,9 @@ impl deno_core::Resource for ClientResource {}
 /// on the server, redirects are disabled too.
 struct SceneHttpClient(reqwest::Client);
 
+/// Cached client for a scene's requests the route rewrote to an in-cluster storage service.
+struct StorageHttpClient(reqwest::Client);
+
 /// The scene's storage service and server flag, which the storage route reads.
 pub(super) fn storage_route_inputs(state: &OpState) -> (Option<String>, bool) {
     let context = state.borrow::<CrdtContext>();
@@ -541,12 +578,16 @@ pub(crate) const USER_AGENT: &str = "DCLExplorer/0.1";
 /// scene) widens this to the local network but never to link-local / metadata. Automatic proxy
 /// settings are ignored because a proxy would resolve and dial outside that resolver.
 fn scene_client_builder(allow_private: bool) -> reqwest::ClientBuilder {
+    scene_client_base().dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
+}
+
+/// The settings every scene client shares, before its resolver and redirect policy.
+fn scene_client_base() -> reqwest::ClientBuilder {
     platform::http_client_builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
         .use_native_tls()
         .user_agent(USER_AGENT)
-        .dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
 }
 
 /// The default client for a scene's own requests. On the authoritative server redirects are
