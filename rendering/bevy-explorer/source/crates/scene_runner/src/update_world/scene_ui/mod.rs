@@ -535,8 +535,8 @@ impl Plugin for SceneUiPlugin {
                 layout_scene_ui,
                 retry_ui_text_fonts,
                 (
-                    set_ui_text,       // text sits after the node's background and before its
-                    set_ui_background, // child nodes, whichever of the two is applied first
+                    set_ui_text,       // text and background each insert at child 0, in no fixed
+                    set_ui_background, // order; the background's ZIndex keeps it behind the text
                     set_ui_input,
                     set_ui_dropdown,
                     set_ui_pointer_events,
