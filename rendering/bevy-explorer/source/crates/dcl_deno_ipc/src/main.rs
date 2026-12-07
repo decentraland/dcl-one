@@ -330,7 +330,10 @@ fn spawn_scene(
     renderer_sender: SceneResponseSender,
     global_update_receiver: tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>,
     system_api: Option<UnboundedSender<SystemApi>>,
-) -> std::io::Result<(UnboundedSender<RendererResponse>, std::thread::JoinHandle<()>)> {
+) -> std::io::Result<(
+    UnboundedSender<RendererResponse>,
+    std::thread::JoinHandle<()>,
+)> {
     let scene_js = SceneJsFile(Arc::new(info.scene_js));
 
     #[cfg(feature = "v8")]
