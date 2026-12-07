@@ -1903,7 +1903,8 @@ fn reply_of(envelope: &Value) -> Reply {
 /// answer within [`REFUSAL_PENDING_FOR`] expires; a failed array (a transport
 /// error, an error status, a timeout) is no refusal.
 struct ArrayRefusals {
-    pending: BTreeMap<String, std::time::Instant>,
+    /// When each refusal was seen, on Tokio's clock, the one [`time_left`] reads.
+    pending: BTreeMap<String, tokio::time::Instant>,
     refusing: BTreeSet<String>,
 }
 
@@ -1987,7 +1988,7 @@ pub(super) async fn curation_envelopes(
                 array_refusals(|learned| {
                     learned
                         .pending
-                        .insert(url.to_string(), std::time::Instant::now())
+                        .insert(url.to_string(), tokio::time::Instant::now())
                 });
             } else {
                 array_refusals(|learned| learned.pending.remove(url));
@@ -4919,6 +4920,409 @@ mod tests {
         assert!(key.contains("matic:index@97895000#"), "{key}");
     }
 
+    /// `Chain`, read through an endpoint whose nodes disagree: every finalized
+    /// read after the first answers `behind` blocks lower, the head reads
+    /// `ahead` blocks past the chain's, and the header at `other_at` answers
+    /// another hash on its first `other_reads` reads.
+    struct Skewed<'a> {
+        chain: &'a Chain,
+        behind: u64,
+        ahead: u64,
+        other_at: Option<u64>,
+        other_reads: usize,
+        finalized_reads: std::sync::atomic::AtomicUsize,
+        header_reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl<'a> Skewed<'a> {
+        fn new(chain: &'a Chain) -> Self {
+            Self {
+                chain,
+                behind: 0,
+                ahead: 0,
+                other_at: None,
+                other_reads: 0,
+                finalized_reads: Default::default(),
+                header_reads: Default::default(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LogSource for Skewed<'_> {
+        async fn chain_id(&self) -> Result<Read<u64>, RpcError> {
+            self.chain.chain_id().await
+        }
+        async fn head(&self) -> Result<Read<u64>, RpcError> {
+            let head = self.chain.head().await?;
+            Ok(Read {
+                value: head.value + self.ahead,
+                requests: head.requests,
+            })
+        }
+        async fn finalized(&self) -> Result<Read<BlockHeader>, RpcError> {
+            let first = self
+                .finalized_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0;
+            let number = if first {
+                self.chain.finalized
+            } else {
+                self.chain.finalized - self.behind
+            };
+            Ok(Read {
+                value: header(number),
+                requests: 1,
+            })
+        }
+        async fn header(&self, number: u64) -> Result<Read<BlockHeader>, RpcError> {
+            if self.other_at == Some(number)
+                && self
+                    .header_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    < self.other_reads
+            {
+                return Ok(Read {
+                    value: BlockHeader {
+                        hash: format!("0x{:064x}", u64::MAX - number),
+                        ..header(number)
+                    },
+                    requests: 1,
+                });
+            }
+            self.chain.header(number).await
+        }
+        async fn window(
+            &self,
+            from: u64,
+            to: u64,
+            groups: &[LogGroup],
+            chunk: &mut usize,
+        ) -> Result<Window, RpcError> {
+            self.chain.window(from, to, groups, chunk).await
+        }
+        async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
+            self.chain.block_times(logs).await
+        }
+    }
+
+    /// A walk with its whole history, published at 97,700,000, short of the
+    /// collection the fixture creates (no gate runs here).
+    async fn published_walk(
+        pool: &PgPool,
+        ix: &CollectionsIndex,
+        settings: &chain_walk::IndexSettings,
+        owner: &Owner,
+    ) {
+        let below = header(97_000_000).hash;
+        hint_read(pool, 0, OLDER, 97_000_000, &below).await;
+        for (finalized, publishes) in [(97_600_000, false), (97_700_000, true)] {
+            if publishes {
+                whole_history(pool).await;
+            }
+            let chain = Chain {
+                logs: fixture(),
+                finalized,
+            };
+            let out = chain_walk::run_pass(pool, &chain, ix, settings, owner, None, &|_| {})
+                .await
+                .unwrap();
+            assert_eq!(out.published, publishes, "{out:?}");
+        }
+    }
+
+    /// The cursor's published fold, its last block and whether it diverged.
+    async fn publication(pool: &PgPool) -> (Option<i64>, i64, bool) {
+        sqlx::query_as(
+            "SELECT folded_block, last_block, diverged_at IS NOT NULL FROM shop.chain_cursor \
+             WHERE indexer = 'collections' AND network = 'matic'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The close publishes against the higher of the pass's safe head and its
+    /// read after the fold: a node behind answering that read (Polygon's
+    /// finalized block never goes back) withdraws nothing. A head too far
+    /// past the fold still withdraws the publication.
+    #[tokio::test]
+    async fn a_lower_safe_head_after_the_fold_withdraws_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let settings = walk_settings();
+        let ix = CollectionsIndex::new();
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_walk(&pool, &ix, &settings, &owner).await;
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_702_000,
+        };
+        let behind = Skewed {
+            behind: 30,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &behind, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (Some(97_702_000), 97_702_000, false)
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_704_000,
+        };
+        let far = Skewed {
+            ahead: 200,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &far, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (None, 97_704_000, false),
+            "264 blocks behind the head: withdrawn"
+        );
+    }
+
+    /// One read of the cursor block on another hash withdraws nothing when a
+    /// fresh read answers the stored one; two in a row withdraw the
+    /// publication and recover, as a reorg past the confirmation depth does.
+    #[tokio::test]
+    async fn one_read_of_another_hash_at_the_cursor_withdraws_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let settings = walk_settings();
+        let ix = CollectionsIndex::new();
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_walk(&pool, &ix, &settings, &owner).await;
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_702_000,
+        };
+        let once = Skewed {
+            other_at: Some(97_700_000),
+            other_reads: 1,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &once, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            publication(&pool).await,
+            (Some(97_702_000), 97_702_000, false)
+        );
+
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_704_000,
+        };
+        let twice = Skewed {
+            other_at: Some(97_702_000),
+            other_reads: 2,
+            ..Skewed::new(&chain)
+        };
+        let out = chain_walk::run_pass(&pool, &twice, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(!out.published, "{out:?}");
+        let (folded, last, _) = publication(&pool).await;
+        assert_eq!(folded, None, "withdrawn");
+        assert!(last < 97_702_000, "recovered below the cursor: {last}");
+    }
+
+    /// A publication at REPEATABLE READ whose projection writes a collection
+    /// while another writer holds Polygon's missing-watch fence (a watch
+    /// deleted, not committed) fails its close as a serialization failure and
+    /// keeps the standing publication; the next pass publishes, and the
+    /// missing-watch set stays the anti-join.
+    #[tokio::test]
+    async fn a_publish_at_repeatable_read_retries_past_the_watch_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let watched = "0x00000000000000000000000000000000000000e1";
+        sqlx::query("INSERT INTO shop.nft_contract (network, contract_address, walked_from_block) VALUES ('matic', $1, 1)")
+            .bind(watched)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM shop.nft_contract WHERE contract_address = $1")
+            .bind(watched)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let repeatable = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("default_transaction_isolation", "repeatable read")]),
+            )
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let pass = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {});
+        let release = async {
+            let wait = async {
+                loop {
+                    let n: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if n > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), wait)
+                .await
+                .expect("the publication waits on the fence");
+            held.commit().await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(pass, release);
+        let err = failed.unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "40001")),
+            "{err:#}"
+        );
+        assert_eq!(
+            standing(&pool).await,
+            (Some(97_700_000), 0, Some(97_700_000), 97_895_000),
+            "the standing publication is kept"
+        );
+        let out = chain_walk::run_pass(&repeatable, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let (set, live): (Vec<String>, Vec<String>) = (
+            sqlx::query_scalar("SELECT contract_address::text FROM shop.nft_watch_missing ORDER BY 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            sqlx::query_scalar(
+                "SELECT c.contract_address::text FROM shop.collections c WHERE NOT EXISTS ( \
+                     SELECT 1 FROM shop.nft_contract k WHERE k.network = c.network AND k.contract_address = c.contract_address) \
+                 ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        );
+        assert_eq!(set, live);
+        assert!(set.contains(&CREATED.to_string()), "{set:?}");
+        repeatable.close().await;
+    }
+
+    /// A pass whose window writes a factory creation, or whose publication
+    /// writes the catalogue row it projects, while another writer holds the
+    /// store-sale Issue fence (`shop.claim_store_sale_issue_fence`) fails at
+    /// once (lock_not_available) and keeps the standing publication; the next
+    /// pass, from the same block, publishes.
+    #[tokio::test]
+    async fn a_pass_retries_past_a_held_store_fence() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut calls = HashMap::new();
+        creation_answers(&mut calls, CREATED, &format!("0x{:x}", 97_895_000), "Kept");
+        let url = fake_rpc(
+            Arc::new(std::sync::Mutex::new(calls)),
+            Batches::Upto(100),
+            Arc::default(),
+        )
+        .await;
+        let settings = walk_settings();
+        let ix =
+            CollectionsIndex::projecting(true).reading(crate::http::Outbound::for_tests(), url);
+        let owner = chain_walk::test_owner(&pool, &ix, &settings).await;
+        published_before_the_creation(&pool, &ix, &settings, &owner).await;
+        let before = standing(&pool).await;
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let chain = Chain {
+            logs: fixture(),
+            finalized: 97_895_000,
+        };
+        let err = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            err.chain().any(|c| c
+                .downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "55P03")),
+            "{err:#}"
+        );
+        let failed = standing(&pool).await;
+        assert_eq!(
+            (failed.0, failed.1, failed.2),
+            (before.0, before.1, before.2),
+            "the standing publication is kept"
+        );
+        assert_eq!(projected_name(&pool, CREATED).await, None);
+        held.commit().await.unwrap();
+        let out = chain_walk::run_pass(&pool, &chain, &ix, &settings, &owner, None, &|_| {})
+            .await
+            .unwrap();
+        assert!(out.published, "{out:?}");
+        assert_eq!(
+            projected_name(&pool, CREATED).await.as_deref(),
+            Some("Kept")
+        );
+        let generation: i64 =
+            sqlx::query_scalar("SELECT generation FROM shop.store_sale_issue_fence")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            generation >= 2,
+            "the held claim and the retry's: {generation}"
+        );
+    }
+
     #[tokio::test]
     async fn pending_factory_hint_index_upgrades_without_changing_hints() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -6057,9 +6461,32 @@ mod tests {
             .collect()
     }
 
+    /// When a fake endpoint's delayed replies are due, told to a test that
+    /// moves a paused clock to each ([`on_replies`]).
+    #[derive(Default)]
+    struct Due(std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<tokio::time::Instant>>>);
+
+    impl Due {
+        /// Waits `ms` on Tokio's clock, having told the test listening, if
+        /// any, when the wait ends.
+        async fn wait(&self, ms: u64) {
+            if ms == 0 {
+                return;
+            }
+            let due = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+            let listening = self.0.lock().unwrap().clone();
+            if let Some(listening) = listening {
+                let _ = listening.send(due);
+            }
+            tokio::time::sleep_until(due).await;
+        }
+    }
+
     /// The chain behind [`curation_rpc`].
     #[derive(Default)]
     struct CurationChain {
+        /// When its delayed replies are due.
+        due: Due,
         /// A barrier every request naming block 97,780,435 waits at: the
         /// reads of two attempts made at once.
         empty_meet: std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
@@ -6262,10 +6689,10 @@ mod tests {
                     .into_response();
             }
             if body.is_array() && chain.batchless.load(Ordering::SeqCst) {
-                let delay = chain.refusal_delay.load(Ordering::SeqCst);
-                if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                }
+                chain
+                    .due
+                    .wait(chain.refusal_delay.load(Ordering::SeqCst))
+                    .await;
                 return Json(json!([])).into_response();
             }
             let poisoned = requests.iter().any(|r| {
@@ -6301,10 +6728,7 @@ mod tests {
             if poisoned || stalled {
                 return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            let delay = chain.delay_ms.load(Ordering::SeqCst);
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
+            chain.due.wait(chain.delay_ms.load(Ordering::SeqCst)).await;
             if requests.iter().any(|r| r["method"] == "eth_getLogs") {
                 let meanwhile = chain.meanwhile.lock().unwrap().take();
                 if let Some((pool, statements)) = meanwhile {
@@ -6978,9 +7402,68 @@ mod tests {
         assert!((2..12).contains(&passes[0]), "{passes:?}");
     }
 
+    /// Runs `work` on a paused clock that moves only when an endpoint
+    /// announces a request it holds, by what `step` makes of the
+    /// announcement, and how far the clock moved. A blocking task in flight
+    /// keeps Tokio from moving the clock itself while PostgreSQL or a loopback
+    /// request does real I/O, and bounds the whole run, every held request
+    /// alike, to a minute.
+    async fn held_clock<A, T>(
+        announced: &mut tokio::sync::mpsc::UnboundedReceiver<A>,
+        mut step: impl FnMut(A) -> std::time::Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> (T, std::time::Duration) {
+        let (release, guard) = std::sync::mpsc::channel::<()>();
+        let mut watchdog = tokio::task::spawn_blocking(move || {
+            guard.recv_timeout(std::time::Duration::from_secs(60))
+        });
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        tokio::pin!(work);
+        let out = loop {
+            tokio::select! {
+                out = &mut work => break out,
+                Some(announcement) = announced.recv() => {
+                    tokio::time::advance(step(announcement)).await;
+                }
+                _ = &mut watchdog => panic!("a held request was never released"),
+            }
+        };
+        let moved = start.elapsed();
+        tokio::time::resume();
+        drop(release);
+        assert!(matches!(
+            watchdog.await.unwrap(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+        (out, moved)
+    }
+
+    /// `work` on a [`held_clock`] that moves to each reply the endpoints'
+    /// [`Due`]s announce, a tick past it: timers fire on whole milliseconds,
+    /// rounded up. A reply then takes its time on that clock alone, however
+    /// slow the runner.
+    async fn on_replies<T>(dues: &[&Due], work: impl std::future::Future<Output = T>) -> T {
+        let (announce, mut announced) = tokio::sync::mpsc::unbounded_channel();
+        for due in dues {
+            *due.0.lock().unwrap() = Some(announce.clone());
+        }
+        let (out, _) = held_clock(
+            &mut announced,
+            |at: tokio::time::Instant| {
+                (at + std::time::Duration::from_millis(1))
+                    .saturating_duration_since(tokio::time::Instant::now())
+            },
+            work,
+        )
+        .await;
+        for due in dues {
+            *due.0.lock().unwrap() = None;
+        }
+        out
+    }
+
     /// Advance only when the mock has received an RPC that will never reply.
-    /// The blocking guard prevents Tokio from advancing timers while PostgreSQL
-    /// or a healthy loopback request is doing real I/O.
     async fn resolve_with_held_requests(
         pool: &PgPool,
         rpc: &Rpc<'_>,
@@ -6990,37 +7473,26 @@ mod tests {
 
         let (held, mut requests) = tokio::sync::mpsc::unbounded_channel();
         *chain.held_stall.lock().unwrap() = Some(held);
-        let (release, guard) = std::sync::mpsc::channel::<()>();
-        let watchdog =
-            tokio::task::spawn_blocking(move || guard.recv_timeout(Duration::from_secs(60)));
-        tokio::time::pause();
-        let start = Instant::now();
         let budget = CURATION_BUDGET;
         let tick = Duration::from_millis(1);
         // Leave the last tenth of the gate for saving the observed outcomes.
-        let reads_end = start + budget - budget / 10 + tick;
-        let pass = resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget);
-        tokio::pin!(pass);
-        tokio::pin!(watchdog);
-        let resolved = loop {
-            tokio::select! {
-                result = &mut pass => break result.unwrap(),
-                Some(()) = requests.recv() => {
-                    let step = (budget / 3 + tick).min(reads_end.saturating_duration_since(Instant::now()));
-                    assert!(!step.is_zero(), "another RPC started after the read budget");
-                    tokio::time::advance(step).await;
-                }
-                _ = &mut watchdog => panic!("the resolver never released a held RPC"),
-            }
-        };
-        let elapsed = start.elapsed();
+        let reads_end = Instant::now() + budget - budget / 10 + tick;
+        let (resolved, elapsed) = held_clock(
+            &mut requests,
+            |()| {
+                let step =
+                    (budget / 3 + tick).min(reads_end.saturating_duration_since(Instant::now()));
+                assert!(!step.is_zero(), "another RPC started after the read budget");
+                step
+            },
+            resolve_curators_within(pool, rpc, TXS_PER_GATE, TXS_PER_CHUNK, budget),
+        )
+        .await;
         assert!(
             elapsed > Duration::ZERO && elapsed <= budget,
             "held the gate for {elapsed:?}"
         );
-        tokio::time::resume();
-        drop(release);
-        resolved
+        resolved.unwrap()
     }
 
     /// An endpoint that stalls (each answer longer than the whole budget)
@@ -7427,6 +7899,8 @@ mod tests {
     /// block hashes it names by height, and how it misbehaves.
     #[derive(Default)]
     struct GraphChain {
+        /// When its delayed replies are due.
+        due: Due,
         /// A height whose `_meta` it refuses, with GraphQL errors, in any
         /// query naming it (0: none).
         refuse_height: std::sync::atomic::AtomicU64,
@@ -7487,10 +7961,10 @@ mod tests {
                     }
                 }
             }
-            let delay = chain.read_delay.load(Ordering::SeqCst);
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
+            chain
+                .due
+                .wait(chain.read_delay.load(Ordering::SeqCst))
+                .await;
             if chain.stall.load(Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
@@ -9538,6 +10012,7 @@ mod tests {
     /// One request goes plain: an endpoint without batches, whose refusal of
     /// a batch takes as long as a request, settles a lone negative whose
     /// height is already kept, one block a round, in one attempt's window.
+    /// Its replies take their time on a paused clock ([`on_replies`]).
     #[tokio::test]
     async fn a_single_request_goes_plain() {
         use std::{sync::atomic::Ordering, time::Duration};
@@ -9574,13 +10049,16 @@ mod tests {
         chain.refusal_delay.store(135, Ordering::SeqCst);
         chain.delay_ms.store(135, Ordering::SeqCst);
         chain.sends.store(0, Ordering::SeqCst);
-        let done = repair_within(
-            &pool,
-            &rpc_url,
-            &graph_url,
-            1000,
-            usize::MAX,
-            Duration::from_millis(600),
+        let done = on_replies(
+            &[&chain.due],
+            repair_within(
+                &pool,
+                &rpc_url,
+                &graph_url,
+                1000,
+                usize::MAX,
+                Duration::from_millis(600),
+            ),
         )
         .await;
         assert_eq!(done.negatives, 1, "{done:?}");
@@ -9593,9 +10071,10 @@ mod tests {
     }
 
     /// Every phase finishes with one network call an attempt. Each call (a
-    /// subgraph read, an RPC request, a refused batch) takes 170 ms, 30 ms
-    /// under its cap (half the budget), so an attempt's 320 ms window fits
-    /// exactly one. The
+    /// subgraph read, an RPC request, a refused batch) takes 170 ms on a
+    /// paused clock ([`on_replies`]), 30 ms under its cap (half the budget),
+    /// so an attempt's 320 ms window fits exactly one, and none backs the
+    /// repair off. The
     /// pin, the pages, the positives' logs and transactions, and the
     /// negative's height, log and transaction then each complete within a
     /// bounded number of attempts, because each kept what its call read. On
@@ -9651,13 +10130,11 @@ mod tests {
                     attempts <= bound,
                     "{endpoint}, {events}: unfinished after {bound} attempts"
                 );
-                // A reply a noisy runner delays past the cap backs the
-                // repair off; that costs an attempt, not the run.
-                sqlx::query("UPDATE shop.curation_attestation SET retry_after = NULL")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget).await;
+                on_replies(
+                    &[&chain.due, &graph.due],
+                    repair_within(&pool, &rpc_url, &graph_url, 1000, usize::MAX, budget),
+                )
+                .await;
             }
             let disputes: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM shop.curation_disagreement")
@@ -10028,7 +10505,8 @@ mod tests {
 
     /// A scan pinned again after three failed attempts keeps that pin while
     /// its pages are read, even when every attempt is cut by its budget
-    /// (170 ms subgraph reads in a 320 ms window, one page an attempt): the
+    /// (170 ms subgraph reads in a 320 ms window, one page an attempt, on a
+    /// paused clock: [`on_replies`]): the
     /// new pin starts from no failures, so it is not pinned again on the
     /// next attempt, and the scan completes under one scan id.
     #[tokio::test]
@@ -10064,13 +10542,16 @@ mod tests {
         while confirmed < 3 {
             attempts += 1;
             assert!(attempts <= 14, "unfinished after 14 attempts");
-            confirmed += repair_within(
-                &pool,
-                &rpc_url,
-                &new,
-                1,
-                usize::MAX,
-                Duration::from_millis(400),
+            confirmed += on_replies(
+                &[&served.due],
+                repair_within(
+                    &pool,
+                    &rpc_url,
+                    &new,
+                    1,
+                    usize::MAX,
+                    Duration::from_millis(400),
+                ),
             )
             .await
             .confirmed;
@@ -12814,19 +13295,44 @@ mod tests {
     }
 
     /// An endpoint that refused an array and answers a plain request in a
-    /// later call (the plain request after the refusal cut by the deadline,
-    /// with 185 ms replies in a 320 ms window) refuses arrays all the same:
-    /// the next group goes plain. An array answered in between, or a plain
-    /// request that fails (the endpoint down, not refusing), clears the
-    /// pending refusal, and a plain answer after it has expired (two seconds
-    /// in tests) promotes nothing. An array that fails (a 502) is no refusal
-    /// at all, whatever plain answers follow.
+    /// later call (the plain request after the refusal cut by the deadline)
+    /// refuses arrays all the same: the next group goes plain. An array
+    /// answered in between, or a plain request that fails (the endpoint down,
+    /// not refusing), clears the pending refusal, and a plain answer after it
+    /// has expired (two seconds in tests) promotes nothing. An array that
+    /// fails (a 502) is no refusal at all, whatever plain answers follow.
+    ///
+    /// Every reply comes at once on a paused clock, which moves only when the
+    /// first call's plain request is held: no runner is slow enough to turn a
+    /// refusal or an answer into a cut. The window is shorter than the cap, so
+    /// the held request is cut by the deadline, as an attempt's last call is.
+    /// A refusal stays pending on the same clock, so the late case moves it
+    /// past those two seconds and no bound is left in real time.
     #[tokio::test]
     async fn a_refused_array_is_remembered_across_attempts() {
-        use std::{
-            sync::atomic::Ordering,
-            time::{Duration, Instant},
-        };
+        use std::sync::atomic::Ordering;
+        use tokio::time::{Duration, Instant};
+        type Watchdog = tokio::task::JoinHandle<Result<(), std::sync::mpsc::RecvTimeoutError>>;
+        /// `call`, moving the clock a tick past `window` whenever the endpoint
+        /// holds a request, so that the call's deadline cuts it. Timers fire on
+        /// whole milliseconds, rounded up: the extra tick reaches the deadline.
+        async fn advanced_past_held<T>(
+            held: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+            watchdog: &mut Watchdog,
+            window: Duration,
+            call: impl std::future::Future<Output = T>,
+        ) -> T {
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    out = &mut call => return out,
+                    Some(()) = held.recv() => {
+                        tokio::time::advance(window + Duration::from_millis(1)).await;
+                    }
+                    _ = &mut *watchdog => panic!("a held request was never cut"),
+                }
+            }
+        }
         let fixture = curation_fixture();
         let requests = [
             (
@@ -12838,7 +13344,17 @@ mod tests {
                 json!(["0x5d402d3", "0x0"]),
             ),
         ];
-        let (cap, window) = (Duration::from_millis(200), Duration::from_millis(320));
+        // The two requests' blocks, 0x5d348b8 and 0x5d402d3.
+        let blocks = [97_732_792, 97_780_435];
+        let (cap, window) = (Duration::from_millis(400), Duration::from_millis(320));
+        let deadline = || (Instant::now() + window).into_std();
+        // A blocking task in flight keeps Tokio from moving the paused clock
+        // while a loopback request does real I/O: only a held request moves it.
+        let (release, guard) = std::sync::mpsc::channel::<()>();
+        let mut watchdog: Watchdog = tokio::task::spawn_blocking(move || {
+            guard.recv_timeout(std::time::Duration::from_secs(60))
+        });
+        tokio::time::pause();
         for case in [
             "refused, then answered plainly",
             "refused, then an array answered",
@@ -12848,29 +13364,36 @@ mod tests {
         ] {
             let (url, chain) =
                 curation_rpc(fixture["transactions"].clone(), curation_logs_of(&fixture)).await;
+            let (announce, mut held) = tokio::sync::mpsc::unbounded_channel();
+            *chain.held_stall.lock().unwrap() = Some(announce);
             if case == "an array failed, then answered plainly" {
                 chain.arrays_fail.store(true, Ordering::SeqCst);
             } else {
                 chain.batchless.store(true, Ordering::SeqCst);
             }
-            chain.refusal_delay.store(185, Ordering::SeqCst);
-            chain.delay_ms.store(185, Ordering::SeqCst);
             let http = crate::http::Outbound::for_tests();
             let rpc = Rpc::at(&http, &url);
-            let first = curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            chain.tx_stalled.lock().unwrap().extend(blocks);
+            let first = advanced_past_held(
+                &mut held,
+                &mut watchdog,
+                window,
+                curation_envelopes(&rpc, &requests, deadline(), cap),
+            )
+            .await;
+            chain.tx_stalled.lock().unwrap().clear();
             if case == "an array failed, then answered plainly" {
                 chain.arrays_fail.store(false, Ordering::SeqCst);
             } else {
                 assert!(first.iter().all(|r| matches!(r, Reply::Untried)), "{case}");
             }
             if case == "refused, then answered plainly too late" {
-                tokio::time::sleep(Duration::from_millis(2_100)).await;
+                tokio::time::advance(REFUSAL_PENDING_FOR + Duration::from_millis(100)).await;
                 chain.batchless.store(false, Ordering::SeqCst);
             }
             if case == "refused, then an array answered" {
                 chain.batchless.store(false, Ordering::SeqCst);
-                let answered =
-                    curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+                let answered = curation_envelopes(&rpc, &requests, deadline(), cap).await;
                 assert!(
                     answered.iter().all(|r| matches!(r, Reply::Answer(_))),
                     "{case}"
@@ -12878,17 +13401,15 @@ mod tests {
             }
             if case == "refused, then a plain request failed" {
                 chain.down.store(true, Ordering::SeqCst);
-                let failed =
-                    curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+                let failed = curation_envelopes(&rpc, &requests[..1], deadline(), cap).await;
                 assert!(matches!(failed[0], Reply::Failed), "{case}");
                 chain.down.store(false, Ordering::SeqCst);
                 chain.batchless.store(false, Ordering::SeqCst);
             }
-            let single =
-                curation_envelopes(&rpc, &requests[..1], Instant::now() + window, cap).await;
+            let single = curation_envelopes(&rpc, &requests[..1], deadline(), cap).await;
             assert!(matches!(single[0], Reply::Answer(_)), "{case}");
             let arrays = chain.arrays.load(Ordering::SeqCst);
-            curation_envelopes(&rpc, &requests, Instant::now() + window, cap).await;
+            curation_envelopes(&rpc, &requests, deadline(), cap).await;
             let sent = chain.arrays.load(Ordering::SeqCst) - arrays;
             assert_eq!(
                 sent,
@@ -12896,6 +13417,12 @@ mod tests {
                 "{case}"
             );
         }
+        tokio::time::resume();
+        drop(release);
+        assert!(matches!(
+            watchdog.await.unwrap(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     /// An attempt that finds nothing owed skips the debt check for a minute,

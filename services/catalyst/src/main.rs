@@ -693,7 +693,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if let Some(version) = done.released {
                 println!("schema migrate: released the database to version {version}");
             }
-            if done.is_empty() {
+            if done.is_empty() && done.invalid_kept.is_empty() {
                 println!("schema migrate: the database has every object of this binary's schema");
             } else {
                 if !done.steps.is_empty() {
@@ -705,6 +705,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if !done.created.is_empty() {
                     println!("schema migrate: created {} object(s):", done.created.len());
                     for o in &done.created {
+                        println!("  {o}");
+                    }
+                }
+                if !done.built_concurrently.is_empty() {
+                    println!(
+                        "schema migrate: built {} index(es) concurrently:",
+                        done.built_concurrently.len()
+                    );
+                    for o in &done.built_concurrently {
+                        println!("  {o}");
+                    }
+                }
+                if !done.invalid_kept.is_empty() {
+                    println!(
+                        "schema migrate: left {} invalid index(es) as they are (a concurrent build by hand that \
+                         failed or still runs); drop each with DROP INDEX CONCURRENTLY once no build of it runs, \
+                         and the next run creates it:",
+                        done.invalid_kept.len()
+                    );
+                    for o in &done.invalid_kept {
                         println!("  {o}");
                     }
                 }

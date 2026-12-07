@@ -71,11 +71,35 @@ async fn factory_slots_seed_once_and_follow_changes_to_chain_positions() {
          VALUES ('matic',100,65,1,'proxy_created','batch','crosses-boundary')",
         "DELETE FROM shop.collection_event WHERE block_number=100 AND log_index IN (2,65,64,96)",
         "UPDATE shop.collection_event SET log_index=1 WHERE block_number=100 AND log_index=90",
-        "TRUNCATE shop.collection_event CASCADE",
+        // Online the guard refuses a TRUNCATE; drained maintenance lifts
+        // it, and the slots' own TRUNCATE trigger still clears the groups.
+        "BEGIN;
+         ALTER TABLE shop.collection_event DISABLE TRIGGER collection_event_refuse_truncate;
+         TRUNCATE shop.collection_event CASCADE;
+         ALTER TABLE shop.collection_event ENABLE TRIGGER collection_event_refuse_truncate;
+         COMMIT",
     ] {
-        sqlx::query(change).execute(&pool).await.unwrap();
+        sqlx::raw_sql(change).execute(&pool).await.unwrap();
         assert_slots(&pool).await;
     }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.collection_factory_slots")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+/// The writer tests use ethereum. On matic, every factory creation first
+/// claims the store sale issue fence without waiting, and that trigger fires
+/// before the slots' trigger: a second writer fails there at once (55P03, or
+/// 40001 from a stale snapshot), so it never reaches the factory revision.
+fn refused_by_the_factory_revision(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(|d| d.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
+        .and_then(|d| d.r#where())
+        .is_some_and(|w| w.contains("refresh_collection_factory_slots"))
 }
 
 #[tokio::test]
@@ -84,7 +108,7 @@ async fn a_stale_factory_writer_retries_against_the_committed_prefix() {
         return;
     };
     let append = "INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
-                  VALUES ('matic',$1,1,1,'proxy_created','factory','same')";
+                  VALUES ('ethereum',$1,1,1,'proxy_created','factory','same')";
     let mut stale = pool.begin().await.unwrap();
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *stale)
@@ -108,6 +132,7 @@ async fn a_stale_factory_writer_retries_against_the_committed_prefix() {
         err.as_database_error().and_then(|e| e.code()).as_deref(),
         Some("40001")
     );
+    assert!(refused_by_the_factory_revision(&err), "{err:?}");
     stale.rollback().await.unwrap();
     sqlx::query(append)
         .bind(20_i64)
@@ -120,7 +145,7 @@ async fn a_stale_factory_writer_retries_against_the_committed_prefix() {
         .await
         .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT revision FROM shop.collection_factory_revision WHERE network='matic' AND factory='factory'")
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM shop.collection_factory_revision WHERE network='ethereum' AND factory='factory'")
             .fetch_one(&pool).await.unwrap(),
         2
     );
@@ -132,7 +157,7 @@ async fn overlapping_factory_writes_number_the_committed_events() {
         return;
     };
     let insert = "INSERT INTO shop.collection_event(network,block_number,log_index,block_time,kind,account,contract_address)
-                  VALUES ('matic',$1,1,1,'proxy_created','factory','same')";
+                  VALUES ('ethereum',$1,1,1,'proxy_created','factory','same')";
     let mut first = pool.begin().await.unwrap();
     sqlx::query(insert)
         .bind(10_i64)

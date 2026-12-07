@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions, type DehydratedState } from "@tanstack/react-query";
 import { z } from "zod";
 import { REMOTE_FLAG, type RemoteFlag } from "@shop/discovery/lib/rolloutFlags";
+import { postProfileFaces } from "@web-core/catalyst/memberProfiles";
 
 import type { AuthIdentity } from "../../auth/types";
 import { profileFaceUrl } from "../../auth/profile-face-url";
@@ -191,22 +192,25 @@ const ProfilesEnvelope = z.array(
     .passthrough(),
 );
 
-/** One `POST /lambdas/profiles` for a batch of creators; an address without a profile is left out. */
+/** One `POST` of the node's profile faces for a batch of creators; an address without a profile is left out. */
 export async function fetchPlaceCreators(addresses: readonly string[], signal?: AbortSignal): Promise<Record<string, PlaceCreatorProfile>> {
   if (!addresses.length) return {};
-  const res = await fetch(`${catalystBase()}/lambdas/profiles`, {
-    method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
-    body: JSON.stringify({ ids: addresses }),
-    signal,
+  const body = await postProfileFaces(async (path) => {
+    const res = await fetch(`${catalystBase()}${path}`, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ ids: addresses }),
+      signal,
+    });
+    if (!res.ok) {
+      // Release the connection before failing: an unread body keeps it busy.
+      await res.body?.cancel().catch(() => undefined);
+      throw Object.assign(new Error(`Profiles returned ${res.status}`), { status: res.status });
+    }
+    return (await res.json()) as unknown;
   });
-  if (!res.ok) {
-    // Release the connection before failing: an unread body keeps it busy.
-    await res.body?.cancel().catch(() => undefined);
-    throw new Error(`Profiles returned ${res.status}`);
-  }
   const out: Record<string, PlaceCreatorProfile> = {};
-  for (const entry of ProfilesEnvelope.parse(await res.json())) {
+  for (const entry of ProfilesEnvelope.parse(body)) {
     const avatar = entry.avatars[0];
     if (!avatar) continue;
     const face = profileFaceUrl(avatar.avatar?.snapshots?.face256);

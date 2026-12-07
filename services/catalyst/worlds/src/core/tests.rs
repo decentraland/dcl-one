@@ -5468,6 +5468,32 @@ async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_
     );
     held.release().await;
 
+    // The fenced claim dropped its transaction rather than rolling it back:
+    // sqlx sends that ROLLBACK as the connection returns to the pool, so the
+    // row it locked stays locked a moment longer, and a claim, which skips
+    // locked rows, would pass it over until then. Wait for the lock to go.
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mut probe = f.pool.begin().await.unwrap();
+        let read = sqlx::query(
+            "SELECT 1 FROM worlds.forward_outbox WHERE entity_id = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(&first.entity_id)
+        .fetch_optional(&mut *probe)
+        .await;
+        probe.rollback().await.unwrap();
+        match read {
+            Ok(_) => break,
+            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03") => {
+                assert!(
+                    tokio::time::Instant::now() < until,
+                    "the fenced claim's row lock outlived 5 s"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Err(e) => panic!("probing the first row's lock: {e}"),
+        }
+    }
     let report = forwarder.run_pass(&cancel).await.unwrap();
     assert_eq!((report.accepted, report.total()), (1, 1));
     let mut sent = Vec::new();

@@ -2,7 +2,7 @@
 //! signed entity and a real blob store, and every access check against a
 //! chain on the loopback ([`super::fake_chain`]), with the old error strings
 //! compared byte for byte and every missing or failing source answering
-//! `Unavailable`. The escrow overlay runs on the process's scratch database
+//! `Unavailable`. Its database test runs on the process's scratch database
 //! and skips without `CATALYST_TEST_DATABASE_URL`.
 
 use std::collections::HashMap;
