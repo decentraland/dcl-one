@@ -28,7 +28,7 @@ import {
 import { bestEffortCommerceAnalytics, type ShellCommerceAnalytics } from '@explorer-core/features/shop/commerceAnalytics'
 import type { CreditsTopUpHandlers, CreditsTopUpView, TopUpPack } from '@hud/features/credits/topUpTypes'
 import { hostApiOptions } from '../../shop/api/host'
-import { fetchCreditPacks, type CreditPack } from '@shop/credits/packs'
+import { fetchCreditPacks, recommendedPackId, type CreditPack } from '@shop/credits/packs'
 import { createPackCheckout, pollCreditGrant, type CheckoutSession, type OrderStatus } from '@dcl/one-ui/apps/shop/credits/payments'
 import { loginSigner } from '../loginSigner'
 import { isSafeImageUrl } from '../safeDisplay'
@@ -112,9 +112,12 @@ export function payable(url: string | undefined): url is string {
   }
 }
 
-/** The pack as the panel may draw it: an `https:` picture only. */
-function shownPack(pack: CreditPack): TopUpPack {
-  return { id: pack.id, usd: pack.usd, credits: pack.credits, ...(pack.bestValue ? { bestValue: true } : {}), ...(isSafeImageUrl(pack.artUrl) ? { artUrl: pack.artUrl } : {}) }
+/**
+ * The pack as the panel may draw it: an `https:` picture only, and marked Recommended by the web Shop's Buy Credits rule
+ * (the catalogue's flagged pack, else the second), since the node's catalogue flags none.
+ */
+function shownPack(pack: CreditPack, recommended: string | null): TopUpPack {
+  return { id: pack.id, usd: pack.usd, credits: pack.credits, ...(pack.id === recommended ? { bestValue: true } : {}), ...(isSafeImageUrl(pack.artUrl) ? { artUrl: pack.artUrl } : {}) }
 }
 
 /** What to say when the node would not start the payment, and whether trying again can help. */
@@ -183,7 +186,8 @@ export function createShellTopUp(deps: ShellTopUpDeps): ShellTopUp {
       show(s, { step: 'packsFailed' }, { ...closing, onRetry: retryOnce(s) })
       return
     }
-    const shown = packs.map(shownPack)
+    const recommended = recommendedPackId(packs)
+    const shown = packs.map((pack) => shownPack(pack, recommended))
     show(
       s,
       { step: 'packs', packs: shown, balance },

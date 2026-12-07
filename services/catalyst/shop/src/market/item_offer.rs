@@ -820,7 +820,8 @@ pub(crate) const DIRTY_ROWS: i64 = 16;
 /// stored NFT offers, and its item's open accepted legs.
 pub(crate) const MAP_ROWS: i64 = 8;
 
-const _: () = assert!(GATE_BUDGET <= JOURNAL_SCAN && JOURNAL_SCAN <= super::trade_listing::REBUILD_PAST);
+const _: () =
+    assert!(GATE_BUDGET <= JOURNAL_SCAN && JOURNAL_SCAN <= super::trade_listing::REBUILD_PAST);
 
 /// Whether the grouped item reads serve the offers: `ITEM_OFFER_READS`
 /// (`serve`; `off`; any case), read once at startup, so a change needs a

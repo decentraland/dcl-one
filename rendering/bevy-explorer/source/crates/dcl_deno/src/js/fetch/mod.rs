@@ -466,6 +466,8 @@ impl ResourceToBodyAdapter {
     }
 }
 
+// R14 exception: closing the resource is how deno cancels its pending read, and this runs on the
+// scene's single-threaded executor that owns it.
 impl Drop for ResourceToBodyAdapter {
     fn drop(&mut self) {
         self.0.clone().close();
