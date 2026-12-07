@@ -46,8 +46,6 @@ worlds = "worlds"
 builder = [
   "content.active_pointers",
   "content.deployments",
-  "explore_api.feature_flags",
-  "explore_api.feature_flags_local",
   "shop.collections",
   "shop.items",
   "shop.mirror_state",
@@ -187,6 +185,7 @@ root = [
 shared = [
   "explore_api.auth_request_relays",
   "explore_api.auth_requests",
+  "explore_api.feature_flags",
   "explore_api.feature_flags_local",
   "meta.projection_revisions",
   "ops.admin_audit",
@@ -206,7 +205,6 @@ shop = [
   "content.deployments",
   "explore.event",
   "explore.mirror_state",
-  "explore_api.feature_flags_local",
   "land_authz.authz_event",
   "land_authz.estate_land",
   "land_authz.index_cursor",
