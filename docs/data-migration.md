@@ -156,8 +156,13 @@ python3 tooling/migration/migrate.py blobs camera-reel-service --from-dir "$CAME
   `item-files` tree, verify hashes/sizes and populate
   `dcl_migration.blob_inventory` as its mapping requires before `item_content`.
   Verify actual stored bytes independently: the row import does not do that check.
-- **Shop outfit thumbnails also need an external copier** and inventory entries,
-  as the Shop mapping specifies. Do this before the explicit Shop handover.
+- **Shop outfit-picture copying is already being implemented in
+  [#3731](https://github.com/decentraland/dcl-one/pull/3731).** It copies bytes
+  directly from the Shop database and adds checksum verification. It is not
+  available in this checkout; until it merges, use the mapped external transfer
+  and inventory procedure only if the copy cannot wait. Do this before importing
+  outfits. Selecting only the outfit steps avoids treasury; a full Shop run
+  still needs the separate financial handover.
 
 Keep garbage collection off until rows reference the copied files; otherwise
 the files can be deleted. Do not treat `blob_missing` records or bypass flags
@@ -319,7 +324,12 @@ Resolve every guard failure, reconcile balances/treasury and signed-order state,
 then run each approved handover command without `--dry-run`. These are not part of
 the development-copy sequence. For treasury only, the documented selection is
 `run shop-server --step treasury_ledger --step treasury_pending_refill`; its guard
-is included automatically. A full Shop run includes treasury as well as outfits.
+is included automatically. A full Shop run includes treasury as well as outfits. An outfit-only import
+already supports `run shop-server --step outfit_thumbnail --step outfit`, without
+treasury steps or their guard, once its files and inventory are ready.
+[Pending #3731](https://github.com/decentraland/dcl-one/pull/3731) supplies the
+Shop picture copier and documents this outfit-only procedure; its new blob
+command is not available in this checkout.
 
 The existing imports have these coverage limits:
 
@@ -427,7 +437,7 @@ mapping, including omissions, source revision, skips and additional prerequisite
 | LAND rentals — [signatures-server](../tooling/migration/sources/signatures-server/MAPPING.md) | `SIGNATURES_SERVER_DATABASE_URL` | Rental assets, signed rental listings/agreements and rental periods. Check current ownership and cancellations against the chain. |
 | Saved scene/player data — [world-storage-service](../tooling/migration/sources/world-storage-service/MAPPING.md) | `WORLD_STORAGE_DATABASE_URL` | Values a scene saves for a World or player, plus encrypted scene configuration. **After places and worlds-content-server, with Genesis content already synced**; encrypted values need the original key. |
 | Credits and budgets — [credits-server](../tooling/migration/sources/credits-server/MAPPING.md) | `CREDITS_SERVER_DATABASE_URL` | Balances, purchases, money history, studio budgets and grant records. **Separate production handover only**, excluded from `run all`. |
-| Saved outfits and Shop funds — [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, picture references, waitlist and treasury records. Copy outfit pictures first. **Separate production handover only**, excluded from `run all`. |
+| Saved outfits and Shop funds — [shop-server](../tooling/migration/sources/shop-server/MAPPING.md) | `SHOP_SERVER_DATABASE_URL` | Outfits, picture references, waitlist and treasury records. Copy outfit pictures first; [pending #3731](https://github.com/decentraland/dcl-one/pull/3731) adds the copier and documents outfit-only selection without treasury. **Full runs need the separate financial handover**; the source is excluded from `run all`. |
 | Marketplace offers — [marketplace-server](../tooling/migration/sources/marketplace-server/MAPPING.md) | `MARKETPLACE_SERVER_DATABASE_URL` | Signed buy/sell offers, their assets and coupons. **Separate production handover only**, excluded from `run all`; a second deployment must not execute these offers. |
 | Saved Marketplace lists — [marketplace-favorites-server](../tooling/migration/sources/marketplace-favorites-server/MAPPING.md) | `MARKETPLACE_FAVORITES_SERVER_DATABASE_URL` | Lists, selected items and who can access them. **Separate production handover only**, excluded from `run all`. |
 
@@ -498,15 +508,18 @@ an incomplete feature, even if the row counts match.
 1. Identify every required file using the
    [Builder](../tooling/migration/sources/builder-server/MAPPING.md) or
    [Shop](../tooling/migration/sources/shop-server/MAPPING.md) mapping. These two
-   sources have no built-in file copier in this checkout. Builder already has
-   [pending copier work](https://github.com/decentraland/dcl-one/pull/3700);
-   check that work before commissioning another implementation. Shop thumbnail
-   bytes come from its source database, not an assumed external bucket.
+   sources have no built-in file copier in this checkout. Copier work already exists for
+   [Builder (#3700)](https://github.com/decentraland/dcl-one/pull/3700) and
+   [Shop (#3731)](https://github.com/decentraland/dcl-one/pull/3731); use those
+   pending implementations after merge rather than commissioning another copier.
+   Shop copies thumbnail bytes directly from its source database.
 2. Transfer the exact bytes and record the required hash/size inventory before
    loading the rows. Keep automatic deletion of unreferenced files disabled.
 3. Independently verify stored bytes, then test representative item files and
    outfit picture URLs. An inventory entry does not prove the file is present.
    Shop's full import still requires the separate financial handover in step 7.
+   Selecting only `outfit_thumbnail` and `outfit` avoids treasury; #3731 documents
+   that procedure together with its pending copy and verification commands.
 
 #### Generated files and pending storage work
 
@@ -521,6 +534,7 @@ The following implementation work is already open. Status was checked on
 | Pending change | Checked scope | What it does not establish |
 | --- | --- | --- |
 | [#3700](https://github.com/decentraland/dcl-one/pull/3700), head `de08575a735a` | Builder file copier from the source bucket's `contents/` or a local export into `<STORAGE_ROOT_FOLDER>/item-files`; checksum verification and repair. Builder reads also fall back to the content tree after authorization. | A completed production file transfer. It requires no physical namespace move. |
+| [#3731](https://github.com/decentraland/dcl-one/pull/3731) | Shop outfit-picture copier (`blobs shop-server`) reads `outfit_thumbnails.bytes` directly from the source database; verifies SHA-256/size, records the inventory and adds `--verify`. Documents outfit-only import without treasury. | Availability in this checkout before merge, a completed production transfer, or a financial handover. |
 | [#3643](https://github.com/decentraland/dcl-one/pull/3643), head `a86768cd3c2b` | Separate storage bindings, durable asset bundles/manifests and realm-scoped imposter publications, including published-imposter seeding. | A complete production archive inventory or transfer. Its full activation remains blocked on scratch admission, physical mount identity and shared-filesystem recovery/replacement/restore acceptance. |
 | [#3642](https://github.com/decentraland/dcl-one/pull/3642), head `72d263ae8d64` | Direct gateway content mount with protected-route handling. | Copying files, or proving the mounted deployment's recovery behavior. |
 
