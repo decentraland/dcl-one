@@ -478,14 +478,16 @@ Without triggers, the same writers commit in under 1 ms, and the concurrent inse
 
 **The pass after each write.** On Polygon, the pass walks 70,000 keys in 71 pages of at most 1,024 keys and 256 collections each.
 
-| Pass after | Pass | Page statement p50 / p95 | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
+| Pass after | Pass | Page statement p50 / p95 / max | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| rewind | 53 s | 116 / 937 ms | 375 / 521 / 922 ms | 17 / 26 / 592 ms | 272 / 124 ms |
-| refold | 76 s | 117 / 686 ms | 725 / 885 / 1,008 ms | 19 / 27 / 780 ms | 253 / 116 ms |
-| NFT fold | 74 s | 160 / 1,129 ms | 580 / 758 / 1,223 ms | 21 / 28 / 856 ms | 371 / 160 ms |
-| LAND rewrite (Ethereum: 4,000 keys, 4 pages) | 2.3 s | 483 / 483 ms | 248 / 248 / 280 ms | 17 / 19 / 24 ms | 300 / 142 ms |
+| rewind | 53 s | 116 / 937 / 1,648 ms | 375 / 521 / 922 ms | 17 / 26 / 592 ms | 272 / 124 ms |
+| refold | 76 s | 117 / 686 / 1,475 ms | 725 / 885 / 1,008 ms | 19 / 27 / 780 ms | 253 / 116 ms |
+| NFT fold | 74 s | 160 / 1,129 / 2,333 ms | 580 / 758 / 1,223 ms | 21 / 28 / 856 ms | 371 / 160 ms |
+| LAND rewrite (Ethereum: 4,000 keys, 4 pages) | 2.3 s | 483 / 483 / 524 ms | 248 / 248 / 280 ms | 17 / 19 / 24 ms | 300 / 142 ms |
 
+- **The slowest page statement** is the same page in every pass: 1,024 keys in 227 small collections, at 1.5–2.3 s. Its cost is the trade probe, which reads every sent leg with each key's token id, in any collection. Token ids repeat across collections (item 0's tokens are 1, 2, 3… in every collection: the id "1" has 2,592 sent legs here). Run alone over the pass's pages, the probe reads 38 k legs at the median page, 497 k at p90 and 1.28 M at most, and 9 pages read more than 300 k. The 1.28 M-leg page reads 5.9 M buffers in 1.5 s.
 - **Trade inserts.** An insert waits at most for the commit of the page that holds its collection. The worst waits were 0.6–0.9 s, and the p95 stayed under 30 ms.
+- **Overflowing writers.** A page holds its network's row `FOR SHARE` (`account_listing_pass_current`) until it commits. A writer that overflows on that network takes the row `FOR UPDATE`, so it waits for the page in progress, statement and commit: up to 3.1 s here. A writer within the bounds never waits for it (a REPEATABLE READ commit phase takes the row `FOR SHARE` too).
 - **The exact reader.**
   - With no pass running, the two large sellers read at 278 and 124 ms p95 (360 ms max), and the small sellers in under 4 ms.
   - During a pass, the large sellers' p95 is 253–371 ms.
@@ -497,9 +499,10 @@ Without triggers, the same writers commit in under 1 ms, and the concurrent inse
   - The commit phase's join for identity and tighten keys scanned the whole primary key once per key. That key leads with the seller, and it is 54 MB here.
   - After the NFT fold changed the owners of 2,509 listed tokens, the pass committed pages in up to 15 s, and one trade insert waited 9.2 s.
   - `account_listing_offer_key (network, contract, token_id)` now serves that join, the page's existing-offers capture and the pruner. With it, the same owner change commits its pages in at most 0.9 s.
+  - Every statement that reads the table was planned on this fixture with the index and without it, on the same statistics, in seven rounds each (past the switch to generic plans). The commit phase's key joins, the page capture, the tighten, the pruner's delete and the v3 winner lookup move to the index. Each runs at the same median or faster (the page commit's key join: 45–54 ms → 28–36 ms; the pruner's batch: 85 ms → 18 ms). The exception is the winner lookup on a token with 5,000 offers by one seller: it reads the same 5,000 rows 0.4–0.9 ms slower. The reader's page statement and offer probe keep their plans.
 - **A page's trade probe went by the collection.**
   - For a collection with 26,619 sent legs, the planner read every leg for each key: 4.9 M buffers and 2.5 s per page.
-  - Probing by token first, then each asset by its id, takes 71 k buffers and 75 ms.
+  - Probing by token first, then each asset by its id, takes 71 k buffers and 75 ms on that page, whose token ids are unique. Its cost follows the legs that share each key's token id instead: up to 1.28 M legs on a page (the slowest page statement, above).
 
 **Time in fallback.** A dirty network is read exactly from its overflow's commit until its pass finishes. That window is:
 - the wait for the job, at most `RECOMPUTE_INTERVAL` (30 s);

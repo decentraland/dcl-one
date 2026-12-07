@@ -11099,7 +11099,8 @@ measured window, its parts and the exact reader's latency during it are in
 **Metrics and logs.**
 - `catalyst_account_listing_dirty_age_seconds{network}`: how long the network has been dirty, 0 when clean.
 - `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
-- Both are gauges, read from the database by whichever replica holds the recompute job's lease.
+- Both are gauges, read from the database by whichever replica holds the recompute job's lease, before and after each run's passes, also when a pass fails: a network whose passes keep failing shows its age rising.
+- A replica that loses the lease keeps its last values until it restarts, so alert on `max by (network)`, or together with `dcl_job_last_success_timestamp_seconds{worker="account-listings-recompute"}`.
 - `catalyst_account_listing_exact_reads_total{reason}` counts the Account pages the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. Each is also logged at debug level, with its latency.
 - Info logs cover:
   - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;

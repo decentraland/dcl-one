@@ -1422,6 +1422,53 @@ async fn an_overflow_during_a_pass_leaves_the_network_dirty_for_the_next() {
     db.drop().await;
 }
 
+/// A network whose passes keep failing still exports its dirty age: the
+/// recompute exports the gauges before its passes and after a failed one.
+#[test]
+fn a_failing_pass_still_exports_the_dirty_age() {
+    let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let age = || {
+        handle.render().lines().find_map(|l| {
+            l.strip_prefix("catalyst_account_listing_dirty_age_seconds{network=\"matic\"} ")
+                .map(|v| v.parse::<f64>().unwrap())
+        })
+    };
+    dcl_metrics::with_local_recorder(&recorder, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let Some(db) = OwnDb::create("account_dirty_age_failing_pass").await else {
+                    return;
+                };
+                let pool = &db.pool;
+                seed(pool).await;
+                seed_filler(pool).await;
+                exec(pool, &order(1, SELLER, 4102444800000)).await;
+                build(pool).await.unwrap();
+                exec(pool, &format!("BEGIN; {}; COMMIT", overflow_filler())).await;
+                exec(
+                    pool,
+                    "UPDATE shop.account_listing_network SET dirty_since = clock_timestamp() - interval '1 hour'
+                     WHERE network = 'matic'",
+                )
+                .await;
+                exec(
+                    pool,
+                    "CREATE OR REPLACE FUNCTION shop.account_listing_pass_start(p_net text)
+                     RETURNS TABLE (pass bigint, dirty bigint) LANGUAGE plpgsql AS $$
+                     BEGIN RAISE EXCEPTION 'the pass fails'; END $$",
+                )
+                .await;
+                assert!(recompute(pool).await.is_err());
+                assert!(age().is_some_and(|a| a >= 3600.0), "dirty age {:?}", age());
+                db.drop().await;
+            });
+    });
+}
+
 /// A READ COMMITTED writer whose commit phase read token 1 before an
 /// overflowing transfer of it committed, and that commits only later: the
 /// pass's settle waits for it, so its first order on the token is

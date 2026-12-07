@@ -897,8 +897,16 @@ where
 /// `dirty`, one enumeration, the pages, then `clean` moves to that `dirty`
 /// unless another pass or overflow came in (the next run starts over).
 /// Nothing runs while capture is off or nothing is built. Exports the
-/// networks' gauges either way.
+/// networks' gauges before the passes and after them, failed or not, so a
+/// network whose passes keep failing shows its dirty age rising.
 pub async fn recompute(pool: &PgPool) -> Result<()> {
+    export_network_gauges(pool).await?;
+    let passes = recompute_dirty(pool).await;
+    let exported = export_network_gauges(pool).await;
+    passes.and(exported)
+}
+
+async fn recompute_dirty(pool: &PgPool) -> Result<()> {
     let (capturing, built): (bool, bool) =
         sqlx::query_as("SELECT capturing, built FROM shop.account_listing_state WHERE singleton")
             .fetch_one(pool)
@@ -916,7 +924,7 @@ pub async fn recompute(pool: &PgPool) -> Result<()> {
             }
         }
     }
-    export_network_gauges(pool).await
+    Ok(())
 }
 
 /// One pass over `net` (see [`recompute`]). Returns whether it is clean.
