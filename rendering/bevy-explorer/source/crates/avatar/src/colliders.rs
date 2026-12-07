@@ -6,7 +6,7 @@ use common::{
     sets::SceneSets,
     structs::{PlayerModifiers, PointerTargetType, PrimaryCamera, PrimaryUser},
 };
-use comms::{global_crdt::ForeignPlayer, Transport};
+use comms::{global_crdt::ForeignPlayer, BlockedOrBanned, Transport};
 use dcl_component::{proto_components::sdk::components::ColliderLayer, SceneEntityId};
 use input_manager::{InputManager, InputPriority};
 use rapier3d_f64::{
@@ -52,7 +52,9 @@ impl Plugin for AvatarColliderPlugin {
 
 fn update_avatar_colliders(
     mut colliders: ResMut<AvatarColliders>,
-    foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform)>,
+    // A player hidden by moderation (blocked either way, or banned from the scene) can't be
+    // hovered or clicked, as unity-explorer: no glow, no passport, no click sent to scenes.
+    foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform), Without<BlockedOrBanned>>,
     primary_player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     transports: Query<&Transport>,
 ) {
@@ -225,15 +227,22 @@ fn send_message_to_scene(
 fn handle_avatar_modifier_requests(
     mut events: EventReader<SystemApi>,
     // Pulse presence is available before the modifier-area system initializes the player.
-    players: Query<(&ForeignPlayer, Option<&PlayerModifiers>)>,
+    players: Query<(
+        &ForeignPlayer,
+        Option<&PlayerModifiers>,
+        Has<BlockedOrBanned>,
+    )>,
     transports: Query<&Transport>,
 ) {
     for ev in events.read() {
         if let SystemApi::GetAvatarModifiers(sender) = ev {
             let response: Vec<AvatarModifierState> = players
                 .iter()
-                .filter_map(|(player, modifiers)| {
-                    let hide_avatar = modifiers.is_some_and(|modifiers| modifiers.hide);
+                .filter_map(|(player, modifiers, moderated)| {
+                    // Moderation hides the avatar too (`manage_foreign_player_visibility`), so the
+                    // HUD offers no passport for it.
+                    let hide_avatar =
+                        moderated || modifiers.is_some_and(|modifiers| modifiers.hide);
                     let hide_profile = modifiers.is_some_and(|modifiers| modifiers.hide_profile);
                     let pulse_absent = !player.has_pulse_transport(&transports);
                     (hide_avatar || hide_profile || pulse_absent).then(|| AvatarModifierState {
@@ -268,7 +277,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pulse_departure_removes_the_avatar_from_picking_and_reports_absence() {
+    fn pulse_departure_and_moderation_remove_the_avatar_from_picking_and_report_it() {
         let mut app = App::new();
         app.insert_resource(NoRenderApp)
             .init_resource::<Time>()
@@ -375,6 +384,37 @@ mod tests {
         assert!(retained.transports.contains(&room));
 
         join(pulse);
+        check(&mut app, true);
+
+        // Blocked either way, or banned from the scene: hidden, so out of picking and reported.
+        app.world_mut().entity_mut(player).insert(BlockedOrBanned);
+        let (reply, mut response) = RpcResultSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetAvatarModifiers(reply));
+        app.update();
+        let hit = app
+            .world_mut()
+            .resource_mut::<AvatarColliders>()
+            .collider_data
+            .cast_ray_nearest(
+                Vec3::new(0.0, PLAYER_COLLIDER_HEIGHT * 0.5, -3.0),
+                Vec3::Z,
+                6.0,
+                u32::MAX,
+                true,
+                false,
+                None,
+            );
+        assert!(hit.is_none());
+        let modifiers = response.try_recv().unwrap();
+        let [state] = modifiers.as_slice() else {
+            panic!("expected one moderated player, got {modifiers:?}")
+        };
+        assert!(state.hide_avatar && !state.pulse_absent);
+
+        app.world_mut()
+            .entity_mut(player)
+            .remove::<BlockedOrBanned>();
         check(&mut app, true);
     }
 }

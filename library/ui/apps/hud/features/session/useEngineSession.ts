@@ -911,7 +911,7 @@ export interface CommunityConversation {
   mention: boolean
   /** The members online now, once asked for (when the tab is first shown); null until then. */
   members: CommunityMember[] | null
-  /** How many of `members` count: not the local user, not anyone they blocked. */
+  /** How many of `members` count: not the local user, not anyone blocked either way. */
   online: number
   /** Community chat's state from the engine while this tab is shown (the private chat room, and
    *  the server's message router in it); null until the first report. */
@@ -996,7 +996,7 @@ export interface ChatState {
   /** Visibility, toggled by the React sidebar chat icon. */
   open: boolean
   toggle: () => void
-  /** Nearby players (drives the "Nearby · N" header + members list). */
+  /** Nearby players, without anyone blocked either way (drives the "Nearby · N" header + members list). */
   members: NearbyMember[]
   /** Lowercased addresses talking in voice chat right now (engine voice stream). */
   speaking: ReadonlySet<string>
@@ -3591,16 +3591,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
     if (channelRef.current === key) setChannel('Nearby')
   }, [closedCommunities, setCommunityClosed])
-  // The tabs shown, with the online count: not the local user, not anyone they blocked.
+  // Who a members list leaves out, as unity-explorer's UserIsBlocked: anyone blocked either way.
+  const blockedEitherWay = useMemo(
+    () => new Set([...friendsData.blocked, ...friendsData.blockedBy].map((a) => a.toLowerCase())),
+    [friendsData.blocked, friendsData.blockedBy]
+  )
+  // The Nearby list and its count, without anyone blocked either way (NearbyUserStateService).
+  const nearbyMembers = useMemo(
+    () => (blockedEitherWay.size === 0 ? members : members.filter((m) => !blockedEitherWay.has(m.address.toLowerCase()))),
+    [members, blockedEitherWay]
+  )
+  // The tabs shown, with the online count: not the local user, not anyone blocked either way.
   const communityConversations = useMemo(() => {
-    const blocked = new Set(friendsData.blocked.map((a) => a.toLowerCase()))
     return communityConvos
       .filter((c) => !closedCommunities.has(c.id))
       .map((c) => {
-        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blocked.has(m.address.toLowerCase())) ?? null
+        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blockedEitherWay.has(m.address.toLowerCase())) ?? null
         return { ...c, members, online: members?.length ?? 0 }
       })
-  }, [communityConvos, closedCommunities, chatAccount, friendsData.blocked])
+  }, [communityConvos, closedCommunities, chatAccount, blockedEitherWay])
   const openConversation = useCallback((address: string) => {
     const key = channelKey(address)
     panelSetters.forEach((set) => set(false))
@@ -6040,7 +6049,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       closeCommunity,
       open: chatOpen,
       toggle: toggleChat,
-      members,
+      members: nearbyMembers,
       speaking,
       mention: mentionInChat,
       pendingMention,

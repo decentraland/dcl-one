@@ -11962,7 +11962,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "70606aad02b52cd587b8b9d5c240a35e7168956b1313e0395708d31d2f7abc8f"
+      "sha256": "aaf9b4c779c83e5241aa8d55580a1c81ee2fa7b34307d678d87eb6adf1df00a7"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -16431,7 +16431,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "fd3d05da730fda677e9efc2596d3bc54987cc1ca84d31a1e2f813adea771ed96"
+      "sha256": "96d05d51e3b25ec7829ae9561bc83dcbe86d190b4b60aab6a7a39e6854f02187"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -16935,7 +16935,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chat.test.tsx",
-      "sha256": "6af91e8fd265f7c714534fb93dbf63a92401a6b5954a22c90b9bcd7c01f3cff4"
+      "sha256": "5bce5744be7507f739b1506d190060edcff3b3352e4f3eba55594b70e9f24922"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatGoto.test.tsx",

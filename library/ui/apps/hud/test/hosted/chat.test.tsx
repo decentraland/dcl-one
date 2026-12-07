@@ -68,4 +68,14 @@ describe('chat domain', () => {
     h.driver.emit({ kind: 'members', members: [{ address: '0x1', name: 'Alice' }] })
     expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
   })
+
+  it('leaves out of Nearby anyone blocked either way, as unity-explorer', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit({ kind: 'members', members: [{ address: '0x1', name: 'Alice' }, { address: '0xB', name: 'Bob' }, { address: '0xc', name: 'Cleo' }] })
+    h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: ['0xb'], blockedBy: ['0xC'] })
+    expect(h.session().chat.members).toEqual([{ address: '0x1', name: 'Alice' }])
+    h.driver.emit({ kind: 'friends', available: true, friends: [], received: [], sent: [], blocked: [], blockedBy: [] })
+    expect(h.session().chat.members.map((m) => m.name)).toEqual(['Alice', 'Bob', 'Cleo'])
+  })
 })
