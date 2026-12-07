@@ -904,22 +904,35 @@ mod tests {
     #[test]
     fn a_detached_entity_keeps_the_visibility_its_component_sets() {
         let (mut app, scene) = app();
-        // `visible` unset: the component hides the entity as it arrives
-        app.world_mut()
-            .entity_mut(scene.attachment)
-            .insert(VisibilityComponent(PbVisibilityComponent {
-                visible: None,
-                propagate_to_children: Some(false),
-            }));
+        // `visible` unset shows the entity, as the protocol defines; `false` hides it
+        for (entity, visible) in [
+            (scene.attachment, None),
+            (scene.bone_attachment, Some(false)),
+        ] {
+            app.world_mut()
+                .entity_mut(entity)
+                .insert(VisibilityComponent(PbVisibilityComponent {
+                    visible,
+                    propagate_to_children: Some(false),
+                }));
+        }
         settle(&mut app);
-        assert!(!shown(&app, scene.attachment));
+        assert!(shown(&app, scene.attachment));
+        assert!(!shown(&app, scene.bone_attachment));
 
-        app.world_mut()
-            .entity_mut(scene.attachment)
-            .remove::<ParentPositionSync<AvatarAttachStage>>();
+        for entity in [scene.attachment, scene.bone_attachment] {
+            app.world_mut()
+                .entity_mut(entity)
+                .remove::<ParentPositionSync<AvatarAttachStage>>();
+        }
         settle(&mut app);
         assert_eq!(
             app.world().get::<Visibility>(scene.attachment),
+            Some(&Visibility::Visible)
+        );
+        assert!(shown(&app, scene.attachment));
+        assert_eq!(
+            app.world().get::<Visibility>(scene.bone_attachment),
             Some(&Visibility::Hidden)
         );
     }

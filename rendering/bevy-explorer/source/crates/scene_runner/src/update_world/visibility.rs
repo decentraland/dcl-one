@@ -50,9 +50,10 @@ impl From<PbVisibilityComponent> for VisibilityComponent {
 }
 
 impl VisibilityComponent {
-    /// The entity's own visibility the component sets.
+    /// The entity's own visibility the component sets; an unset `visible` shows it, as the
+    /// protocol defines.
     fn visibility(&self) -> Visibility {
-        match self.visible() {
+        match self.visible.unwrap_or(true) {
             true => Visibility::Visible,
             false => Visibility::Hidden,
         }

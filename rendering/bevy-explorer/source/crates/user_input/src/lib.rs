@@ -199,3 +199,52 @@ pub(crate) fn jump_cmd(mut input: ConsoleCommand<JumpCommand>, mut user: Query<&
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the player visibility system once and returns the reason it writes on the player,
+    /// starting from a stale reason.
+    fn hidden_by(modifiers: PlayerModifiers, out_of_world: bool) -> AvatarHiddenBy {
+        let mut app = App::new();
+        app.add_systems(Update, manage_player_visibility);
+        app.world_mut()
+            .spawn((GlobalTransform::default(), PrimaryCamera::default()));
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                GlobalTransform::default(),
+                Visibility::default(),
+                Propagate(RenderLayers::default()),
+                modifiers,
+                AvatarHiddenBy::AreasOf(Entity::from_raw(9)),
+            ))
+            .id();
+        if out_of_world {
+            app.world_mut()
+                .entity_mut(player)
+                .insert(OutOfWorld::default());
+        }
+        app.update();
+        *app.world().get::<AvatarHiddenBy>(player).unwrap()
+    }
+
+    #[test]
+    fn the_player_visibility_writes_why_the_avatar_is_hidden() {
+        assert_eq!(
+            hidden_by(PlayerModifiers::default(), false),
+            AvatarHiddenBy::Nothing
+        );
+
+        let scene = Entity::from_raw(1);
+        let own_area = || PlayerModifiers {
+            hide: true,
+            hide_avatar_scenes: vec![scene],
+            ..Default::default()
+        };
+        assert_eq!(hidden_by(own_area(), false), AvatarHiddenBy::AreasOf(scene));
+        assert_eq!(hidden_by(own_area(), true), AvatarHiddenBy::Other);
+    }
+}
