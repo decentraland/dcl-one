@@ -173,8 +173,10 @@ fn range(range: Option<FloatRange>, default: f32) -> (f32, f32) {
 /// Billboards keep facing the camera and turn only in the screen plane, by the
 /// quaternion's Euler Z angle (Z, then X, then Y, in the proto's left-handed frame) in
 /// [0, 2π): the start roll for `initial_rotation`, radians per second for
-/// `rotation_over_time`. A zero or invalid quaternion gives no roll; so does a quarter
-/// turn about X, where Z and Y coincide.
+/// `rotation_over_time`. An angle less than [`ROLL_ZERO_TOLERANCE`] below zero, the rounding
+/// error of a quaternion with no Z turn, stays near zero rather than wrapping to a full turn,
+/// as the reference client reads it. A zero or invalid quaternion gives no roll; so does a
+/// quarter turn about X, where Z and Y coincide.
 fn billboard_roll(quat: Quaternion) -> f32 {
     let len = (quat.x * quat.x + quat.y * quat.y + quat.z * quat.z + quat.w * quat.w).sqrt();
     if !(len.is_finite() && len > 0.) {
@@ -186,10 +188,16 @@ fn billboard_roll(quat: Quaternion) -> f32 {
     if sin_x.abs() > 0.9999 {
         return 0.;
     }
-    (2. * (x * y + w * z))
-        .atan2(1. - 2. * (x * x + z * z))
-        .rem_euclid(std::f32::consts::TAU)
+    let roll = (2. * (x * y + w * z)).atan2(1. - 2. * (x * x + z * z));
+    if roll < -ROLL_ZERO_TOLERANCE {
+        roll + std::f32::consts::TAU
+    } else {
+        roll
+    }
 }
+
+/// Radians below zero within which a billboard roll counts as zero, not as a full turn.
+const ROLL_ZERO_TOLERANCE: f32 = 1e-4;
 
 fn color_range(range: Option<&ColorRange>) -> (Vec4, Vec4) {
     range
@@ -601,6 +609,35 @@ mod tests {
         assert_eq!(billboard_roll(nan), 0.);
         let roll = billboard_roll(euler_degrees(10., 20., 359.));
         assert!((0. ..TAU).contains(&roll), "{roll}");
+    }
+
+    #[test]
+    fn billboard_roll_without_a_z_turn_stays_near_zero() {
+        // rounding can put the angle a hair below zero; that is no turn, not a full one
+        assert_near(billboard_roll(euler_degrees(30., 40., 0.)), 0.);
+        for x in (-80..=80).step_by(10) {
+            for y in (-180..=180).step_by(10) {
+                let roll = billboard_roll(euler_degrees(x as f32, y as f32, 0.));
+                assert!(roll.abs() < 1e-3, "X {x} Y {y}: {roll}");
+            }
+        }
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(euler_degrees(30., 40., 0.)),
+            ..Default::default()
+        });
+        assert!(
+            config.sim.roll_rate.abs() < 1e-3,
+            "{}",
+            config.sim.roll_rate
+        );
+    }
+
+    #[test]
+    fn billboard_roll_at_gimbal_lock_is_none() {
+        // a quarter turn about X folds the Z turn into Y, so no roll is left
+        assert_eq!(billboard_roll(euler_degrees(90., 0., 30.)), 0.);
+        assert_eq!(billboard_roll(euler_degrees(-90., 0., 30.)), 0.);
+        assert_eq!(billboard_roll(euler_degrees(90., 45., 30.)), 0.);
     }
 
     #[test]

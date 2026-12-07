@@ -83,8 +83,10 @@ than once. Check here before correcting something surprising.
   by the Euler Z angle of `initialRotation` and, per second, of `rotationOverTime`, read as Unity
   reads them (`eulerAngles`). So `rotationOverTime: Quaternion.fromEulerDegrees(0, 0, -90)` spins
   clockwise at 270°/s, not counter-clockwise at 90°/s, and no billboard spins a full turn per
-  second or faster. This is parity, not a bug: don't turn the rate into a signed angle without
-  deciding it for both clients.
+  second or faster. An angle within 0.0001 rad below zero, the rounding of a rotation with no Z
+  turn such as `fromEulerDegrees(30, 40, 0)`, stays at zero, as Unity's `eulerAngles` keeps it,
+  rather than wrapping to a full turn. This is parity, not a bug: don't turn the rate into a
+  signed angle without deciding it for both clients.
 
 ## Unity, for comparison
 
