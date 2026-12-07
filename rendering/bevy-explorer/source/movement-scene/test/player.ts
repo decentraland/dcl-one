@@ -1,13 +1,22 @@
 // The vertical model (src/vertical.ts) driven tick by tick as the scene drives it: frames of 1/60 s, the default
 // locomotion settings, a jump key press due on the step after it, and the ground found or not as the test says.
+import { Vector3 } from '@dcl/sdk/math'
 import { ModelState } from '../src/animation-parameters'
 import { beginTick } from '../src/clock'
 import { initParameters } from '../src/parameters'
-import { noSlope, Slope } from '../src/slope'
+import { nextSlope, noSlope, Slope } from '../src/slope'
 import { GlideProp, initialVState, vadvance, VState } from '../src/vertical'
 
 export const DT = 1 / 60
 const NEVER = initialVState().airLaunchT
+
+// The slope after a tick on a face of `angle` (src/slope.ts, nextSlope), its unit normal that of the face of that angle
+// that faces +x unless given, the frame having asked the avatar along the face at `asked` (m/s; by default a slide
+// under way).
+export function nextSlopeFacingX(s: Slope, angle: number, speed: number, normal?: Vector3, asked = Infinity) {
+  const a = angle * Math.PI / 180
+  nextSlope(s, angle, speed, normal ?? Vector3.create(Math.sin(a), Math.cos(a), 0), asked)
+}
 
 export class Player {
   readonly s: VState = initialVState()

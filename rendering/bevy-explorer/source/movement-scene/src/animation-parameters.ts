@@ -1,7 +1,7 @@
 // The avatar animator's parameters (character-animator.ts) from the movement model, updated once per tick, and the
 // rules that read them. index.ts feeds it the model's state and plays the animator; the tests drive the same wiring.
 import { Animator, dominant, Params, Tree, treeLength } from './animator';
-import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE, SLIDE } from './character-animator';
+import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE, SLIDE, SLIDE_LEADS } from './character-animator';
 import { GlideProp } from './glide-prop';
 import { settings } from './settings';
 import { Slope } from './slope';
@@ -22,12 +22,14 @@ export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested e
 // The slide blend eases toward 1 while the slide pose is the slope's target (src/slope.ts), and back to 0, at
 // SLIDE_BLEND_RATE per second.
 const SLIDE_BLEND_RATE = 7;
+// A slide blend of SLIDE_BLEND_SNAP or less is 0.
+const SLIDE_BLEND_SNAP = 0.01;
 // The cross-fade (s) between a fall state's loop and the slide: the time the slide blend takes over its whole range.
 export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
 // A fall state's clip turns to the slide once the slide blend reaches SLIDE_IN, and back to the fall loop once it drops
 // below SLIDE_OUT. A contact with the face that comes and goes each tick moves the blend by 0.12 a tick at 60 fps,
-// across 0.5 and back: between the two the clip stays, so such a contact keeps one clip instead of a new cross-fade
-// each tick.
+// across SLIDE_LEADS (character-animator.ts) and back: between the two the clip stays, so such a contact keeps one clip
+// instead of a new cross-fade each tick.
 const SLIDE_IN = 0.6;
 const SLIDE_OUT = 0.4;
 // Horizontal speed (m/s) above which a move the engine makes itself jogs, and above which it runs.
@@ -138,18 +140,17 @@ export class AnimationParameters {
   // slide blend weighs against it. Long Fall's tree holds both, the slide at SlideBlend 1; Down's tree holds the fall
   // loops alone, and the scene puts the slide over it the same way. The fall loop is the clip the state starts on with
   // no slide (Down's tier is picked when the state starts). The state starts on the clip the slide blend leads (the
-  // slide at 0.5 or more); then the slide takes over at SLIDE_IN and gives way below SLIDE_OUT, each cross-fading over
-  // SLIDE_FADE from the normalized time of the clip it replaces, as a blend tree's children share their normalized
-  // time. On the tick the state starts, its transition sets the start and the cross-fade (index.ts).
+  // slide at SLIDE_LEADS or more); then the slide takes over at SLIDE_IN and gives way below SLIDE_OUT, each
+  // cross-fading over SLIDE_FADE from the normalized time of the clip it replaces, as a blend tree's children share
+  // their normalized time. On the tick the state starts, its transition sets the start and the cross-fade (index.ts).
   fallClip(state: string, entered: boolean, p: Params, played?: PlayedClip, stepTime = 0): LocomotionClip {
     if (entered || this.fall === undefined) {
-      const { tree } = CHARACTER_ANIMATOR.states[state].motion as { tree: Tree };
-      this.fall = dominant(tree, { ...p, SlideBlend: 0 }).clip;
+      this.fall = dominant(fallTree(state), { ...p, SlideBlend: 0 }).clip;
       this.prevFall = undefined;
     }
     const blend = Number(p.SlideBlend ?? 0);
     const prev = this.prevFall;
-    const src = blend >= SLIDE_IN ? SLIDE : blend < SLIDE_OUT ? this.fall : prev ?? (blend >= 0.5 ? SLIDE : this.fall);
+    const src = blend >= SLIDE_IN ? SLIDE : blend < SLIDE_OUT ? this.fall : prev ?? (blend >= SLIDE_LEADS ? SLIDE : this.fall);
     this.prevFall = src;
     const playbackTime = prev !== undefined && src !== prev ? sharedPhaseSeek(src, prev, played, stepTime) : undefined;
     return { src, speed: 1, playbackTime, transitionSeconds: SLIDE_FADE };
@@ -245,10 +246,18 @@ export function slopeContact(slope: Slope, rising: boolean): { onSteepSlope: boo
   return { onSteepSlope, sliding: onSteepSlope && slope.slidePose, stuck: onSteepSlope && slope.stuck };
 }
 
-// The slide blend after `dt` s: toward 1 while sliding, else toward 0, at SLIDE_BLEND_RATE per second; 0.01 or less is 0.
+// The tree that times a fall state, whose clip the scene picks (character-animator.ts: Down, Long Fall).
+function fallTree(state: string): Tree {
+  const { motion } = CHARACTER_ANIMATOR.states[state];
+  if (typeof motion === 'object' && 'scene' in motion && motion.tree !== undefined) return motion.tree;
+  throw new Error(`${state}: not a fall state`);
+}
+
+// The slide blend after `dt` s: toward 1 while sliding, else toward 0, at SLIDE_BLEND_RATE per second; SLIDE_BLEND_SNAP
+// or less is 0.
 export function nextSlideBlend(blend: number, sliding: boolean, dt: number): number {
   const next = moveTowards(blend, sliding ? 1 : 0, SLIDE_BLEND_RATE * dt);
-  return next > 0.01 ? next : 0;
+  return next > SLIDE_BLEND_SNAP ? next : 0;
 }
 
 // The animation's IsGrounded: on the ground and not on a steep slope, or stuck on one, where the model stands as on the

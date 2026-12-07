@@ -39,6 +39,9 @@ const GROUNDED: Condition = ['IsGrounded', 'if'];
 const AIRBORNE: Condition = ['IsGrounded', 'ifNot'];
 const STUNNED: Condition = ['IsStunned', 'if'];
 const NOT_GLIDING: Condition = ['IsGliding', 'ifNot'];
+// The slide blend from which the slide leads a fall: Long Fall starts only below it, and a fall state starts on the
+// slide at it or above (animation-parameters.ts, fallClip).
+export const SLIDE_LEADS = 0.5;
 const DEST = 'destination', SRC = 'source';
 
 const s = (frames: number) => frames / 60; // the clips are 60 fps
@@ -110,15 +113,15 @@ export const CHARACTER_ANIMATOR: AnimatorController = {
     // The fall loops' tree, Jump_Fall_Loop at 1.7. The tree holds no slide: the scene plays the fall loop the state
     // starts on, or the slide over it while the slide blend leads (animation-parameters.ts). The slide's clip is as
     // long as the fall loops, so the fall loops' tree times the state whichever plays. Long Fall waits while the slide
-    // blend is 0.5 or more.
+    // blend is SLIDE_LEADS or more.
     Down: {
       tag: 'Jumping', motion: { scene: 'fall', tree: tierTree('Fall_Loop', [1.7, 2, 3]) },
       transitions: [
         tr('Grounded', [GROUNDED], 0.062423754, false),
-        tr('Long Fall', [['IsLongFall', 'if'], ['SlideBlend', 'less', 0.5]], 0.33667788, false, { interruption: SRC }),
+        tr('Long Fall', [['IsLongFall', 'if'], ['SlideBlend', 'less', SLIDE_LEADS]], 0.33667788, false, { interruption: SRC }),
       ],
     },
-    // The long fall loop, or the slide as in Down. It starts only while SlideBlend is below 0.5.
+    // The long fall loop, or the slide as in Down. It starts only while SlideBlend is below SLIDE_LEADS.
     'Long Fall': {
       tag: 'Jumping',
       motion: { scene: 'fall', tree: { param: 'SlideBlend', children: [{ clip: LONG_FALL, at: 0 }, { clip: SLIDE, at: 1 }] } },

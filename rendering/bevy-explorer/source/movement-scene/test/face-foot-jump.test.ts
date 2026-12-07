@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { JUMP_COYOTE_TIME } from '../src/constants'
-import { nextSlope, noSlope, Slope } from '../src/slope'
+import { noSlope, Slope } from '../src/slope'
 import { initialVState } from '../src/vertical'
-import { DT, Player } from './player'
+import { DT, nextSlopeFacingX, Player } from './player'
 
 const NEVER = initialVState().airLaunchT
 
 // Sliding down an 85 degree face, as the scene finds it after a while on the face.
 function on85(): Slope {
   const s = noSlope()
-  nextSlope(s, 85, 5)
-  nextSlope(s, 85, 5)
+  nextSlopeFacingX(s, 85, 5)
+  nextSlopeFacingX(s, 85, 5)
   return s
 }
 

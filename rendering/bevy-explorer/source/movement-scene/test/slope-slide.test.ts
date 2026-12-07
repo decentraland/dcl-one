@@ -10,8 +10,9 @@ import { beginTick } from '../src/clock'
 import { GRAVITY, SLIDE_ANGLE, STUCK_PRESS_SPEED } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { initParameters } from '../src/parameters'
-import { nextSlope, noSlope, Slope } from '../src/slope'
+import { noSlope, Slope } from '../src/slope'
 import { animationVerticalSpeed, initialVState, slideResync, verticalTick } from '../src/vertical'
+import { nextSlopeFacingX } from './player'
 
 const ANIM = 'assets/animations/'
 const DT = 1 / 60
@@ -25,8 +26,8 @@ type Tick = { angle: number; speed?: number; grounded: boolean; vy: number; risi
 // The slope after ticks on a face of `angle` degrees: sliding, or stuck.
 function on(angle: number, stuck = false): Slope {
   const s = noSlope()
-  nextSlope(s, angle, 5)
-  nextSlope(s, angle, stuck ? 0 : 5)
+  nextSlopeFacingX(s, angle, 5)
+  nextSlopeFacingX(s, angle, stuck ? 0 : 5)
   return s
 }
 
@@ -44,7 +45,7 @@ class SlopeAnimation {
   constructor(private readonly gait: Gait = 'jog', private readonly horizontalSpeed = 8) {}
 
   update(t: Tick, played?: PlayedClip): Pose {
-    nextSlope(this.slope, t.angle, t.speed ?? 5)
+    nextSlopeFacingX(this.slope, t.angle, t.speed ?? 5)
     const { params, jumpingOrFalling } = this.parameters.update({
       gait: this.gait, horizontalSpeed: this.horizontalSpeed, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: t.rising ? 1 : 0,
       isDoubleJump: false, jumpStartHeight: t.rising ? 0 : undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: this.slope,
@@ -144,7 +145,7 @@ test('on a steep face the animation reads the vertical speed the avatar slides a
   let actual = 0
   for (let i = 0; i < 60; i++) {
     beginTick(DT, DT)
-    nextSlope(face, angle, 5)
+    nextSlopeFacingX(face, angle, 5)
     slideResync(s, face, actual)
     const reply = verticalTick(s, 0, false, false, false, false, false, DT, DT, face)
     actual = reply

@@ -568,6 +568,7 @@ export function verticalTick(
 // ---------------------------------------------------------------- a steep face (src/slope.ts)
 const NO_SLOPE = noSlope();
 const sinOf = (slope: Slope) => Math.sin(slope.angle * Math.PI / 180);
+const cosOf = (slope: Slope) => Math.cos(slope.angle * Math.PI / 180);
 
 // Stuck on a steep face counts as ground, except while an air jump holds the height, which keeps the avatar still, up to
 // its launch; after the launch it counts again, so a fall into a pit of steep faces lands there.
@@ -610,7 +611,7 @@ function slopeReply(s: VState, slope: Slope, own: number, push: number): number 
   s.press = 0;
   if (slope.angle === 0 || s.launched || s.airLaunched || s.vy > 0) return own + push;
   const sin = sinOf(slope);
-  const cos = Math.cos(slope.angle * Math.PI / 180);
+  const cos = cosOf(slope);
   let along: number;
   if (stuckGround(s, slope)) {
     s.press = STUCK_PRESS_SPEED;

@@ -7,7 +7,7 @@ import { GroundHit, nextSteepContact, rayGroundHeight, steepContactAngle } from 
 import { initParameters } from '../src/parameters'
 import { alongFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
-import { DT, Player } from './player'
+import { DT, nextSlopeFacingX, Player } from './player'
 
 const G = -GRAVITY.y
 const R = 0.3 // the capsule's radius
@@ -24,14 +24,14 @@ const under = (deg: number, gap = 0.01) => gap + R / Math.cos(rad(deg))
 // A slope as the scene finds it, having been on the face for a while: sliding, or stuck.
 function on(angle: number, stuck = false): Slope {
   const s = noSlope()
-  nextSlope(s, angle, 5)
-  nextSlope(s, angle, stuck ? 0 : 5)
+  nextSlopeFacingX(s, angle, 5)
+  nextSlopeFacingX(s, angle, stuck ? 0 : 5)
   return s
 }
 // The tick the avatar first rests on the face.
 function reaching(angle: number): Slope {
   const s = noSlope()
-  nextSlope(s, angle, 5)
+  nextSlopeFacingX(s, angle, 5)
   return s
 }
 
@@ -111,22 +111,22 @@ test('the avatar is stuck on a steep face where a frame that asked it along the 
   const n = Vector3.create(0, Math.cos(rad(85)), -Math.sin(rad(85)))
   nextSlope(s, 85, 0, n, 1)
   assert.deepEqual(s, { angle: 85, normal: n, entered: true, stuck: true, slidePose: true }, 'a fall the face stops as it reaches it')
-  nextSlope(s, 85, 0.1)
+  nextSlopeFacingX(s, 85, 0.1)
   assert.deepEqual(s, { angle: 85, normal: face(85), entered: false, stuck: true, slidePose: true }, 'facing +x unless given')
-  nextSlope(s, 85, STUCK_PRESS_SPEED, undefined, STUCK_PRESS_SPEED)
+  nextSlopeFacingX(s, 85, STUCK_PRESS_SPEED, undefined, STUCK_PRESS_SPEED)
   assert.equal(s.stuck, false, 'the press down the face moves it fast enough to slide again')
-  nextSlope(s, 85, 0, undefined, STUCK_PRESS_SPEED)
+  nextSlopeFacingX(s, 85, 0, undefined, STUCK_PRESS_SPEED)
   assert.equal(s.stuck, true, 'the faces hold the press')
   // the top of a jump against the face, or the start of a slide: the avatar moves at the little the frame asks
-  nextSlope(s, 85, 0.1, undefined, 0.1)
+  nextSlopeFacingX(s, 85, 0.1, undefined, 0.1)
   assert.equal(s.stuck, false, 'a frame that moves the avatar at what it asks')
-  nextSlope(s, 85, 0.05, undefined, 0.1)
+  nextSlopeFacingX(s, 85, 0.05, undefined, 0.1)
   assert.equal(s.stuck, true, 'a frame that moves it at half of what it asks')
-  nextSlope(s, 85, 0, undefined, STUCK_ASK_SPEED * 0.9)
+  nextSlopeFacingX(s, 85, 0, undefined, STUCK_ASK_SPEED * 0.9)
   assert.equal(s.stuck, false, 'a frame that asks for next to nothing')
-  nextSlope(s, 79, 5)
+  nextSlopeFacingX(s, 79, 5)
   assert.deepEqual(s, { angle: 79, normal: face(79), entered: false, stuck: false, slidePose: false })
-  nextSlope(s, 0, 0)
+  nextSlopeFacingX(s, 0, 0)
   assert.deepEqual(s, { angle: 0, normal: Vector3.Zero(), entered: false, stuck: false, slidePose: false })
 })
 
@@ -164,7 +164,7 @@ class Slide {
     beginTick(dt, dt)
     this.s.launched = false
     this.s.airLaunched = false
-    nextSlope(this.slope, angle, 5)
+    nextSlopeFacingX(this.slope, angle, 5)
     slideResync(this.s, this.slope, this.actual)
     const reply = verticalTick(this.s, push, false, push > G * dt, false, false, false, dt, dt, this.slope)
     const n = this.slope.normal
@@ -677,8 +677,8 @@ function offFace(slope?: Slope): { replies: number[], s: VState } {
 test('off a steep face, the model moves and replies as it does with no slope state', () => {
   const none = offFace()
   const left = noSlope()
-  nextSlope(left, 85, 5)
-  nextSlope(left, 0, 5)
+  nextSlopeFacingX(left, 85, 5)
+  nextSlopeFacingX(left, 0, 5)
   for (const run of [offFace(noSlope()), offFace(left)]) {
     assert.deepEqual(run.replies, none.replies)
     assert.deepEqual(run.s, none.s)

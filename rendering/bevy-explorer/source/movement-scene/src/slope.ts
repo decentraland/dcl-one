@@ -21,16 +21,12 @@ export function noSlope(): Slope {
   return { angle: 0, normal: Vector3.Zero(), entered: false, stuck: false, slidePose: false };
 }
 
-// The slope after a tick that finds the avatar on a face of `angle` (0: none) with the unit normal `normal` (by default
-// the face of that angle that faces +x), the last frame having moved it at `speed` (m/s) where it asked it along the
-// face at `asked` (m/s, alongFace; by default a slide under way).
-export function nextSlope(s: Slope, angle: number, speed: number, normal?: Vector3, asked = Infinity) {
+// The slope after a tick that finds the avatar on a face of `angle` (0: none) with the unit normal `normal`, the last
+// frame having moved it at `speed` (m/s) where it asked it along the face at `asked` (m/s, alongFace).
+export function nextSlope(s: Slope, angle: number, speed: number, normal: Vector3, asked: number) {
   const was = s.angle > 0;
   s.angle = angle;
-  const a = angle * Math.PI / 180;
-  if (angle === 0) Vector3.copyFrom(VEC3_ZERO, s.normal);
-  else if (normal !== undefined) Vector3.copyFrom(normal, s.normal);
-  else Vector3.copyFromFloats(Math.sin(a), Math.cos(a), 0, s.normal);
+  Vector3.copyFrom(angle === 0 ? VEC3_ZERO : normal, s.normal);
   s.entered = angle > 0 && !was;
   s.stuck = angle > 0 && asked >= STUCK_ASK_SPEED && speed <= Math.min(STUCK_SPEED, STUCK_HELD * asked);
   s.slidePose = angle >= SLIDE_ANGLE;
