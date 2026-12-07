@@ -2650,3 +2650,24 @@ Their index probes add about 2,080 leaf pages, at most 2,640. At this deployment
 **After the deploy, in `pg_stat_statements`:**
 - The winners' statement starts `WITH unified_trade_cursors` and selects `DISTINCT ON (lower(u.network)`.
 - The routed pages and totals start `WITH item_trades AS (SELECT * FROM unnest(`, and get new query identifiers.
+
+## My Items, not for sale (2026-12-07)
+
+`/v1/nfts` with `owner` and `isOnSale=false` on the development deployment (PostgreSQL 18.6), read-only and warm, `first=48`. Owners by shape: a seller with 1,409 open legacy orders (1,429 tokens); a signer of 2,321 live v3 listings (5,713 signed trades, 1,656 tokens); a holder of 400 tokens; a holder of 8,219 tokens.
+
+**Method.** Each statement was rendered from the route's builders in two forms: before (each candidate's v3 listing looked up in `unified_trades`) and with the owner's listings read once (`owner_v3`, the gate and the legacy lookup's fence). Both ran on one `REPEATABLE READ` snapshot at one clock, under `EXPLAIN (ANALYZE, BUFFERS)` with the custom plan and again with `force_generic_plan`. Seven shapes (wearables newest, name, recently sold and recently listed; emotes; no category; NAMEs) × four owners × page and total: 56 of 56 outputs identical.
+
+Wearables, newest (ms and shared buffers, custom plan; generic in brackets where it differs):
+
+| Owner | Total before | Total after | Page before | Page after |
+| --- | ---: | ---: | ---: | ---: |
+| 1,409 legacy orders | 130 ms, 29 k (438) | 37 ms, 16 k | 137 ms, 35 k (393) | 48 ms, 21 k |
+| 2,321 v3 listings | 791 ms, 113 k | 68 ms, 20 k | 785 ms, 117 k | 69 ms, 24 k |
+| 400 tokens | 366 ms, 34 k | 12 ms, 4 k | 408 ms, 35 k | 15 ms, 6 k |
+| 8,219 tokens | 368 ms, 122 k | 175 ms, 72 k | 73 ms, 5 k (373) | 68 ms, 5 k (243) |
+
+**First load** (total and page), worst of the four owners per shape, over the six collection shapes: before 0.34–1.86 s, after 0.10–0.41 s (custom) and 0.17–0.44 s (generic). The NAMEs page of the v3 signer went from 4 ms to 6–13 ms (`owner_v3` reads its 5,713 signed trades through the signer index, 2 k buffers).
+
+**Where the time goes now:** the owner's tokens and their own live listings. The 8,219-token holder's 170–245 ms is per-token item, collection and latest-sale work, not orders.
+
+**After the deploy:** the not-for-sale pages and totals with an owner contain `owner_v3 AS MATERIALIZED (` and get new query identifiers.
