@@ -20408,11 +20408,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "2fb40012adbd4fea24b96a01acaf2aeb94e108d303f100433857a9b4783637ac"
+      "sha256": "fb82d82ee23faaa7268fd5fcd403ab428e06afee4cd393d479efcd6474752371"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "2101cd76c93a10e49077094e1a07cd47f895f2a0b08335c1976936cc4586d3cc"
+      "sha256": "c253181f8c2dd52ce94e009546f0444197ce0b5573790d4bf925dee033abdaca"
     },
     {
       "path": "library/ui/components/TitleBar/TitleBar.module.css",

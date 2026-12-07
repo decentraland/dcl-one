@@ -132,21 +132,6 @@
   flex-wrap: wrap;
   gap: var(--dcl-space-8);
 }
-/* Figma item-category-tag: 26px, black-20, radius/full, a 16px icon and label/xs-caps. */
-.shop-landpdp__tag {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dcl-space-4);
-  height: 26px;
-  padding: 0 var(--dcl-space-8);
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-black-20);
-  font-size: var(--dcl-font-size-label-tag);
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  line-height: 1.25;
-  text-transform: uppercase;
-}
 
 /* Figma's Description: a label/sm-caps title over body/md. */
 .shop-landpdp .shop-landtoken__subheader {

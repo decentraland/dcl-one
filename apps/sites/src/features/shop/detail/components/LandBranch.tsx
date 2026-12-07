@@ -10,7 +10,7 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, useShopQuery } from "@dcl/one-ui";
+import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, Tag, useShopQuery } from "@dcl/one-ui";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
@@ -212,14 +212,12 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
             <ShareButton name={nft.name} />
           </div>
           <div className="shop-landpdp__tags">
-            <span className="shop-landpdp__tag" data-testid="land-kind-tag">
-              <img src={estateTagIcon} alt="" width={16} height={16} />
+            <Tag variant="item" icon={<img src={estateTagIcon} alt="" />} data-testid="land-kind-tag">
               {land.kind === "estate" ? `Estate · ${land.size.toLocaleString("en-US")} ${land.size === 1 ? "parcel" : "parcels"}` : "Parcel"}
-            </span>
-            <span className="shop-landpdp__tag">
-              <GeneralEthereum size={16} aria-hidden="true" />
+            </Tag>
+            <Tag variant="item" icon={<GeneralEthereum />}>
               {nft.network === "MATIC" ? "Polygon" : "Ethereum"}
-            </span>
+            </Tag>
           </div>
           {description?.trim() ? <Description text={description} /> : null}
           <LandAttributes result={result} land={land} owner={owner} heldByRentals={heldByRentals} tiles={tiles} footprint={footprint} coordinates={coordinates} />
