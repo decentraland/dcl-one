@@ -78,6 +78,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - JavaScript projects install with pnpm ([ADR](docs/adr/2026-11-13-pnpm-default-package-manager.md)); published `@dcl/*` packages carry nothing pnpm-specific.
 - Reach other files through `env!("DCL_ONE_ROOT")`, never `../` chains.
 - Domain crates follow `docs/module-layers.toml`; no upward dependency.
+- A backend module names a table of another area's schema only through an edge in `docs/table-edges.toml`; `tooling/table-edge-check.py` fails on any other, and on a listed edge the code no longer has. Add or remove the edge in the change that adds or removes the SQL.
 - Keep the fresh-schema bootstrap single.
 - ops, presence, serve and main stay in the root crate.
 
