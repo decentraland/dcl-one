@@ -372,7 +372,7 @@ pub(super) async fn mirror_world(
                 })
                 .ok();
             let listed = listed_scenes(client, source, name).await?;
-            let world_settings = upstream_settings(client, pool, storage, source, name).await;
+            let world_settings = upstream_settings(client, pool, storage, source, name, None).await;
             let world = WorldName::parse(name)?;
             let holder = name_holder(pool, owners, &world).await;
             let mut tx = pool.begin().await.context("begin tx")?;
@@ -428,9 +428,10 @@ pub(super) async fn mirror_world(
             bail!("the scene listing of {name} changed while it was read ({cid} is still listed)");
         }
     }
+    let downloads = verify.map(|v| v.downloads);
     // The world's settings as the source stores them, not as its `/about` derives them from the
     // newest scene: a fixed hour or offline adapter there may be the scene's own.
-    let world_settings = upstream_settings(client, pool, storage, source, name).await;
+    let world_settings = upstream_settings(client, pool, storage, source, name, downloads).await;
     // Without that answer a new row takes the fixed hour and offline adapter the source's
     // `/about` serves (its stored value whenever it has one, `worlds-manager.ts` `getWorldInfo`),
     // so this node's `/about` answers the same until a later pass reads the settings.
@@ -448,7 +449,6 @@ pub(super) async fn mirror_world(
         Some(verify) => Some(Signatures::new(verify, settings, name)?),
         None => None,
     };
-    let downloads = verify.map(|v| v.downloads);
 
     // Every scene entity fetched and, on a read-through, its signature and signer checked
     // before any file of the world is stored; the bytes checked are the bytes stored.

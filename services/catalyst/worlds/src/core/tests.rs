@@ -931,6 +931,66 @@ async fn a_local_publish_leaves_no_mirrored_scene_in_the_world() {
     assert_eq!(local, 1);
 }
 
+/// A local deploy on a non-overlapping parcel retires the world's mirrored scenes
+/// in the same transaction, so those mirrored scenes do not block settings or
+/// thumbnail promotion for the new sole local occupant.
+#[tokio::test]
+async fn deploying_a_local_scene_over_a_mirrored_world_promotes_thumbnail_and_settings() {
+    let Some(f) = fixture().await else { return };
+    let (world, owner) = (world_name(), Wallet::random().address);
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name, mirror_source, title) VALUES ($1, 'https://upstream.example', 'Mirrored Title')",
+    )
+    .bind(world.key())
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size, mirror_source) \
+         VALUES ($1, 'bafymirrored', '[]'::json, '{}'::jsonb, $2, ARRAY['0,0'], 1, 'https://upstream.example')",
+    )
+    .bind(world.key())
+    .bind(crate::ZERO_ADDRESS)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let mut png = PNG_MAGIC.to_vec();
+    png.extend_from_slice(Uuid::new_v4().as_bytes());
+    let thumb = hash_bytes_v1(&png);
+    f.storage.store(&thumb, png.into()).await.unwrap();
+
+    let entity = scene_entity(&world, "Local Title", &thumb, "1,0", &["1,0"]);
+    deploy(
+        &f,
+        &world,
+        &owner,
+        "bafylocal",
+        &entity,
+        &["1,0"],
+        &Deploy::Owner,
+    )
+    .await
+    .unwrap();
+
+    let settings = store::get_world_settings(&f.pool, &world)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.title.as_deref(), Some("Local Title"));
+    assert_eq!(settings.thumbnail_hash.as_deref(), Some(thumb.as_str()));
+    assert_eq!(settings.settings_version, 1);
+
+    let mirrored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM worlds.world_scenes WHERE world_name = $1 AND mirror_source IS NOT NULL",
+    )
+    .bind(world.key())
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(mirrored, 0);
+}
+
 #[tokio::test]
 async fn a_parcel_scoped_grant_authorizes_only_its_own_parcels() {
     let Some(f) = fixture().await else { return };

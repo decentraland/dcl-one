@@ -385,6 +385,7 @@ pub(super) async fn upstream_settings(
     storage: &Storage,
     source: &str,
     name: &str,
+    downloads: Option<&Downloads>,
 ) -> Option<WorldSettingsCopy> {
     let url = world_url(source, name, "settings").ok()?;
     let read = async {
@@ -404,7 +405,7 @@ pub(super) async fn upstream_settings(
         }
     };
     if let Some(key) = copy.thumbnail_hash.take() {
-        match mirrored_thumbnail(client, pool, storage, source, name, &key).await {
+        match mirrored_thumbnail(client, pool, storage, source, name, &key, downloads).await {
             Ok(cid) => {
                 if let (Some(raw_cid), Some(cid)) = (raw_cid_v1_from_sha256_hex(&key), cid.as_ref())
                     && &raw_cid != cid
@@ -425,10 +426,12 @@ pub(super) async fn upstream_settings(
 /// The CID under which this node holds the thumbnail the source stores under `key`, fetched
 /// from `{source}/contents/{key}` when it is not held, or `None` when the source's file is no
 /// image this node serves (the world then has no thumbnail here). A failed read or store is an
-/// error, so the stored thumbnail stays. The mirror checks a SHA-256 hex key against the
-/// digest of the bytes and stores them under their CIDv1. A row whose thumbnail already
-/// holds those bytes keeps it without a fetch, including thumbnails over one 256 KiB chunk.
-/// The bytes must be an image, as for a local write ([`storable_thumbnail_hash`]).
+/// error, so the stored thumbnail stays. Canonical CID keys (such as scene-promoted
+/// `navmapThumbnail`s) share [`MAX_BLOB_BYTES`] and the read-through [`Downloads`] bound, while
+/// legacy 64-hex SHA-256 uploads keep [`MAX_THUMBNAIL_BYTES`] and are stored under their CIDv1.
+/// A row whose thumbnail already holds those bytes keeps it without a fetch, including thumbnails
+/// over one 256 KiB chunk. The bytes must be an image, as for a local write
+/// ([`storable_thumbnail_hash`]).
 pub(super) async fn mirrored_thumbnail(
     client: &crate::http::Outbound,
     pool: &PgPool,
@@ -436,42 +439,51 @@ pub(super) async fn mirrored_thumbnail(
     source: &str,
     name: &str,
     key: &str,
+    downloads: Option<&Downloads>,
 ) -> Result<Option<String>> {
-    let sha256_is_key = |bytes: &[u8]| {
-        use sha2::Digest;
-        bytes.len() <= MAX_THUMBNAIL_BYTES && hex::encode(sha2::Sha256::digest(bytes)) == key
-    };
-    let resolve = async {
-        let held = |cid: String| async move {
-            Ok::<_, anyhow::Error>(storage.exist(&cid).await?.then_some(cid))
-        };
-        let cid = if is_canonical_cid(key) {
-            held(key.to_string()).await?
+    let cid = if is_canonical_cid(key) {
+        if storage.exist(key).await? {
+            key.to_string()
         } else {
-            let raw = raw_cid_v1_from_sha256_hex(key).context("not a thumbnail key")?;
-            match held(raw).await? {
-                Some(cid) => Some(cid),
-                None => {
-                    let stored = sqlx::query_scalar::<_, Option<String>>(
-                        "SELECT thumbnail_hash FROM worlds.worlds \
-                         WHERE name = lower($1) AND mirror_source IS NOT NULL",
-                    )
-                    .bind(name)
-                    .fetch_optional(pool)
-                    .await?
-                    .flatten()
-                    .filter(|cid| is_canonical_cid(cid));
-                    match stored {
-                        Some(cid) => match storage.retrieve(&cid).await? {
-                            Some(bytes) if sha256_is_key(&bytes) => Some(cid),
-                            _ => None,
-                        },
-                        None => None,
-                    }
-                }
+            let (bytes, fetched, slot) =
+                fetch_checked(client, storage, &contents_base(source)?, key, downloads).await?;
+            if detect_image_format(&bytes).is_none() {
+                tracing::debug!(world = %name, thumbnail = %key, source = %source, "thumbnail is not an image");
+                return Ok(None);
+            }
+            if fetched {
+                storage.store(key, bytes).await?;
+            }
+            drop(slot);
+            key.to_string()
+        }
+    } else {
+        let sha256_is_key = |bytes: &[u8]| {
+            use sha2::Digest;
+            bytes.len() <= MAX_THUMBNAIL_BYTES && hex::encode(sha2::Sha256::digest(bytes)) == key
+        };
+        let raw = raw_cid_v1_from_sha256_hex(key).context("not a thumbnail key")?;
+        let held = if storage.exist(&raw).await? {
+            Some(raw)
+        } else {
+            let stored = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT thumbnail_hash FROM worlds.worlds \
+                 WHERE name = lower($1) AND mirror_source IS NOT NULL",
+            )
+            .bind(name)
+            .fetch_optional(pool)
+            .await?
+            .flatten()
+            .filter(|cid| is_canonical_cid(cid));
+            match stored {
+                Some(cid) => match storage.retrieve(&cid).await? {
+                    Some(bytes) if sha256_is_key(&bytes) => Some(cid),
+                    _ => None,
+                },
+                None => None,
             }
         };
-        let cid = match cid {
+        match held {
             Some(cid) => cid,
             None => {
                 let url = contents_url(source, key)?;
@@ -480,28 +492,30 @@ pub(super) async fn mirrored_thumbnail(
                     bail!("GET {url} answered {}", resp.status());
                 }
                 let bytes = read_body_capped(resp, MAX_THUMBNAIL_BYTES).await?;
-                let cid = if is_canonical_cid(key) {
-                    if !verify_hash(&bytes, key) {
-                        bail!("{url}: body does not hash to {key}");
-                    }
-                    key.to_string()
-                } else {
-                    if !sha256_is_key(&bytes) {
-                        bail!("{url}: body is not the SHA-256 {key}");
-                    }
-                    hash_bytes_v1(&bytes)
-                };
+                if !sha256_is_key(&bytes) {
+                    bail!("{url}: body is not the SHA-256 {key}");
+                }
                 if detect_image_format(&bytes).is_none() {
                     tracing::debug!(world = %name, thumbnail = %key, "{url} is not an image");
                     return Ok(None);
                 }
+                let cid = hash_bytes_v1(&bytes);
                 storage.store(&cid, Bytes::from(bytes)).await?;
                 cid
             }
-        };
-        Ok::<_, anyhow::Error>(storable_thumbnail_hash(storage, &cid).await?)
+        }
     };
-    resolve.await
+    Ok(storable_thumbnail_hash(storage, &cid).await?)
+}
+
+/// `{source}/contents/`.
+fn contents_base(source: &str) -> Result<String> {
+    let mut url = url::Url::parse(source).with_context(|| format!("{source} is not a URL"))?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow!("{source} cannot carry a path"))?
+        .pop_if_empty()
+        .extend(["contents", ""]);
+    Ok(url.into())
 }
 
 /// `{source}/contents/{key}`.

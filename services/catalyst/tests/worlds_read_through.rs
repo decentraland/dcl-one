@@ -31,6 +31,7 @@ use catalyst::chain_index::{ChainIndex, IndexSettings};
 use catalyst::content::deploy_remote_entity::ByteBudget;
 use catalyst::content::read_through::{Downloads, Fills, MAX_CONCURRENT_DOWNLOADS};
 use catalyst::storage::Storage;
+use catalyst::worlds::core::{CoreState, Settings as CoreSettings};
 use catalyst::worlds::mirror::MirrorSettings;
 use catalyst::worlds::policy::{PersonalWorldsPolicy, Policy};
 use catalyst::worlds::{Settings, WorldReadThrough, WorldsState};
@@ -84,6 +85,8 @@ struct Upstream {
     /// the default (unrestricted, no grants), as upstream does for any name.
     permissions: HashMap<String, Value>,
     permissions_calls: usize,
+    /// world -> its `/settings` answer; a world without one answers 404.
+    settings: HashMap<String, Value>,
 }
 
 type Shared = Arc<Mutex<Upstream>>;
@@ -233,10 +236,17 @@ fn permissions(owner: &str, deployers: &[&str]) -> Value {
     })
 }
 
-/// No world here has settings upstream: a fill keeps the defaults.
-async fn fake_settings(State((s, _)): State<(Shared, String)>) -> StatusCode {
-    s.lock().requests += 1;
-    StatusCode::NOT_FOUND
+/// Returns the world's `/settings` when set, otherwise 404.
+async fn fake_settings(
+    State((s, _)): State<(Shared, String)>,
+    Path(name): Path<String>,
+) -> axum::response::Response {
+    let mut st = s.lock();
+    st.requests += 1;
+    match st.settings.get(&name) {
+        Some(body) => Json(body.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn fake_other(State((s, _)): State<(Shared, String)>) -> StatusCode {
@@ -442,7 +452,21 @@ impl Node {
     }
 
     async fn get(&self, path: &str) -> (StatusCode, Value) {
-        let resp = catalyst::worlds::router(self.state.clone())
+        let policy = Policy::new(
+            self.state.pool.clone(),
+            PersonalWorldsPolicy::disabled(),
+            None,
+        );
+        let core = Arc::new(CoreState::new(
+            self.state.pool.clone(),
+            self.storage.clone(),
+            Arc::new(policy),
+            CoreSettings::for_tests(None),
+            None,
+        ));
+        let app = catalyst::worlds::router(self.state.clone())
+            .merge(catalyst::worlds::core::root_router(core));
+        let resp = app
             .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -1309,6 +1333,144 @@ async fn a_world_that_becomes_local_or_blocked_mid_fill_is_left_alone() {
         let id = fake.lock().worlds[world][0].clone();
         assert!(node.storage.exist(&id).await.unwrap(), "{world}");
     }
+
+    drop(node);
+    scratch.teardown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_through_preserves_cid_thumbnails_over_one_mib_and_rejects_non_images() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let (fake, base) = start_fake().await;
+    let node = Node::new(scratch.pool.clone(), &base, "bigthumb", true).await;
+
+    let big_png = [
+        &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &[7u8; 1_200_000],
+    ]
+    .concat();
+    let big_cid = hash_bytes_v1(&big_png);
+
+    let big_world = "bigthumb.dcl.eth";
+    let main_js = b"console.log('bigthumb')".to_vec();
+    let main_hash = hash_bytes_v1(&main_js);
+    let big_entity = json!({
+        "version": "v3",
+        "type": "scene",
+        "pointers": ["0,0"],
+        "timestamp": 1_700_000_000_000i64,
+        "content": [
+            {"file": "main.js", "hash": main_hash},
+            {"file": "thumb.png", "hash": big_cid}
+        ],
+        "metadata": {
+            "main": "main.js",
+            "display": {"title": "Big Thumb World", "navmapThumbnail": "thumb.png"},
+            "scene": {"base": "0,0", "parcels": ["0,0"]},
+            "worldConfiguration": {"name": big_world}
+        }
+    });
+    let big_entity_bytes = serde_json::to_vec(&big_entity).unwrap();
+    let big_entity_id = hash_bytes_v1(&big_entity_bytes);
+    let big_chain = chain(OWNER_KEY, &big_entity_id, &big_entity_id).await;
+
+    let non_image = vec![b'x'; 1_200_000];
+    let non_image_cid = hash_bytes_v1(&non_image);
+    let bad_world = "badthumb.dcl.eth";
+    let (bad_id, _) = add_world(&fake, bad_world).await;
+    assert!(!bad_id.is_empty());
+
+    {
+        let mut st = fake.lock();
+        st.blobs.insert(main_hash, main_js);
+        st.blobs.insert(big_cid.clone(), big_png);
+        st.blobs.insert(big_entity_id.clone(), big_entity_bytes);
+        st.worlds
+            .insert(big_world.to_string(), vec![big_entity_id.clone()]);
+        st.chains.insert(big_entity_id, big_chain);
+        st.names
+            .entry(address(OWNER_KEY))
+            .or_default()
+            .push("bigthumb".to_string());
+        st.settings.insert(
+            big_world.to_string(),
+            json!({
+                "title": "Big Thumb World",
+                "thumbnail_hash": big_cid,
+                "settings_version": 1
+            }),
+        );
+
+        st.blobs.insert(non_image_cid.clone(), non_image);
+        st.settings.insert(
+            bad_world.to_string(),
+            json!({
+                "title": "Bad Thumb World",
+                "thumbnail_hash": non_image_cid,
+                "settings_version": 1
+            }),
+        );
+    }
+
+    // First read-through of `bigthumb.dcl.eth` stores and exposes the >1 MiB PNG CIDv1 thumbnail.
+    let (status, about) = node.get("/world/bigthumb.dcl.eth/about").await;
+    assert_eq!(status, StatusCode::OK, "{about}");
+    assert!(node.storage.exist(&big_cid).await.unwrap());
+
+    let (status, settings) = node.get("/world/bigthumb.dcl.eth/settings").await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert_eq!(settings["thumbnail_hash"], json!(big_cid), "{settings}");
+
+    let (status, worlds) = node.get("/worlds?limit=50").await;
+    assert_eq!(status, StatusCode::OK, "{worlds}");
+    let big_entry = worlds["worlds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == big_world)
+        .unwrap();
+    assert_eq!(big_entry["thumbnail_hash"], json!(big_cid), "{big_entry}");
+
+    let (status, index) = node.get("/index?limit=50").await;
+    assert_eq!(status, StatusCode::OK, "{index}");
+    let expected_url = format!(
+        "{}/contents/{big_cid}",
+        node.state.settings.content_server_url()
+    );
+    let big_index = index["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == big_world)
+        .unwrap();
+    assert_eq!(
+        big_index["scenes"][0]["thumbnail"],
+        json!(expected_url),
+        "{big_index}"
+    );
+
+    // First read-through of `badthumb.dcl.eth` rejects the >1 MiB non-image without storing it.
+    let (status, about) = node.get("/world/badthumb.dcl.eth/about").await;
+    assert_eq!(status, StatusCode::OK, "{about}");
+    assert!(!node.storage.exist(&non_image_cid).await.unwrap());
+
+    let (status, settings) = node.get("/world/badthumb.dcl.eth/settings").await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert_eq!(settings["title"], "Bad Thumb World", "{settings}");
+    assert!(settings.get("thumbnail_hash").is_none(), "{settings}");
+
+    let (status, worlds) = node.get("/worlds?limit=50").await;
+    assert_eq!(status, StatusCode::OK, "{worlds}");
+    let bad_entry = worlds["worlds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == bad_world)
+        .unwrap();
+    assert_eq!(bad_entry["thumbnail_hash"], Value::Null, "{bad_entry}");
 
     drop(node);
     scratch.teardown().await;

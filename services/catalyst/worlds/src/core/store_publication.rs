@@ -236,7 +236,7 @@ pub async fn deploy_scene_with_on(
 
     if !is_insert {
         let sole_occupant: bool = sqlx::query_scalar(
-            "SELECT count(*) FILTER (WHERE NOT (parcels && $2::text[])) = 0 FROM worlds.world_scenes WHERE world_name = $1",
+            "SELECT count(*) FILTER (WHERE NOT (parcels && $2::text[])) = 0 FROM worlds.world_scenes WHERE world_name = $1 AND mirror_source IS NULL",
         )
         .bind(world.key())
         .bind(&parcels)

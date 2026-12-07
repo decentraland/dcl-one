@@ -2632,3 +2632,72 @@ async fn a_mirrored_world_holds_the_thumbnail_its_settings_name() {
     drop(node);
     scratch.teardown().await;
 }
+
+/// Full-mirror pass 1 stores a >1 MiB canonical CID PNG thumbnail named in `/settings`
+/// and omits a >1 MiB non-image CID without storing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mirrored_world_holds_a_cid_thumbnail_over_one_mib_on_first_pass() {
+    let Some(scratch) = db::scratch_database().await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let fake = start_fake().await;
+    let node = Node::new(scratch.pool.clone(), &fake.base, "bigcid").await;
+    let big_png = [
+        &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &[7u8; 1_200_000],
+    ]
+    .concat();
+    let big_cid = hash_bytes_v1(&big_png);
+    let non_image = vec![b'x'; 1_200_000];
+    let non_image_cid = hash_bytes_v1(&non_image);
+    {
+        let mut st = fake.state.lock();
+        add_scene(
+            &mut st,
+            "bigcid.dcl.eth",
+            "Big",
+            "0,0",
+            &[("thumb.png", &big_png), ("main.js", b"big()")],
+        );
+        st.settings.insert(
+            "bigcid.dcl.eth".to_string(),
+            json!({"title": "Big CID", "thumbnail_hash": big_cid, "settings_version": 1}),
+        );
+        add_scene(
+            &mut st,
+            "badcid.dcl.eth",
+            "Bad",
+            "0,0",
+            &[("main.js", b"bad()")],
+        );
+        st.blobs.insert(non_image_cid.clone(), non_image);
+        st.settings.insert(
+            "badcid.dcl.eth".to_string(),
+            json!({"title": "Bad CID", "thumbnail_hash": non_image_cid, "settings_version": 1}),
+        );
+    }
+
+    let summary = node.pass(&node.ctx().await).await;
+    assert_eq!(summary.scenes.synced, 2, "{summary:?}");
+
+    assert!(node.storage.exist(&big_cid).await.unwrap());
+    let (_, big_settings) = node.get("/world/bigcid.dcl.eth/settings").await;
+    assert_eq!(
+        big_settings["thumbnail_hash"],
+        json!(big_cid),
+        "{big_settings}"
+    );
+
+    assert!(!node.storage.exist(&non_image_cid).await.unwrap());
+    let (_, bad_settings) = node.get("/world/badcid.dcl.eth/settings").await;
+    assert_eq!(bad_settings["title"], "Bad CID", "{bad_settings}");
+    assert!(
+        bad_settings.get("thumbnail_hash").is_none(),
+        "{bad_settings}"
+    );
+
+    node.jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    drop(node);
+    scratch.teardown().await;
+}

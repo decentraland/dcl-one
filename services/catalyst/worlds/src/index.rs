@@ -254,6 +254,7 @@ fn scene_summary(scene: &WorldScene, base_url: &str, now_ms: i64) -> IndexSceneS
         .and_then(|d| d.get("navmapThumbnail"))
         .and_then(Value::as_str)
         .and_then(|file| content_file_hash(&scene.entity, file))
+        .filter(|h| !h.is_empty())
         .map(|hash| format!("{base_url}/contents/{hash}"));
     let timestamp = crate::core::store::entity_timestamp_ms(&scene.entity)
         .filter(|&t| t != 0)
