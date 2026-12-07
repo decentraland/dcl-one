@@ -5206,6 +5206,88 @@ WHERE indexrelid IN ('shop.idx_trades_type_expires'::regclass, 'shop.idx_trade_a
 Drop an invalid one with `DROP INDEX CONCURRENTLY` and its schema-qualified
 name, then build it again.
 
+## Trades mirror status counts
+
+Workload: `GET /v1/trades-mirror`, which the Shop's discovery pages call on
+every page, returns `mirroredTrades` and `localTrades`: the rows of
+`shop.trades` with `mirrored_from` set, and the rest. They are the sums of
+`shop.trades_count_deltas`, not a count of `shop.trades`.
+
+- Writers: statement triggers on `shop.trades` append one row per statement
+  that changes a count, holding its change, in the writer's transaction.
+  Inserts and deletes count their rows by provenance, an update counts the
+  rows whose `mirrored_from IS NULL` flips, and an offline `TRUNCATE` deletes
+  every row. The writers are the mirror's `insert_trade` and listing
+  creation, one short transaction each, and the operator's TS import, whose
+  `ON CONFLICT (id) DO UPDATE` turns mirrored copies local (PostgreSQL fires
+  both the insert and the update triggers for it). A statement that changes
+  neither count appends nothing.
+- Write cost: one small insert per counting statement. No writer updates a
+  row another transaction holds, so writers neither wait on each other nor
+  fail to serialize under a REPEATABLE READ default, and an import batch
+  holds only its own rows until it commits.
+- Fold: the `trades-count-fold` leased job, every 60 s in the index process.
+  One transaction pins READ COMMITTED, takes the advisory transaction lock
+  keyed `hashtextextended('shop.trades_count_deltas', 0)`, then in one
+  statement deletes the rows its snapshot sees, when there are two or more,
+  and inserts their sum. A row committed later, or still in flight, stays for
+  the next fold. Folds would be exact without the lock: a fold that reaches a
+  row another fold deleted waits for it and, under READ COMMITTED, skips it
+  once that fold commits. The lock spares that duplicate work, and the
+  recount needs it. The lease only spares duplicate work too: a pass makes
+  no fence check, since a superseded one still folds exactly.
+  `catalyst_shop_trades_count_folded_deltas_total` counts the rows folded
+  but the one that held the counts before each fold: the rate of counting
+  statements (one short once, on the first fold after an offline
+  `TRUNCATE`);
+  `dcl_job_runs_total{worker="trades-count-fold"}` and
+  `dcl_job_last_success_timestamp_seconds` show its passes.
+- Read: one statement sums the table, so it sees the rows before a fold or
+  its one row, never both. It is a seq scan, and its buffers are the table's
+  pages: the folded row, the deltas since it, and the dead rows vacuum has
+  not removed, about 150 rows a page. Under a held xmin horizon, every row
+  written since the horizon stays. A fold does not shrink the table: its row
+  goes to the last page, and VACUUM truncates only trailing empty pages, so
+  the heap keeps its high-water size until a later fold moves the row and a
+  later vacuum truncates.
+- Rebuild: `catalyst shop recount-trades` replaces the rows with an exact
+  count, the repair when the counts drifted: a counting trigger dropped and
+  recreated while the table survived, or a load with the triggers disabled.
+  Its transaction pins READ COMMITTED, takes `shop.trades` in ACCESS SHARE
+  mode and then the advisory lock (the order an offline `TRUNCATE` takes
+  them in), and in one statement deletes the rows and counts `shop.trades`
+  from one snapshot. Each delta commits with its trade, so the rows it
+  deletes and the trades it counts are the same commits, and a writer that
+  commits later keeps its row. Without the lock, a fold committed after its
+  snapshot would leave its row beside the count. It blocks no writer. A
+  fold waits for it up to its 5 s lock timeout; a pass that times out fails,
+  counted in `dcl_job_runs_total`, and the next one folds. It records what it
+  replaced and what it wrote in `ops.admin_audit`, in its own transaction.
+- The fold and the recount pin READ COMMITTED as their first statement: under
+  REPEATABLE READ the snapshot would be fixed before the lock's wait, and the
+  statement after it would miss, or fail on, the rows the other side
+  rewrote.
+- The object pass creates the table, the function and the triggers, then
+  seeds one row from a fresh snapshot (the migration runs READ COMMITTED).
+  Each `CREATE TRIGGER` locks `shop.trades` against writes until the
+  migration commits, so no write falls between the seed and the triggers: a
+  trade the migration waited for is in the seed, and a trade written after
+  it appends its own row. Trade writes wait from the first `CREATE TRIGGER`
+  to that commit, through the seed's scan of `shop.trades` (the count took
+  129 ms on dcl.dev) and the rest of the object pass. Before that, `CREATE
+  TRIGGER` waits for every open writer of `shop.trades`, an import batch
+  included, and new writers queue behind it. The migrate CLI sets no
+  `lock_timeout`, so that wait lasts until the writer commits or the pool's
+  60 s `statement_timeout` rolls the migration back. The numbered steps run
+  before the object pass, and the listed concurrent index builds after the
+  commit, so neither is in that window.
+- The object pass finds the function by schema and name, and the triggers
+  by name and table, and never compares their bodies: a change to the
+  function, or to a trigger's events or transition tables, needs a numbered
+  step that replaces it.
+
+Measurements are in [METRICS.md](METRICS.md#trades-mirror-status-counts-2026-12-07).
+
 ## Camera reel World gallery lookup
 
 World gallery requests resolve a name to scene IDs before reading public photos.

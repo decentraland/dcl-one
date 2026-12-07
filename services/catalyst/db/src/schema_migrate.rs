@@ -2200,6 +2200,30 @@ mod tests {
         }
     }
 
+    /// The trades mirror counts' triggers are planned before their seed, a
+    /// follow-up of `shop.trades_count_deltas` (the order the seed's lock
+    /// argument rests on; the upgrade test runs it against a held writer).
+    #[test]
+    fn trades_count_triggers_precede_their_seed() {
+        let planned = plan(crate::SCHEMA_SQL).unwrap();
+        let seed = planned
+            .iter()
+            .position(|p| matches!(&p.step, Step::FollowUp(Object::Relation(n)) if n == "shop.trades_count_deltas"))
+            .expect("the seed is planned");
+        for name in [
+            "trades_count_insert",
+            "trades_count_delete",
+            "trades_count_update",
+            "trades_count_truncate",
+        ] {
+            let trigger = planned
+                .iter()
+                .position(|p| matches!(&p.step, Step::Create { object: Object::Trigger { name: n, table: t }, .. } if n == name && t == "shop.trades"))
+                .unwrap_or_else(|| panic!("{name} is planned"));
+            assert!(trigger < seed, "{name} precedes the seed");
+        }
+    }
+
     /// A stamped database gains the stream key notifications with no step.
     #[test]
     fn world_authority_notifications_are_in_the_existing_database_plan() {

@@ -20205,6 +20205,72 @@ FOR EACH STATEMENT EXECUTE FUNCTION shop.refuse_online_truncate();
 CREATE TRIGGER trades_listing_truncate AFTER TRUNCATE ON shop.trades
 FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_truncate();
 
+-- The trades mirror's status counts (`GET /v1/trades-mirror`): the rows of
+-- `shop.trades` mirrored from the upstream (`mirrored_from` set) and the local
+-- ones, as the sums of `shop.trades_count_deltas`. Each statement that changes
+-- a count appends one row with its change, in the writer's transaction; a
+-- statement that changes neither, such as an upsert that inserts nothing or an
+-- update that keeps every row's provenance, appends nothing. No writer updates
+-- a shared row, so no writer waits on another or fails to serialize. The
+-- `trades-count-fold` job replaces the rows its snapshot sees with one row of
+-- their sum, and `catalyst shop recount-trades` replaces them with a count of
+-- `shop.trades`; both, and the TRUNCATE branch below, take the
+-- `shop.trades_count_deltas` advisory transaction lock first.
+-- The function and the triggers precede the seed, so the object pass counts
+-- every writer that committed while it waited for `shop.trades`, and every
+-- later one appends its own row. The object pass finds the function by schema
+-- and name and the triggers by name and table, and never compares their
+-- bodies: a change to the function, or to a trigger's events or transition
+-- tables, needs a numbered step that replaces it, or it reaches only new
+-- databases.
+CREATE TABLE shop.trades_count_deltas (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    mirrored bigint NOT NULL,
+    local bigint NOT NULL
+);
+
+CREATE FUNCTION shop.count_trades() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    mirrored_delta bigint := 0;
+    local_delta bigint := 0;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        -- An offline reset: no trades, no rows. The lock keeps a fold from
+        -- committing a row of the old trades after this DELETE.
+        PERFORM pg_advisory_xact_lock(hashtextextended('shop.trades_count_deltas', 0));
+        DELETE FROM shop.trades_count_deltas;
+        RETURN NULL;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL)
+        INTO mirrored_delta, local_delta FROM written;
+    END IF;
+    IF TG_OP IN ('DELETE', 'UPDATE') THEN
+        SELECT mirrored_delta - count(*) FILTER (WHERE mirrored_from IS NOT NULL),
+               local_delta - count(*) FILTER (WHERE mirrored_from IS NULL)
+        INTO mirrored_delta, local_delta FROM gone;
+    END IF;
+    IF mirrored_delta <> 0 OR local_delta <> 0 THEN
+        INSERT INTO shop.trades_count_deltas (mirrored, local) VALUES (mirrored_delta, local_delta);
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trades_count_insert AFTER INSERT ON shop.trades
+REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_delete AFTER DELETE ON shop.trades
+REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_update AFTER UPDATE ON shop.trades
+REFERENCING OLD TABLE AS gone NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+CREATE TRIGGER trades_count_truncate AFTER TRUNCATE ON shop.trades
+FOR EACH STATEMENT EXECUTE FUNCTION shop.count_trades();
+
+INSERT INTO shop.trades_count_deltas (mirrored, local)
+SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL)
+FROM shop.trades;
+
 CREATE TRIGGER trade_assets_listing_insert AFTER INSERT ON shop.trade_assets
 REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_trade_listing_assets();
 CREATE TRIGGER trade_assets_listing_delete AFTER DELETE ON shop.trade_assets
