@@ -2074,6 +2074,67 @@ fn head_or_accessory_list(list: &[&str]) -> String {
         .join(", ")
 }
 
+fn is_canonical_item_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 78
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && (s == "0" || !s.starts_with('0'))
+}
+
+pub(super) fn push_item_id_filter(b: &mut Builder, clauses: &mut Vec<String>, item_id: &str) {
+    if is_canonical_item_id(item_id) {
+        let p = b.bind_string(item_id.to_string());
+        clauses.push(format!("items.item_id = {p}::numeric"));
+    } else {
+        clauses.push("FALSE".to_string());
+    }
+}
+
+pub(super) fn push_item_ids_filter(b: &mut Builder, clauses: &mut Vec<String>, ids: &[String]) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_pairs = std::collections::HashSet::new();
+    let mut unique_contracts: Vec<String> = Vec::new();
+    let mut unique_items: Vec<String> = Vec::new();
+    let mut seen_contracts = std::collections::HashSet::new();
+    let mut seen_items = std::collections::HashSet::new();
+    for id in ids {
+        let Some((contract, item)) = id.rsplit_once('-') else {
+            continue;
+        };
+        if contract.is_empty() || !is_canonical_item_id(item) {
+            continue;
+        }
+        if !seen_pairs.insert((contract, item)) {
+            continue;
+        }
+        if seen_contracts.insert(contract) {
+            unique_contracts.push(contract.to_string());
+        }
+        if seen_items.insert(item) {
+            unique_items.push(item.to_string());
+        }
+        pairs.push((contract.to_string(), item.to_string()));
+    }
+    if pairs.is_empty() {
+        clauses.push("FALSE".to_string());
+        return;
+    }
+    if unique_contracts.len() == 1 || unique_items.len() == 1 {
+        let uc = b.bind_strings(&unique_contracts);
+        let ui = b.bind_strings(&unique_items);
+        clauses.push(format!(
+            "items.contract_address = ANY({uc}) AND items.item_id = ANY({ui}::text[]::numeric[])"
+        ));
+    } else {
+        let (contracts, items): (Vec<String>, Vec<String>) = pairs.into_iter().unzip();
+        let c = b.bind_strings(&contracts);
+        let i = b.bind_strings(&items);
+        clauses.push(format!(
+            "(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest({c}::text[], {i}::text[]) AS k(c, i))"
+        ));
+    }
+}
+
 /// The item-level predicates every catalog shape applies (old `build_collections_where`).
 const STORE_OFFER_SQL: &str = "(items.search_is_store_minter = true AND items.available > 0)";
 
@@ -2200,8 +2261,7 @@ fn build_where(
         parts.push(format!("items.contract_address = ANY({p})"));
     }
     if let Some(id) = f.item_id.as_deref().filter(|s| !s.is_empty()) {
-        let p = b.bind_string(id.to_string());
-        parts.push(format!("items.item_id::text = {p}"));
+        push_item_id_filter(b, &mut parts, id);
     }
     let mint_price = mint_price_sql(is_v2);
     if let Some(mn) = &f.min_price {
@@ -2237,10 +2297,7 @@ fn build_where(
         parts.push(mint);
     }
     if !f.ids.is_empty() {
-        let p = b.bind_strings(&f.ids);
-        parts.push(format!(
-            "(items.contract_address || '-' || items.item_id::text) = ANY({p})"
-        ));
+        push_item_ids_filter(b, &mut parts, &f.ids);
     }
     if f.emote_has_sound {
         parts.push("items.emote_has_sound = true".to_string());
@@ -4267,7 +4324,9 @@ mod tests {
         };
         let (sql, _) = build_catalog_query(&ids, true, now, None, false);
         assert!(
-            sql.contains("(items.contract_address || '-' || items.item_id::text) = ANY("),
+            sql.contains("items.contract_address = ANY(")
+                && sql.contains("items.item_id = ANY(")
+                && sql.contains("::text[]::numeric[])"),
             "{sql}"
         );
         assert!(
@@ -4288,6 +4347,67 @@ mod tests {
             sql.contains("ORDER BY items.first_listed_at DESC NULLS LAST"),
             "suggested falls back to newest: {sql}"
         );
+    }
+
+    #[test]
+    fn catalog_item_id_and_ids_predicates_stay_sargable_and_pair_exact() {
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let query = |f: CatalogFilters| build_catalog_query(&f, false, now, None, true).0;
+
+        let canonical = query(CatalogFilters {
+            item_id: Some("0".into()),
+            ..Default::default()
+        });
+        assert!(canonical.contains("items.item_id = $"), "{canonical}");
+        assert!(canonical.contains("::numeric"), "{canonical}");
+        assert!(!canonical.contains("items.item_id::text"), "{canonical}");
+
+        let empty_item = query(CatalogFilters {
+            item_id: Some(String::new()),
+            ..Default::default()
+        });
+        assert!(
+            !empty_item.contains("FALSE") && !empty_item.contains("items.item_id ="),
+            "empty item_id remains a no-op in catalog: {empty_item}"
+        );
+
+        for bad in ["00", "01", "not-a-number"] {
+            let sql = query(CatalogFilters {
+                item_id: Some(bad.into()),
+                ..Default::default()
+            });
+            assert!(sql.contains(" AND FALSE "), "{bad}: {sql}");
+        }
+
+        let single = query(CatalogFilters {
+            ids: vec!["0xc-1".into(), "0xc-2".into()],
+            ..Default::default()
+        });
+        assert!(
+            single.contains("items.contract_address = ANY(")
+                && single.contains("items.item_id = ANY(")
+                && !single.contains("unnest("),
+            "{single}"
+        );
+
+        let multi = query(CatalogFilters {
+            ids: vec!["0xc-1".into(), "0xd-2".into(), "0xc-1".into()],
+            ..Default::default()
+        });
+        assert!(
+            !multi.contains("items.contract_address = ANY(")
+                && !multi.contains("items.item_id = ANY(")
+                && multi.contains("(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest("),
+            "{multi}"
+        );
+
+        let malformed = query(CatalogFilters {
+            ids: vec!["0xc-00".into(), "broken".into()],
+            ..Default::default()
+        });
+        assert!(malformed.contains(" AND FALSE "), "{malformed}");
     }
 
     #[test]

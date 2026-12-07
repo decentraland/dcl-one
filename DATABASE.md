@@ -10102,11 +10102,12 @@ builds it from its own indexes.
   4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
   and parse, 50 to 130 MB of transient memory). The build and every reload
   also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
-  once, off the async workers. On the mainnet grid that is about 0.5 s to
-  serialize them (11 MB and 35 MB, freed once compressed) and 0.13 s to
-  compress them to 1.40 MB and 2.73 MB. Those 4.1 MB stay resident with the
-  grid, twice while a swap holds the old grid. Every request for the whole
-  grid is answered from them and none walks or serializes the tiles:
+  once, off the async workers. Each body is written from the tiles straight
+  into the compressor, so its identity form (11 MB and 35 MB on the mainnet
+  grid) is never held. They compress to 1.40 MB and 2.73 MB. Those 4.1 MB
+  stay resident with the grid, twice while a swap holds the old grid. Every
+  request for the whole grid is answered from them and none walks or
+  serializes the tiles:
   - a client that takes gzip gets the stored bytes;
   - any other client gets them inflated in 64 KiB chunks as it reads (about
     100 KiB transient per request; a whole v1 or v2 response took 8 ms or
@@ -10149,6 +10150,46 @@ builds it from its own indexes.
   pass skips an index that exists by name. Drop an invalid one with
   `DROP INDEX CONCURRENTLY` and its schema-qualified name, and build it
   again before migrating.
+
+## Satellite render caches
+
+`/satellite/{z}/{x}/{y}` (`explore/src/api/satellite.rs`) paints a tile from
+the region renders that the `satellite` mirror pass keeps in
+`explore.satellite_region` and in the blob store. The code of the route reads
+no table: it reads the index that each process loads from that table after a
+pass, the region blobs from storage, and the tile grid in memory. Storage
+asks the moderation tables on each read. The caches of the route are process
+memory. None is stored, and a restart starts them empty.
+
+- **Workload:** a map client asks for the tiles of its viewport, and each
+  pan ends requests in flight. The pyramid has 349,525 tiles. A cold tile
+  costs a storage read and a decode for each region under it, then a paint
+  and a PNG encode. A storage read asks the moderation tables before it
+  hands out the bytes ("Replica display projections and blob authority").
+- **Output cache:** the encoded tiles by tile, least recently used first
+  out, at most `SATELLITE_OUTPUT_ENTRIES` (4,096). An entry is served only
+  for the generation of the region index (it moves when the region set or a
+  blob id changes) and the land version of the grid (`/v2/tiles/info`'s
+  `landVersion`) that it was painted from. A grid update that changes only
+  prices or listings keeps the stored tiles. A complete stored tile stays
+  until the generation or the land version changes, the cache drops it, or
+  the process restarts. So a region blob that is removed or withheld after
+  a tile was painted stays in that tile for that time. A tile painted
+  without one of its regions (the blob is missing or unreadable), or whose
+  PNG encode failed, is served only for the grid content it was painted
+  from, so the next request after a grid update paints it again and reads
+  that region again.
+- **Source cache:** the decoded regions by blob id, least recently used
+  first out, inside `SATELLITE_SOURCE_BUDGET_MB` (256 MiB). A decoded
+  region has no time limit: it stays, also after its blob is removed or
+  withheld, until the cache drops it or the process restarts.
+- **Limits:** 4 tiles render at once, one render for a tile at a time. A
+  render keeps its slot from its first region read to its encoded tile. A
+  miss that cannot start its render in 10 s answers 503.
+- **Invariants:** a tile is never served from a region index or a land
+  version other than the current ones. A tile painted without a region, or
+  whose PNG encode failed, is never served for another grid content than
+  the one it was painted from.
 
 ## Place curation overlays
 
@@ -11983,6 +12024,54 @@ CREATE INDEX CONCURRENTLY nft_ens_label_idx
 ```
 
 Its size and the lookup time on production data are unmeasured.
+
+The item and `ids` filters of the items and catalogue reads (`/v1/items`,
+`/v1/catalog`, `/v2/catalog`) compare `item_id` as a number and match exact
+contract and item pairs, so each is an index condition. A comparison of
+`item_id::text`, or of the joined `contract-item` text, is a filter over every
+item. A request names a contract without its network, so
+`items_contract_item_idx` on `shop.items (contract_address, item_id)` serves
+these filters with one probe for each item. Without it the planner reaches the
+same rows through `items_pkey`, with one probe for each network.
+`/v1/collections?contractAddress=` reads `collections_contract_idx` on
+`shop.collections (contract_address)` in the same way.
+
+Shared buffers of the `/v1/items` statement on PostgreSQL 18, over a catalogue
+of 12,594 items in 6,299 collections, as ratios. A ratio is the same for a
+plan made for the values and for the generic plan of a repeated statement,
+unless it gives both. The number filters against such text filters, both
+without the new index: an `ids` list of one contract 5.1 times fewer (5.0
+repeated), a pair of two contracts 3.9 times fewer, ten items of ten contracts
+2.6 times fewer, one item of a contract of 72 items 1.3 times fewer (1.2
+repeated), one item of a contract of 6 items no gain (the contract filter
+alone reaches `items_pkey`). The text filter of an `ids` list reads every page
+of `shop.items`, so the three `ids` ratios follow the size of that table: on a
+new copy of the same rows they are 3.0, 2.4 and 1.75. No case reads more
+buffers than with the text filters. The planner uses
+`items_contract_item_idx` in each of these cases, and the item lookup itself
+reads 1.6 to 4.0 times fewer buffers with it. That is at most 1.09 times fewer
+for the statement, because the open-trade lookup of each item is most of what
+the statement reads. `collections_contract_idx` does not change the
+`/v1/items` statement. A collection lookup by contract reads 2.3 times fewer
+buffers with it. Each index is under 1 MB on that catalogue. The write cost of
+the two indexes during projection rebuilds and mirror upserts is unmeasured.
+`item_filter_plans_benchmark` in `market/items.rs` prints the buffers and the
+indexes of both statements over a seeded catalogue, with and without the
+index.
+
+Both tables are small, so neither index is in
+`schema_migrate::CONCURRENT_INDEXES`: `catalyst schema migrate` builds them in
+its object pass, inside the migrate transaction, under a `SHARE` lock on
+`shop.items` and `shop.collections`. To build them outside that window, run
+this beforehand with the definitions of `schemas/30_shop.sql` and verify
+`pg_index.indisvalid` and `pg_get_indexdef`:
+
+```sql
+CREATE INDEX CONCURRENTLY collections_contract_idx
+    ON shop.collections (contract_address);
+CREATE INDEX CONCURRENTLY items_contract_item_idx
+    ON shop.items (contract_address, item_id);
+```
 
 ## Legacy bids
 
