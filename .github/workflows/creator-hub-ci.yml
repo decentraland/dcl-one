@@ -31,7 +31,6 @@ on:
     branches: [main]
     paths:
       - 'apps/creator-hub/**'
-      - 'library/ui/apps/creatorHub.ts'
       - 'library/ui/assets/**'
       - 'library/ui/components/**'
       - 'library/ui/foundations/**'
@@ -44,6 +43,7 @@ on:
       - 'library/ui/content.helpers.ts'
       - 'library/ui/link.helpers.ts'
       - 'library/ui/package.json'
+      - 'library/ui/vite-assets.ts'
       - 'library/shop/**'
       - 'library/web-core/**'
       - '.github/workflows/creator-hub-*'
