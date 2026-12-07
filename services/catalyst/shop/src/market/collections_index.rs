@@ -7439,14 +7439,17 @@ mod tests {
     }
 
     /// Runs `work` on a paused clock that moves only when an endpoint
-    /// announces a request it holds, by what `step` makes of the
-    /// announcement, and how far the clock moved. A blocking task in flight
-    /// keeps Tokio from moving the clock itself while PostgreSQL or a loopback
+    /// announces a request it holds, by what `step` makes of the instant the
+    /// clock paused at and the announcement, and how far the clock moved.
+    /// `work` first runs at that instant, so a deadline it takes then and an
+    /// end `step` measures from the same instant agree exactly, however long
+    /// the runner took to pause the clock. A blocking task in flight keeps
+    /// Tokio from moving the clock itself while PostgreSQL or a loopback
     /// request does real I/O, and bounds the whole run, every held request
     /// alike, to a minute.
     async fn held_clock<A, T>(
         announced: &mut tokio::sync::mpsc::UnboundedReceiver<A>,
-        mut step: impl FnMut(A) -> std::time::Duration,
+        mut step: impl FnMut(tokio::time::Instant, A) -> std::time::Duration,
         work: impl std::future::Future<Output = T>,
     ) -> (T, std::time::Duration) {
         let (release, guard) = std::sync::mpsc::channel::<()>();
@@ -7460,7 +7463,7 @@ mod tests {
             tokio::select! {
                 out = &mut work => break out,
                 Some(announcement) = announced.recv() => {
-                    tokio::time::advance(step(announcement)).await;
+                    tokio::time::advance(step(start, announcement)).await;
                 }
                 _ = &mut watchdog => panic!("a held request was never released"),
             }
@@ -7486,7 +7489,7 @@ mod tests {
         }
         let (out, _) = held_clock(
             &mut announced,
-            |at: tokio::time::Instant| {
+            |_, at: tokio::time::Instant| {
                 (at + std::time::Duration::from_millis(1))
                     .saturating_duration_since(tokio::time::Instant::now())
             },
@@ -7511,11 +7514,16 @@ mod tests {
         *chain.held_stall.lock().unwrap() = Some(held);
         let budget = CURATION_BUDGET;
         let tick = Duration::from_millis(1);
-        // Leave the last tenth of the gate for saving the observed outcomes.
-        let reads_end = Instant::now() + budget - budget / 10 + tick;
         let (resolved, elapsed) = held_clock(
             &mut requests,
-            |()| {
+            |paused, ()| {
+                // Leave the last tenth of the gate for saving the observed
+                // outcomes. The gate runs from the paused instant, as the
+                // resolver's deadline does: an end taken off the running
+                // clock before the pause falls short of the resolver's by
+                // however long the runner took to pause it, and a held
+                // request waiting for the resolver's end is never released.
+                let reads_end = paused + budget - budget / 10 + tick;
                 let step =
                     (budget / 3 + tick).min(reads_end.saturating_duration_since(Instant::now()));
                 assert!(!step.is_zero(), "another RPC started after the read budget");
