@@ -2171,6 +2171,15 @@ async fn a_reshape_prices_older_rows_as_a_build_while_the_pages_serve() {
         .await
         .unwrap();
     assert_eq!(reshape(pool, epoch).await.unwrap(), None);
+    // Released here: a dropped connection frees its session lock only once
+    // the server sees it close, which the next reshape could race.
+    let released: bool = sqlx::query_scalar(
+        "SELECT pg_advisory_unlock(hashtextextended('shop.account_listing_build', 0))",
+    )
+    .fetch_one(&mut holder)
+    .await
+    .unwrap();
+    assert!(released, "the holder held the build lock");
     drop(holder);
     // The job's reshape: enumerates again, then finishes.
     let pages = reshape(pool, epoch).await.unwrap().expect("a reshape ran");
