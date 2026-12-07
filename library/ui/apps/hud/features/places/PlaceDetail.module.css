@@ -56,21 +56,9 @@
   font-size: var(--type-12);
   font-weight: 700;
 }
-.tooltip {
-  border-radius: var(--r-sm);
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  display: none;
-  padding: 6px 10px;
-  background: var(--black);
-  font-size: var(--type-14);
-  font-weight: 600;
-  white-space: nowrap;
-}
-.live:hover .tooltip,
-.live:focus-visible .tooltip {
-  display: block;
+/* The detail opens in a popup (--z-popup); the live event's tip is drawn in a portal on <body>, so it is lifted above it. */
+.liveTip {
+  --z-overlay: calc(var(--z-popup) + 1);
 }
 .online {
   border-radius: var(--r-sm);

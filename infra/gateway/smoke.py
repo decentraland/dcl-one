@@ -43,6 +43,8 @@ class Upstream(BaseHTTPRequestHandler):
         if self.headers.get("Upgrade", "").lower() == "websocket":
             key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
             self.send_response(101)
+            # Which replica took the socket.
+            self.send_header("X-Fixture-Replica", socket.gethostname())
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")
             self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
@@ -109,9 +111,10 @@ def request(host, path, *, vhost="example.test", headers=None, method="GET", bod
     return result
 
 
-def websocket(host, path):
+def websocket(host, path, vhost="example.test"):
+    """Opens a socket, checks its echo and answers the fixture replica that took it."""
     with socket.create_connection((host, 8080), timeout=10) as conn:
-        conn.sendall((f"GET {path} HTTP/1.1\r\nHost: example.test\r\nUpgrade: websocket\r\n"
+        conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {vhost}\r\nUpgrade: websocket\r\n"
                       "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
         received = b""
@@ -124,6 +127,8 @@ def websocket(host, path):
         stream = conn.makefile("rb")
         assert stream.read(2) == bytes([0x81, len(message)])
         assert stream.read(len(message)) == message
+    replica = re.search(rb"(?im)^x-fixture-replica:\s*(\S+)", received)
+    return replica.group(1).decode() if replica else None
 
 
 def check_socket_affinity(host):
@@ -134,6 +139,27 @@ def check_socket_affinity(host):
     for _ in range(3):
         assert request(host, path + "polling" + session) == (200, b"6")
     websocket(host, path + "websocket" + session)
+    # The Social sockets of one client address reach one replica, on both hosts. Round
+    # robin over the two fixture replicas would alternate.
+    replicas = {websocket(host, path, vhost)
+                for path, vhost in [("/social-rpc", "example.test"),
+                                    ("/social-rpc/v1/stream", "example.test"),
+                                    ("/", "rpc-social-service-ea.example.test"),
+                                    ("/v1/stream", "rpc-social-service-ea.example.test")]
+                for _ in range(4)}
+    assert len(replicas) == 1 and None not in replicas, replicas
+    # The primary's routes reach the one process GATEWAY_PRIMARY_UPSTREAMS names, while
+    # another path's sockets alternate between the two replicas.
+    pinned = {websocket(host, path, vhost)
+              for path, vhost in [("/ws", "example.test"),
+                                  ("/archipelago-ea-ws-connector/ws", "example.test"),
+                                  ("/archipelago-ea-stats/ws", "example.test"),
+                                  ("/ws", "archipelago-ea-ws-connector.example.test"),
+                                  ("/cast-presenter-service/rooms", "example.test")]
+              for _ in range(4)}
+    assert len(pinned) == 1 and None not in pinned, pinned
+    spread = {websocket(host, "/comms-gatekeeper/ws") for _ in range(8)}
+    assert len(spread) == 2, spread
 
 
 def wait_ready(host, path="/_gateway/healthz"):
@@ -450,7 +476,8 @@ def smoke(args):
                        "-v", f"{source}:/test:ro", "--entrypoint", "python3", image, "/test/smoke.py", "--serve")
             fixture_ip = json.loads(docker("inspect", fixture).stdout)[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
             cases = [
-                ("public", {"GATEWAY_APIS_UPSTREAMS": replica_dns + ":8081"}),
+                ("public", {"GATEWAY_APIS_UPSTREAMS": replica_dns + ":8081",
+                            "GATEWAY_PRIMARY_UPSTREAMS": token + "-second-api:8081"}),
                 ("admitted", {"GATEWAY_ADMIN_CIDRS": fixture_ip + "/32"}),
                 ("untrusted", {"GATEWAY_ADMIN_CIDRS": "198.51.100.7/32"}),
                 ("trusted", {"GATEWAY_ADMIN_CIDRS": "198.51.100.7/32",

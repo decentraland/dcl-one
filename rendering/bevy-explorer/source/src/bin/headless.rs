@@ -50,13 +50,11 @@ use wallet::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
-const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 /// Malloc arenas in the engine.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_ARENAS: u8 = 2;
-/// The fewest malloc arenas the scene host gets: it has one per scene thread.
-const MIN_SCENE_HOST_ARENAS: usize = 2;
-/// Seconds between returning freed memory to the OS, in the engine and in the scene host.
+/// Seconds between returning the engine's freed memory to the OS.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_TRIM_SECS: u64 = 10;
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
@@ -376,10 +374,9 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
     rx
 }
 
-/// Transparent huge pages back the allocator's sparse arenas and V8's pages with 2 MiB pages, so on
-/// a node with THP set to `always` an idle engine and its scene host commit several times the
-/// memory they use. Turned off for this process before anything large is allocated; the JS
-/// sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
+/// Transparent huge pages back the allocator's sparse arenas with 2 MiB pages, so on a node with
+/// THP set to `always` an idle engine commits several times the memory it uses. Turned off for
+/// this process before anything large is allocated; the scene sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
 /// but only acts when THP is already disabled.
 #[cfg(target_os = "linux")]
 fn disable_transparent_huge_pages() {
@@ -394,47 +391,37 @@ fn disable_transparent_huge_pages() {
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
 /// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// other thread starts, so no malloc arena but the first exists when the engine's limit is set,
-/// and before the JS sidecar, which inherits the variables it sets. The trim thread it starts
-/// reads no environment.
-fn tune_for_server(args: &Args) {
+/// other thread starts, so no malloc arena but the first exists when the limit is set.
+fn tune_for_server() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // two malloc arenas instead of up to eight per core: the engine's threads mostly wait,
-        // and every extra arena keeps its own free memory. An operator's MALLOC_ARENA_MAX,
-        // which glibc read at startup, stands
-        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-            // SAFETY: mallopt takes integers and changes no memory we hold
-            if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
-                eprintln!("[headless] could not limit malloc arenas");
-            }
+        // and every extra arena keeps its own free memory
+        // SAFETY: mallopt takes integers and changes no memory we hold
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
+            eprintln!("[headless] could not limit malloc arenas");
         }
         // glibc keeps freed memory inside its arenas: a scene that finished loading or was
         // removed leaves its peak behind until it is trimmed back to the OS. Started after the
         // arena limit, as the first thread beside this one
-        if let Err(e) = dcl_deno::start_malloc_trim(Duration::from_secs(MALLOC_TRIM_SECS)) {
+        if let Err(e) = start_malloc_trim(Duration::from_secs(MALLOC_TRIM_SECS)) {
             eprintln!("[headless] could not start the malloc trim thread: {e}");
         }
     }
-    // the JS sidecar's mimalloc keeps its 10 ms purge delay: purging at once cost the sidecar
-    // half a point of one core and saved about 6 MiB
+}
 
-    // V8's native allocations in the sidecar are glibc's: limited arenas, and freed memory
-    // returned as the engine's own is
-    if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
-        // glibc reads its own variable when the sidecar starts; an operator's value stands
-        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-            // one per scene thread: with fewer, scene threads wait on each other's allocations
-            let arenas = scene_threads(args).max(MIN_SCENE_HOST_ARENAS);
-            std::env::set_var("MALLOC_ARENA_MAX", arenas.to_string());
-        }
-        if std::env::var_os(dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
-            std::env::set_var(
-                dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV,
-                MALLOC_TRIM_SECS.to_string(),
-            );
-        }
-    }
+/// Returns the memory glibc keeps in its arenas to the OS every `every`, from a thread of its own,
+/// so a busy frame never waits on a trim.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn start_malloc_trim(every: Duration) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("malloc-trim".into())
+        .spawn(move || loop {
+            std::thread::sleep(every);
+            // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+            unsafe { libc::malloc_trim(0) };
+        })
+        .map(drop)
 }
 
 /// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
@@ -469,19 +456,13 @@ fn main() -> AppExit {
     let args = parse_args();
     TIMEOUT.set(args.timeout).ok();
     if args.orchestrated {
-        tune_for_server(&args);
+        tune_for_server();
     }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
-    // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
-    // semi-spaces in full while idle. Every headless run has the server's, so a scene runs
-    // locally with the heap it has there
-    if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
-        std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
-    }
     init_runtime().unwrap();
 
     println!(
@@ -558,7 +539,7 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
-    if (args.orchestrated || args.server_mode) && common::util::headless_switch("SINGLE_THREADED") {
+    if args.orchestrated || args.server_mode {
         webgpu_build::run_schedules_in_order(&mut app, webgpu_build::InOrderSchedules::All);
     }
     if !args.server_mode {
