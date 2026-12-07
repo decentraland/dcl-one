@@ -297,6 +297,38 @@ test('a switch of gait clip steps only once the new clip crosses a mark, while t
     `the step is heard at ${steps[0].playbackTime!.toFixed(3)} s of the jog, its mark at ${second.toFixed(3)} s`)
 })
 
+test('a gait clip resumed after a pose without marks counts from its start, not from where it was left', () => {
+  // the walk is left past its second mark for an idle, then resumed with no start; the engine's first report of it comes
+  // late (a low frame rate), past both marks: the steps are those crossed from the clip's start, not from the old time
+  const walk = CHARACTER_ANIMATOR.clips[LOCOMOTION.walk].length
+  const [first, second] = FOOT_DOWN[LOCOMOTION.walk]
+  const left = second + DT
+  const late = second + 3 * DT
+  const sounds = new AvatarSounds()
+  const gaitPose = { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false }
+  const idlePose = { state: 'Idle', scene: 'clip', speed: 1, loop: true, blend: 0, entered: false }
+  let time = 0
+  const tick = (pose: typeof gaitPose, played: PlayedClip | undefined) => {
+    time += DT
+    return sounds.update({
+      time, pose, locomotion: { src: LOCOMOTION.walk, speed: 1, playbackTime: undefined, transitionSeconds: 0 }, start: undefined,
+      played, gait: 'walk', moveBlend: 1.5, jumpingOrFalling: false, newJump: false, height: 0,
+    }).map(name)
+  }
+  const report = (playbackTime: number): PlayedClip => ({ src: LOCOMOTION.walk, speed: 1, playbackTime, duration: walk })
+  // the walk tracked up to just past its second mark, then an idle, then the walk again before the engine reports it
+  tick(gaitPose, report(left - DT))
+  tick(gaitPose, report(left))
+  tick(idlePose, undefined)
+  assert.deepEqual(tick(gaitPose, undefined), [])
+  // the first report of the resumed walk is already past both marks: one step, for the mark it crossed last
+  const heard = tick(gaitPose, report(late))
+  assert.equal(heard.length, 1, `heard ${JSON.stringify(heard)} at ${late.toFixed(3)} s of the walk, from its start past ${first.toFixed(3)} and ${second.toFixed(3)} s`)
+  assert.match(heard[0], STEP)
+  // and no more until the clip crosses its next mark
+  assert.deepEqual(tick(gaitPose, report(late + DT)), [])
+})
+
 test('a landing sounds after a drop of more than half a metre, not after a smaller one', () => {
   const landings = (drop: number) => {
     const scene = new Scene()
