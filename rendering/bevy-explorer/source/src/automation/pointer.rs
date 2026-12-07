@@ -867,7 +867,10 @@ fn drive_pointer_job(
 mod tests {
     use bevy::{
         ecs::system::SystemState,
-        input::{keyboard::KeyboardInput, mouse::MouseButtonInput},
+        input::{
+            keyboard::KeyboardInput,
+            mouse::{MouseButtonInput, MouseMotion},
+        },
     };
 
     use super::super::input::play_input_script;
@@ -885,6 +888,7 @@ mod tests {
         let mut app = App::new();
         app.add_event::<KeyboardInput>()
             .add_event::<MouseButtonInput>()
+            .add_event::<MouseMotion>()
             .init_resource::<InputScript>()
             .init_resource::<SyntheticPointer>()
             .init_resource::<PointerEventLog>()

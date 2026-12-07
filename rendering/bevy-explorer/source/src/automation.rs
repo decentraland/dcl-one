@@ -1,11 +1,11 @@
 //! Console commands end-to-end tests and agents drive the client with
 //! (docs/guidelines/running.md, "Test commands"):
 //!
-//! - [`AutomationPlugin`]: `/press_key` and `/click_at`, which feed the engine the same input
-//!   events the window would send, so both the world and the CEF HUD (which gets every key and
-//!   every unlocked-cursor mouse event, react_hud_cef.rs) see them. On the web the browser, not
-//!   the engine, delivers input, so react-web's `lib/hudAutomation.ts` answers these two commands
-//!   in the page.
+//! - [`AutomationPlugin`]: `/press_key`, `/click_at` and `/drag_at`, which feed the engine the
+//!   same input events the window would send, so both the world and the CEF HUD (which gets every
+//!   key and every unlocked-cursor mouse event, react_hud_cef.rs) see them. On the web the browser,
+//!   not the engine, delivers input, so `library/explorer-core/lib/hudAutomation.ts` answers these
+//!   commands in the page.
 //! - [`pointer`], in the same plugin: `/hover_entity` and `/click_entity`, which hover and click
 //!   a scene entity by id through the pointer pipeline, on native and web alike.
 //! - [`remote`]: the loopback server that runs any console command from outside the process, for
@@ -84,7 +84,7 @@ impl AutomationOptions {
     }
 }
 
-/// `/press_key`, `/click_at`, `/hover_entity` and `/click_entity`, in every build.
+/// `/press_key`, `/click_at`, `/drag_at`, `/hover_entity` and `/click_entity`, in every build.
 pub struct AutomationPlugin;
 
 impl Plugin for AutomationPlugin {
@@ -92,6 +92,7 @@ impl Plugin for AutomationPlugin {
         app.init_resource::<input::InputScript>()
             .add_console_command::<input::PressKeyCommand, _>(input::press_key_cmd)
             .add_console_command::<input::ClickAtCommand, _>(input::click_at_cmd)
+            .add_console_command::<input::DragAtCommand, _>(input::drag_at_cmd)
             .add_systems(
                 PreUpdate,
                 input::play_input_script.before(bevy::input::InputSystem),
@@ -108,7 +109,7 @@ pub(crate) mod input {
     use super::*;
     use bevy::input::{
         keyboard::{Key, KeyboardInput},
-        mouse::MouseButtonInput,
+        mouse::{MouseButtonInput, MouseMotion},
         ButtonState,
     };
     use bevy::window::PrimaryWindow;
@@ -118,7 +119,7 @@ pub(crate) mod input {
         PendingConsoleResponses,
     };
 
-    /// Input queued by `/press_key`, `/click_at`, `/click_entity` and the standalone's
+    /// Input queued by `/press_key`, `/click_at`, `/drag_at`, `/click_entity` and the standalone's
     /// `/hud_fill`, one step a frame so each lands as a frame of its own, the way a person's key or
     /// click would. Steps are numbered from 1 in the order they are queued; [`Self::played`] counts
     /// the steps played so far, so a caller can tell when its step has landed.
@@ -195,7 +196,14 @@ pub(crate) mod input {
             text: Option<String>,
             state: ButtonState,
         },
+        /// Set the cursor at a window position, as a jump: no mouse motion
         Cursor(Vec2),
+        /// Move the cursor to a window position, reporting the move as mouse motion by `delta`,
+        /// as a mouse moving there would
+        Move {
+            position: Vec2,
+            delta: Vec2,
+        },
         Button(MouseButton, ButtonState),
         Done(RpcResultSender<Result<String, String>>, String),
     }
@@ -206,6 +214,7 @@ pub(crate) mod input {
         mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
         mut keys: EventWriter<KeyboardInput>,
         mut buttons: EventWriter<MouseButtonInput>,
+        mut motion: EventWriter<MouseMotion>,
     ) {
         let Some(step) = script.pop() else {
             return;
@@ -235,6 +244,10 @@ pub(crate) mod input {
                 });
             }
             Step::Cursor(position) => window.set_cursor_position(Some(position)),
+            Step::Move { position, delta } => {
+                window.set_cursor_position(Some(position));
+                motion.write(MouseMotion { delta });
+            }
             Step::Button(button, state) => {
                 buttons.write(MouseButtonInput {
                     button,
@@ -328,27 +341,19 @@ pub(crate) mod input {
             input.reply_failed("no primary window");
             return;
         };
-        let button = match command.button.as_deref() {
-            None | Some("left") => MouseButton::Left,
-            Some("right") => MouseButton::Right,
-            Some("middle") => MouseButton::Middle,
-            Some(other) => {
-                input.reply_failed(format!(
-                    "unknown button `{other}`: use left, right or middle"
-                ));
+        let button = match mouse_button(command.button.as_deref()) {
+            Ok(button) => button,
+            Err(e) => {
+                input.reply_failed(e);
                 return;
             }
         };
-        let position = if command.normalized {
-            match reply::normalized_point(command.x, command.y) {
-                Ok(point) => screen.to_pixels(point),
-                Err(e) => {
-                    input.reply_failed(e);
-                    return;
-                }
+        let position = match window_point(command.x, command.y, command.normalized, &screen) {
+            Ok(position) => position,
+            Err(e) => {
+                input.reply_failed(e);
+                return;
             }
-        } else {
-            Vec2::new(command.x, command.y)
         };
         for step in [
             Step::Cursor(position),
@@ -365,25 +370,179 @@ pub(crate) mod input {
         pending.push_receiver(rx, |result| result, input.take_responder());
     }
 
+    /// The mouse button `--button` names: `left` when it names none.
+    fn mouse_button(name: Option<&str>) -> Result<MouseButton, String> {
+        match name {
+            None | Some("left") => Ok(MouseButton::Left),
+            Some("right") => Ok(MouseButton::Right),
+            Some("middle") => Ok(MouseButton::Middle),
+            Some(other) => Err(format!(
+                "unknown button `{other}`: use left, right or middle"
+            )),
+        }
+    }
+
+    fn button_name(button: MouseButton) -> &'static str {
+        match button {
+            MouseButton::Right => "right",
+            MouseButton::Middle => "middle",
+            _ => "left",
+        }
+    }
+
+    /// A window position in logical pixels, from pixels or, with `normalized`, 0 to 1 of the
+    /// window from the top left.
+    fn window_point(x: f32, y: f32, normalized: bool, screen: &Screen) -> Result<Vec2, String> {
+        if normalized {
+            reply::normalized_point(x, y).map(|point| screen.to_pixels(point))
+        } else {
+            Ok(Vec2::new(x, y))
+        }
+    }
+
+    fn point_json(position: Vec2) -> serde_json::Value {
+        serde_json::json!({ "x": reply::round(position.x), "y": reply::round(position.y) })
+    }
+
+    fn normalized_json(position: Vec2, screen: &Screen) -> serde_json::Value {
+        let normalized = screen.to_normalized(position);
+        serde_json::json!({
+            "x": reply::round_fine(normalized.x),
+            "y": reply::round_fine(normalized.y),
+        })
+    }
+
     /// `/click_at`'s reply: where it clicked, in pixels and normalized, and on what window.
     pub(crate) fn click_at_reply(
         position: Vec2,
         button: MouseButton,
         screen: &Screen,
     ) -> serde_json::Value {
-        let normalized = screen.to_normalized(position);
         serde_json::json!({
             "x": reply::round(position.x),
             "y": reply::round(position.y),
+            "normalized": normalized_json(position, screen),
+            "button": button_name(button),
+            "screen": screen.to_json(),
+        })
+    }
+
+    // --- /drag_at ---
+
+    /// Frames a drag's moves take without `--frames`.
+    const DEFAULT_DRAG_FRAMES: u32 = 20;
+    /// The most frames `/drag_at --frames` takes.
+    const MAX_DRAG_FRAMES: u32 = 600;
+
+    /// Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames, one move a frame, and
+    /// release there. Positions are logical pixels from the top left (or, with --normalized, 0 to
+    /// 1 of the window from the top left). Each move sets the system cursor and is reported as
+    /// mouse motion, as a moving mouse is, so the HUD, scene UI, an entity's PetDrag and the
+    /// left-drag camera (when its setting is on) get it as a person's drag. The release is queued
+    /// with the press, so it is always played. Replies, once the release has been played, JSON
+    /// "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button" and
+    /// the window's "screen" {"width", "height", "scale"}
+    #[derive(clap::Parser, ConsoleCommand)]
+    #[command(name = "/drag_at")]
+    pub struct DragAtCommand {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        /// `left` (default), `right` or `middle`
+        #[arg(long)]
+        button: Option<String>,
+        /// the positions are 0 to 1 of the window from the top left, not pixels
+        #[arg(long)]
+        normalized: bool,
+        /// frames the moves take, one move a frame: 1 to 600
+        #[arg(long, default_value_t = DEFAULT_DRAG_FRAMES)]
+        frames: u32,
+    }
+
+    pub fn drag_at_cmd(
+        mut input: ConsoleCommand<DragAtCommand>,
+        windows: Query<&Window, With<PrimaryWindow>>,
+        mut script: ResMut<InputScript>,
+        mut pending: ResMut<PendingConsoleResponses>,
+    ) {
+        let Some(Ok(command)) = input.take() else {
+            return;
+        };
+        let Some(screen) = Screen::primary(&windows) else {
+            input.reply_failed("no primary window");
+            return;
+        };
+        let checked = drag_frames(command.frames).and_then(|frames| {
+            let button = mouse_button(command.button.as_deref())?;
+            let from = window_point(command.x1, command.y1, command.normalized, &screen)?;
+            let to = window_point(command.x2, command.y2, command.normalized, &screen)?;
+            Ok((frames, button, from, to))
+        });
+        let (frames, button, from, to) = match checked {
+            Ok(checked) => checked,
+            Err(e) => {
+                input.reply_failed(e);
+                return;
+            }
+        };
+        for step in drag_steps(from, to, frames, button) {
+            script.push(step);
+        }
+        let (reply, rx) = RpcResultSender::channel();
+        script.push(Step::Done(
+            reply,
+            drag_at_reply(from, to, frames, button, &screen).to_string(),
+        ));
+        pending.push_receiver(rx, |result| result, input.take_responder());
+    }
+
+    /// The refusal for `--frames` out of 1 to [`MAX_DRAG_FRAMES`].
+    pub(crate) fn drag_frames(frames: u32) -> Result<u32, String> {
+        if (1..=MAX_DRAG_FRAMES).contains(&frames) {
+            Ok(frames)
+        } else {
+            Err(format!("frames must be 1 to {MAX_DRAG_FRAMES}"))
+        }
+    }
+
+    /// The cursor set at `from`, the press, `frames` moves ending at `to`, and the release.
+    pub(crate) fn drag_steps(from: Vec2, to: Vec2, frames: u32, button: MouseButton) -> Vec<Step> {
+        let mut steps = vec![
+            Step::Cursor(from),
+            Step::Button(button, ButtonState::Pressed),
+        ];
+        let mut at = from;
+        for frame in 1..=frames {
+            let position = from.lerp(to, frame as f32 / frames as f32);
+            steps.push(Step::Move {
+                position,
+                delta: position - at,
+            });
+            at = position;
+        }
+        steps.push(Step::Button(button, ButtonState::Released));
+        steps
+    }
+
+    /// `/drag_at`'s reply: where it pressed and released, in pixels and normalized, over how many
+    /// frames, and on what window.
+    pub(crate) fn drag_at_reply(
+        from: Vec2,
+        to: Vec2,
+        frames: u32,
+        button: MouseButton,
+        screen: &Screen,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "from": point_json(from),
+            "to": point_json(to),
             "normalized": {
-                "x": reply::round_fine(normalized.x),
-                "y": reply::round_fine(normalized.y),
+                "from": normalized_json(from, screen),
+                "to": normalized_json(to, screen),
             },
-            "button": match button {
-                MouseButton::Right => "right",
-                MouseButton::Middle => "middle",
-                _ => "left",
-            },
+            "frames": frames,
+            "button": button_name(button),
             "screen": screen.to_json(),
         })
     }
@@ -720,6 +879,66 @@ mod tests {
         assert_eq!(reply["button"], "right");
         assert_eq!(reply["screen"]["width"], 1600.0);
         assert_eq!(reply["screen"]["scale"], 2.0);
+    }
+
+    #[test]
+    fn a_drag_replies_where_it_pressed_and_released_and_over_how_many_frames() {
+        let screen = console::reply::Screen {
+            width: 1600.0,
+            height: 900.0,
+            scale: 2.0,
+        };
+        let reply = input::drag_at_reply(
+            Vec2::new(400.0, 450.0),
+            Vec2::new(1200.0, 450.0),
+            20,
+            MouseButton::Left,
+            &screen,
+        );
+        assert_eq!(reply["from"]["x"], 400.0);
+        assert_eq!(reply["to"]["x"], 1200.0);
+        assert_eq!(reply["normalized"]["from"]["x"], 0.25);
+        assert_eq!(reply["normalized"]["to"]["x"], 0.75);
+        assert_eq!(reply["normalized"]["to"]["y"], 0.5);
+        assert_eq!(reply["frames"], 20);
+        assert_eq!(reply["button"], "left");
+        assert_eq!(reply["screen"]["height"], 900.0);
+    }
+
+    #[test]
+    fn a_drag_presses_moves_a_frame_at_a_time_and_always_ends_released() {
+        use bevy::input::ButtonState;
+        use input::Step;
+        let (from, to) = (Vec2::new(10.0, 20.0), Vec2::new(50.0, 20.0));
+        let steps = input::drag_steps(from, to, 4, MouseButton::Right);
+        assert_eq!(steps.len(), 2 + 4 + 1);
+        assert!(matches!(steps[0], Step::Cursor(at) if at == from));
+        assert!(matches!(
+            steps[1],
+            Step::Button(MouseButton::Right, ButtonState::Pressed)
+        ));
+        let moves: Vec<(Vec2, Vec2)> = steps[2..6]
+            .iter()
+            .map(|step| match step {
+                Step::Move { position, delta } => (*position, *delta),
+                _ => panic!("expected a move"),
+            })
+            .collect();
+        // evenly spaced, each reported as the motion from the one before, ending at `to`
+        assert_eq!(
+            moves,
+            [20.0, 30.0, 40.0, 50.0].map(|x| (Vec2::new(x, 20.0), Vec2::new(10.0, 0.0)))
+        );
+        assert!(matches!(
+            steps[6],
+            Step::Button(MouseButton::Right, ButtonState::Released)
+        ));
+        assert_eq!(input::drag_frames(20), Ok(20));
+        assert_eq!(
+            input::drag_frames(0),
+            Err("frames must be 1 to 600".to_owned())
+        );
+        assert!(input::drag_frames(601).is_err());
     }
 
     #[test]

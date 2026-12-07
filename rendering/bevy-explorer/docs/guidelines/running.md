@@ -842,6 +842,18 @@ The HUD and input:
   `/click_at <x> <y> [--button left|right|middle] [--normalized]`: logical pixels from the top
   left, or 0 to 1 of the window with `--normalized`. It replies JSON: `x` and `y` in pixels,
   `normalized`, `button`, `screen` and, on the web, `input` (`trusted` or `synthetic`).
+- `/drag_at <x1> <y1> <x2> <y2> [--button left|right|middle] [--normalized] [--frames N]`: press
+  at the first position, move to the second over `N` frames (one move a frame, 20 by default, 1
+  to 600) and release there, in the same coordinates as `/click_at`. Each move is mouse motion,
+  as a moving mouse's is, so the HUD, scene UI (press on one element, release on another) and an
+  entity's `PetDrag` get a person's drag. The release is queued with the press natively, and sent
+  in a `finally` on the web, so it is always played once the press has been; on the web a failed
+  move releases where the last delivered move left the pointer, and the command fails. It replies
+  once the release has been played, JSON: `from` and `to` (`x`, `y` in pixels), `normalized`
+  (`from`, `to`), `frames`, `button`, `screen` and, on the web, `input`. A drag that starts over
+  the world is the left-drag camera's gesture too: with that setting on it turns the camera, as a
+  person's drag does, unless the pan refuses the press (`/left_drag_state` reads the setting, the
+  phase and the last refusal); the reply does not say whether the camera turned.
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
   and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
   [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the
@@ -871,12 +883,12 @@ The HUD and input:
 The accepted design makes these commands the client's agent surface in every build,
 so agents and tests share the same interface. Its native implementation asks the page where
 a control is, then clicks through CEF and types key by key (`src/react_hud_cef/automation.rs`),
-always `trusted`, and `/press_key` and `/click_at` feed the engine the window's own input events
+always `trusted`, and `/press_key`, `/click_at` and `/drag_at` feed the engine the window's own input events
 (`src/automation.rs`). On the web, `engine.js` runs the HUD and input commands in the page. There
 they get real input when a DevTools client has installed `window.__dclTrustedInput` (the web driver
 does, see below); elsewhere (the DevTools console, a page script) they fall back to DOM events,
 which prove the HUD's handlers but not the browser's input path, and give a page script nothing it
-lacks. `/hud_click`, `/hud_fill` and `/click_at` say which in `"input"`: `trusted` or `synthetic`.
+lacks. `/hud_click`, `/hud_fill`, `/click_at` and `/drag_at` say which in `"input"`: `trusted` or `synthetic`.
 Arguments are split on whitespace, and a double-quoted run is one argument, with `\"` and `\\`
 escaping inside it (`/chat nearby "two  words"`); a command typed in the chat input splits the
 same way. A command that takes JSON (the HUD commands, `/set_component`) takes the rest of the
@@ -885,7 +897,7 @@ has the rules every automation command follows. The preview-only
 commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 On the web, `/hover_entity`, `/click_entity`, `/raycast_stats` and `/raycast_budget` go to the engine
-through `engine_console_command` and write Bevy input events, unlike `/press_key` and `/click_at`,
+through `engine_console_command` and write Bevy input events, unlike `/press_key`, `/click_at` and `/drag_at`,
 which go through the page's trusted input; they need no DevTools client.
 
 **The loopback console contract.** The design requires every native build, including headless client mode, to carry a
@@ -904,12 +916,13 @@ The headless client registers the state commands that have meaning without a win
 **Trusted input on the web: a stable contract.** A DevTools client that drives the page (the web
 driver in `local-harness/web-driver`, or a Playwright or Puppeteer script through `exposeBinding`
 and its own mouse and keyboard) installs `window.__dclTrustedInput(json)` in every frame of the
-page's origin. The page keeps the finding: `/hud_click`, `/hud_fill`, `/press_key` and `/click_at`
+page's origin. The page keeps the finding: `/hud_click`, `/hud_fill`, `/press_key`, `/click_at` and `/drag_at`
 locate the control and call the hook with one JSON string, `{"id", "op", ...}`:
 
 | `op` | fields |
 | --- | --- |
 | `click` | `x`, `y` (CSS pixels in the calling frame's viewport), `button`: `left`, `right` or `middle` |
+| `mouse` | `type`: `down` (move there, then press), `move` (move there with the button held) or `up` (release there); `x`, `y` and `button` as for `click`. `/drag_at` sends a `down`, a `move` each animation frame and an `up` |
 | `key` | `code`, `key`, `keyCode` (Windows virtual key code), `text` (optional), `location` (0, 1 left, 2 right), `state` (optional, `down` or `up`; absent presses and releases) |
 | `insertText` | `text` |
 

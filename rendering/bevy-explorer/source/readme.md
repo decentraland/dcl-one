@@ -374,9 +374,13 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   lobby or on the way to the destination; `/login_identity` alone signs the engine in under a HUD
   that keeps its start page. `/hud_logout` signs the HUD out, the engine with it, so `/hud_login`
   can sign in again; the engine's `/logout` leaves the HUD signed in.
-- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names) and
+- Input: `/press_key <code> [--state down|up]` (`KeyboardEvent.code` names),
   `/click_at <x> <y> [--button left|right|middle] [--normalized]` (logical pixels, or 0 to 1 of the
-  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`). Natively these and the HUD commands go through
+  window with `--normalized`; replies JSON `x`, `y`, `normalized`, `button`, `screen`) and
+  `/drag_at <x1> <y1> <x2> <y2> [--button ...] [--normalized] [--frames N]` (press, move over `N`
+  frames, release, which is always played; replies JSON `from`, `to`, `normalized`, `frames`,
+  `button`, `screen`; over the world it is also the left-drag camera's gesture,
+  `docs/guidelines/running.md`). Natively these and the HUD commands go through
   CEF and the window's own input, always real. On the web the page needs a DevTools client to make
   them real (below); without one they fall back to DOM events and say `"input": "synthetic"`.
 - Portables and smart wearables: `/portables`, `/stop_portable <hash>`, `/smart_wearables`,
@@ -409,8 +413,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - Raycasts: `/raycast_stats` (the capped tier's `budgetMs`, `ran`, `deferred`, `spentMs` and the
   uncapped tier's `uncappedRan`, `uncappedSpentMs`) and `/raycast_budget [ms|auto]` (override the
   capped budget, a tenth of the target frame, from 0 to 10 ms). On the web, these and the two pointer commands go
-  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`
-  and `/click_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
+  to the engine through `engine_console_command` and write Bevy input events, unlike `/press_key`,
+  `/click_at` and `/drag_at`, which need a DevTools client for real input. `docs/guidelines/interaction.md`
   has the options, replies and diagnoses.
 - Scene animations: `/scene_animations` (the `models` that animate and how many are
   `withAnimator`; the clips `playing`, `stopped` by their scene and `finished`; `finishReports`,

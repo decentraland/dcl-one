@@ -534,6 +534,19 @@ export interface ClickAtReply {
   input?: 'trusted' | 'synthetic'
 }
 
+/** Where `/drag_at` pressed and released, in pixels and normalized, over how many frames, and on
+ *  what window. The web page adds how (`input`). A drag over the world can also turn the camera
+ *  (the left-drag camera); the reply does not say whether it did. */
+export interface DragAtReply {
+  from: { x: number; y: number }
+  to: { x: number; y: number }
+  normalized: { from: { x: number; y: number }; to: { x: number; y: number } }
+  frames: number
+  button: MouseButton
+  screen: Screen
+  input?: 'trusted' | 'synthetic'
+}
+
 export interface Position {
   x: number
   y: number
@@ -1394,6 +1407,23 @@ export class Explorer {
   async clickAt(x: number, y: number, button: MouseButton = 'left', options: { normalized?: boolean } = {}): Promise<ClickAtReply> {
     const flags = `${button === 'left' ? '' : ` --button ${button}`}${options.normalized ? ' --normalized' : ''}`
     return this.json<ClickAtReply>(`/click_at ${x} ${y}${flags}`)
+  }
+
+  /** A drag: press at (x1, y1), move to (x2, y2) over `frames` frames (20 by default) and
+   *  release there, in window pixels or, with `normalized`, 0 to 1 of the window. The release is
+   *  always played once the press has been. */
+  async dragAt(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    options: { button?: MouseButton; normalized?: boolean; frames?: number } = {}
+  ): Promise<DragAtReply> {
+    let line = `/drag_at ${x1} ${y1} ${x2} ${y2}`
+    if (options.button && options.button !== 'left') line += ` --button ${options.button}`
+    if (options.normalized) line += ' --normalized'
+    if (options.frames !== undefined) line += ` --frames ${options.frames}`
+    return this.json<DragAtReply>(line)
   }
 
   // --- scenes -------------------------------------------------------------------------------

@@ -922,6 +922,58 @@ describe('trusted input from a test runner', () => {
     })
   })
 
+  describe('dragging between two positions', () => {
+    it('presses, moves a frame at a time and releases with the runner, and replies where', async () => {
+      Object.defineProperty(window, 'innerWidth', { value: 1600, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true })
+      Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true })
+      expect(JSON.parse(await PAGE_COMMANDS['/drag_at'].run('0.25 0.5 0.75 0.5 --normalized --frames 4'))).toStrictEqual({
+        from: { x: 400, y: 450 },
+        to: { x: 1200, y: 450 },
+        normalized: { from: { x: 0.25, y: 0.5 }, to: { x: 0.75, y: 0.5 } },
+        frames: 4,
+        button: 'left',
+        screen: { width: 1600, height: 900, scale: 2 },
+        input: 'trusted'
+      })
+      const mouse = (type: string, x: number, y: number) => req({ op: 'mouse', type, x, y, button: 'left' })
+      expect(sent).toEqual([
+        mouse('down', 400, 450),
+        mouse('move', 600, 450),
+        mouse('move', 800, 450),
+        mouse('move', 1000, 450),
+        mouse('move', 1200, 450),
+        mouse('up', 1200, 450)
+      ])
+    })
+
+    it('drags with the button asked for, 20 frames unless told otherwise', async () => {
+      const reply = JSON.parse(await PAGE_COMMANDS['/drag_at'].run('10 20 30 40 --button right'))
+      expect(reply).toMatchObject({ from: { x: 10, y: 20 }, to: { x: 30, y: 40 }, frames: 20, button: 'right' })
+      expect(sent).toHaveLength(22)
+      expect(sent.every((request) => request.op === 'mouse' && request.button === 'right')).toBe(true)
+    })
+
+    it('releases where the last move got to when a move fails, and fails with its error', async () => {
+      answer = (request) => (request.type === 'move' && request.x === 20 ? 'Input.dispatchMouseEvent failed' : null)
+      await expect(PAGE_COMMANDS['/drag_at'].run('0 0 40 0 --frames 4')).rejects.toThrow('Input.dispatchMouseEvent failed')
+      expect(sent.map((request) => `${request.type}:${request.x}`)).toEqual(['down:0', 'move:10', 'move:20', 'up:10'])
+    })
+
+    it('refuses what it cannot drag, asking for nothing', async () => {
+      const run = PAGE_COMMANDS['/drag_at'].run
+      await expect(run('1 2 3')).rejects.toThrow('expected /drag_at <x1> <y1> <x2> <y2>')
+      await expect(run('1 2 3 four')).rejects.toThrow('expected /drag_at <x1> <y1> <x2> <y2>')
+      await expect(run('1 2 3 4 --frames 0')).rejects.toThrow('frames must be 1 to 600')
+      await expect(run('1 2 3 4 --frames 601')).rejects.toThrow('frames must be 1 to 600')
+      await expect(run('1 2 3 4 --frames 2.5')).rejects.toThrow('frames must be 1 to 600')
+      await expect(run('1 2 3 4 --button x')).rejects.toThrow('unknown button `x`: use left, right or middle')
+      await expect(run('1 2 3 4 --wait')).rejects.toThrow('unexpected `--wait`')
+      await expect(run('0.5 0.5 2 0.5 --normalized')).rejects.toThrow('normalized coordinates run from 0 to 1')
+      expect(sent).toEqual([])
+    })
+  })
+
   describe('when the runner does not deliver', () => {
     it('fails a command with the error the runner answers with', async () => {
       placeButton()
@@ -1033,6 +1085,35 @@ describe('without a test runner', () => {
     })
     expect(await PAGE_COMMANDS['/press_key'].run('KeyB')).toBe('pressed KeyB')
     expect(JSON.parse(await PAGE_COMMANDS['/click_at'].run('5 5'))).toMatchObject({ x: 5, y: 5, button: 'left' })
+  })
+
+  it('drags with DOM events on what is under each point, the button held until the release', async () => {
+    const root = render('<div id="left"></div><div id="right"></div>')
+    const [left, right] = Array.from(root.children)
+    place(left!, 0, 0, 50, 50)
+    place(right!, 50, 0, 50, 50)
+    const seen: string[] = []
+    for (const el of [left!, right!]) {
+      for (const type of ['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup', 'click']) {
+        el.addEventListener(type, (e) => seen.push(`${type}:${el.id}:${(e as MouseEvent).buttons}`))
+      }
+    }
+    expect(JSON.parse(await PAGE_COMMANDS['/drag_at'].run('10 10 90 10 --frames 2'))).toMatchObject({
+      from: { x: 10, y: 10 },
+      to: { x: 90, y: 10 },
+      frames: 2,
+      input: 'synthetic'
+    })
+    expect(seen).toEqual([
+      'pointerdown:left:1',
+      'mousedown:left:1',
+      'pointermove:right:1',
+      'mousemove:right:1',
+      'pointermove:right:1',
+      'mousemove:right:1',
+      'pointerup:right:0',
+      'mouseup:right:0'
+    ])
   })
 
   it('clicks at a position with the button asked for: click, auxclick or contextmenu', async () => {

@@ -4,7 +4,7 @@
 //
 // On the web the engine cannot reach this DOM, so the page answers the commands itself:
 // installHudAutomation registers /hud_list, /hud_read, /hud_wait, /hud_click, /hud_fill,
-// /hud_login, /hud_logout, /press_key and /click_at with engine.js, which runs them here instead
+// /hud_login, /hud_logout, /press_key, /click_at and /drag_at with engine.js, which runs them here instead
 // of sending them to the engine. Clicks and keys are real input when a test runner drives the
 // browser and has added window.__dclTrustedInput (local-harness/web-driver, over the DevTools
 // Protocol): the page finds the control, asks the runner to click or type, and waits for its
@@ -421,12 +421,14 @@ type MouseButtonName = 'left' | 'right' | 'middle'
 
 /**
  * What the page asks the runner for, as `window.__dclTrustedInput(JSON.stringify({ id, ...request }))`.
- * A click's position is in CSS pixels of this frame's viewport. A key is named as the DOM names it,
- * with its Windows virtual key code and the text it types; without a `state` it is pressed and
- * released.
+ * A click's position is in CSS pixels of this frame's viewport. A `mouse` request is one step of a
+ * drag: `down` moves there and presses, `move` moves there with the button held, `up` releases
+ * there. A key is named as the DOM names it, with its Windows virtual key code and the text it
+ * types; without a `state` it is pressed and released.
  */
 export type TrustedInputRequest =
   | { op: 'click'; x: number; y: number; button: MouseButtonName }
+  | { op: 'mouse'; type: 'down' | 'move' | 'up'; x: number; y: number; button: MouseButtonName }
   | { op: 'key'; code: string; key: string; keyCode: number; text?: string; location: number; state?: 'down' | 'up' }
   | { op: 'insertText'; text: string }
 
@@ -690,6 +692,56 @@ export async function clickAt(x: number, y: number, button: MouseButtonName = 'l
   return 'synthetic'
 }
 
+type Point = { x: number; y: number }
+
+/** Resolves on the page's next animation frame, so each move of a drag lands in a frame of its own. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
+    else setTimeout(resolve, 16)
+  })
+}
+
+// One mouse event of a drag, dispatched on what is under the point, as the browser would send it.
+function dispatchMouse(type: 'down' | 'move' | 'up', at: Point, which: MouseButtonName): void {
+  const target = document.elementFromPoint(at.x, at.y)
+  if (target == null) throw new Error(`nothing at (${at.x}, ${at.y})`)
+  const { button, buttons } = MOUSE_BUTTONS[which]
+  const held = type === 'up' ? 0 : buttons
+  const mouse = { bubbles: true, cancelable: true, composed: true, clientX: at.x, clientY: at.y, button: type === 'move' ? 0 : button, buttons: held }
+  // a pointer move changes no button: its `button` is -1
+  const pointer = { ...mouse, button: type === 'move' ? -1 : button, pointerId: 1, pointerType: 'mouse', isPrimary: true }
+  const Pointer = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+  target.dispatchEvent(new Pointer(`pointer${type}`, pointer))
+  target.dispatchEvent(new MouseEvent(`mouse${type}`, mouse))
+}
+
+/**
+ * Press at `from`, move to `to` over `frames` animation frames, one move a frame, and release.
+ * The release is always sent once the press has been asked for, even when a move fails: where the
+ * last delivered move left the pointer. The command then fails with the move's error.
+ */
+export async function dragAt(from: Point, to: Point, frames: number, button: MouseButtonName = 'left'): Promise<InputKind> {
+  const trusted = trustedInputAvailable()
+  const send = (type: 'down' | 'move' | 'up', at: Point): Promise<void> =>
+    trusted ? requestTrustedInput({ op: 'mouse', type, x: at.x, y: at.y, button }) : Promise.resolve(dispatchMouse(type, at, button))
+  let at = from
+  try {
+    await send('down', from)
+    for (let frame = 1; frame <= frames; frame++) {
+      await nextFrame()
+      const t = frame / frames
+      const next = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
+      await send('move', next)
+      at = next
+    }
+  } finally {
+    await nextFrame()
+    await send('up', at)
+  }
+  return trusted ? 'trusted' : 'synthetic'
+}
+
 // --- signing in through the HUD ---
 
 /**
@@ -908,6 +960,30 @@ export interface PageCommand {
   run: (rest: string) => string | Promise<string>
 }
 
+/** Frames a /drag_at's moves take without --frames, and the most it takes, as natively. */
+const DEFAULT_DRAG_FRAMES = 20
+const MAX_DRAG_FRAMES = 600
+
+type PageScreen = { width: number; height: number; scale: number }
+
+const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 ** places
+
+const screenJson = (screen: PageScreen) => ({ width: round(screen.width, 2), height: round(screen.height, 2), scale: round(screen.scale, 2) })
+
+/** A page position in CSS pixels, from pixels or, with `normalized`, 0 to 1 of the page from the
+ *  top left; refuses a normalized coordinate outside 0 to 1. */
+function pagePoint(given: Point, normalized: boolean, screen: PageScreen): Point {
+  if (!normalized) return given
+  if (!(given.x >= 0 && given.x <= 1 && given.y >= 0 && given.y <= 1)) {
+    throw new Error(`normalized coordinates run from 0 to 1 from the top left; got (${given.x}, ${given.y})`)
+  }
+  // 1 is the page's last pixel, not the one past it, where no element is
+  return {
+    x: Math.max(0, Math.min(given.x * screen.width, screen.width - 1)),
+    y: Math.max(0, Math.min(given.y * screen.height, screen.height - 1))
+  }
+}
+
 const SELECTOR_ARG: PageCommandArg = { name: 'json', kind: 'json', optional: false, help: 'the accessible name, or a JSON selector' }
 
 // The same commands and help as the engine registers natively (src/automation.rs,
@@ -979,14 +1055,56 @@ export const PAGE_COMMANDS: Record<string, PageCommand> = {
         throw new Error(`unknown button \`${button}\`: use left, right or middle`)
       }
       const screen = { width: window.innerWidth, height: window.innerHeight, scale: window.devicePixelRatio }
-      if (normalized && !(given.x >= 0 && given.x <= 1 && given.y >= 0 && given.y <= 1)) {
-        throw new Error(`normalized coordinates run from 0 to 1 from the top left; got (${given.x}, ${given.y})`)
-      }
-      // 1 is the page's last pixel, not the one past it, where no element is
-      const x = normalized ? Math.max(0, Math.min(given.x * screen.width, screen.width - 1)) : given.x
-      const y = normalized ? Math.max(0, Math.min(given.y * screen.height, screen.height - 1)) : given.y
+      const { x, y } = pagePoint(given, normalized, screen)
       const input = await clickAt(x, y, button)
       return JSON.stringify(clickAtReply(x, y, button ?? 'left', screen, input))
+    }
+  },
+  '/drag_at': {
+    args: [
+      { name: 'x1', kind: 'string', optional: false },
+      { name: 'y1', kind: 'string', optional: false },
+      { name: 'x2', kind: 'string', optional: false },
+      { name: 'y2', kind: 'string', optional: false }
+    ],
+    help: `Drag the mouse: press at x1 y1, move to x2 y2 over --frames frames (one move an animation frame, ${DEFAULT_DRAG_FRAMES} by default, 1 to ${MAX_DRAG_FRAMES}) and release there. Positions are CSS pixels from the top left (or, with --normalized, 0 to 1 of the page from the top left). The HUD, scene UI, an entity's PetDrag and the left-drag camera (when its setting is on) get it as a person's drag. The release is always sent once the press has been. --button is left (the default), right or middle. Replies JSON "from" and "to" {"x", "y"} in pixels, "normalized" {"from", "to"}, "frames", "button", the page's "screen" {"width", "height", "scale"} and "input": "trusted" when the test runner driving the browser dragged, "synthetic" for DOM events`,
+    run: async (rest) => {
+      const words = rest.trim().split(/\s+/)
+      const usage = '/drag_at <x1> <y1> <x2> <y2> [--button b] [--normalized] [--frames n]'
+      const numbers = words.slice(0, 4).map(Number)
+      if (words.length < 4 || !numbers.every(Number.isFinite)) throw new Error(`expected ${usage}`)
+      let button: string | undefined
+      let normalized = false
+      let frames = DEFAULT_DRAG_FRAMES
+      for (let i = 4; i < words.length; i++) {
+        if (words[i] === '--button') {
+          button = words[++i]
+          if (button === undefined) throw new Error('--button needs a value: left, right or middle')
+        } else if (words[i] === '--normalized') normalized = true
+        else if (words[i] === '--frames') {
+          frames = Number(words[++i])
+          if (!Number.isInteger(frames) || frames < 1 || frames > MAX_DRAG_FRAMES) throw new Error(`frames must be 1 to ${MAX_DRAG_FRAMES}`)
+        } else throw new Error(`unexpected \`${words[i]}\`: ${usage}`)
+      }
+      if (button != null && button !== 'left' && button !== 'right' && button !== 'middle') {
+        throw new Error(`unknown button \`${button}\`: use left, right or middle`)
+      }
+      const screen = { width: window.innerWidth, height: window.innerHeight, scale: window.devicePixelRatio }
+      const [x1, y1, x2, y2] = numbers as [number, number, number, number]
+      const from = pagePoint({ x: x1, y: y1 }, normalized, screen)
+      const to = pagePoint({ x: x2, y: y2 }, normalized, screen)
+      const input = await dragAt(from, to, frames, button)
+      const pixels = (p: Point) => ({ x: round(p.x, 2), y: round(p.y, 2) })
+      const share = (p: Point) => ({ x: round(p.x / screen.width, 4), y: round(p.y / screen.height, 4) })
+      return JSON.stringify({
+        from: pixels(from),
+        to: pixels(to),
+        normalized: { from: share(from), to: share(to) },
+        frames,
+        button: button ?? 'left',
+        screen: screenJson(screen),
+        input
+      })
     }
   }
 }
@@ -997,16 +1115,15 @@ function clickAtReply(
   x: number,
   y: number,
   button: MouseButtonName,
-  screen: { width: number; height: number; scale: number },
+  screen: PageScreen,
   input: InputKind
 ) {
-  const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 ** places
   return {
     x: round(x, 2),
     y: round(y, 2),
     normalized: { x: round(x / screen.width, 4), y: round(y / screen.height, 4) },
     button,
-    screen: { width: round(screen.width, 2), height: round(screen.height, 2), scale: round(screen.scale, 2) },
+    screen: screenJson(screen),
     input
   }
 }
