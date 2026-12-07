@@ -130,6 +130,13 @@ across workers:
 
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
+- `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
+  the asset path of each image a glTF references by uri, from the settings the glTF loads it
+  with (`GltfImageSettings`: colour space, sampler, asset usage). An asset path holds one asset
+  with the settings of its first load, so the explorer gives each set of settings a path of its
+  own (`ipfs::ipfs_path::gltf_image_path`): two glTFs that use one image file with different
+  samplers draw each with its own. Loading the image and naming it for a material take the path
+  from one function (`GltfUris::image`). Without the hook the resolved path is used.
 - `KHR_texture_basisu`, `EXT_texture_webp` and `MSFT_texture_dds` are supported: `gltf`'s
   `allow_empty_texture` feature lets a file that requires basisu or dds (and textures with no
   `source`) through, and the loader tolerates a required webp, the one validation error `gltf`

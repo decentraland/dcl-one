@@ -67,6 +67,19 @@ describe('the Buy Credits panel', () => {
     expect(handlers.onBuy).toHaveBeenCalledExactlyOnceWith('pack_10')
   })
 
+  it('buys a pack pressed anywhere on its card, also only once the packs have been up a moment', () => {
+    const handlers = show({ step: 'packs', packs: [SMALL, BIG], balance: 12 })
+    const card = screen.getAllByRole('listitem')[0]!
+    const art = [...card.querySelectorAll('img')].at(-1)!
+    act(() => art.click())
+    expect(handlers.onBuy).not.toHaveBeenCalled()
+    expect(within(card).getByRole('button', { name: 'Buy 40 Credits for $5.99' }).getAttribute('aria-disabled')).toBe('true')
+    act(() => vi.advanceTimersByTime(ARM_MS))
+    expect(within(card).getByRole('button', { name: 'Buy 40 Credits for $5.99' }).hasAttribute('aria-disabled')).toBe(false)
+    act(() => art.click())
+    expect(handlers.onBuy).toHaveBeenCalledExactlyOnceWith('pack_5')
+  })
+
   it('offers RETRY when the packs could not be loaded', () => {
     const handlers = show({ step: 'packsFailed' })
     act(() => screen.getByRole('button', { name: 'RETRY' }).click())

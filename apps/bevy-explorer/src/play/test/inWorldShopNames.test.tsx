@@ -1,7 +1,7 @@
 // The in-world Shop's Names: a NAME typed in UNIQUE NAME shows over the avatar in its nametag, is checked as
 // the web Shop checks it (length, banned list, the registrar), priced in Credits, and registered or offered
 // for on the web; RESALE NAME lists the NAMEs on resale, each bought on the web Marketplace.
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -138,6 +138,14 @@ async function continueTo(title: string): Promise<void> {
   await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
 }
 
+
+// The Shop's optional-auth reads, such as the NAMEs on resale, load /play's stored-identity signer on their first
+// request (`storedIdentitySigner`, shop/api/host.ts). Left to that request, a cold load of the two modules falls
+// inside the first resale test's wait for its cards: a busy runner spent over two seconds on it, across two
+// tests. Loaded here, it is setup, and the waits measure the Shop.
+beforeAll(async () => {
+  await Promise.all([import('../data/auth/signedFetchLocal'), import('../data/auth/engineLogin')])
+})
 
 afterEach(() => {
   resetPopups()

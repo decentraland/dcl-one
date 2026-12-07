@@ -232,7 +232,7 @@ pub fn build_about(
             .as_ref()
             .and_then(|w| w.realm_name_override.as_deref()),
         cfg.realm_name_strip_ens,
-        is_locally_published(scenes),
+        about.has_local_scene,
     );
     if let Some(w) = world {
         if let Some(t) = w.skybox_time {
@@ -315,14 +315,6 @@ pub fn build_about(
 }
 
 const ENS_WORLD_SUFFIX: &str = ".dcl.eth";
-
-/// Whether an owner deployed to this node, as opposed to the mirror copying
-/// someone else's world here. A mirror keeps the ENS realm name pointing
-/// clients at the original registry; a local publish is authoritative and
-/// must not lose to it.
-fn is_locally_published(scenes: &[WorldScene]) -> bool {
-    scenes.iter().any(WorldScene::is_local)
-}
 
 fn strip_ens_suffix(name: &str) -> &str {
     let cut = name.len().saturating_sub(ENS_WORLD_SUFFIX.len());
@@ -520,12 +512,31 @@ mod tests {
     }
 
     #[test]
-    fn only_a_scene_without_a_mirror_source_counts_as_locally_published() {
-        assert!(!is_locally_published(&[scene(Some("https://up.example"))]));
-        assert!(is_locally_published(&[
-            scene(Some("https://up.example")),
-            scene(None)
-        ]));
+    fn only_a_world_with_a_local_scene_strips_the_ens_suffix() {
+        let cfg = super::super::Settings::for_tests("https://worlds.example.org");
+        let mirrored_only = build_about(
+            &cfg,
+            "mixed.dcl.eth",
+            WorldAbout {
+                world: None,
+                scenes: vec![scene(Some("https://up.example"))],
+                has_local_scene: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(mirrored_only.configurations.realm_name, "mixed.dcl.eth");
+
+        let with_older_local = build_about(
+            &cfg,
+            "mixed.dcl.eth",
+            WorldAbout {
+                world: None,
+                scenes: vec![scene(Some("https://up.example"))],
+                has_local_scene: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(with_older_local.configurations.realm_name, "mixed");
     }
 
     #[test]
@@ -621,6 +632,7 @@ mod tests {
                     realm_name_override: None,
                 }),
                 scenes,
+                has_local_scene: false,
             },
         )
         .unwrap();
@@ -688,6 +700,7 @@ mod tests {
                     deployer: "0xabc".into(),
                     mirror_source: None,
                 }],
+                has_local_scene: true,
             },
         )
         .unwrap();
@@ -718,6 +731,7 @@ mod tests {
                     deployer: "0xabc".into(),
                     mirror_source: None,
                 }],
+                has_local_scene: true,
             },
         )
         .unwrap();
@@ -737,6 +751,7 @@ mod tests {
                     deployer: "0xabc".into(),
                     mirror_source: None,
                 }],
+                has_local_scene: true,
             },
         )
         .unwrap()
@@ -793,6 +808,7 @@ mod tests {
             WorldAbout {
                 world: None,
                 scenes: vec![],
+                has_local_scene: false,
             },
         )
         .unwrap_err();
@@ -813,6 +829,7 @@ mod tests {
                 realm_name_override: None,
             }),
             scenes: vec![scene(Some("https://up.example"))],
+            has_local_scene: false,
         };
         let err = build_about(&cfg, "b.dcl.eth", blocked.clone()).unwrap_err();
         assert_eq!(err.status(), 401);
@@ -920,6 +937,7 @@ mod tests {
                     scene_with("bafkreinewest", entity("two.dcl.eth")),
                     scene_with("bafkreiolder", entity("two.dcl.eth")),
                 ],
+                has_local_scene: true,
             },
         )
         .unwrap();
@@ -940,6 +958,7 @@ mod tests {
                     WorldAbout {
                         world: None,
                         scenes: vec![scene_with("bafkreientity", e)],
+                        has_local_scene: true,
                     },
                 )
                 .unwrap(),
