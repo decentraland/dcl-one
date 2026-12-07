@@ -4,7 +4,7 @@
 // pick action.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckBold, ChevronDown, Heart, Pin, Search } from '../../design'
+import { CheckBold, ChevronDown, Heart, Pin, Search, Tabs } from '../../design'
 import { PlaceCard } from './PlaceCard'
 import { usePlaces, type PlacesSection, type PlacesSort } from './usePlaces'
 import { isHiddenPlace, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
@@ -122,7 +122,9 @@ export function PlacesBrowser({
     if (sortOpen) return registerCancelLayer(() => setSortOpen(false))
   }, [sortOpen])
 
-  const pick = (next: (typeof PILLS)[number]): void => {
+  const pick = (id: Pill): void => {
+    const next = PILLS.find((p) => p.id === id)
+    if (!next) return
     setPill(next.id)
     setSection(next.section)
     setSortOpen(false)
@@ -149,14 +151,7 @@ export function PlacesBrowser({
     <div className={styles.browser}>
       <header className={styles.header}>
         <h1 className={styles.title}>Places</h1>
-        <div className={styles.pills} role="tablist" aria-label="Places sections">
-          {PILLS.map((p) => (
-            <button key={p.id} type="button" role="tab" aria-selected={p.id === pill} className={`${styles.pill} ${p.id === pill ? styles.pillOn : ''}`.trim()} onClick={() => pick(p)}>
-              {p.icon}
-              {p.label}
-            </button>
-          ))}
-        </div>
+        <Tabs items={PILLS} value={pill} onChange={pick} aria-label="Places sections" />
         <div className={styles.tools}>
           <div className={styles.sortWrap}>
             <button type="button" className={styles.sort} aria-haspopup="listbox" aria-expanded={sortOpen} disabled={section !== 'all'} onClick={() => setSortOpen((o) => !o)}>
