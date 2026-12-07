@@ -462,6 +462,10 @@ fn world_ask(program: &str, world: &str, outcome: &str, recipient: &str) -> Gran
 #[tokio::test]
 async fn missing_name_and_private_flags_have_the_public_grant_responses() {
     let logs = Logs::default();
+    // With one live dispatcher, tracing caches first-use interest from the
+    // calling thread. Keep a second alive so concurrent tests registering
+    // callsites without our thread-local subscriber cannot disable them.
+    let _other_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .json()
@@ -484,6 +488,17 @@ async fn missing_name_and_private_flags_have_the_public_grant_responses() {
     let player = "0x00000000000000000000000000000000000000f1";
     let app = super::tests::app(state.clone());
     let path = format!("/credits/scene-rewards/programs/{program}/grants");
+    // A parallel test can reach the refusal callsite without a subscriber
+    // before this test does. Exercise that registration order explicitly.
+    {
+        use tracing::instrument::WithSubscriber as _;
+
+        let (status, _, _) =
+            crate::outfits::testkit::send(&app, "POST", &path, axum::http::HeaderMap::new(), None)
+                .with_subscriber(tracing::Dispatch::none())
+                .await;
+        assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    }
     let scope = world_ask(&program, &world, "o1", player).claim;
     let request = |outcome: &str, recipient: &str| {
         let body =
