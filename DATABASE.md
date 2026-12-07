@@ -321,7 +321,23 @@ Shop mirrors and the fence:
   meta row, so a rebuild from older holdings cannot replace a newer table.
   The swap also takes `pg_advisory_xact_lock(8421313)`: the session lock a
   rebuild holds while it computes is on another connection and can be lost
-  mid-rebuild, and two swaps never interleave.
+  mid-rebuild, and two swaps never interleave. Its schedule reads the same
+  meta row: a pass rebuilds only when no build exists, the last one was made
+  by another algorithm, it left out a network whose nft index has published
+  since (its `source_folded_block_*` is NULL), or
+  `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (24 h by default) has passed since
+  its `built_at`. Otherwise it waits until then, plus up to 5 min, so a restart
+  leaves a fresh table alone. A build that left a network out, whether found
+  at a restart or just made, is looked at again after at most 10 min, with no
+  jitter. A pass reads the two nft `shop.chain_cursor` rows once, by the
+  publish marker alone (a fresh `folded_block`, as the owned-items reads of
+  the nft index do), and hands the same answer to the rebuild: the schedule
+  and the rebuild cannot disagree on which networks are published. Each pass
+  is one keyed read of `shop.item_neighbors_meta` and the two cursor rows,
+  plus a second meta read after a rebuild. A pass that fails (a database
+  error, or the fence refusing the swap after a lease handoff) waits the
+  interval, doubled for each failure in a row and capped at 6 h: 6 h at the
+  default.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 

@@ -2147,6 +2147,40 @@ Test fixture (`tests/snapshot_generation.rs`
 These are single warm samples. They do not measure a pass's total, a cold
 cache, or a node with many local tombstones.
 
+## Item neighbours rebuild schedule
+
+`item-neighbours` (`shop/src/market/neighbours.rs`) rebuilds
+`shop.item_neighbors` whole. It reads the holdings of every published network
+from `shop.nft`, computes the neighbours off the runtime, then deletes the
+table and inserts it again in one transaction.
+
+- **Before.** The first pass ran within 5 min of process start, then every
+  `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (6 h). The development deployment
+  restarts several times a day, so nearly every deploy rebuilt the table while
+  the new process served its first pages.
+- **After.** The interval defaults to 24 h and is counted from the `built_at`
+  of `shop.item_neighbors_meta`, not from process start. A pass rebuilds only
+  when no build exists, the last one was made by another algorithm, it left
+  out a network whose nft index has published since, or the interval has
+  passed. Otherwise it waits until then, plus up to 5 min. A restart reads the
+  meta row and the two nft cursors. A due pass that cannot rebuild (no
+  published nft index yet, or another replica rebuilding) tries again after
+  10 min. A build that left a network out, whether found at a restart or just
+  made, is looked at again after at most 10 min, with no jitter. A network
+  counts as published by its publish marker alone, as for the owned-items
+  reads of the nft index, so one that is serving is not left out while its
+  walk is ahead of its last fold. A pass that fails waits the interval, doubled for
+  each failure in a row and capped at 6 h (6 h at the default).
+
+One rebuild on the development deployment, as a `pg_stat_statements` delta over
+a page-guard window (2026-12-07, 11:30:50–11:32:26Z, build d47b85608):
+
+| Statement | Time | Buffers | Disk reads |
+| --- | --- | --- | --- |
+| Holdings read (`WITH held AS (… FROM shop.nft n …)`) | 49.4 s | 432,058 | 137,475 (about 1.1 GB) |
+| `DELETE FROM shop.item_neighbors` | — | 417,711 | — |
+| `INSERT INTO shop.item_neighbors`, 80 batches | — | 29,976 each | — |
+
 ## Wallet presence and world quota lookups
 
 On 100,000 synthetic memberships per table,
