@@ -2670,7 +2670,25 @@ Wearables, newest (ms and shared buffers, custom plan; generic in brackets where
 
 **Where the time goes now:** the owner's tokens and their own live listings. The 8,219-token holder's 170–245 ms is per-token item, collection and latest-sale work, not orders.
 
-**Large owners' split pages** (more than 1,000 tokens, sorted by price or listing time, read in two parts): unchanged. Owners of 5,138 (with 124 LAND parcels), 8,219, 95,158 and 143,870 tokens, today's form and this one on one snapshot: 13 of 13 pages identical, including the parcels' cheapest page. Custom plans of the price- and listing-sorted pages 355–542 ms in both forms; generic plans 31–1,615 ms, varying both ways.
+**Large owners' split pages** (more than 1,000 tokens, sorted by price or listing time, read in two parts). The listed part is the on-sale read, unchanged; the unlisted part goes through the gate. Owners of 5,138 (with 124 LAND parcels), 8,219, 95,158 and 143,870 tokens; before and after on one snapshot: 13 of 13 pages identical, including the parcels' cheapest page. Wearables unless noted, ms:
+
+| Owner | Page | Before, custom | After, custom | Before, generic | After, generic |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 5,138 tokens | recently listed | 357 | 371 | 385 | 351 |
+| 5,138 tokens | cheapest | 355 | 542 | 370 | 354 |
+| 5,138 tokens | LAND cheapest | 29 | 29 | 34 | 87 |
+| 5,138 tokens | not for sale, recently listed | 49 | 61 | 62 | 42 |
+| 8,219 tokens | recently listed | 388 | 388 | 337 | **779** |
+| 8,219 tokens | cheapest | 405 | 405 | 339 | **540** |
+| 8,219 tokens | not for sale, recently listed | 83 | 84 | 31 | **239** |
+| 95,158 tokens | recently listed | 431 | 420 | 604 | 719 |
+| 95,158 tokens | cheapest | 416 | 419 | 601 | 497 |
+| 95,158 tokens | not for sale, recently listed | 182 | 227 | 294 | 191 |
+| 143,870 tokens | recently listed | 390 | 366 | 808 | **1,615** |
+| 143,870 tokens | cheapest | 409 | 365 | 798 | 601 |
+| 143,870 tokens | not for sale, recently listed | 109 | 82 | 508 | 318 |
+
+The custom plans match before and after. The generic plans of the 8,219-token owner's split pages got slower (up to 0.8 s), and the 143,870-token owner's recently listed page doubled to 1.6 s on a run that read 11,700 blocks from disk; the 95,158-token owner's mostly improved.
 
 **Known open: owners of about 95,000 and 144,000 tokens.** Both forms read every one of the owner's tokens (the legacy order probe, the item, collection and latest-sale joins: 25–90 µs a token), so neither is under 1 s. The route runs the total, then the page, each under the 10 s statement bound, and which plan a connection serves is the plan cache's choice (custom for a statement's first five runs, then generic if it estimates cheaper). Wearables, newest, warm:
 
@@ -2679,6 +2697,6 @@ Wearables, newest (ms and shared buffers, custom plan; generic in brackets where
 | 95,158 tokens | 15.5 s (cut at 10 s: 503) | 1.3 s | 9.8 s + 8.5 s | 2.8 s + 3.0 s | 5.8–18.3 s |
 | 143,870 tokens | 19.1 s (cut at 10 s: 503) | 0.55 s | 4.0 s + 0.16 s | 2.8 s + 5.5 s | 3.0–9.5 s |
 
-The request was a 503 for both before and answers after, but slowly: improved, not fixed. The 95,158-token owner's custom total, 9.8 s, is within 2% of the 10 s bound, so that request can still answer 503. Bounding these reads needs an owner-ordered walk of the owner's tokens that skips their listed keys, and a not-for-sale total counted by difference.
+The request was a 503 for both before and answers after, but slowly: improved, not fixed. The 95,158-token owner's custom total, 9.8 s, is within 2% of the 10 s bound, so that request can still answer 503. The 143,870-token owner's recently listed page (split, above) went from 0.8 s to 1.6 s under the generic plan. Bounding these reads needs an owner-ordered walk of the owner's tokens that skips their listed keys, and a not-for-sale total counted by difference.
 
 **After the deploy:** the not-for-sale pages and totals with an owner contain `owner_v3 AS MATERIALIZED (` and get new query identifiers. Bracket one owner per shape above, and an owner of about 95,000 and one of about 144,000 tokens, those two marked known open.
