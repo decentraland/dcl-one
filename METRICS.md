@@ -590,6 +590,90 @@ index had moved past the trade cursors, so the signer arrays were empty.
 
 No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, a category, a LAND filter or a contract.
 
+### Catalog legacy listings from the Account rows (2026-12-07)
+
+**The writers' cost of pricing the rows.** The row trigger
+`account_listing_token_legacy_order` reads the token's `shop.nft_order` row
+by its primary key whenever the refresh writes `legacy_expires_ms`: once on
+an insert and twice on the upsert's update path (its `BEFORE INSERT`, then
+its `BEFORE UPDATE`). It was measured on a local PostgreSQL 17 database:
+- 20,000 tokens of one seller, each with its open legacy order;
+- 300,000 other orders, so the primary key has a realistic depth;
+- each statement run as `EXPLAIN (ANALYZE, BUFFERS)` in a transaction then
+  rolled back, three rounds with the trigger and three with it disabled.
+
+| Writer | With the trigger | Without | Per row |
+| --- | ---: | ---: | ---: |
+| A build page: 1,024 keys whose rows are written again (the capture, then the commit phase that writes) | 130.5–132.4k buffers | 125.8–127.8k | about 4 buffers, one read |
+| A busy commit phase: 1,024 orders' expiry changed in one transaction | 93.4–93.7k buffers | 82.4–83.3k | about 10.5 buffers, two reads |
+
+- The build page costs about 3% more buffers and the busy commit phase about
+  13% more. Each is a constant factor per row the refresh writes, so the bound
+  per change holds. Times varied run to run on that machine by more than the
+  difference (a page took 145–192 ms with the trigger and 128–161 ms without),
+  so the buffers are the measure.
+- A full build of the 20,000 rows took 3.0–4.5 s with the trigger and
+  3.0–4.2 s without it.
+- A row without a legacy order reads nothing: the trigger skips the lookup
+  when `legacy_expires_ms` is NULL.
+
+**The migration.** On a local copy at main's layout (PR 2's columns, trigger
+and functions removed, its step unrecorded) with 75,800 token rows,
+`schema migrate` took 227 ms in all: the step, the object pass (the trigger
+function, the trigger and four reshape functions) and the views replaced. A
+second run, with nothing to do, took 237 ms: the transaction's own checks are
+most of it. The token table's ACCESS EXCLUSIVE lock is held from its `ALTER`
+to that commit. Each `ADD COLUMN IF NOT EXISTS` waits at most 5 s for it
+(`EXCLUSIVE_LOCK_TIMEOUT`) and takes none once its columns are there.
+
+**The probe's plan.** The statements were rendered from this change and run
+on the dev database, read-only. That table had 2,912 pages and 69,948 live
+collection rows in 2,113 catalogue groups (78 Ethereum, 2,035 Polygon). It
+has no legacy price or creation time until the deploy, so
+`legacy_expires_ms::numeric` and `minted` stand in for them: the same
+widths, rows and scan. Each was run twice in a row, warm, under
+`EXPLAIN (ANALYZE, BUFFERS)`:
+
+| Probe variant | Shared buffers | Emote, cheapest | Wearable, cheapest |
+| --- | ---: | ---: | ---: |
+| Refold and backfill checked per group, collections probed by key | 20,355 | 128.6–140.2 ms | 165.8–176.4 ms |
+| One flagged-contract list per statement | 14,013 | 117.3–117.7 ms | 153.2–155.1 ms |
+| The list, and Polygon's collections behind `OFFSET 0` (kept) | 8,620 | 110.1–114.3 ms | 145.6–145.9 ms |
+| The list, with nested loops off for the statement | 8,620 | 99.6–100.1 ms | 136.8–139.6 ms |
+
+- **Where the kept plan's buffers go:**
+  - the table's sequential scan: 2,912;
+  - the items side: 2,965 (`shop.items` 2,253, `shop.collections` 712);
+  - the 78 Ethereum groups: about 2,030, nearly all of it their items looked
+    up by URN (1,866);
+  - the 2,035 Polygon groups: 717. One pass over `shop.collections` feeds a
+    hash join. Probed by key, they read about 3 buffers a group.
+- Nested loops off reads the same buffers and ran about 10 ms faster. But it
+  is a setting for the whole statement, so it would also decide every other
+  join there. The fence changes the Polygon join only.
+- On a later, busier run the kept probe took 112.8–113.6 ms for emotes on
+  sale, 132.1–141.3 ms for wearables on sale and 156.4–187.0 ms for
+  recently listed, all at 8,620 buffers. The table's scan and aggregate had
+  slowed to 88 ms from about 70 ms. The resolution was unchanged, at about
+  23 ms.
+- **The page after the probe** binds the window's 24 keys and their values:
+  264 buffers, 9.7 ms the first time (11 reads), then about 1 ms.
+
+**An item-ordered page** (wearables, newest), back to back on the same
+database:
+
+| Statement | First run | Then |
+| --- | ---: | ---: |
+| From the Account rows (`account_listing_token_item` and `_key`) | 128 ms, 3,211 buffers (33 read) | 23.5 ms, 3,202 buffers |
+| From the book (`shop.legacy_order`) | 740 ms, 8,750 buffers (1,325 read) | 36.7 ms, 8,750 buffers |
+
+**The source, checked both ways.** At this change's head, every live open
+`shop.nft_order` row matched an open `shop.legacy_order` row on token, price,
+seller, expiry and creation time, and the reverse: 1,226 Ethereum and 71,650
+Polygon orders, no difference either way. No token had two live orders.
+Every Account collection row whose legacy expiry was still ahead (183
+Ethereum, 71,650 Polygon) had its seller's live open `shop.nft_order` row.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.

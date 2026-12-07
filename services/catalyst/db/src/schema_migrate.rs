@@ -193,6 +193,16 @@ fn upper(w: &str) -> String {
     w.to_ascii_uppercase()
 }
 
+/// A column or table name as PostgreSQL stores it: unquoted, folded to lower
+/// case; quoted, as written.
+fn identifier(w: &str) -> String {
+    let w = w.trim_end_matches(';');
+    match w.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+        Some(quoted) => quoted.replace("\"\"", "\""),
+        None => w.to_ascii_lowercase(),
+    }
+}
+
 /// Whether the parenthesized list that ends `stmt` (`ALTER TABLE t SET (…)`
 /// or `RESET (…)`) names only autovacuum storage parameters, each set to a
 /// number or a boolean (`set`) or named alone (reset), with nothing after
@@ -473,16 +483,27 @@ pub fn layout(identity: &str, version: i32, schema_sql: &str, migrations_sql: &s
 /// How one statement of a step runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepStatement {
-    /// Idempotent as written (`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF
-    /// EXISTS`, a default, a backfill `UPDATE`, ...): run as is.
+    /// Idempotent as written (`DROP CONSTRAINT IF EXISTS`, a default, a
+    /// backfill `UPDATE`, ...): run as is.
     Plain,
+    /// `ALTER TABLE [IF EXISTS] t ADD COLUMN IF NOT EXISTS c …[, ADD COLUMN IF
+    /// NOT EXISTS d …]`: skipped when the table is absent and the statement
+    /// says `IF EXISTS`, or when the table already has every named column, so
+    /// it takes no lock there; run under [`EXCLUSIVE_LOCK_TIMEOUT`] otherwise.
+    /// `table` is as written (`to_regclass` reads it), `columns` as PostgreSQL
+    /// names them (folded to lower case unless quoted).
+    AddColumns {
+        table: String,
+        columns: Vec<String>,
+        if_exists: bool,
+    },
     /// `ALTER TABLE t ADD CONSTRAINT name ...`: skipped when a constraint of
     /// that name is already on the table (a database whose schema.sql
     /// already declared it, recorded or not).
     AddConstraint { table: String, name: String },
     /// `ALTER TABLE t SET UNLOGGED` on a table of [`DISPOSABLE`]: skipped
     /// when the table is already unlogged, so it takes no lock there, and
-    /// run under [`UNLOGGED_LOCK_TIMEOUT`] otherwise.
+    /// run under [`EXCLUSIVE_LOCK_TIMEOUT`] otherwise.
     SetUnlogged { table: String },
     /// `CREATE FUNCTION s.name_<hash>(...)`: a hash-named function the
     /// step's columns call, skipped when the schema already has it (the
@@ -496,10 +517,16 @@ pub enum StepStatement {
 /// belongs here.
 const DISPOSABLE: &[&str] = &["ops.rate_limit_buckets"];
 
-/// How long a `SET UNLOGGED` waits for its table's exclusive lock before the
-/// migration fails and can be run again. Every statement of a running binary
-/// on that table queues behind the waiting step.
-const UNLOGGED_LOCK_TIMEOUT: &str = "5s";
+/// How long a step statement that takes its table's ACCESS EXCLUSIVE lock
+/// (`SET UNLOGGED`, `ADD COLUMN IF NOT EXISTS`) waits for it before the
+/// migration fails, applying and recording nothing, and can be run again.
+/// Every statement of a running binary on that table queues behind the
+/// waiting step, so an unbounded wait behind one long reader would stall them
+/// all. Once taken, the lock is held until the migration's transaction
+/// commits. The other `ALTER TABLE` forms a step takes (`ADD CONSTRAINT`,
+/// `DROP CONSTRAINT IF EXISTS`, `ALTER COLUMN`'s defaults and `DROP NOT NULL`,
+/// the autovacuum parameters) wait with the session's own `lock_timeout`.
+const EXCLUSIVE_LOCK_TIMEOUT: &str = "5s";
 
 /// The forms a step may take. Additive only: a step adds a column (with `IF
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
@@ -521,7 +548,10 @@ const UNLOGGED_LOCK_TIMEOUT: &str = "5s";
 /// procedure, reviewed as their own change, never a step the oneshot runs
 /// on every activation. An `ALTER TABLE` with several actions is taken when
 /// every one is `ADD COLUMN IF NOT EXISTS` (one rewrite of the table for all
-/// of them) and refused when any is another action.
+/// of them) and refused when any is another action. An `ADD COLUMN IF NOT
+/// EXISTS` statement, of one action or several, takes no lock when it has
+/// nothing to add and otherwise waits at most [`EXCLUSIVE_LOCK_TIMEOUT`] for
+/// its table's ([`StepStatement::AddColumns`]).
 pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
     let w = words(stmt);
     let kw: Vec<String> = w.iter().map(|x| upper(x)).collect();
@@ -547,6 +577,9 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 i += 1;
             }
             let table = at(i);
+            let if_exists = k(2) == "IF" && k(3) == "EXISTS";
+            // An action's words from its `ADD`: the column follows `IF NOT EXISTS`.
+            let added = |ws: &[&str]| identifier(ws.get(5).copied().unwrap_or(""));
             let actions = top_level_comma_parts(stmt);
             if actions.len() > 1 {
                 let add_column = |ws: &[&str]| {
@@ -556,10 +589,15 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                             .zip(["ADD", "COLUMN", "IF", "NOT", "EXISTS"])
                             .all(|(word, expected)| upper(word) == expected)
                 };
-                return if add_column(w.get(i + 1..).unwrap_or(&[]))
-                    && actions[1..].iter().all(|a| add_column(&words(a)))
-                {
-                    Ok(StepStatement::Plain)
+                let first = w.get(i + 1..).unwrap_or(&[]);
+                return if add_column(first) && actions[1..].iter().all(|a| add_column(&words(a))) {
+                    let mut columns = vec![added(first)];
+                    columns.extend(actions[1..].iter().map(|a| added(&words(a))));
+                    Ok(StepStatement::AddColumns {
+                        table,
+                        columns,
+                        if_exists,
+                    })
                 } else {
                     refuse(
                         "an ALTER TABLE with several actions is every one ADD COLUMN IF NOT EXISTS (the table is rewritten once for all of them); any other action takes its own statement",
@@ -571,7 +609,11 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ("ADD", "COLUMN")
                     if k(i + 3) == "IF" && k(i + 4) == "NOT" && k(i + 5) == "EXISTS" =>
                 {
-                    Ok(StepStatement::Plain)
+                    Ok(StepStatement::AddColumns {
+                        columns: vec![added(w.get(i + 1..).unwrap_or(&[]))],
+                        table,
+                        if_exists,
+                    })
                 }
                 ("ADD", "COLUMN") => refuse(
                     "a step adds a column with ADD COLUMN IF NOT EXISTS, so a database that already has it (schema.sql declared it) takes the step too",
@@ -767,6 +809,50 @@ async fn constraint_exists(
         .bind(table)
         .fetch_one(conn)
         .await
+}
+
+/// Whether an `ADD COLUMN IF NOT EXISTS` statement has nothing to add: its
+/// table is absent and it says `IF EXISTS`, or the table already has every
+/// column it names. One missing column is enough to run it; the others stay
+/// no-ops under their own `IF NOT EXISTS`.
+async fn nothing_to_add(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    columns: &[String],
+    if_exists: bool,
+) -> sqlx::Result<bool> {
+    let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(table)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !present {
+        return Ok(if_exists);
+    }
+    Ok(missing_columns(conn, table, columns).await?.is_empty())
+}
+
+/// Runs `stmt`, a step statement that takes its table's ACCESS EXCLUSIVE
+/// lock, waiting at most [`EXCLUSIVE_LOCK_TIMEOUT`] for it, then puts the
+/// transaction's own `lock_timeout` back for the statements after it. Not
+/// `SET LOCAL lock_timeout TO DEFAULT`: that is the value without any `SET` of
+/// the session's (the server's, the database's or the role's), so a session
+/// that set its own would lose it for the rest of the migration.
+async fn run_exclusive(conn: &mut sqlx::PgConnection, stmt: &str) -> sqlx::Result<()> {
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(EXCLUSIVE_LOCK_TIMEOUT)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.to_owned()))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(own)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 async fn missing_columns(
@@ -1358,17 +1444,19 @@ async fn migrate_in_one(
                 if persistence.as_deref() == Some("u") {
                     continue;
                 }
-                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                    "SET LOCAL lock_timeout = '{UNLOGGED_LOCK_TIMEOUT}'"
-                )))
-                .execute(&mut *tx)
-                .await?;
-                sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::raw_sql("SET LOCAL lock_timeout TO DEFAULT")
-                    .execute(&mut *tx)
-                    .await?;
+                run_exclusive(&mut tx, stmt).await?;
+                continue;
+            }
+            if let StepStatement::AddColumns {
+                table,
+                columns,
+                if_exists,
+            } = kind
+            {
+                if nothing_to_add(&mut tx, table, columns, *if_exists).await? {
+                    continue;
+                }
+                run_exclusive(&mut tx, stmt).await?;
                 continue;
             }
             sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.clone()))
@@ -2162,6 +2250,50 @@ mod tests {
         }
     }
 
+    /// Both forms of an `ADD COLUMN IF NOT EXISTS` step name their table as
+    /// written and every column as PostgreSQL stores it; a statement mixing
+    /// another action in stays refused, never bounded as if it only added.
+    #[test]
+    fn an_add_columns_step_names_its_table_and_every_column() {
+        let add = |table: &str, columns: &[&str], if_exists: bool| StepStatement::AddColumns {
+            table: table.into(),
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            if_exists,
+        };
+        for (stmt, expected) in [
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer NOT NULL DEFAULT 0;",
+                add("a.t", &["c"], false),
+            ),
+            (
+                "alter table if exists only a.t add column if not exists \"Mixed\" text",
+                add("a.t", &["Mixed"], true),
+            ),
+            (
+                "ALTER TABLE IF EXISTS shop.account_listing_token\n    ADD COLUMN IF NOT EXISTS legacy_price numeric(78,0),\n    ADD COLUMN IF NOT EXISTS Legacy_Created_At bigint;",
+                add(
+                    "shop.account_listing_token",
+                    &["legacy_price", "legacy_created_at"],
+                    true,
+                ),
+            ),
+            (
+                "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c integer GENERATED ALWAYS AS (CASE WHEN d ~ '^[0-9]{1,3}$' THEN (d)::int END) STORED, ADD COLUMN IF NOT EXISTS e text",
+                add("a.t", &["c", "e"], false),
+            ),
+        ] {
+            assert_eq!(classify_step(stmt), Ok(expected), "{stmt}");
+        }
+        for refused in [
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, ALTER COLUMN d SET DEFAULT 1",
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, DROP CONSTRAINT IF EXISTS t_check",
+            "ALTER TABLE a.t ADD COLUMN IF NOT EXISTS c int, ADD COLUMN d int",
+        ] {
+            let why = classify_step(refused).expect_err(refused);
+            assert!(why.contains("several actions"), "{refused}: {why}");
+        }
+    }
+
     #[test]
     fn a_table_declares_its_columns_not_its_constraints() {
         let cols = table_columns(
@@ -2554,12 +2686,12 @@ mod tests {
             linted[0]
                 .1
                 .iter()
-                .all(|(_, kind)| matches!(kind, StepStatement::Plain))
+                .all(|(_, kind)| matches!(kind, StepStatement::AddColumns { table, .. } if table == "social.scene_stream_access"))
         );
         // Production classification accepts replay against already-present columns
         // only with PostgreSQL's IF NOT EXISTS no-op semantics.
-        for (statement, _) in &linted[0].1 {
-            assert_eq!(classify_step(statement).unwrap(), StepStatement::Plain);
+        for (statement, kind) in &linted[0].1 {
+            assert_eq!(&classify_step(statement).unwrap(), kind);
             assert!(classify_step(&statement.replace(" IF NOT EXISTS", "")).is_err());
         }
         assert!(step_needs_apply(step, None).unwrap());
@@ -3205,6 +3337,177 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+    }
+
+    /// A step's code from the failure of a migration.
+    fn sql_state(e: &MigrateError) -> Option<String> {
+        match e {
+            MigrateError::Sqlx(e) => e
+                .as_database_error()
+                .and_then(|d| d.code())
+                .map(|c| c.into_owned()),
+            _ => None,
+        }
+    }
+
+    /// An `ADD COLUMN IF NOT EXISTS` step with nothing to add (every column
+    /// there, or an absent table under `IF EXISTS`) is recorded without
+    /// waiting for the lock another session holds. One with a column to add
+    /// waits for it at most [`EXCLUSIVE_LOCK_TIMEOUT`], then fails with
+    /// nothing applied or recorded and no lock kept, and the next run, once
+    /// the holder is gone, applies it.
+    #[tokio::test]
+    async fn an_add_columns_step_takes_no_lock_with_nothing_to_add_and_waits_at_most_the_bound() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("add-columns", crate::scratch::Schema::Full, 4)
+                .await
+        else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::raw_sql(
+            "CREATE SCHEMA ac; CREATE TABLE ac.t (id int PRIMARY KEY, a text); INSERT INTO ac.t VALUES (1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let layout = |columns: &str| {
+            format!(
+                "{}\nCREATE SCHEMA ac;\nCREATE TABLE ac.t (id int PRIMARY KEY{columns});",
+                crate::SCHEMA_SQL
+            )
+        };
+        let step = |name: &str, body: &str| format!("-- ════ step {name} ════\n\n{body}\n");
+        let recorded = |name: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM meta.schema_steps WHERE step = $1)",
+                )
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        // A reader's open transaction: its ACCESS SHARE blocks ACCESS EXCLUSIVE.
+        let mut holder = pool.begin().await.unwrap();
+        let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM ac.t LIMIT 1")
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+
+        let present = step(
+            "9101_nothing_to_add",
+            "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text;\nALTER TABLE IF EXISTS ac.gone ADD COLUMN IF NOT EXISTS x int, ADD COLUMN IF NOT EXISTS y int;",
+        );
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            migrate(&pool, &layout(", a text"), &present),
+        )
+        .await
+        .expect("nothing to add waits for no lock")
+        .unwrap();
+        assert_eq!(done.steps, ["9101_nothing_to_add"]);
+        assert!(recorded("9101_nothing_to_add").await);
+
+        let missing = step(
+            "9102_one_missing",
+            "ALTER TABLE ac.t ADD COLUMN IF NOT EXISTS a text, ADD COLUMN IF NOT EXISTS b text;",
+        );
+        let started = std::time::Instant::now();
+        let err = migrate(&pool, &layout(", a text, b text"), &missing)
+            .await
+            .expect_err("the held lock outlasts the bound");
+        let waited = started.elapsed();
+        assert_eq!(sql_state(&err).as_deref(), Some("55P03"), "{err:?}");
+        assert!(
+            waited >= std::time::Duration::from_millis(4_500)
+                && waited < std::time::Duration::from_secs(15),
+            "waited {waited:?}"
+        );
+        assert!(!recorded("9102_one_missing").await, "nothing recorded");
+        let (has_b, others): (bool, i64) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'ac.t'::regclass AND attname = 'b'),
+                    (SELECT count(*) FROM pg_locks WHERE relation = 'ac.t'::regclass
+                       AND pid NOT IN ($1, pg_backend_pid()))",
+        )
+        .bind(holder_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((has_b, others), (false, 0), "nothing applied, no lock kept");
+
+        holder.commit().await.unwrap();
+        let done = migrate(&pool, &layout(", a text, b text"), &missing)
+            .await
+            .unwrap();
+        assert_eq!(done.steps, ["9102_one_missing"]);
+        assert!(recorded("9102_one_missing").await);
+        db.drop().await;
+    }
+
+    /// The bounded statements put back the session's own `lock_timeout` for
+    /// the statements after them, not the database's default: a session that
+    /// set `0` against a database default of 7 s reads `0` after a `SET
+    /// UNLOGGED` and after an `ADD COLUMN`.
+    #[tokio::test]
+    async fn a_bounded_step_puts_back_the_sessions_own_lock_timeout() {
+        let Some(db) =
+            crate::scratch::OwnedDatabase::new("lock-restore", crate::scratch::Schema::Full, 2)
+                .await
+        else {
+            return;
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE \"{}\" SET lock_timeout = '7s'; \
+             ALTER TABLE ops.rate_limit_buckets SET LOGGED; \
+             CREATE SCHEMA lt; CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text); \
+             INSERT INTO lt.t VALUES (1)",
+            db.name()
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let options: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
+        let session = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET lock_timeout = '0'").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options.options(crate::SESSION_OPTIONS.iter().copied()))
+            .await
+            .unwrap();
+        let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&session)
+            .await
+            .unwrap();
+        assert_eq!(own, "0", "the session's own value differs from the default");
+        let layout = format!(
+            "{}\nCREATE SCHEMA lt;\nCREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_add text);",
+            crate::SCHEMA_SQL
+        );
+        let migrations = "-- ════ step 9201_bounded ════\n\n\
+             ALTER TABLE ops.rate_limit_buckets SET UNLOGGED;\n\
+             UPDATE lt.t SET after_unlogged = current_setting('lock_timeout');\n\
+             ALTER TABLE lt.t ADD COLUMN IF NOT EXISTS after_add text;\n\
+             UPDATE lt.t SET after_add = current_setting('lock_timeout');\n";
+        let done = migrate(&session, &layout, migrations).await.unwrap();
+        assert_eq!(done.steps, ["9201_bounded"]);
+        let read: (String, String, String) = sqlx::query_as(
+            "SELECT after_unlogged, after_add,
+                    (SELECT relpersistence::text FROM pg_class WHERE oid = 'ops.rate_limit_buckets'::regclass)
+             FROM lt.t",
+        )
+        .fetch_one(&session)
+        .await
+        .unwrap();
+        assert_eq!(read, ("0".into(), "0".into(), "u".into()));
+        session.close().await;
+        db.drop().await;
     }
 
     /// A database that held world scenes before `worlds.world_scene_identity`:
