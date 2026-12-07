@@ -572,6 +572,24 @@ index had moved past the trade cursors, so the signer arrays were empty.
 - **Cold.** With the table out of shared buffers, the statement took 188 ms. Its 2,904 reads took 60 ms, about 21 µs each, so the operating system's cache probably held them. From disk, at the 87 µs a page of the cold scan, it would be 252 ms of reads plus 130 ms of work: about 0.38 s. The hydration of 24 keys took 44.8 ms cold (72 reads) for the Account page. A cold Account call took 0.33 s end to end with its page statement at 1 ms.
 - **The revisit point** is about 5,000 table pages, at about 130 µs a page cold plus 0.33 s for the rest of the call. The arithmetic is in DATABASE.md, under the Account on-sale rows.
 
+**Signer bumps.** A row finds its seller's bumped venues with `array_position` over its network's list of signers whose index moved past the trade cursor, so each row walks the list. The statement was rendered with the trade cursors forced behind and N signers per network that match no seller (the worst case), on the same 75,826 rows:
+
+| Signers per network | Statement | Timed runs |
+| ---: | ---: | --- |
+| 0 | 137 ms | 203 / 619 / 212 ms |
+| 100 | 405 ms | 469–476 ms |
+| 1,000 | 2,785 ms | 2,788–2,858 ms |
+| 3,000 | 7,637 ms | 8.0–8.4 s |
+
+- About 2.7 ms a signer on this table. The trade events hold no signer index bump on either network, in all history, so the list has been empty.
+- Past 16 signers on either network (`LISTED_SIGNER_CAP`: at that rate, about 43 ms more), the page reads exactly instead, counted with reason `signers`.
+
+**Known limits.** These shapes still take the exact reader:
+- `first=0`, and any window with `first + skip` past 1,000. `first=24&skip=1000` took 5.6–6.7 s warm (24.3 s cold), and `skip=5000` 5.8–6.5 s. Ordering those pages like the projection (the chain and kind after the token) cost the same within noise.
+- Any explicit sort but the default. Through the route, one call each: `sortBy=cheapest` answered 503 at the 10 s bound (10.4 s), and `sortBy=recently_listed` answered 503 at 10.2 s (an earlier call: 200 in 9.9 s). `name` and `recently_sold` read exactly too. `sortBy=newest` is the default sort and reads the rows.
+
+No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, a category, a LAND filter or a contract.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
@@ -2688,7 +2706,7 @@ Wearables, newest (ms and shared buffers, custom plan; generic in brackets where
 | 143,870 tokens | cheapest | 409 | 365 | 798 | 601 |
 | 143,870 tokens | not for sale, recently listed | 109 | 82 | 508 | 318 |
 
-The custom plans match before and after. The generic plans of the 8,219-token owner's split pages got slower (up to 0.8 s), and the 143,870-token owner's recently listed page doubled to 1.6 s on a run that read 11,700 blocks from disk; the 95,158-token owner's mostly improved.
+The custom plans match before and after (the 5,138-token owner's cheapest page, 355 against 542 ms, read the same 55,038 buffers as its 371 ms recently-listed twin: timing noise). The generic plans of the 8,219-token owner's split pages got slower (up to 0.8 s), and the 143,870-token owner's recently listed page doubled to 1.6 s on a run that read 11,700 blocks from disk; the 95,158-token owner's mostly improved.
 
 **Known open: owners of about 95,000 and 144,000 tokens.** Both forms read every one of the owner's tokens (the legacy order probe, the item, collection and latest-sale joins: 25–90 µs a token), so neither is under 1 s. The route runs the total, then the page, each under the 10 s statement bound, and which plan a connection serves is the plan cache's choice (custom for a statement's first five runs, then generic if it estimates cheaper). Wearables, newest, warm:
 
@@ -2700,3 +2718,38 @@ The custom plans match before and after. The generic plans of the 8,219-token ow
 The request was a 503 for both before and answers after, but slowly: improved, not fixed. The 95,158-token owner's custom total, 9.8 s, is within 2% of the 10 s bound, so that request can still answer 503. The 143,870-token owner's recently listed page (split, above) went from 0.8 s to 1.6 s under the generic plan. Bounding these reads needs an owner-ordered walk of the owner's tokens that skips their listed keys, and a not-for-sale total counted by difference.
 
 **After the deploy:** the not-for-sale pages and totals with an owner contain `owner_v3 AS MATERIALIZED (` and get new query identifiers. Bracket one owner per shape above, and an owner of about 95,000 and one of about 144,000 tokens, those two marked known open.
+
+## My Items, All (2026-12-07)
+
+`/v1/nfts` with `owner`, no `isOnSale` and no price filter: My Items' default view, sorted by mint, name or latest sale. Measured on the development deployment (PostgreSQL 18.6), read-only and warm, `first=48`, wearables unless noted. Owners by size; their tokens' ages differ.
+
+**Method.** Each statement was rendered from the route's builders before and with the owner-first read. Both ran on one `REPEATABLE READ` snapshot per owner, with outputs compared: 69 of 69 identical, covering 11 owners × wearables and every category × newest and name, NAMEs (empty for 8 owners in both forms), and the latest-sale pages of 7 owners. Each was explained with the plan a request gets: before, custom for a statement's first five runs and then generic if it estimates cheaper; after, custom always, because the page is unnamed.
+
+| Owner | Before, custom: newest / name / every category | Before, generic | After |
+| --- | --- | ---: | ---: |
+| 400 tokens | 11 / 9 / 9 ms | 9 ms | 11–17 ms |
+| 2,062 tokens | 46 ms / **5.1 s** / 44 ms | 51–55 ms | 134–184 ms |
+| 3,888 tokens | **14.3 s / 5.2 s / 6.5 s** | 120–145 ms | 178–320 ms |
+| 4,449 tokens | **8.9 s / 7.4 s / over 20 s** | 103–106 ms | 140–158 ms |
+| 8,219 tokens | **8.0 s / 19.8 s / over 20 s** | 154–175 ms | 207–215 ms |
+| 9,496 tokens | **17.4 s / 5.3 s / 9.3 s** | 180–193 ms | 160–164 ms |
+| 17,048 tokens | 0.6–3.1 s / **8.0 s to over 20 s** / 0.9 s | 321–325 ms | 195–222 ms |
+| 18,900 tokens | 1.5–7.4 s / **14.2 s to over 20 s** / 2.9 s | 357–472 ms | 211–241 ms |
+| 95,158 tokens | **10.0 s** / 0.3 s / 3.8 s | 1.85–1.96 s | 463–475 ms |
+| 143,870 tokens | 247 / 95 / 82 ms | 2.9–3.0 s | 583–697 ms |
+
+Before, the custom plan walked `nft_mint_order_idx` (or the name order) across a network's tokens filtered by owner. Its cost was set by the age of the owner's tokens, so past the 10 s statement bound the page answered 503. The generic plan read the owner's tokens with per-token probes.
+
+**Latest sale** (`sortBy=recently_sold`): before, 9–536 ms custom with no walk, but 1.9–3.5 s under the generic plan for the owners of 95,158 and 143,870 tokens. After: 11–609 ms.
+
+**Totals** are unchanged: at most 310 ms for every owner but two. See known open, below.
+
+**Buffers after:** 0.7 k–54 k per page (5.5 k and up for a collection page), mostly fixed scans of `shop.nft_last_sale` (3,848 pages) and `shop.items` (2,253 pages), plus the owner's heap blocks: 136–1,912 for owners up to 18,900 tokens, 6,470 and 13,449 for the two largest. Cold, the pages of owners up to about 19,000 tokens read at most about 8,000 blocks. The two largest won't be under 1 s cold.
+
+**Known open:**
+- **The 143,870-token owner:** total 1.9–2.7 s, plus page 0.6 s.
+- **The 95,158-token owner:** total 166 ms custom, but 1.1 s under the generic plan.
+
+A bounded read for them needs an owner-ordered index and a total that doesn't read each token.
+
+**After the deploy:** the owner pages sorted by mint, name or latest sale contain `AND n.owner = $` followed by `OFFSET 0` in their `shop.nft` legs, and run unnamed, each request planned for its owner. Bracket "All" newest and name for an owner of about 400, 2,000, 10,000 and 100,000+ tokens. Report the first call after the deploy separately.

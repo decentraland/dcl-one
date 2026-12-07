@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
-import { Button } from '../../../components/Button/Button'
+import { NavArrow } from '../../../components/NavArrow/NavArrow'
 import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
 import { useEventsCopy } from './locale'
 import styles from './Rail.module.css'
@@ -104,15 +103,11 @@ function Rail({
       <div className={styles.layer}>
         {active > 0 ? (
           <div className={`${styles.chevron} ${styles.previous}`}>
-            <Button
-              variant="dark"
-              size="md"
-              iconOnly
+            <NavArrow
+              direction="left"
               aria-label={previousLabel}
               onClick={() => goTo(active - 1)}
-            >
-              <GeneralLeftArrow className={styles.chevronIcon} size={24} aria-hidden="true" />
-            </Button>
+            />
           </div>
         ) : null}
         <div ref={ref} className={`${styles.track} ${trackClassName ?? ''}`} onScroll={sync}>
@@ -120,15 +115,7 @@ function Rail({
         </div>
         {active < pages - 1 ? (
           <div className={`${styles.chevron} ${styles.next}`}>
-            <Button
-              variant="dark"
-              size="md"
-              iconOnly
-              aria-label={nextLabel}
-              onClick={() => goTo(active + 1)}
-            >
-              <GeneralRightArrow className={styles.chevronIcon} size={24} aria-hidden="true" />
-            </Button>
+            <NavArrow direction="right" aria-label={nextLabel} onClick={() => goTo(active + 1)} />
           </div>
         ) : null}
       </div>
