@@ -214,6 +214,31 @@ describe("the LAND page", () => {
       expect(screen.queryByRole("navigation", { name: "Latest rentals pages" })).toBeNull();
     });
 
+    it("goes back to the first page when the whole rental history empties, and keeps saying so after Offers", async () => {
+      const rentals = Array.from({ length: 6 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+      let firstPageReads = 0;
+      renderLand({
+        answers: {
+          ...NO_ACTIVITY,
+          "/v1/rentals-listings": (url: URL) => {
+            if (url.searchParams.get("offset") !== "0") return { ok: true, data: { results: [], total: 0 } };
+            firstPageReads += 1;
+            return { ok: true, data: firstPageReads === 1 ? { results: rentals.slice(0, 5), total: 6 } : { results: [], total: 0 } };
+          },
+        },
+      });
+      await screen.findByText("There are no offers yet");
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText(/Showing 1-5\s+of 6/)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+      expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
+      expect(firstPageReads).toBe(2);
+      fireEvent.click(screen.getByRole("tab", { name: "Offers" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+      expect(await screen.findByText("No rentals yet")).toBeInTheDocument();
+      expect(screen.queryByText(/of 6/)).toBeNull();
+    });
+
     it("reads the page it goes back to once, when that page is not the first", async () => {
       const rentals = Array.from({ length: 11 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
       const offsets: string[] = [];

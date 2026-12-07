@@ -954,9 +954,9 @@ const SALE_TYPE: Record<string, string> = { order: "Listing", bid: "Bid", mint: 
 const historyPrefix = (key: readonly unknown[]) => `${JSON.stringify(key).slice(0, -1)},`;
 
 /**
- * A page of a history that came back empty while the history still has rows before it (its total shrank under it):
- * every cached page of that history is dropped, so no later mount reads the old total either, and the table goes
- * back to the last page that holds rows, read afresh. Only the current page's own answer counts, never the previous
+ * A later page of a history that came back empty (its total shrank under it, to nothing perhaps): every cached page
+ * of that history is dropped, so no later mount reads the old total either, and the table goes back to the last page
+ * that holds rows (the first, if none does), read afresh. Only the current page's own answer counts, never the previous
  * page's that `keepPrevious` shows meanwhile.
  */
 function useStayInRange(read: { data: unknown; isPlaceholder?: boolean }, rows: number, total: number, page: number, perPage: number, history: readonly unknown[], setPage: (page: number) => void) {
@@ -964,7 +964,7 @@ function useStayInRange(read: { data: unknown; isPlaceholder?: boolean }, rows: 
   const last = Math.max(1, Math.ceil(total / perPage));
   const prefix = historyPrefix(history);
   useEffect(() => {
-    if (!answered || rows > 0 || total <= 0 || last >= page) return;
+    if (!answered || rows > 0 || last >= page) return;
     setPage(last);
     invalidateShopQueries(prefix);
   }, [answered, rows, total, last, page, prefix, setPage]);
