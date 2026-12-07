@@ -18,6 +18,7 @@ import { marketplaceOn } from "../market/testing-flags";
 import { CHAIN } from "@shop/model/chain";
 import { controllerAbi, NAME_PRICE_WEI, registrarAbi, useCreditsAbi } from "./names";
 import NamesHub from "./NamesHub";
+import NamesPage from "./NamesPage";
 import { interimNameOffer } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
 import type { EvmAddress } from "@shop/model/address";
@@ -99,6 +100,46 @@ beforeEach(() => {
   undoSplit = setSplitPaymentForTests(true);
 });
 afterEach(() => undoSplit());
+
+describe("the NAMEs page's pills and nametag", () => {
+  it("offers RESALE NAME only to a web3 session with the Marketplace, and switches the section in the URL", async () => {
+    onTestFinished(marketplaceOn());
+    setup({ session: "web3", extra: { "GET /shop-api/v1/nfts": { body: { data: [], total: 0 } } } });
+    const pills = screen.getByRole("group", { name: "NAMEs" });
+    expect(within(pills).getByRole("button", { name: "Unique NAME" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(pills).getByRole("button", { name: "Resale NAME" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/shop/names?section=resale");
+    expect(await screen.findByTestId("names-filters")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("group", { name: "NAMEs" })).getByRole("button", { name: "Unique NAME" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
+  });
+
+  it("without the Marketplace shows UNIQUE NAME alone, and a resale link lands on it", () => {
+    onTestFinished(marketplaceOn());
+    setup({ session: "web2", path: "/shop/names?section=resale" });
+    const pills = screen.getByRole("group", { name: "NAMEs" });
+    expect(within(pills).getAllByRole("button").map((b) => b.textContent)).toEqual(["Unique NAME"]);
+    expect(screen.getByTestId("names-hero")).toBeInTheDocument();
+  });
+
+  it("mirrors the typed NAME in the nametag over the avatar, and reads the placeholder while it is empty", async () => {
+    setup({ session: "web2" });
+    const tag = screen.getByTestId("names-nametag");
+    expect(tag).toHaveTextContent("YourName");
+    type("Nacho");
+    expect(tag).toHaveTextContent("Nacho");
+    expect(screen.getByText("5/15")).toBeInTheDocument();
+  });
+
+  it("draws the visitor's full-body render under the nametag", () => {
+    render(
+      <ShopHarness session="web2" path="/shop/names" route="/shop/names">
+        <NamesPage avatar="https://example.com/body.png" loadBanned={async () => []} />
+      </ShopHarness>,
+    );
+    expect(screen.getByTestId("names-hero").querySelector("img[src='https://example.com/body.png']")).not.toBeNull();
+  });
+});
 
 describe("NAME registration search", () => {
   it("sanitizes input and explains invalid, banned and taken NAMEs; a taken one points to the resale browse", async () => {
@@ -506,11 +547,29 @@ describe("NAMEs being resold", () => {
     );
     const card = await screen.findByRole("link", { name: "Nacho.dcl.eth, 250 MANA" });
     expect(card).toHaveAttribute("href", `/shop/token/${NET.nameRegistrar}/1`);
-    expect(screen.getByText("Decentraland Name · Ethereum")).toBeVisible();
+    expect(within(card.closest("article")!).getByText("Decentraland Name")).toBeVisible();
+    expect(within(card.closest("article")!).getByText("250")).toBeVisible();
     const q = new URL(client.requests[0]!.url).searchParams;
     expect([q.get("category"), q.get("isOnSale")]).toEqual(["ens", "true"]);
-    expect(screen.getByText(/This is a resale: the seller is paid in MANA\./)).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/credit/i);
+  });
+
+  it("lists every NAME, on sale or not, once On Sale is switched off, and links the other categories", async () => {
+    const client = stubClient({ "GET /shop-api/v1/nfts": { body: { data: [nameResult("Nacho", { price: (250n * MANA).toString() })], total: 1 } } });
+    render(
+      <ShopHarness session="web3" path="/shop/names?section=resale" route="/shop/names">
+        <NamesHub client={client} />
+      </ShopHarness>,
+    );
+    await screen.findByRole("link", { name: "Nacho.dcl.eth, 250 MANA" });
+    const filters = screen.getByTestId("names-filters");
+    expect(within(filters).getByRole("link", { name: "Wearables" })).toHaveAttribute("href", "/shop/items?category=wearable");
+    expect(within(filters).getByRole("link", { name: "Lands" })).toHaveAttribute("href", "/shop/lands");
+    const onSale = within(filters).getByRole("switch", { name: "Only NAMEs on sale" });
+    expect(onSale).toBeChecked();
+    fireEvent.click(onSale);
+    await waitFor(() => expect(client.requests).toHaveLength(2));
+    expect(new URL(client.requests[1]!.url).searchParams.get("isOnSale")).toBeNull();
   });
 
   it("says the index is catching up instead of an empty market", async () => {

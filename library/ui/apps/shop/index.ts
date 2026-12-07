@@ -52,6 +52,23 @@ export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
 export { ShopNameCard } from './ui/ShopNameCard'
+export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
+export {
+  SHOP_NAMETAG_PLACEHOLDER,
+  ShopNamesHero,
+  ShopNametagPreview,
+  type ShopNamesHeroProps,
+  type ShopNametagPreviewProps
+} from './names/ShopNamesHero'
+export { ShopNamesWhy } from './names/ShopNamesWhy'
+export { ShopNameCardArt } from './names/ShopNameCardArt'
+export {
+  NAME_PRICE_SLIDER_MAX,
+  ShopNamesFilters,
+  namePriceAt,
+  namePricePosition,
+  type ShopNamesFiltersProps
+} from './names/ShopNamesFilters'
 export { ShopSellForm, ShopRemoveListingActions } from './ShopSellForm'
 export { ShopOutfitStudioList } from './ShopOutfitStudioList'
 export { ShopOutfitItemPicker } from './ShopOutfitItemPicker'

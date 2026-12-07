@@ -81,6 +81,8 @@ export type ShopCardProps = {
   badges?: ReactNode
   /** The price as the caller decided it: a `ShopCardPrice`, or the caller's own price line. */
   price?: ReactNode
+  /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
+  priceAlign?: 'start' | 'end'
   /** Shown in place of the creator, the label and the price while the card is hovered or holds focus. */
   actions?: ReactNode
   /** The item's page: the whole card links to it. */
@@ -146,6 +148,7 @@ export function ShopCard({
   creator,
   badges,
   price,
+  priceAlign = 'end',
   actions,
   href,
   linkLabel,
@@ -279,7 +282,11 @@ export function ShopCard({
             </span>
           </span>
         )}
-        <span className={styles.meta} data-chips={actions != null || undefined}>
+        <span
+          className={styles.meta}
+          data-chips={actions != null || undefined}
+          data-price-align={priceAlign === 'start' ? 'start' : undefined}
+        >
           <span className={styles.tags}>
             {rarity != null && (
               <span className={styles.rarity} title={rarityDescription}>

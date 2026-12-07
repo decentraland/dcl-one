@@ -345,6 +345,10 @@
     margin-left: auto;
   }
 
+  .meta[data-price-align='start'] > .price {
+    margin-left: 0;
+  }
+
   .tags {
     display: flex;
     align-items: center;
