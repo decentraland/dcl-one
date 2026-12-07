@@ -171,8 +171,8 @@
   .shop-lb__sidebar { flex-basis: 260px; width: 260px; }
 }
 
-@media (max-width: 768px) {
-  .shop-lb:not(.shop-lb--map) { padding: 16px var(--shop-gutter, 16px) 56px; }
+/* The sidebar turns into a sheet where the Shop filter bar offers its Filters button (ShopFilterBar, 900px). */
+@media (max-width: 900px) {
   .shop-lb__sidebar { display: none; }
   .shop-lb__sidebar.is-open {
     position: fixed;
@@ -208,6 +208,10 @@
     font-weight: 600;
     cursor: pointer;
   }
+}
+
+@media (max-width: 768px) {
+  .shop-lb:not(.shop-lb--map) { padding: 16px var(--shop-gutter, 16px) 56px; }
   .shop-lb-tools { width: 100%; }
   .shop-lb-search { flex: 1 1 auto; width: auto; min-width: 0; }
   .shop-lb--map { padding: 0 0 32px; }

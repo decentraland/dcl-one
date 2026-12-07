@@ -180,6 +180,58 @@ describe("/shop/lands", () => {
     noCredits();
   });
 
+  it.each([
+    ["from 0", "/shop/lands", "1"],
+    ["from 100 MANA", "/shop/lands?minPrice=100", "120"],
+  ])("moves the minimum price one step %s with the keyboard and asks the index for it", async (_from, path, expected) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" }) as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: String(Number(slider.value) + 1) } });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe(expected));
+  });
+
+  it("keeps a typed maximum price when the minimum handle moves, and a link's lone plaza maximum when its handle moves", async () => {
+    const client = renderLands("web3", "/shop/lands?maxPrice=5000000&maxDistanceToPlaza=5", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const low = screen.getByRole("slider", { name: "Minimum price" }) as HTMLInputElement;
+    fireEvent.change(low, { target: { value: String(Number(low.value) + 3) } });
+    fireEvent.pointerUp(low);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("minPrice")).toBe("3"));
+    expect(nftReads(client).at(-1)!.get("maxPrice")).toBe("5000000");
+    const far = screen.getByRole("slider", { name: "Maximum distance from a plaza" });
+    fireEvent.change(far, { target: { value: "7" } });
+    fireEvent.pointerUp(far);
+    await waitFor(() => expect(nftReads(client).at(-1)!.get("maxDistanceToPlaza")).toBe("7"));
+    expect(nftReads(client).at(-1)!.get("minDistanceToPlaza")).toBeNull();
+  });
+
+  it.each([
+    ["on Enter", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" })],
+    ["on leaving the field", (el: HTMLElement) => fireEvent.blur(el)],
+  ])("refuses a negative minimum price %s and shows the committed one again", async (_how, leave) => {
+    const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const reads = nftReads(client).length;
+    const min = screen.getByRole("spinbutton", { name: "Min price in MANA" });
+    fireEvent.change(min, { target: { value: "-1" } });
+    leave(min);
+    await waitFor(() => expect(min).toHaveValue(null));
+    expect(nftReads(client)).toHaveLength(reads);
+  });
+
+  it("clears only the chips' filters on Clear all, keeping the search, the sort and the owner scope", async () => {
+    const client = renderLands("web3", "/shop/lands?search=plaza&owned=true&section=estates&sortBy=name", { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const reads = nftReads(client).length;
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => expect(nftReads(client).length).toBeGreaterThan(reads));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("search"), q.get("sortBy"), q.get("isLand"), q.get("category")]).toEqual(["plaza", "name", "true", null]);
+    expect(q.get("owner")).not.toBeNull();
+  });
+
   it("offers Not for Sale, which asks the index for LAND with no open order and has no price filter", async () => {
     const client = renderLands("web3", "/shop/lands?minPrice=100", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");

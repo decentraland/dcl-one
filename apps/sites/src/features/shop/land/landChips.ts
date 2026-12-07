@@ -14,6 +14,23 @@ function rangeText(min: string, max: string, unit: string): string | null {
   return null;
 }
 
+/**
+ * What "Clear all" resets: every filter a chip stands for. The search, the sort (while it suits the status) and
+ * the owner scope are the query's context, so they stay.
+ */
+export const LAND_CHIP_RESET: Partial<LandFilters> = {
+  status: "all",
+  category: "land",
+  minPrice: "",
+  maxPrice: "",
+  minEstateSize: "",
+  maxEstateSize: "",
+  adjacentToRoad: false,
+  minDistanceToPlaza: "",
+  maxDistanceToPlaza: "",
+  rentalDays: [],
+};
+
 /** The results bar's chips (Figma `filter-chip`): one per active filter, each removing only its own. */
 export function landChips(f: LandFilters, remove: (patch: Partial<LandFilters>) => void): ShopFilterChip[] {
   const chips: ShopFilterChip[] = [];

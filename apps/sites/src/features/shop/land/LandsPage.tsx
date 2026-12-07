@@ -29,7 +29,7 @@ import {
 } from "@shop/land/api";
 import { landChainId } from "@/data/lib/shop/land-chain";
 import LandCard from "./LandCard";
-import { landChips } from "./landChips";
+import { LAND_CHIP_RESET, landChips } from "./landChips";
 import { daysByPeriod, PERIOD_LABEL, PERIOD_OPTIONS } from "@shop/land/rentalTerms";
 import LandManaModal from "./LandManaModal";
 import LandManaNotice from "./LandManaNotice";
@@ -118,7 +118,7 @@ function landsListingFilters(f: LandFilters, owner: string | null, page = 1): La
   return { ...f, owner, page, minEstateSize: f.minEstateSize || (f.category === "parcel" ? "" : "1") };
 }
 
-function useWide(query = "(min-width: 769px)"): boolean {
+function useWide(query = "(min-width: 901px)"): boolean {
   const [wide, setWide] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -352,7 +352,7 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
             loading={!listing.data && listing.status === "loading"}
             query={filters.search || undefined}
             chips={landChips(filters, update)}
-            onClearChips={clearFilters}
+            onClearChips={() => update(LAND_CHIP_RESET)}
             sort={filters.sort}
             sortOptions={landSortsFor(filters.status).map((key) => ({ key, label: LAND_SORT_LABEL[key] }))}
             onSort={(sort) => update({ sort: sort as LandFilters["sort"] })}

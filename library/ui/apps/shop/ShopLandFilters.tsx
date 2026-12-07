@@ -62,6 +62,10 @@ export type ShopLandFiltersProps = {
   rentalPeriods: readonly { days: number; label: string }[]
 }
 
+/** The amounts the LAND URL keeps: a MANA price (`12`, `0.5`, `.5`) and an estate size (`12`, `12.5`). */
+const MANA_AMOUNT = /^(\d+(\.\d*)?|\.\d+)$/
+const WHOLE_OR_DECIMAL = /^\d+(\.\d+)?$/
+
 const amount = (v: string) => {
   const n = Number(v)
   return v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null
@@ -76,11 +80,21 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
   const key = JSON.stringify([filters.minPrice, filters.maxPrice, filters.minEstateSize, filters.maxEstateSize])
   // Only a new committed bound (a URL change, a cleared chip) replaces what is being typed.
   useEffect(() => setDraft(filters), [key])
+  // A bound the URL would drop (a negative or malformed amount) is not sent: the field shows the committed one again.
+  const commitField = (name: RangeKey) => {
+    const typed = draft[name].trim()
+    if (typed === filters[name]) return
+    if (typed !== '' && !(name === 'minPrice' || name === 'maxPrice' ? MANA_AMOUNT : WHOLE_OR_DECIMAL).test(typed)) {
+      setDraft((d) => ({ ...d, [name]: filters[name] }))
+      return
+    }
+    onChange({ [name]: typed })
+  }
   const field = (name: RangeKey) => ({
     value: draft[name],
     onChange: (e: ChangeEvent<HTMLInputElement>) => setDraft((d) => ({ ...d, [name]: e.target.value })),
-    onBlur: () => draft[name] !== filters[name] && onChange({ [name]: draft[name] }),
-    onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && onChange({ [name]: draft[name] })
+    onBlur: () => commitField(name),
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => e.key === 'Enter' && commitField(name)
   })
 
   const pickType = (type: Exclude<ShopLandCategory, 'land'>, on: boolean) => onChange({ category: on ? type : 'land' })
@@ -116,7 +130,7 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
                   <InputWebCreatorTools className={styles.filter_price_field} label="Max" type="number" min="0" inputMode="decimal" aria-label="Max price in MANA" placeholder={LAND_PRICE_SLIDER_MAX.toLocaleString('en-US')} {...field('maxPrice')} />
                 </div>
               }
-              onCommit={(minPrice, maxPrice) => onChange({ minPrice, maxPrice })}
+              onCommit={onChange}
             />
           </ShopFilterSection>
           <hr className={styles.filter_divider} />
@@ -167,7 +181,7 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
               onChange(on ? { minDistanceToPlaza: String(PLAZA_DISTANCE_MIN), maxDistanceToPlaza: String(PLAZA_DISTANCE_MAX) } : { minDistanceToPlaza: '', maxDistanceToPlaza: '' })
             }
           />
-          {nearPlaza ? <PlazaDistance min={filters.minDistanceToPlaza} max={filters.maxDistanceToPlaza} onCommit={(minDistanceToPlaza, maxDistanceToPlaza) => onChange({ minDistanceToPlaza, maxDistanceToPlaza })} /> : null}
+          {nearPlaza ? <PlazaDistance min={filters.minDistanceToPlaza} max={filters.maxDistanceToPlaza} onCommit={onChange} /> : null}
         </div>
       </ShopFilterSection>
     </div>
@@ -188,36 +202,51 @@ function StatusRadios({ value, onChange }: { value: ShopLandStatus; onChange: (s
   )
 }
 
-/** Figma's price-range: the typed bounds over a 0 to 4,000,000 MANA slider, which commits on release. */
-function PriceRange({ min, max, inputs, onCommit }: { min: string; max: string; inputs: ReactNode; onCommit: (min: string, max: string) => void }) {
-  const committedMin = amount(min) ?? 0
-  const committedMax = amount(max) ?? LAND_PRICE_SLIDER_MAX
-  const [drag, setDrag] = useState<{ min?: number; max?: number }>({})
-  const low = drag.min ?? committedMin
-  const high = drag.max ?? committedMax
+/**
+ * Figma's price-range: the typed bounds over a 0 to 4,000,000 MANA slider, which commits on release. A move keeps
+ * the handle's position, and the release sends only the bound that moved: the other keeps its exact typed amount.
+ * A handle at an end is no bound.
+ */
+function PriceRange({
+  min,
+  max,
+  inputs,
+  onCommit
+}: {
+  min: string
+  max: string
+  inputs: ReactNode
+  onCommit: (patch: { minPrice?: string; maxPrice?: string }) => void
+}) {
+  const committedLow = landPriceToSliderPos(amount(min) ?? 0)
+  const committedHigh = landPriceToSliderPos(amount(max) ?? LAND_PRICE_SLIDER_MAX)
+  const [drag, setDrag] = useState<{ low?: number; high?: number }>({})
+  const lowPos = drag.low ?? committedLow
+  const highPos = drag.high ?? committedHigh
+  // A bound nobody moved shows its own amount, which may sit between two steps of the ladder.
+  const low = drag.low !== undefined ? landSliderPosToPrice(drag.low) : (amount(min) ?? 0)
+  const high = drag.high !== undefined ? landSliderPosToPrice(drag.high) : (amount(max) ?? LAND_PRICE_SLIDER_MAX)
   const commit = () => {
-    if (drag.min === undefined && drag.max === undefined) return
+    if (drag.low === undefined && drag.high === undefined) return
+    const patch: { minPrice?: string; maxPrice?: string } = {}
+    if (drag.low !== undefined) patch.minPrice = low > 0 ? String(low) : ''
+    if (drag.high !== undefined) patch.maxPrice = high < LAND_PRICE_SLIDER_MAX ? String(high) : ''
     setDrag({})
-    onCommit(low > 0 ? String(low) : '', high < LAND_PRICE_SLIDER_MAX ? String(high) : '')
+    onCommit(patch)
   }
   return (
     <>
       {inputs}
       <div className={styles.filter_slider}>
         <RangeSlider
-          low={landPriceToSliderPos(low)}
-          high={landPriceToSliderPos(high)}
+          low={lowPos}
+          high={highPos}
           max={LAND_PRICE_SLIDER_STEPS}
           lowLabel="Minimum price"
           highLabel="Maximum price"
           lowValueText={`${low.toLocaleString('en-US')} MANA`}
           highValueText={`${high.toLocaleString('en-US')} MANA`}
-          onChange={(handle, position) =>
-            setDrag((d) => {
-              if (handle === 'low') return { ...d, min: Math.min(landSliderPosToPrice(position), d.max ?? committedMax) }
-              return { ...d, max: Math.max(landSliderPosToPrice(position), d.min ?? committedMin) }
-            })
-          }
+          onChange={(handle, position) => setDrag((d) => (handle === 'low' ? { ...d, low: position } : { ...d, high: position }))}
           onCommit={commit}
         />
         <div className={styles.filter_range}>
@@ -235,8 +264,16 @@ function PriceRange({ min, max, inputs, onCommit }: { min: string; max: string; 
   )
 }
 
-/** Figma filter-location's "Distance from a plaza (in parcels)": a slider over the plaza distances. */
-function PlazaDistance({ min, max, onCommit }: { min: string; max: string; onCommit: (min: string, max: string) => void }) {
+/** Figma filter-location's "Distance from a plaza (in parcels)": a slider over the plaza distances, committing on release. */
+function PlazaDistance({
+  min,
+  max,
+  onCommit
+}: {
+  min: string
+  max: string
+  onCommit: (patch: { minDistanceToPlaza?: string; maxDistanceToPlaza?: string }) => void
+}) {
   const committedMin = amount(min) ?? PLAZA_DISTANCE_MIN
   const committedMax = amount(max) ?? PLAZA_DISTANCE_MAX
   const [drag, setDrag] = useState<{ min?: number; max?: number }>({})
@@ -259,10 +296,14 @@ function PlazaDistance({ min, max, onCommit }: { min: string; max: string; onCom
           lowValueText={`${low} parcels`}
           highValueText={`${high} parcels`}
           onChange={(handle, value) => setDrag((d) => (handle === 'low' ? { ...d, min: value } : { ...d, max: value }))}
+          // Only the bound that moved: a link with just a maximum gains no minimum.
           onCommit={() => {
             if (drag.min === undefined && drag.max === undefined) return
             setDrag({})
-            onCommit(String(low), String(high))
+            onCommit({
+              ...(drag.min !== undefined ? { minDistanceToPlaza: String(drag.min) } : {}),
+              ...(drag.max !== undefined ? { maxDistanceToPlaza: String(drag.max) } : {})
+            })
           }}
         />
         <div className={styles.filter_range}>
