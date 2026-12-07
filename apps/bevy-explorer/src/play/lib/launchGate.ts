@@ -18,6 +18,9 @@ interface Gate {
    *  the ENTRY url on first use — a later history.replaceState can't retire a warning. */
   read: (native: boolean) => string | null
   isTrusted: (value: string) => boolean
+  /** Whether the gate may not offer to stop asking about `value` (lib/launchAllowed.ts): the row
+   *  has no value of its own, or the Explorer ignores the one it has. Absent: it may. */
+  askEveryTime?: (value: string) => boolean
 }
 
 // Keyed by the table's param name (checked at module load).
@@ -45,6 +48,8 @@ const GATES: Record<string, Gate> = {
   gateway: {
     warning: gatewayLaunchWarning(GATEWAY),
     read: (native) => (native ? null : gatewayLaunchValue(new URLSearchParams(location.search).get('gateway'), GATEWAY)),
+    // a value the parse refused is ignored: continuing allows nothing, so there is nothing to remember
+    askEveryTime: () => GATEWAY == null,
     isTrusted: (value) => isTrustedGatewayLaunchValue(value, GATEWAY, BASE_DOMAIN, location.origin)
   },
   // Repoints every scene and asset fetch at one server while everything else looks normal.
@@ -124,7 +129,9 @@ GATES.sceneJs = {
   warning:
     'Runs every scene directly in the browser’s JavaScript engine, for debugging one, instead of inside the Explorer’s scene container. Scenes are less tightly confined there.',
   read: (native) => (native || !new URLSearchParams(location.search).has('sceneJs') ? null : 'on'),
-  isTrusted: () => false
+  isTrusted: () => false,
+  // it takes no value, so remembering it would cover the whole param
+  askEveryTime: () => true
 }
 
 /** The gated params whose entry-url value this front-end doesn't recognise. Empty = boot. */
@@ -133,7 +140,7 @@ export function untrustedLaunchParams({ native }: { native: boolean }): Untruste
   for (const [name, gate] of Object.entries(GATES)) {
     const value = gate.read(native)
     if (value == null || value === '' || gate.isTrusted(value)) continue
-    out.push({ name, value, warning: gate.warning })
+    out.push({ name, value, warning: gate.warning, canRemember: !(gate.askEveryTime?.(value) ?? false) })
   }
   return out
 }
