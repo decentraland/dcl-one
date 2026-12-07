@@ -29,7 +29,7 @@ pub const PROM_CLIENT_DEFAULT_BUCKETS: &[f64] = &[
     clippy::cast_precision_loss,
     reason = "counts and byte sizes are exact below 2^53 and only rounded above"
 )]
-pub(crate) fn metric_value(n: u64) -> f64 {
+pub fn metric_value(n: u64) -> f64 {
     n as f64
 }
 

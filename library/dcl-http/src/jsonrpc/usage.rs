@@ -133,7 +133,7 @@ fn distance(end: u64, cursor: i64) -> u64 {
     if cursor < 0 {
         end.saturating_add(1)
     } else {
-        end.saturating_sub(cursor as u64)
+        end.saturating_sub(cursor.unsigned_abs())
     }
 }
 
@@ -146,7 +146,7 @@ pub fn committed(component: &'static str, chain_id: i64, end: u64, cursor: i64) 
 pub fn backlog(component: &'static str, chain_id: i64, end: u64, cursor: i64) {
     BACKLOG
         .handle([component, network(chain_id)])
-        .set(distance(end, cursor) as f64);
+        .set(dcl_metrics::metric_value(distance(end, cursor)));
 }
 
 #[cfg(test)]
