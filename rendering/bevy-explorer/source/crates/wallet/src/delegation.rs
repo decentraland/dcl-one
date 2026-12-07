@@ -476,34 +476,6 @@ impl CreditsDelegations {
     }
 }
 
-/// True when a scene's signing request for `uri` is signed with a storage delegation: https at
-/// exactly the configured storage service's host and port. The hardcoded storage hosts never are:
-/// on a server the engine sends a scene's signed fetches to them itself.
-pub fn is_storage_request(uri: &http::Uri) -> bool {
-    is_storage_request_for(
-        uri,
-        &common::base_domain::service(common::base_domain::Service::Storage),
-    )
-}
-
-fn is_storage_request_for(uri: &http::Uri, storage: &str) -> bool {
-    fn https_origin(u: &http::Uri) -> Option<(String, u16)> {
-        if u.scheme_str() != Some("https") {
-            return None;
-        }
-        Some((u.host()?.to_lowercase(), u.port_u16().unwrap_or(443)))
-    }
-    let Some((host, port)) = https_origin(uri) else {
-        return false;
-    };
-    !STORAGE_HOSTS.contains(&host.as_str())
-        && storage
-            .parse::<http::Uri>()
-            .ok()
-            .and_then(|storage| https_origin(&storage))
-            == Some((host, port))
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -561,37 +533,6 @@ mod test {
         };
         assert!(delegations.get("bafkreitest").is_some());
         assert!(delegations.get("bafkreiother").is_none());
-    }
-
-    #[test]
-    fn storage_host_matching() {
-        let matches =
-            |uri: &str, storage: &str| is_storage_request_for(&uri.parse().unwrap(), storage);
-        let storage = "https://storage.example:8443";
-        assert!(matches("https://storage.example:8443/values/x", storage));
-        assert!(matches("https://STORAGE.example:8443/values/x", storage));
-        // port is part of the origin (default 443 when implicit), and https is not negotiable
-        assert!(!matches("https://storage.example/values/x", storage));
-        assert!(!matches("http://storage.example:8443/values/x", storage));
-        assert!(!matches(
-            "https://storage.example:8443.evil.com/values",
-            storage
-        ));
-        assert!(!matches(
-            "https://storage.example/values/x",
-            "http://storage.example"
-        ));
-        // the hardcoded hosts never get the delegation, not even as the storage service
-        for storage in [storage, "https://storage.decentraland.org"] {
-            assert!(!matches(
-                "https://storage.decentraland.org/values/x",
-                storage
-            ));
-            assert!(!matches(
-                "https://storage.decentraland.zone/values/x",
-                storage
-            ));
-        }
     }
 
     // throwaway key 1, whose address is 0x7e5f…5bdf

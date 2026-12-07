@@ -389,6 +389,117 @@ fn a_client_answers_scene_storage_unavailable_and_leaves_signed_fetches_alone() 
     ));
 }
 
+/// A scene's signing requests to the configured storage service, when that is not a hardcoded
+/// host, are signed as for any other host, with the engine wallet: never with the storage
+/// delegation, which only `~system/SceneStorage` and the hardcoded-host path use.
+#[test]
+fn signing_requests_to_the_configured_storage_service_get_no_delegation() {
+    use bevy::asset::io::memory::MemoryAssetReader;
+    use common::base_domain::{service, set_services, Service};
+
+    const STORAGE: &str = "https://storage.example";
+    set_services([(Service::Storage, STORAGE)]).unwrap();
+    assert_eq!(service(Service::Storage), STORAGE);
+
+    bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    let ipfs = ipfs::IpfsResource {
+        inner: std::sync::Arc::new(ipfs::IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader { root: default() }),
+            None,
+            default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        )),
+    };
+    ipfs.add_collection(
+        "scene".into(),
+        default(),
+        None,
+        Some(r#"{"main":"bin/index.js","scene":{"base":"0,0","parcels":["0,0"]}}"#.into()),
+    );
+    let mut engine = wallet::Wallet::default();
+    engine.finalize_as_guest_with_seed([9; 32]);
+    let mut profile = comms::profile::CurrentUserProfile::default();
+    profile.profile = Some(default());
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .add_event::<RpcCallEvent>()
+        .add_event::<system_bridge::SystemApi>()
+        .insert_resource(ipfs)
+        .insert_resource(engine)
+        .insert_resource(profile)
+        .insert_resource(StorageDelegations {
+            by_scene: std::collections::HashMap::from([("scene".to_owned(), delegation(i64::MAX))]),
+            fallback: None,
+        })
+        .init_resource::<common::structs::CurrentRealm>()
+        .init_resource::<comms::global_crdt::SceneRealms>()
+        .init_resource::<comms::ServerSceneRooms>()
+        .init_resource::<common::structs::PreviewMode>()
+        .add_systems(Update, crate::handle_sign_request);
+    let scene = app.world_mut().spawn_empty().id();
+    let origin = RpcOrigin::Scene {
+        entity: scene,
+        hash: "scene".into(),
+    };
+    let uri = format!("{STORAGE}/values/k");
+    let (response, get_headers) = RpcResultSender::channel();
+    app.world_mut().send_event(RpcCallEvent {
+        origin: origin.clone(),
+        call: RpcCall::SignRequest(common::rpc::SignRequest {
+            method: "GET".into(),
+            uri: uri.clone(),
+            body_hash: None,
+            response,
+        }),
+    });
+    let (response, signed_fetch_reply) = RpcResultSender::channel();
+    let mut request = signed_fetch(&uri, None);
+    request.response = response;
+    app.world_mut().send_event(RpcCallEvent {
+        origin,
+        call: RpcCall::SignedFetch(request),
+    });
+
+    let mut get_headers = Some(get_headers);
+    let mut signed_fetch_reply = Some(signed_fetch_reply);
+    let mut signed = Vec::new();
+    for _ in 0..500 {
+        app.update();
+        if let Some(Ok(answer)) = get_headers.as_mut().map(|rx| rx.try_recv()) {
+            signed.push(answer.unwrap());
+            get_headers = None;
+        }
+        if let Some(Ok(answer)) = signed_fetch_reply.as_mut().map(|rx| rx.try_recv()) {
+            let Ok(SignedFetchReply::Headers(headers)) = answer else {
+                panic!("signed, not sent: {answer:?}");
+            };
+            signed.push(headers);
+            signed_fetch_reply = None;
+        }
+        if get_headers.is_none() && signed_fetch_reply.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(signed.len(), 2, "both requests are signed");
+    for headers in signed {
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(given, _)| given.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(header("x-authoritative-scope"), None);
+        let meta: serde_json::Value =
+            serde_json::from_str(&header("x-identity-metadata").unwrap()).unwrap();
+        assert_eq!(meta["signer"], "decentraland-kernel-scene");
+        assert_eq!(meta["sceneId"], "scene");
+    }
+}
+
 // ---- the network boundary, against local listeners ----
 
 use std::{

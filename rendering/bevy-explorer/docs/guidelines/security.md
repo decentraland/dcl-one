@@ -235,11 +235,15 @@ exactly as the scene gave it, still percent-encoded.
 Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
 `signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
 (default port, no credentials) goes through the same path, with its scheme and host dropped, and
-its response is the `signedFetch` result. A path outside the storage routes is answered 404. A
-signing request (`getHeaders`) to those hosts is signed with the engine wallet, never the storage
-delegation. Clients sign and send every signed fetch as before. The V8 debugging runtime signs
-through the signing request only, so a server run with `--v8` does not reach storage through those
-hosts. This path can be removed once those scenes are rebuilt.
+its response is the `signedFetch` result. A path outside the storage routes is answered 404.
+Clients sign and send every signed fetch as before. The V8 debugging runtime signs through the
+signing request only, so a server run with `--v8` does not reach storage through those hosts.
+This path can be removed once those scenes are rebuilt.
+
+Scenes reach storage only through the engine: `~system/SceneStorage`, and on a server this
+compatibility path. No signing request is signed with the storage delegation, whatever its host,
+the configured storage service included: `getHeaders`, a `signedFetch` the engine does not send
+itself and the V8 debugging runtime's signing are signed as for any other host.
 
 ## Reviewing the scene sandbox
 

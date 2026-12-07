@@ -2574,7 +2574,8 @@ fn handle_sign_request(
         )>,
     >,
     wallet: Res<Wallet>,
-    // present only in the headless server binary; None everywhere else
+    // present only in the headless server binary, whose signed fetches to the hardcoded storage
+    // hosts `scene_storage` sends; never used to sign here
     delegations: Option<Res<wallet::delegation::StorageDelegations>>,
     realm: Res<CurrentRealm>,
     scene_realms: Res<comms::global_crdt::SceneRealms>,
@@ -2584,8 +2585,7 @@ fn handle_sign_request(
     ipfs: IpfsAssetServer,
 ) {
     for ev in events.read() {
-        // the requesting scene's hash: the engine builds the signed metadata from it, and it
-        // selects a per-scene storage delegation in server mode
+        // the requesting scene's hash: the engine builds the signed metadata from it
         if let (RpcOrigin::Scene { hash: scene, .. }, Some((method, uri, body_hash, response))) = (
             &ev.origin,
             signature_request(&ev.call, delegations.is_some() && server_mode()),
@@ -2598,40 +2598,6 @@ fn handle_sign_request(
                         continue;
                     }
                 };
-
-            // world-storage requests from a delegated scene are signed with the
-            // delegation's ephemeral key + scope header instead of the engine wallet
-            if let Some(delegation) = delegations
-                .as_ref()
-                .filter(|_| wallet::delegation::is_storage_request(&uri))
-                .and_then(|d| d.get(scene))
-                .filter(|d| {
-                    !d.is_expired(
-                        web_time::SystemTime::now()
-                            .duration_since(web_time::UNIX_EPOCH)
-                            .unwrap()
-                            .as_millis() as i64,
-                    )
-                })
-            {
-                let method = method.clone();
-                let meta = delegation.meta.clone();
-                let scope_header = delegation.scope_header.clone();
-                let ephemeral = delegation.wallet.clone();
-                let task = IoTaskPool::get().spawn_compat(async move {
-                    wallet::delegation::sign_delegated(
-                        &method,
-                        &uri,
-                        &ephemeral,
-                        &meta,
-                        hash_payload,
-                        &scope_header,
-                    )
-                    .await
-                });
-                tasks.push((response, task));
-                continue;
-            }
 
             let is_guest = match signed_fetch_is_guest(server_mode(), profile.profile.as_ref()) {
                 Ok(is_guest) => is_guest,
@@ -3669,11 +3635,8 @@ mod signed_fetch_body_tests {
         // a client's, and any other host's, are signed as before
         assert!(signature_request(&signed_fetch(storage), false).is_some());
         assert!(signature_request(&signed_fetch("https://api.example/values/k"), true).is_some());
-        // getHeaders is signed, and the hardcoded hosts never get the storage delegation
+        // getHeaders is signed
         assert!(signature_request(&get_headers, true).is_some());
-        assert!(!wallet::delegation::is_storage_request(
-            &storage.parse().unwrap()
-        ));
     }
     #[test]
     fn malformed_scene_body_hash_is_rejected() {
