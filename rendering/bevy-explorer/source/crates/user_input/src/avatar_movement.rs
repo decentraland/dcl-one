@@ -1320,12 +1320,22 @@ fn broadcast_movement_info(
     movement: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &MovementPeriod)>,
     time: Res<Time>,
+    mut movement_control: ResMut<EngineMovementControl>,
     mut buf: Local<Vec<u8>>,
 ) {
     let (maybe_locomotion, maybe_modifier) = active_components.single().unwrap_or_default();
 
     info.0.active_avatar_locomotion_settings = maybe_locomotion.map(|l| l.component.0.clone());
-    info.0.active_input_modifier = maybe_modifier.and_then(|l| l.component.0.clone());
+    // a console walk that ignores input modifiers runs: the movement scene, which applies the
+    // modifier, is told there is none until the walk ends
+    let ignore_modifier = std::mem::take(
+        &mut movement_control
+            .bypass_change_detection()
+            .ignore_input_modifier,
+    );
+    info.0.active_input_modifier = maybe_modifier
+        .and_then(|l| l.component.0.clone())
+        .filter(|_| !ignore_modifier);
     info.0.active_animation_state = feedback.state.as_ref().map(|s| AvatarAnimationState {
         src: s.src.clone(),
         r#loop: s.r#loop,

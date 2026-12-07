@@ -2846,6 +2846,12 @@ pub struct EngineMovementControl {
     /// an imposed orientation survives until the scene reads the new transform and
     /// echoes it back.
     pub accept_movement_after: f64,
+    /// A console walk that ignores input modifiers is running (`/walk_player_to
+    /// --ignore-input-modifiers`): the next `AvatarMovementInfo` broadcast sends the scenes no
+    /// `active_input_modifier`, so the movement scene walks as it would with none set. The walk sets
+    /// it each frame it runs and the broadcast clears it, as it does `walk_target`. Only an
+    /// engine-origin walk sets it: a scene's never does.
+    pub ignore_input_modifier: bool,
 }
 
 impl EngineMovementControl {

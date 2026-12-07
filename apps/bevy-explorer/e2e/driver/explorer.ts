@@ -1054,9 +1054,11 @@ export class Explorer {
     return until(() => this.worldState(), (state) => state.arrivals > before && state.inWorld, { timeoutMs, what })
   }
 
-  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m). */
-  async walkTo(x: number, y: number, z: number, timeoutS = 20): Promise<void> {
-    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}`)
+  /** Walk to a world position through the movement controller; resolves on arrival (0.5 m).
+   *  A scene's `InputModifier` that disables movement fails the walk, unless
+   *  `ignoreInputModifiers`: this walk then goes as though none were set. */
+  async walkTo(x: number, y: number, z: number, timeoutS = 20, options: { ignoreInputModifiers?: boolean } = {}): Promise<void> {
+    await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}${options.ignoreInputModifiers ? ' --ignore-input-modifiers' : ''}`)
   }
 
   /** Move straight to a world position (Decentraland coordinates) as a scene's `movePlayerTo`

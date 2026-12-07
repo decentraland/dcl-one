@@ -244,7 +244,10 @@ impl MoveWait {
 // --- /walk_player_to ---
 
 /// Walk the player to a DCL world-space position using the movement scene controller.
-/// Coordinates are in Decentraland world space (x right, y up, z forward).
+/// Coordinates are in Decentraland world space (x right, y up, z forward). A scene's InputModifier
+/// that disables movement stops the walk ("walk failed or timed out"); --ignore-input-modifiers
+/// walks as though none were set, for this walk only: while it runs, the scenes are sent no active
+/// input modifier
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/walk_player_to")]
 struct WalkPlayerToCommand {
@@ -257,6 +260,9 @@ struct WalkPlayerToCommand {
     /// Timeout in seconds before the walk is cancelled. Omit for no timeout.
     #[arg(allow_hyphen_values(true))]
     timeout: Option<f32>,
+    /// Walk as though the scene had set no InputModifier
+    #[arg(long)]
+    ignore_input_modifiers: bool,
 }
 
 fn walk_player_to_cmd(
@@ -271,6 +277,7 @@ fn walk_player_to_cmd(
             to,
             stop_threshold: 0.5,
             timeout: command.timeout,
+            ignore_input_modifiers: command.ignore_input_modifiers,
             response,
         }));
         let (x, y, z) = (command.x, command.y, command.z);
