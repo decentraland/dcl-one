@@ -16,6 +16,8 @@ const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\
 const BUSY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const UNAVAILABLE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+/// A body that stops before the length its headers promise.
+const CUT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nxx";
 
 struct Server(TcpListener);
 
@@ -258,6 +260,81 @@ async fn a_503_without_retry_after_is_retried_after_a_growing_wait() {
     })
     .await
     .expect("the 503 retries did not finish");
+}
+
+/// A connection that breaks mid-request fails every download on it at once, as a CDN that
+/// lost its origin does: each is asked for again after a growing wait.
+#[tokio::test]
+async fn a_broken_body_or_connection_is_asked_for_again_after_a_growing_wait() {
+    timeout(LIMIT, async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let (_reader, attempts) = DownloadReaders::first(&io.request_slots, None, None, None);
+        let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fetched = {
+            let io = io.clone();
+            let waits = waits.clone();
+            let request = io.client.get(server.url("flaky")).build().unwrap();
+            tokio::spawn(async move {
+                io.fetch_request_inner(
+                    attempts,
+                    request,
+                    &io.client,
+                    FetchPolicy {
+                        headers_timeout: LIMIT,
+                        idle_timeout: LIMIT,
+                        max_attempts: 4,
+                    },
+                    None,
+                    move |delay| {
+                        waits.lock_ignore_poison().push(delay);
+                        async {}
+                    },
+                )
+                .await
+            })
+        };
+
+        // a body cut short, a connection closed before any answer, a CDN without its origin
+        server.reply("flaky", CUT).await;
+        drop(server.next("flaky").await);
+        server
+            .reply("flaky", &status_only("520 Unknown Error"))
+            .await;
+        server.reply("flaky", OK).await;
+        assert!(matches!(fetched.await.unwrap(), Ok(response) if response.body == b"x"));
+        assert_eq!(
+            *waits.lock_ignore_poison(),
+            [500, 1000, 1500].map(Duration::from_millis)
+        );
+    })
+    .await
+    .expect("the broken attempts were not retried");
+}
+
+/// A failed body says what failed under reqwest's "error decoding response body".
+#[tokio::test]
+async fn a_body_error_names_its_sources() {
+    timeout(Duration::from_secs(30), async {
+        let io = ipfs();
+        let server = Server::start().await;
+        let download = asset(&io, &server, "cut", None);
+        for _ in 0..MAX_ATTEMPTS {
+            server.reply("cut", CUT).await;
+        }
+        let error = download
+            .await
+            .unwrap()
+            .err()
+            .expect("the body is cut short");
+        let error = error.to_string();
+        let (_, detail) = error
+            .split_once("body stream error: ")
+            .expect("a body stream error");
+        assert!(detail.contains(": "), "{detail}");
+    })
+    .await
+    .expect("the cut download did not fail");
 }
 
 #[tokio::test]
@@ -523,21 +600,33 @@ fn may_pass(error: AssetReaderError) -> bool {
 /// and serves the same file a moment later.
 #[tokio::test]
 async fn a_failed_download_says_whether_asking_again_may_pass() {
-    timeout(LIMIT, async {
+    // the 520 and the cut body are each asked for four times, after waits of 3 seconds in all
+    timeout(Duration::from_secs(30), async {
         let io = ipfs();
         let server = Server::start().await;
-        let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nxx".to_vec();
-        for (path, response, expected) in [
-            ("unknown", status_only("520 Unknown Error"), true),
-            ("internal", status_only("500 Internal Server Error"), true),
-            ("busy", status_only("429 Too Many Requests"), true),
-            ("forbidden", status_only("403 Forbidden"), true),
-            ("cut", cut, true),
-            ("missing", status_only("404 Not Found"), false),
-            ("gone", status_only("410 Gone"), false),
+        for (path, response, expected, attempts) in [
+            (
+                "unknown",
+                status_only("520 Unknown Error"),
+                true,
+                MAX_ATTEMPTS,
+            ),
+            (
+                "internal",
+                status_only("500 Internal Server Error"),
+                true,
+                1,
+            ),
+            ("busy", status_only("429 Too Many Requests"), true, 1),
+            ("forbidden", status_only("403 Forbidden"), true, 1),
+            ("cut", CUT.to_vec(), true, MAX_ATTEMPTS),
+            ("missing", status_only("404 Not Found"), false, 1),
+            ("gone", status_only("410 Gone"), false, 1),
         ] {
             let download = asset(&io, &server, path, None);
-            server.reply(path, &response).await;
+            for _ in 0..attempts {
+                server.reply(path, &response).await;
+            }
             let error = download.await.unwrap().err().expect(path);
             assert_eq!(may_pass(error), expected, "{path}");
         }
@@ -570,10 +659,10 @@ async fn a_repeat_of_a_failure_that_may_pass_may_pass() {
         let server = Server::start().await;
         let path = loopback_realm(&io, &server).await;
         let request = format!("contents/{MISSING}");
-        let unknown = status_only("520 Unknown Error");
+        let internal = status_only("500 Internal Server Error");
         let (first, ()) = tokio::join!(
             async { io.read(&path).await.map(|_| ()) },
-            server.reply(&request, &unknown)
+            server.reply(&request, &internal)
         );
         assert!(may_pass(first.unwrap_err()));
         let second = io.read(&path).await.map(|_| ()).unwrap_err();

@@ -75,8 +75,10 @@
 //! - 4 ([`EXIT_DOWNLOAD_FAILED`]), writing no file, when an avatar could not be drawn complete
 //!   and every failure is a file that could not be downloaded for a reason that may pass on a
 //!   later run: a connection error, a timeout or stall, a body that could not be read, any other
-//!   status (a 5xx, a 429). Stderr names them as for 3, with "could not be downloaded". A file a
-//!   glTF loader reads for itself (an external buffer) reports 3 whatever failed, since the
+//!   status (a 5xx, a 429). Stderr names them as for 3, with "could not be downloaded". Before a
+//!   download counts as failed the engine asks again, up to four attempts in all, for a body or
+//!   connection that broke mid-transfer, a 502 to 504 or 520 to 524, a timeout or a stall. A file
+//!   a glTF loader reads for itself (an external buffer) reports 3 whatever failed, since the
 //!   loader's error hides the download's.
 //!
 //!   For 3 and 4 the run ends at the first frame at which an avatar has failed, before a
