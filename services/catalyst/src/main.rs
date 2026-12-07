@@ -109,6 +109,44 @@ enum PostureCommand {
 
 #[derive(Subcommand)]
 enum ShopCommand {
+    /// Build the Account on-sale rows (the first build turns capture on) and
+    /// print the build's epoch. Reads keep using the exact reader until it is
+    /// activated.
+    AccountListingsBuild {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Serve Account on-sale pages from the rows of a finished build, and lift
+    /// a rollback's hold.
+    AccountListingsActivate {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long)]
+        epoch: i64,
+    },
+    /// Switch Account reads back to the exact reader and keep them there: the
+    /// index job keeps the rows built but serves them again only after
+    /// `account-listings-activate`. Capture continues.
+    AccountListingsRollback {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Stop capture and serving: the capture triggers and the commit phase do
+    /// nothing from the next commit on. Set ACCOUNT_LISTINGS=off on the index
+    /// role too, or its next pass builds again. Turning it on again takes a
+    /// build, which clears the rows.
+    AccountListingsStop {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Drop Account rows and offers expired before `now - margin`; reads at an
+    /// older clock use the exact reader.
+    AccountListingsPrune {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+        #[arg(long, default_value_t = 3600)]
+        margin_secs: i64,
+    },
     /// Move a chain notification producer's cursor (`shop.notification_cursor`)
     /// back, with its replay floor, so its next passes announce every sale,
     /// royalty, rental or transfer after that point again (runbook:
@@ -143,13 +181,34 @@ enum ShopCommand {
         /// cursor (`logs_after`); write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// The chain pair the node serves, which names the chains the walks
+        /// read when neither chain id is set.
+        #[arg(long, env = "ETH_NETWORK", default_value = "mainnet")]
+        eth_network: String,
         /// The chain the node's trade-events walk reads on each network, as
         /// it configures it: `--since` counts a trade_events history only
-        /// when it was proven on that chain.
-        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-        marketplace_index_chain_id_ethereum: i64,
-        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-        marketplace_index_chain_id_matic: i64,
+        /// when it was proven on that chain. Unset, the pair `--eth-network`
+        /// names, as the server resolves it.
+        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+        marketplace_index_chain_id_ethereum: Option<i64>,
+        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+        marketplace_index_chain_id_matic: Option<i64>,
+        /// Who ran it, recorded as the `ops.admin_audit` actor: the
+        /// operator's name, `$USER` when not given, `cli` when neither is set.
+        #[arg(long, env = "USER", hide_env_values = true)]
+        actor: Option<String>,
+    },
+    /// Replace the trades mirror's status counts (`GET /v1/trades-mirror`,
+    /// the rows of `shop.trades_count_deltas`) with an exact count of
+    /// `shop.trades`: the repair when they drifted (a counting trigger
+    /// dropped and recreated, a load with the triggers disabled). One
+    /// statement deletes the rows and counts the trades from one snapshot,
+    /// so a trade committed during it keeps its own row; writers are not
+    /// blocked, and the fold waits for it. Prints what it replaced and what
+    /// it wrote as JSON and records them in `ops.admin_audit` as `--actor`.
+    RecountTrades {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
         /// Who ran it, recorded as the `ops.admin_audit` actor: the
         /// operator's name, `$USER` when not given, `cli` when neither is set.
         #[arg(long, env = "USER", hide_env_values = true)]
@@ -631,12 +690,11 @@ fn check_posture(config: &Config) -> anyhow::Result<()> {
     posture::check(config, &|key: &str| std::env::var(key).ok())
 }
 
-/// `serve`'s config refusals: the shared posture checks, then the DCL NAME
-/// reader that world writes need (`index` takes no world writes).
+/// Checks Serve's configuration before initializing V8 or starting the runtime.
 fn serve_preflight(config: &Config, env: &posture::Lookup) -> anyhow::Result<()> {
     posture::check(config, env)?;
     posture::worlds_names_reader(config)?;
-    Ok(())
+    config.validate_serve_messaging()
 }
 
 #[allow(
@@ -694,7 +752,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if let Some(version) = done.released {
                 println!("schema migrate: released the database to version {version}");
             }
-            if done.is_empty() {
+            if done.is_empty() && done.invalid_kept.is_empty() {
                 println!("schema migrate: the database has every object of this binary's schema");
             } else {
                 if !done.steps.is_empty() {
@@ -706,6 +764,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 if !done.created.is_empty() {
                     println!("schema migrate: created {} object(s):", done.created.len());
                     for o in &done.created {
+                        println!("  {o}");
+                    }
+                }
+                if !done.built_concurrently.is_empty() {
+                    println!(
+                        "schema migrate: built {} index(es) concurrently:",
+                        done.built_concurrently.len()
+                    );
+                    for o in &done.built_concurrently {
+                        println!("  {o}");
+                    }
+                }
+                if !done.invalid_kept.is_empty() {
+                    println!(
+                        "schema migrate: left {} invalid index(es) as they are (a concurrent build by hand that \
+                         failed or still runs); drop each with DROP INDEX CONCURRENTLY once no build of it runs, \
+                         and the next run creates it:",
+                        done.invalid_kept.len()
+                    );
+                    for o in &done.invalid_kept {
                         println!("  {o}");
                     }
                 }
@@ -874,6 +952,71 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Shop {
+            command: ShopCommand::AccountListingsBuild { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let epoch = catalyst::shop::market::account_listing::build(&pool).await?;
+            println!("{epoch}");
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsActivate {
+                    database_url,
+                    epoch,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            catalyst::shop::market::account_listing::activate(&pool, epoch).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command: ShopCommand::AccountListingsRollback { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            catalyst::shop::market::account_listing::rollback(&pool).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command: ShopCommand::AccountListingsStop { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let stopped = catalyst::shop::market::account_listing::stop(&pool).await?;
+            println!(
+                "{}",
+                if stopped {
+                    "stopped"
+                } else {
+                    "already stopped"
+                }
+            );
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::AccountListingsPrune {
+                    database_url,
+                    margin_secs,
+                },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let before =
+                chrono::Utc::now().naive_utc() - chrono::Duration::seconds(margin_secs.max(0));
+            let pruned = catalyst::shop::market::account_listing::prune(&pool, before).await?;
+            println!("{pruned}");
+            Ok(())
+        }
+        Command::Shop {
             command:
                 ShopCommand::NoticeRewind {
                     database_url,
@@ -881,6 +1024,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     from_block,
                     since,
                     dry_run,
+                    eth_network,
                     marketplace_index_chain_id_ethereum,
                     marketplace_index_chain_id_matic,
                     actor,
@@ -910,11 +1054,39 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .unwrap_or("cli");
-            let trade_chains = (
+            let trade_chains = catalyst_config::config::index_chain_ids(
+                &eth_network,
                 marketplace_index_chain_id_ethereum,
                 marketplace_index_chain_id_matic,
             );
             let out = rewind(&pool, &producer, from, trade_chains, actor, dry_run).await?;
+            println!("{}", serde_json::to_string(&out)?);
+            Ok(())
+        }
+        Command::Shop {
+            command:
+                ShopCommand::RecountTrades {
+                    database_url,
+                    actor,
+                },
+        } => {
+            tracing_subscriber::fmt().with_target(false).init();
+            let pool = db::connect_pool(
+                &database_url,
+                &db::PoolSettings {
+                    max_connections: 1,
+                    ..Default::default()
+                },
+            )
+            .await
+            .context("connecting to DATABASE_URL")?;
+            db::bootstrap(&pool).await?;
+            let actor = actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .unwrap_or("cli");
+            let out = catalyst::shop::market::trades_count::recount(&pool, actor).await?;
             println!("{}", serde_json::to_string(&out)?);
             Ok(())
         }

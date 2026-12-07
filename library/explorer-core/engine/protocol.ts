@@ -27,6 +27,7 @@ import type {
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  FeatureFlag,
   ItemPurchaseItem,
   ItemPurchaseState,
   ShopRefusal,
@@ -132,7 +133,9 @@ export interface ChatBubbleTextRequest {
 
 /** Reload a scene: the one under the player (the `/reload` chat command), or `scene`, a live scene's
  *  hash such as a preview's scene id (the texture optimization toast's Reload). The scene runs the
- *  engine's `reload <hash>`, which drops the live scene as a preview file save does. */
+ *  engine's `reload <hash>`, which drops the live scene as a preview file save does. Outside a
+ *  preview, the scene under the player also puts the player back on its spawn point once it has
+ *  loaded again; a reload by `scene` moves nobody. */
 export interface ReloadSceneRequest {
   kind: 'reloadScene'
   scene?: string
@@ -324,6 +327,7 @@ export type PageToScene =
   | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | GetFeatureFlagsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -940,6 +944,8 @@ export interface MicMessage {
   sceneBlocked?: boolean
   /** Counts the mic opens the scene refused. */
   refusals?: number
+  /** A press of the mic key is holding the nearby mic open. */
+  keyHeld?: boolean
 }
 
 export interface SetMicRequest {
@@ -2134,6 +2140,25 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
+export type { FeatureFlag, FeatureFlagVariant, FeatureFlagPayload } from './generated'
+
+/** The named feature flags, as the engine has them after its `ff` launch overrides (page → scene).
+ *  Answered once the engine has read its flags. */
+export interface GetFeatureFlagsRequest {
+  kind: 'getFeatureFlags'
+  requestId: number
+  names: string[]
+}
+
+/** `flags` follows the order asked; a name the engine doesn't read is off with no variant, and so is
+ *  every flag when the engine's flags read failed. It is null when the engine could not answer (an
+ *  older engine without the call, or the call threw). */
+export interface FeatureFlagsMessage {
+  kind: 'featureFlags'
+  requestId: number
+  flags: FeatureFlag[] | null
+}
+
 /** Native only: the web page has nothing to close. */
 export interface QuitRequest {
   kind: 'quit'
@@ -2857,6 +2882,7 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
   /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }

@@ -200,7 +200,8 @@ describe('lobby controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Plaza' }))
     expect(track).toHaveBeenCalledWith('place_card_clicked', expect.objectContaining({ place_id: 'p', from_section: 'recent', source: 'lobby' }))
     const detail = within(screen.getByRole('dialog', { name: 'Plaza' }))
-    expect(detail.getByRole('tooltip')).toHaveTextContent('Sunset Set')
+    fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Sunset Set')
     fireEvent.click(detail.getByRole('button', { name: 'Jump in to Plaza' }))
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 3, y: 4 })
     expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining({ place_id: 'p', from_section: 'recent' }))
@@ -221,7 +222,7 @@ describe('lobby controls', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Places' }))
       const browser = within(await screen.findByRole('dialog', { name: 'Places' }))
       fireEvent.click(browser.getByRole('tab', { name: 'Recent' }))
-      fireEvent.click(await browser.findByRole('button', { name: /Public Plaza/ }))
+      fireEvent.click(await browser.findByRole('button', { name: 'Public Plaza' }))
       const detail = within(await screen.findByRole('dialog', { name: 'Public Plaza' }))
       fireEvent.click(detail.getByRole('button', { name: 'Jump in to Public Plaza' }))
 

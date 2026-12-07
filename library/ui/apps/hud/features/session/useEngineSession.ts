@@ -22,6 +22,7 @@ import type { FatalError } from '@explorer-core/features/error/fatalError'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
+import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './loadingTips'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
@@ -112,6 +113,7 @@ import type {
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
+  FeatureFlagsMessage,
   SignedPlace,
   HoverAction,
   MinimapRotation,
@@ -1092,7 +1094,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage | FeatureFlagsMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1279,6 +1281,9 @@ export interface EngineSession {
   /** The realm a HUD-requested travel is heading to, until the engine reports the outcome. The
    *  loader shows meanwhile. */
   travellingTo: string | null
+  /** The loading screen's tips the feature flags list; null until the engine answers, and when
+   *  the flags list none (the built-in tips show). */
+  loadingTips: LoadingTipAudiences | null
   /** Fatal engine error → full-screen error popup. 'launch' = boot panic (fatal), 'runtime' =
    *  post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
   fatalError: FatalError | null
@@ -1322,7 +1327,14 @@ export interface EngineSession {
   /** The portable experiences running beside the scene (smart wearables, scene-spawned portables). */
   portables: PortablesState
   editor: EditorHostState
-  mic: { enabled: boolean; available: boolean; sceneBlocked: boolean; refusals: number; toggle: () => void }
+  mic: {
+    enabled: boolean
+    available: boolean
+    sceneBlocked: boolean
+    refusals: number
+    keyHeld: boolean
+    toggle: () => void
+  }
   /** Saved mutes for nearby voice: lowercased addresses the user hushed, kept per account by the engine. */
   nearbyMutes: { muted: ReadonlySet<string>; set: (address: string, muted: boolean) => void }
   /** Private calls and community streams. */
@@ -1758,7 +1770,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [skyboxSceneLocked, setSkyboxSceneLocked] = useState(false)
   const [emotes, setEmotes] = useState<Emote[]>([])
   const [emotesOpen, setEmotesOpen] = useState(false)
-  const [mic, setMic] = useState({ enabled: false, available: false, sceneBlocked: false, refusals: 0 })
+  const [mic, setMic] = useState({ enabled: false, available: false, sceneBlocked: false, refusals: 0, keyHeld: false })
   const [voiceChatState, setVoiceChatState] = useState<VoiceChatState | null>(null)
   const [activeVoiceChats, setActiveVoiceChats] = useState<ActiveCommunityVoiceChat[]>([])
   const [activeVoiceChatsLoaded, setActiveVoiceChatsLoaded] = useState(false)
@@ -2459,7 +2471,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'mic':
-          setMic((m) => ({ enabled: msg.enabled, available: msg.available, sceneBlocked: msg.sceneBlocked === true, refusals: msg.refusals ?? m.refusals }))
+          setMic((m) => ({ enabled: msg.enabled, available: msg.available, sceneBlocked: msg.sceneBlocked === true, refusals: msg.refusals ?? m.refusals, keyHeld: msg.keyHeld === true }))
           break
         case 'nearbyMutes':
           applyNearbyMuted(new Set(msg.addresses.map((a) => a.toLowerCase())))
@@ -2996,7 +3008,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
-        case 'giftingPage': {
+        case 'giftingPage':
+        case 'featureFlags': {
           const resolve = bridgePendingRef.current.get(msg.requestId)
           bridgePendingRef.current.delete(msg.requestId)
           resolve?.(msg)
@@ -3909,6 +3922,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [bridgeCall]
   )
+  // The tips the feature flags list, asked once the bridge scene can answer. The engine answers once
+  // its flags are read, so the first loading screen may show the built-in tips.
+  const [loadingTips, setLoadingTips] = useState<LoadingTipAudiences | null>(null)
+  useEffect(() => {
+    if (!bridgeAnswered) return
+    let live = true
+    const names = [LOADING_TIPS_FLAG]
+    void bridgeCall('featureFlags', (requestId) => ({ kind: 'getFeatureFlags', requestId, names })).then((msg) => {
+      const tips = flaggedTips(msg?.flags?.find((flag) => flag.name === LOADING_TIPS_FLAG))
+      if (live && tips != null) setLoadingTips(tips)
+    })
+    return () => {
+      live = false
+    }
+  }, [bridgeAnswered, bridgeCall])
   const loadGalleryWearables = useCallback(
     async (urns: string[]): Promise<Wearable[] | null> => {
       const msg = await bridgeCall('galleryWearables', (requestId) => ({ kind: 'getGalleryWearables', requestId, urns }))
@@ -5952,6 +5980,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     dismissTravelError,
     platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel, confirmed: banConfirmed, recheck: recheckPlatformBan },
     travellingTo,
+    loadingTips,
     fatalError,
     reload: () => location.reload(),
     dismissFatal: () => {
@@ -6095,7 +6124,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
     editor: { mode: editorMode, setMode: setEditorMode },
-    mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, toggle: toggleMic },
+    mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
     nearbyMutes: { muted: nearbyMuted, set: setNearbyMute },
     voiceChat: { state: voiceChatState, active: activeVoiceChats, activeLoaded: activeVoiceChatsLoaded, scene: sceneVoiceChat, guest: profile?.isGuest === true, act: voiceChatAct },
     nav,
