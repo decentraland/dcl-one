@@ -1664,10 +1664,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   unity-explorer's slide events, with no least interval and off the ground. The marks count from
   where the clip starts, as the steps' do: Slide takes over part way, from the fall loop's
   normalized time, so its first sound is the next mark after that start, and the mark at frame 0
-  sounds as the clip loops. Kept difference: the sounds follow the one clip the fall state plays
-  (see "Sliding down a steep face plays one clip instead of weights" above), so they start once
-  the slide blend reaches 0.6 and stop below 0.4, where unity-explorer weighs Slide against the
-  fall loop.
+  sounds as the clip loops. A fall state plays Slide (see "Sliding down a steep face plays one
+  clip instead of weights" above) from its start when it starts at a slide blend of 0.5 or more,
+  as after the avatar stuck on a face slips; otherwise once the blend reaches 0.6 while it falls.
+  Slide gives way to the fall loop once the blend drops below 0.4. Kept differences:
+  - unity-explorer's Down and Long Fall trees hold Slide at a `SlideBlend` of 1, and its
+    animator is expected to fire Slide's events at any weight above 0 (not checked in a running
+    client). Its slide sounds would then start as the blend leaves 0 and stop as it returns to
+    0. Here the blend moves 7 a second, so the sounds start about 0.09 s later (the climb to 0.6)
+    and stop about 0.06 s sooner (the fall from 0.4), about 0.14 s less in all, and a touch of
+    the face too short for the blend to reach 0.6 sounds nothing.
+  - While Long Fall's tree weighs Slide in part, unity-explorer plays the tree at a pace between
+    the long fall loop's 48 frames and Slide's 40, so its marks come further apart. Here Slide
+    always plays at its own pace.
+  - On the tick the scene turns back to the fall loop, the engine's report is still of Slide's
+    last frame, and a mark Slide crossed in that frame does not sound, as a step's mark does not
+    on the tick its clip gives way.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1862,8 +1874,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
   a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
   and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
-  only by its file, so it cannot tell a glider or slide sound from a step. This holds until the volume is a protocol field
-  beside `MovementAnimation.sounds`, which the scene sets per sound.
+  only by its file, so it cannot tell a glider or slide sound from a step. This holds until the
+  volume is a protocol field beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
   unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
   32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
