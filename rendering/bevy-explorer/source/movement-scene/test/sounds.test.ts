@@ -298,11 +298,12 @@ test('a switch of gait clip steps only once the new clip crosses a mark, while t
 })
 
 test('a gait clip resumed after a pose without marks counts from its start, not from where it was left', () => {
-  // the walk is left past its second mark for an idle, then resumed with no start; the engine's first report of it comes
+  // the walk is tracked from clearly past its second mark (the first report is past it, so no step is heard), left for an idle,
+  // then resumed with no start; the engine's first report of it comes
   // late (a low frame rate), past both marks: the steps are those crossed from the clip's start, not from the old time
   const walk = CHARACTER_ANIMATOR.clips[LOCOMOTION.walk].length
   const [first, second] = FOOT_DOWN[LOCOMOTION.walk]
-  const left = second + DT
+  const left = second + 2 * DT
   const late = second + 3 * DT
   const sounds = new AvatarSounds()
   const gaitPose = { state: 'Movement', scene: 'locomotion', speed: 1, loop: true, blend: 0, entered: false }
@@ -316,8 +317,8 @@ test('a gait clip resumed after a pose without marks counts from its start, not 
     }).map(name)
   }
   const report = (playbackTime: number): PlayedClip => ({ src: LOCOMOTION.walk, speed: 1, playbackTime, duration: walk })
-  // the walk tracked up to just past its second mark, then an idle, then the walk again before the engine reports it
-  tick(gaitPose, report(left - DT))
+  // the walk tracked past its second mark, then an idle, then the walk again before the engine reports it
+  tick(gaitPose, report(second + DT))
   tick(gaitPose, report(left))
   tick(idlePose, undefined)
   assert.deepEqual(tick(gaitPose, undefined), [])
