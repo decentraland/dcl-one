@@ -8474,6 +8474,51 @@ builder (`market::items::build_items_query`).
   item order, compared by the value its credit price comes from: the
   USD-pegged amount, or the MANA amount at the read's rate. Ties go to the
   newest. The other readers keep the newest open order by id.
+- **The open item orders, read once:** some `/v3/catalog/items` pages need
+  the open order of more items than they show. These are the price sorts,
+  `isOnSale`, a price range in credits or in MANA, and the search relevance,
+  which `/v1/search`'s items section reads too. For them, a lateral per
+  item would verify every filtered item's orders before the LIMIT.
+  Instead the read runs up to three statements on its snapshot, at its clock
+  and trades floor (`items::items_rows`):
+  1. **The winners:** each item key's order, as the lateral picks it, from
+     the item orders of `unified_trades` (`DISTINCT ON` in the same order).
+     The statement doesn't read the item, so a sold-out or unapproved item
+     keeps its order.
+  2. **The page:** it joins the winners on the item's key, from bound
+     arrays.
+  3. **The total:** run when the page is full and a predicate reads the
+     order.
+
+  The winners' statement is prepared once. The page and the total are
+  unnamed, so each is planned for its own arrays; a generic plan would take
+  them for 10 rows.
+
+  The page and the total run with nested loops off (`SET LOCAL
+  enable_nestloop = off`), set back to the default after each
+  (`items::fetch_items`). A page that walks an index to its LIMIT expects
+  to stop early. Custom plan or generic, the planner then puts the winners
+  on a Nested Loop's inner side and scans all of them again for each item
+  it walks. Under a price range few items meet, that is every item times
+  every winner. Hashed, a walked item is one probe, and each statement
+  reads `shop.items` and `shop.collections` once.
+
+  The other pages stop at their LIMIT after one lateral per row, and keep
+  it: newest, name, `ids=`, and one contract with one item id.
+- **Known limit:** each such request re-verifies every open item order, and
+  its page and total read every filtered item.
+  - **Warm:** on the development deployment (2026-12-07) the winners cost
+    1,485 orders, 24,186 buffers and about 70 ms. A page or a total then
+    reads at most about 2,970 buffers, both tables whole, in 15–125 ms.
+  - **Cold:** the winners' rows span about 5,000 pages, past a second at
+    that deployment's random-read cost. They stay cached only while the
+    grouped on-sale reads verify the same trades on every request. The
+    page's and the total's reads are sequential scans.
+  - **When to revisit:** the winners pass 100,000 buffers, or a page or a
+    total takes more than 250 ms warm. In `pg_stat_statements`, the winners'
+    statement starts `WITH unified_trade_cursors` and selects
+    `DISTINCT ON (lower(u.network)`.
+  - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:

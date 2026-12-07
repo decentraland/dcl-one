@@ -600,6 +600,11 @@ impl Builder {
         self.args.add(v.to_vec()).expect("add string[] arg");
         self.placeholder()
     }
+    /// A `text[]` whose elements may be NULL.
+    pub fn bind_opt_strings(&mut self, v: &[Option<String>]) -> String {
+        self.args.add(v.to_vec()).expect("add string[] arg");
+        self.placeholder()
+    }
     pub fn bind_bool(&mut self, v: bool) -> String {
         self.args.add(v).expect("add bool arg");
         self.placeholder()

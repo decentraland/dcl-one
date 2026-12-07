@@ -2502,3 +2502,75 @@ Over all 498,165 events with no statistics, the planner chose merge joins (5.4 s
 The generic plan scans the whole log. On the copy, with no estate event past the bound, it read 15,688 buffers in 40 ms, against 3 planned for its value.
 
 **After.** To be measured after the deploy with `pg_stat_statements`: the ANALYZE's calls per hour and its disk reads.
+
+## Items grid winners (2026-12-07)
+
+`/v3/catalog/items` and `/v1/search`'s items section on the development deployment (PostgreSQL 18.6), read-only and warm. The catalogue held:
+- 12,587 items (2,253 pages) over 6,298 collections (712 pages);
+- 1,485 open item orders, the winners of 684 items.
+
+**Method.**
+- Each request's statements were rendered from the route's builders, in two forms:
+  - today's, a lateral per item;
+  - this build's: the winners, then the page and the total over them.
+- Both forms ran on one `REPEATABLE READ` snapshot, at one clock and a rate of 0.1, and their outputs were compared byte for byte:
+  - 40 of 40 statements identical;
+  - 28 of 28 again with nested loops on and off.
+- Today's figures come from `pg_stat_statements` around single route calls, or from the rendered statement under `EXPLAIN (ANALYZE, BUFFERS)`.
+
+**The winners**, once per routed request: 24,186 buffers, 68–98 ms (69 ms typical).
+
+**Pages and totals.** This build's figures leave out the winners. Buffers are shared hits; nothing was read from disk.
+
+| Request | Today: page | Today: total | This build: page | This build: total |
+| --- | ---: | ---: | ---: | ---: |
+| wearables, cheapest | 17,872 ms, 2.18 M (the route answered 503) | 11 ms, 2,253 | 60–90 ms, 2,968 | 9.1 ms, 2,253 |
+| upper body, cheapest | 4,116 ms, 615,414 | 7.0 ms, 2,253 | 30.5 ms, 2,965 | 7.2 ms, 2,253 |
+| emotes, cheapest | 1,408 ms, 208,861 | 6.4 ms, 2,253 | 18.5 ms, 2,965 | 6.5 ms, 2,253 |
+| wearables, not for sale | 37.1 ms, 3,774 | 17,261 ms, 2,159,409 | 50–88 ms, 2,965 | 29–51 ms, 2,965 |
+| emotes, not for sale | 77 ms, 7,825 | 1,544 ms, 208,154 | 16.1 ms, 2,965 | 14.5 ms, 2,965 |
+| wearables on sale, newest | 82.9 ms, 10,263 | 14,469 ms, 1,723,502 | 40–53 ms, 2,968 | 26.7 ms, 2,965 |
+| credits 1–500, cheapest | 18,885 ms, 2,381,871 | 19,714 ms, 2,364,586 | 65.2 ms, 2,968 | 37.1 ms, 2,965 |
+| credits from 10, newest | 118.7 ms, 8,617 | 19,004 ms, 2,364,586 | 48–122 ms, 2,968 | 33.2 ms, 2,965 |
+| credits from 100,000, newest | 19,347 ms, 2,387,050 | not run | 44.4 ms, 2,965 | 32.5 ms, 2,965 |
+| wearables, credits up to 200, most expensive | 17,456 ms, 2,175,405 | 17,456 ms, 2,159,409 | 52.5 ms, 2,968 | 33.8 ms, 2,965 |
+| search "hat", relevance | 831 ms, 112,346 | 34.6 ms, 2,965 | 52.1 ms, 2,968 | 36.8 ms, 2,965 |
+| `/v1/search` "hat" | 958.6 ms, 112,366 | none | 50.9 ms, 2,968 | none |
+| one creator (869 items), cheapest | 1,992 ms, 217,626 | 0.8 ms, 281 | 12.0 ms, 999 | 0.9 ms, 281 |
+| one creator, not for sale | 100.8 ms, 11,414 | 1,967 ms, 215,940 | 10.4 ms, 999 | 9.0 ms, 999 |
+
+A total that doesn't read the order, as under the price sorts and the search, is today's statement, unchanged. Newest and name without an order filter keep today's page and total byte for byte. On this catalogue those were:
+- all items, newest: 13.6 ms and 7.9 ms;
+- wearables, newest: 15.0 ms and 8.8 ms;
+- wearables, name: 78 ms and 8.9 ms.
+
+**Nested loops.** With nested loops on, a page that walks the newest index to its LIMIT nests the winners, in the custom plan as in the generic one, and scans all 684 again for each item it walks:
+
+| Page | Nested loops on | Off |
+| --- | ---: | ---: |
+| credits from 100,000, newest (34 rows) | 2,808 ms, 43,231 buffers, the winners scanned 11,897 times | 44.4 ms, 2,965 |
+| credits from 10, newest | 108.9 ms, 700 buffers, 265 times | 48–122 ms, 2,968 |
+| wearables on sale, newest | 45.4 ms, 541 buffers, 128 times | 40–53 ms, 2,968 |
+| wearables, not for sale | 25.7 ms, 304 buffers, 70 times | 50–88 ms, 2,965 |
+
+The cost on: every walked item times every winner. The cost off: one hash of the winners, one pass over each table. Every other routed statement hashes either way, with the same plan and buffers.
+
+**Cold.** The winners' rows span 2,672 heap pages:
+
+| Table | Pages |
+| --- | ---: |
+| trades | 698 |
+| trade_assets | 524 |
+| items | 470 |
+| collections | 354 |
+| trade_chain_state | 328 |
+| trade_assets_erc20 | 254 |
+| trade_assets_item | 44 |
+
+Their index probes add about 2,080 leaf pages, at most 2,640. At this deployment's random-read cost (about 0.33 ms a page), that is 1.6–1.75 s if nothing is cached. It stays cached while the grouped on-sale reads verify the same trades on every grid and rail request. A page or a total adds two sequential scans, about 2,965 pages.
+
+**When to revisit:** the winners pass 100,000 buffers (about 6,000 open item orders), or a page or a total takes more than 250 ms warm.
+
+**After the deploy, in `pg_stat_statements`:**
+- The winners' statement starts `WITH unified_trade_cursors` and selects `DISTINCT ON (lower(u.network)`.
+- The routed pages and totals start `WITH item_trades AS (SELECT * FROM unnest(`, and get new query identifiers.
