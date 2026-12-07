@@ -11,6 +11,7 @@
 //! used to reach the server; nothing is written.
 #![allow(clippy::unwrap_used, reason = "test support")]
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,15 +47,27 @@ enum Server {
 }
 
 impl Server {
-    fn of(options: &PgConnectOptions) -> Self {
+    /// The address sqlx itself connects to: the socket when there is one, else
+    /// `hostaddr` when it is set, else the host.
+    fn of(options: &PgConnectOptions, hostaddr: Option<IpAddr>) -> Self {
         let port = options.get_port();
-        let dir = options.get_socket().cloned().or_else(|| {
-            let host = options.get_host();
-            host.starts_with('/').then(|| PathBuf::from(host))
-        });
-        match dir {
-            Some(dir) => Self::Socket(dir.join(format!(".s.PGSQL.{port}"))),
-            None => Self::Tcp(options.get_host().to_owned(), port),
+        let host = options.get_host();
+        let dir = options
+            .get_socket()
+            .cloned()
+            .or_else(|| host.starts_with('/').then(|| PathBuf::from(host)));
+        match (dir, hostaddr) {
+            (Some(dir), _) => Self::Socket(dir.join(format!(".s.PGSQL.{port}"))),
+            (None, Some(addr)) => Self::Tcp(addr.to_string(), port),
+            // `get_host()` keeps an IPv6 literal's brackets, which name no
+            // address to `TcpStream::connect`.
+            (None, None) => {
+                let host = host
+                    .strip_prefix('[')
+                    .and_then(|inner| inner.strip_suffix(']'))
+                    .unwrap_or(host);
+                Self::Tcp(host.to_owned(), port)
+            }
         }
     }
 
@@ -182,6 +195,21 @@ fn message_len(bytes: &[u8]) -> Option<usize> {
     (bytes.len() >= len).then_some(len)
 }
 
+/// The address sqlx connects to in place of the host, if any: the URL's last
+/// `hostaddr`, else `PGHOSTADDR`, read the way sqlx reads them. sqlx 0.9.1 has
+/// no getter for it.
+fn hostaddr(url: &url::Url) -> Option<IpAddr> {
+    url.query_pairs()
+        .filter(|(key, _)| key == "hostaddr")
+        .last()
+        .map(|(_, value)| value.parse().unwrap())
+        .or_else(|| {
+            std::env::var("PGHOSTADDR")
+                .ok()
+                .and_then(|value| value.parse().ok())
+        })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_begin_cancelled_mid_round_trip_leaves_no_transaction_behind() {
     let url = match std::env::var("CATALYST_TEST_DATABASE_URL") {
@@ -197,14 +225,16 @@ async fn a_begin_cancelled_mid_round_trip_leaves_no_transaction_behind() {
         .connect_with(options.clone().database("postgres"))
         .await
         .unwrap();
-    let relay = HoldingRelay::start(Server::of(&options)).await;
+    let mut through = url::Url::parse(&url).unwrap();
+    let relay = HoldingRelay::start(Server::of(&options, hostaddr(&through))).await;
 
     // The node's own pool, with one connection, reached through the relay.
-    let mut through = url::Url::parse(&url).unwrap();
     through.set_host(Some("127.0.0.1")).unwrap();
     through.set_port(Some(relay.port)).unwrap();
     through.set_path("/postgres");
-    // The relay speaks plain TCP; every other connection parameter stays.
+    // The relay speaks plain TCP on 127.0.0.1. `hostaddr` is pinned to it, so a
+    // PGHOSTADDR in the environment cannot send the pool past the relay. Every
+    // other connection parameter stays.
     let kept: Vec<(String, String)> = through
         .query_pairs()
         .filter(|(key, _)| !matches!(&**key, "host" | "hostaddr" | "port" | "dbname" | "sslmode"))
@@ -214,6 +244,7 @@ async fn a_begin_cancelled_mid_round_trip_leaves_no_transaction_behind() {
         .query_pairs_mut()
         .clear()
         .extend_pairs(kept)
+        .append_pair("hostaddr", "127.0.0.1")
         .append_pair("sslmode", "disable");
     let settings = PoolSettings {
         max_connections: 1,
