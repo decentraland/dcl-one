@@ -278,3 +278,11 @@
   height: 40px;
 }
 
+.shareMenu {
+  position: fixed;
+  top: var(--menu-top);
+  left: var(--menu-left);
+  width: 180px;
+  transform: scale(var(--ui-scale));
+  transform-origin: top left;
+}

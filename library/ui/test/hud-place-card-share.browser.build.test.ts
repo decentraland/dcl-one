@@ -107,10 +107,17 @@ describe('when Share opens from a Places card in the right-most column', () => {
         "(()=>{const r=document.querySelector('[role=menuitem]').getBoundingClientRect();return{x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()"
       )
       await moveTo(row)
+      // Neither the pointer nor the focus is in the card any more: only the open menu keeps its actions shown.
+      expect(
+        await evaluate<{ hovered: boolean; focused: boolean }>(
+          `(()=>{const card=document.querySelector('#card');return{hovered:card.matches(':hover'),focused:card.contains(document.activeElement)}})()`
+        )
+      ).toEqual({ hovered: false, focused: false })
       expect(await cover()).toBe(revealed)
       expect(await menu()).not.toBeNull()
 
-      // A press outside closes the menu; away from the card, the card rests again.
+      // A press outside closes the menu and gives the focus back to Share, which keeps the actions shown as a
+      // keyboard focus does; once the focus leaves the card, it rests again.
       await moveTo({ x: 10, y: 890 })
       for (const type of ['mousePressed', 'mouseReleased'])
         await browser.session.send('Input.dispatchMouseEvent', {
@@ -122,6 +129,13 @@ describe('when Share opens from a Places card in the right-most column', () => {
         })
       await settle()
       expect(await menu()).toBeNull()
+      expect(
+        await evaluate<{ expanded: string | null; focused: boolean }>(
+          `(()=>{const share=document.querySelector(${JSON.stringify(SHARE)});return{expanded:share.getAttribute('aria-expanded'),focused:document.activeElement===share}})()`
+        )
+      ).toEqual({ expanded: 'false', focused: true })
+      await evaluate('document.activeElement.blur()')
+      await settle()
       expect(await cover()).toBe(rest)
     },
     TIMEOUT
