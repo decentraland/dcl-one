@@ -967,19 +967,26 @@ mod tests {
         );
         assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::AreasOf(other));
 
+        // the place refuses the local player: the remote player standing there, inside only
+        // `other`'s area, is hidden for a reason beyond that area; the local player keeps it
+        admission(&mut app, true);
+        assert!(hidden(&app, remote));
+        assert_eq!(hide_avatar_reason(&app, remote), AvatarHiddenBy::Other);
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
+        assert_eq!(
+            hide_avatar_reason(&app, local),
+            AvatarHiddenBy::AreasOf(other)
+        );
+
+        // admitted again, `other`'s area is the reason once more
+        admission(&mut app, false);
+        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::AreasOf(other));
+
         hide_avatars_from(&mut app, banned);
         for player in [local, remote] {
             assert_eq!(hide_avatar_reason(&app, player), AvatarHiddenBy::Other);
         }
         assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
-
-        // the place refuses the local player: the remote player standing there is hidden by
-        // the refusal, by no scene's area
-        admission(&mut app, true);
-        assert!(hidden(&app, remote));
-        assert_eq!(hide_avatar_reason(&app, remote), AvatarHiddenBy::Other);
-        assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
-        assert_eq!(hide_avatar_reason(&app, local), AvatarHiddenBy::Other);
     }
 
     /// The two systems on a player standing in the parcel scene, a step from the neighbour's
