@@ -23,8 +23,7 @@ import {
   VALIDATOR_REVIEWER
 } from '@/data/lib/creators/curation'
 import { formatTimeAgo } from '@/data/lib/creators/time'
-import { cx } from '@/data/lib/creators/cx'
-import styles from './CurationRow.module.css'
+import { CurationRowView } from '@dcl/one-ui'
 
 type Props = {
   collection: Collection
@@ -60,124 +59,51 @@ export function CurationRow({ collection, curation, address, onAssign }: Props) 
   const assignee = curation?.assignee ?? null
   const canAssign = canEditAssignee(collection, curation)
 
+  const itemCount = t('collections_page.item_count', { count: collection.itemCount })
+  const subtitle = isLinkedCollection(collection) ? `${itemCount} · ${t('collection_status.linked')}` : itemCount
   return (
-    <article
-      className={styles.row}
-      data-testid="curation-row"
-      data-state={curatorState}
-      data-stage={stage ?? undefined}
-    >
-      <div className={styles.nameCell}>
-        <div className={styles.thumb}>
-          <CollectionMosaic collectionId={collection.id} itemCount={collection.itemCount} />
-        </div>
-        <Link className={styles.rowLink} to={reviewUrl(collection)} data-testid="curation-row-link">
-          <h3 className={styles.name} title={collection.name}>
-            {collection.name}
-          </h3>
-          <span className={styles.sub}>
-            {t('collections_page.item_count', { count: collection.itemCount })}
-            {isLinkedCollection(collection) && ` · ${t('collection_status.linked')}`}
-          </span>
-        </Link>
-      </div>
-      <div className={styles.cell} data-cell="owner">
-        {collection.owner ? (
-          <ProfileBadge address={collection.owner} testId="curation-row-owner" />
-        ) : (
-          // Linked collections belong to a third party, not a wallet.
-          <span className={styles.unassigned} data-testid="curation-row-owner">
-            {t('curation_page.list.third_party')}
-          </span>
-        )}
-      </div>
-      <div className={styles.cell} data-cell="requested" data-testid="curation-row-requested">
-        <span className={styles.cellLabel}>
-          {t(curation ? 'curation_page.list.requested' : 'curation_page.list.created')}
-        </span>
-        {formatTimeAgo(curation?.createdAt ?? collection.createdAt, intl.locale)}
-      </div>
-      <div className={styles.pills}>
-        <div className={styles.cell} data-cell="type">
-          <ReviewTypePill type={getReviewType(collection)} />
-        </div>
-        <div className={styles.cell} data-cell="state">
-          <span className={styles.stateWithReview}>
-            <CurationStatePill state={curatorState} />
-            {automatedStatus && (
-              <Tooltip
-                content={[
-                  t(`automated_verdict.status_${automatedStatus}`),
-                  stage === ReviewStage.APPEALED && t('automated_verdict.reason_requested')
-                ]
-                  .filter(Boolean)
-                  .join('\n')}
-                testId="curation-row-automated"
-              >
-                <AutomatedReviewIcon status={automatedStatus} />
-              </Tooltip>
-            )}
-          </span>
-        </div>
-      </div>
-      <div className={styles.discussionCell} data-testid="curation-row-discussion">
-        <span className={styles.cellLabel} data-mobile-only>
-          {t('curation_page.list.discussion')}
-        </span>
-        {creatorReplied && (
-          <span className={styles.replied} data-testid="curation-row-replied">
-            {t('curation_page.list.creator_replied')}
-          </span>
-        )}
-        {collection.forumLink ? (
-          <button
-            className={cx(styles.textAction, styles.forumLink)}
-            type="button"
-            data-testid="curation-row-forum-link"
-            onClick={() => openForumPost(collection, 'curation_list')}
-          >
-            {t('curation_page.list.forum_post')}
-          </button>
-        ) : (
-          <span className={styles.unassigned}>{t('curation_page.list.not_posted')}</span>
-        )}
-      </div>
-      <div
-        className={styles.assigneeCell}
-        data-testid="curation-row-assignee"
-        data-unassigned={assignee ? undefined : ''}
-      >
-        {assignee ? (
-          <>
-            <ProfileBadge address={assignee} self={assignee === address.toLowerCase()} testId="curation-row-curator" />
-            {canAssign && (
-              <button
-                className={styles.iconAction}
-                type="button"
-                aria-label={t('curation_page.list.edit_assignee')}
-                data-testid="curation-row-edit-assignee"
-                onClick={() => onAssign(collection, curation, 'edit')}
-              >
-                <EditIcon fontSize="small" />
-              </button>
-            )}
-          </>
-        ) : (
-          <>
-            <span className={styles.unassigned}>{t('curation_page.list.unassigned')}</span>
-            {canAssign && (
-              <button
-                className={styles.textAction}
-                type="button"
-                data-testid="curation-row-assign-me"
-                onClick={() => onAssign(collection, curation, 'self')}
-              >
-                {t('curation_page.list.assign_to_me')}
-              </button>
-            )}
-          </>
-        )}
-      </div>
-    </article>
+    <CurationRowView
+      state={curatorState}
+      stage={stage}
+      name={collection.name}
+      subtitle={subtitle}
+      mosaic={<CollectionMosaic collectionId={collection.id} itemCount={collection.itemCount} />}
+      owner={collection.owner ? <ProfileBadge address={collection.owner} testId="curation-row-owner" /> : undefined}
+      thirdParty={t('curation_page.list.third_party')}
+      requestedLabel={t(curation ? 'curation_page.list.requested' : 'curation_page.list.created')}
+      requestedDate={formatTimeAgo(curation?.createdAt ?? collection.createdAt, intl.locale)}
+      reviewType={<ReviewTypePill type={getReviewType(collection)} />}
+      reviewState={<CurationStatePill state={curatorState} />}
+      automatedReview={automatedStatus && (
+        <Tooltip
+          content={[
+            t(`automated_verdict.status_${automatedStatus}`),
+            stage === ReviewStage.APPEALED && t('automated_verdict.reason_requested')
+          ].filter(Boolean).join('\n')}
+          testId="curation-row-automated"
+        >
+          <AutomatedReviewIcon status={automatedStatus} />
+        </Tooltip>
+      )}
+      discussionLabel={t('curation_page.list.discussion')}
+      replyLabel={creatorReplied ? t('curation_page.list.creator_replied') : undefined}
+      forum={collection.forumLink ? {
+        label: t('curation_page.list.forum_post'),
+        onClick: () => openForumPost(collection, 'curation_list')
+      } : undefined}
+      noForum={t('curation_page.list.not_posted')}
+      assignee={assignee ? <ProfileBadge address={assignee} self={assignee === address.toLowerCase()} testId="curation-row-curator" /> : undefined}
+      editAssignee={canAssign ? {
+        label: t('curation_page.list.edit_assignee'),
+        icon: <EditIcon fontSize="small" />,
+        onClick: () => onAssign(collection, curation, 'edit')
+      } : undefined}
+      unassignedLabel={t('curation_page.list.unassigned')}
+      assignSelf={canAssign ? {
+        label: t('curation_page.list.assign_to_me'),
+        onClick: () => onAssign(collection, curation, 'self')
+      } : undefined}
+      renderLink={props => <Link {...props} to={reviewUrl(collection)} />}
+    />
   )
 }

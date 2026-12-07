@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
+import { CreateLandingDownloadAction } from "@dcl/one-ui";
 
 import type { HeroDownloads } from "@/data/lib/download/creator-hub.server";
 import { useLegacyTrackScope } from "@/core/lib/telemetry/legacy-click";
 import { detectMacChip, isTouchMac, preferChip } from "@/data/lib/download/mac-chip";
 import { trackCreatorHubClick, useCreatorHubDownloadClick } from "../download/creator-hub-click";
 import CreatorHubDownload from "../download/CreatorHubDownload";
-
-import { copy } from "./content";
-import styles from "./CreateLanding.module.css";
 
 export const CREATOR_HUB_DOWNLOAD = "/download/creator-hub";
 
@@ -34,22 +32,16 @@ export default function HeroDownload({ downloads, sid, userId }: Props) {
 
   if (!offered) {
     return (
-      <a
-        className={`${styles.cta} ${styles.ctaDesktop}`}
+      <CreateLandingDownloadAction
         href={CREATOR_HUB_DOWNLOAD}
         onClick={() => trackCreatorHubClick("create-hero", { sid, userId, scope })}
-      >
-        <span className={styles.ctaLabel}>{copy.downloadCreatorHub}</span>
-      </a>
+      />
     );
   }
 
   return (
-    <CreatorHubDownload
-      primary={offered.primary}
-      others={offered.others}
-      onDownload={onDownload}
-      className={styles.desktopOnly}
-    />
+    <CreateLandingDownloadAction>
+      <CreatorHubDownload primary={offered.primary} others={offered.others} onDownload={onDownload} />
+    </CreateLandingDownloadAction>
   );
 }

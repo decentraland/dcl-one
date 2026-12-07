@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { portalRoot } from '../../../portalRoot'
+import { CreatorPortal } from '../../../portalRoot'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, InfoOutlinedIcon } from '../../Icons'
 import { useIntl } from '@/data/lib/creators/intl'
 import { useTranslation, type Translate } from '@/data/lib/creators/intl'
@@ -36,7 +35,6 @@ import { formatDateTime } from './dates'
 import { RangePicker, type RangePickerHandle } from './RangePicker'
 import { SaleCountdown } from './SaleCountdown'
 import { SaleIcon as Icon } from './SaleIcon'
-import modal from '../../Modal/Modal.module.css'
 import styles from './CreatorSaleModal.module.css'
 
 const PCT_PRESETS = [10, 20, 30, 50]
@@ -533,7 +531,7 @@ export function CreatorSaleModal({
   if (step === 'review') {
     const shown = reviewed ?? terms
     return (
-      <div className={modal.scrim} onClick={onClose} role="presentation">
+      <div className={styles.scrim} onClick={onClose} role="presentation">
         <div
           className={styles.card}
           ref={card}
@@ -545,8 +543,8 @@ export function CreatorSaleModal({
           aria-label={t('creator_sale.title')}
         >
           <div className={styles.head}>
-            <h2 className={modal.title}>{t('creator_sale.title')}</h2>
-            <button className={modal.closeButton} type="button" onClick={onClose} aria-label={t('creator_sale.cancel')}>
+            <h2 className={styles.title}>{t('creator_sale.title')}</h2>
+            <button className={styles.closeButton} type="button" onClick={onClose} aria-label={t('creator_sale.cancel')}>
               <CloseIcon fontSize="small" />
             </button>
           </div>
@@ -742,7 +740,7 @@ export function CreatorSaleModal({
 
   return (
     <div
-      className={modal.scrim}
+      className={styles.scrim}
       // The calendar folds on the press, before this click lands (at once with reduced motion, or on a long press):
       // a click that started with it open only ever folds it, never the whole modal.
       onPointerDown={() => {
@@ -766,8 +764,8 @@ export function CreatorSaleModal({
         aria-label={t('creator_sale.title')}
       >
         <div className={styles.head}>
-          <h2 className={modal.title}>{t('creator_sale.title')}</h2>
-          <button className={modal.closeButton} type="button" onClick={onClose} aria-label={t('creator_sale.cancel')}>
+          <h2 className={styles.title}>{t('creator_sale.title')}</h2>
+          <button className={styles.closeButton} type="button" onClick={onClose} aria-label={t('creator_sale.cancel')}>
             <CloseIcon fontSize="small" />
           </button>
         </div>
@@ -881,7 +879,7 @@ export function CreatorSaleModal({
                 <Icon name="arrow-drop-down" size={24} aria-hidden data-open={whenOpen ? '' : undefined} />
               </button>
               {whenOpen && whenAnchor
-                ? createPortal(
+                ? <CreatorPortal>
                     <div className={styles.whenAnchor} ref={anchor} style={whenAnchor}>
                       <RangePicker
                         stretch
@@ -902,9 +900,8 @@ export function CreatorSaleModal({
                         }}
                         onClose={() => setWhenOpen(false)}
                       />
-                    </div>,
-                    portalRoot()
-                  )
+                    </div>
+        </CreatorPortal>
                 : null}
             </div>
             {terms.startsAtMs ? (

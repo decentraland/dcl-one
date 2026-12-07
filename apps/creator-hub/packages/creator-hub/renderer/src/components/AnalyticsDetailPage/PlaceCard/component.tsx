@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button, Tooltip } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
-import { Tooltip } from '@dcl/one-ui';
 
 import {
   ArrowForwardIcon,

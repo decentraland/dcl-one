@@ -322,3 +322,33 @@ describe('TabsBar', () => {
     })
   })
 })
+
+
+describe('when Creator Hub tabs use manual activation', () => {
+  it('moves focus down past a disabled tab and selects only on Enter', async () => {
+    function SettingsTabs() {
+      const [value, setValue] = useState('general')
+      return (
+        <TabsBar appearance="creator" label="Settings" orientation="vertical" activation="manual">
+          <Tabs appearance="creator" label="General" selected={value === 'general'} onClick={() => setValue('general')} />
+          <Tabs appearance="creator" label="Disabled" disabled />
+          <Tabs appearance="creator" label="Advanced" selected={value === 'advanced'} onClick={() => setValue('advanced')} />
+        </TabsBar>
+      )
+    }
+    const user = userEvent.setup()
+    render(<SettingsTabs />)
+    const general = screen.getByRole('tab', { name: 'General' })
+    const advanced = screen.getByRole('tab', { name: 'Advanced' })
+    expect(screen.getByRole('tablist')).toHaveAttribute('aria-orientation', 'vertical')
+    await user.tab()
+    expect(general).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(general).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(advanced).toHaveFocus()
+    expect(general).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    expect(advanced).toHaveAttribute('aria-selected', 'true')
+  })
+})

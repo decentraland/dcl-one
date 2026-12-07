@@ -5,14 +5,6 @@ import userEvent from '@testing-library/user-event';
 import Checkbox from './Checkbox';
 
 describe('Checkbox', () => {
-  test('a call with the props ui3 uses today keeps its markup', () => {
-    const { container } = render(<Checkbox>Accept</Checkbox>);
-
-    expect(container.innerHTML).toBe(
-      '<label class="checkbox"><input class="checkbox__input" type="checkbox"><span class="checkbox__box"></span><span class="checkbox__label">Accept</span></label>',
-    );
-  });
-
   test('the label names the checkbox and a click reports the new state and the event', async () => {
     const onChange = vi.fn();
     render(<Checkbox onChange={onChange}>Accept</Checkbox>);
@@ -75,11 +67,17 @@ describe('Checkbox', () => {
       </Checkbox>,
     );
 
-    expect(screen.getByTestId('off').parentElement).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByTestId('off').closest('[data-checkbox-icon]')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
     await userEvent.setup().click(screen.getByRole('checkbox', { name: 'Pin' }));
 
-    expect(screen.getByTestId('on')).toBeInTheDocument();
-    expect(screen.queryByTestId('off')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Pin' })).toBeChecked();
+    expect(screen.getByTestId('on').closest('[data-checkbox-icon]')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
   });
 
   test('ariaLabel names a checkbox with no text, and size, id, name and value reach the markup', () => {

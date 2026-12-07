@@ -1,5 +1,6 @@
 .trigger.trigger {
   --focus-ring-color: var(--palette-info-light);
+  --creator-focus-ring-color: var(--palette-info-light);
   width: 40px;
   height: 40px;
   border-radius: 100px;

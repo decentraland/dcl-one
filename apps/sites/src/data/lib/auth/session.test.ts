@@ -97,3 +97,69 @@ it("does not treat the Explorer's account as signed out by a website storage eve
   unsubscribe();
   session.setHostIdentity(undefined);
 });
+
+function stubWalletCookie(value = "") {
+  const doc = Object.assign(new EventTarget(), { cookie: value, visibilityState: "visible" });
+  Object.assign(window, { document: doc, location: { protocol: "https:" } });
+  vi.stubGlobal("document", doc);
+  return doc;
+}
+
+const walletCookie = () => /^dcl_wallet=([^;]*)/.exec(document.cookie)?.[1] || null;
+
+it("points the wallet cookie at the website session or clears it when signed out", async () => {
+  stubWalletCookie(`dcl_wallet=${explorer.signer}; Path=/; Max-Age=86400`);
+  const session = await import("./session");
+  session.resyncWalletCookie();
+  expect(walletCookie()).toBe(site.signer);
+  expect(document.cookie).toMatch(/Max-Age=86\d{3}/);
+
+  vi.resetModules();
+  storage.delete("dcl:auth:identity:v1");
+  const signedOut = await import("./session");
+  signedOut.resyncWalletCookie();
+  expect(document.cookie).toMatch(/^dcl_wallet=; Path=\/; Max-Age=0/);
+});
+
+it("reports a changed wallet cookie only when the write took effect", async () => {
+  const doc = stubWalletCookie();
+  const session = await import("./session");
+  expect(session.resyncWalletCookie()).toBe(false);
+  expect(session.resyncWalletCookie()).toBe(false);
+  doc.cookie = `dcl_wallet=${explorer.signer}; Path=/`;
+  expect(session.resyncWalletCookie()).toBe(true);
+  expect(walletCookie()).toBe(site.signer);
+
+  let jar = `dcl_wallet=${explorer.signer}`;
+  Object.defineProperty(doc, "cookie", { get: () => jar, set: () => {}, configurable: true });
+  expect(session.resyncWalletCookie()).toBe(false);
+  jar = "";
+  expect(session.resyncWalletCookie()).toBe(false);
+});
+
+it("reclaims the wallet cookie when this website tab is used again", async () => {
+  const doc = stubWalletCookie();
+  const session = await import("./session");
+  session.resyncWalletCookie();
+  const off = session.claimWalletCookieOnUse(window);
+
+  for (const use of [
+    () => window.dispatchEvent(new Event("focus")),
+    () => window.dispatchEvent(new Event("pointerdown")),
+    () => window.dispatchEvent(new Event("pageshow")),
+    () => doc.dispatchEvent(new Event("visibilitychange")),
+  ]) {
+    doc.cookie = `dcl_wallet=${explorer.signer}; Path=/`;
+    use();
+    expect(walletCookie()).toBe(site.signer);
+  }
+  doc.cookie = "";
+  doc.visibilityState = "hidden";
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(walletCookie()).toBeNull();
+
+  off();
+  doc.cookie = `dcl_wallet=${explorer.signer}; Path=/`;
+  window.dispatchEvent(new Event("focus"));
+  expect(walletCookie()).toBe(explorer.signer);
+});

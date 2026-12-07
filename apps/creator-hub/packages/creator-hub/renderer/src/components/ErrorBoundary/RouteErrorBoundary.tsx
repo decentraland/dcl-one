@@ -1,6 +1,6 @@
 import { type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { t } from '/@/modules/store/translation/utils';
 

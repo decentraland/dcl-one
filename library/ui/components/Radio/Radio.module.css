@@ -1,0 +1,41 @@
+@layer dcl.components {
+.group { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.group[data-row] { flex-direction: row; flex-wrap: wrap; gap: 4px 16px; }
+.legend { margin-bottom: 4px; padding: 0; font-size: var(--radio-legend-size, var(--creator-fs-12, 12px)); color: var(--radio-muted, var(--text-tone-secondary, var(--dcl-neutrals-gray))); }
+
+.radio {
+  display: inline-flex; align-items: center; gap: 9px; cursor: pointer; user-select: none;
+  color: var(--radio-text, var(--text-tone-primary, var(--dcl-neutrals-snow))); font-size: 1rem; line-height: 1.5;
+}
+.radio[data-disabled] { color: var(--radio-disabled, var(--text-tone-disabled, var(--dcl-neutrals-gray))); cursor: default; }
+.input {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.dot {
+  display: grid; place-items: center; flex: 0 0 auto; box-sizing: border-box;
+  width: 20px; height: 20px; border: 2px solid var(--radio-border, var(--creator-ink-7, var(--dcl-neutrals-gray))); border-radius: 50%;
+  transition: border-color .15s ease;
+}
+.dot::after {
+  content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--radio-accent, var(--creator-brand, var(--dcl-primary-primary)));
+  transform: scale(0); transition: transform .15s ease;
+}
+.radio[data-size="small"] .dot { width: 16px; height: 16px; }
+.radio[data-size="small"] .dot::after { width: 8px; height: 8px; }
+.input:checked + .dot { border-color: var(--radio-accent, var(--creator-brand, var(--dcl-primary-primary))); }
+.input:checked + .dot::after { transform: scale(1); }
+.input:focus-visible + .dot {
+  outline: var(--creator-focus-ring-width, 2px) solid var(--creator-focus-ring-color, var(--radio-accent, var(--creator-brand, var(--dcl-primary-primary))));
+  outline-offset: var(--creator-focus-ring-offset, 2px);
+}
+.input:disabled + .dot { border-color: var(--radio-disabled, var(--ctl-disabled-ink, var(--dcl-neutrals-gray))); }
+.input:disabled + .dot::after { background: var(--radio-disabled, var(--ctl-disabled-ink, var(--dcl-neutrals-gray))); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot,
+  .dot::after {
+    transition: none;
+  }
+}

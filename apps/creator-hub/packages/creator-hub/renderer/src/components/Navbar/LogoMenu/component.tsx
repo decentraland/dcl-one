@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState, type MouseEvent } from 'react';
-import { Menu, MenuItem } from '/@/atoms/Menu';
-import { Tooltip } from '@dcl/one-ui';
+import { Tooltip, Menu, MenuItem } from '@dcl/one-ui';
 import { ArrowRightIcon } from '/@/atoms/icons-material';
 
 import { misc } from '#preload';

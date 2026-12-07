@@ -2,7 +2,8 @@ export const DOCS_BASE = "/docs";
 
 function runtimeDocsBase(): string | undefined {
   if (typeof window !== "undefined") {
-    const injected = window.__DCL_PUBLIC__?.docsBase;
+    const publicConfig = (window as Window & { __DCL_PUBLIC__?: { docsBase?: string } }).__DCL_PUBLIC__;
+    const injected = publicConfig?.docsBase;
     if (injected) return injected;
   }
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;

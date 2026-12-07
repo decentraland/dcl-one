@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import IconButton from './IconButton';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
 
 describe('IconButton', () => {
   test('it is a button with the name from aria-label', () => {

@@ -19,26 +19,50 @@ type HudSpinner = {
   size?: number
 }
 
-export type SpinnerProps = (RingSpinner | HudSpinner) & {
+type ArcSpinner = {
+  /** An untracked arc. `wideArc` grows and shrinks as it turns. */
+  variant: 'arc' | 'wideArc'
+  size?: number
+}
+
+export type SpinnerProps = (RingSpinner | HudSpinner | ArcSpinner) & {
   label?: string
+  role?: HTMLAttributes<HTMLSpanElement>['role']
 } & Omit<HTMLAttributes<HTMLSpanElement>, 'children' | 'role'>
 
 function sized(style: CSSProperties | undefined, size: number | undefined): CSSProperties | undefined {
   return size === undefined ? style : { ...style, width: size, height: size }
 }
 
-export function Spinner({ variant = 'dark', size, label = 'Loading', className, style, ...rest }: SpinnerProps) {
+export function Spinner({ variant = 'dark', size, label = 'Loading', className, style, role, ...rest }: SpinnerProps) {
   const classes = [styles.root, styles[variant], className].filter(Boolean).join(' ')
-  // The HUD's rings are a live region, announced as they appear; the Figma ring is a progress bar with no value.
-  const role = variant === 'thin' || variant === 'thick' || variant === 'chase' ? 'status' : 'progressbar'
-  const named = { role, 'aria-label': label, ...rest, className: classes } as const
+  const arcOnly = variant === 'arc' || variant === 'wideArc'
+  const announced = arcOnly || variant === 'thin' || variant === 'thick' || variant === 'chase'
+  const named = { role: role ?? (announced ? 'status' : 'progressbar'), 'aria-label': label, ...rest, className: classes } as const
+  if (arcOnly)
+    return (
+      <span {...named} style={sized(style, size)}>
+        <svg viewBox="0 0 50 50" width={size ?? 28} height={size ?? 28} aria-hidden="true">
+          <circle
+            className={styles.arcStroke}
+            cx="25"
+            cy="25"
+            r={variant === 'wideArc' ? 22.955 : 20}
+            fill="none"
+            strokeWidth={variant === 'wideArc' ? 4.091 : 4}
+            strokeLinecap={variant === 'wideArc' ? 'butt' : 'round'}
+            strokeDasharray="90 160"
+          />
+        </svg>
+      </span>
+    )
   if (variant === 'thin')
     return (
       <span {...named} style={sized(style, size)}>
         <svg viewBox="0 0 50 50" aria-hidden="true">
           <circle className={styles.thinTrack} cx="25" cy="25" r="20" fill="none" strokeWidth="5" />
           <circle
-            className={styles.arc}
+            className={styles.arcStroke}
             cx="25"
             cy="25"
             r="20"
@@ -56,7 +80,7 @@ export function Spinner({ variant = 'dark', size, label = 'Loading', className, 
         {/* The 64px ring: radius 32 on the box's edge, an 8.53 stroke spilling 4.27 past it. */}
         <svg viewBox="-4.2667 -4.2667 72.5333 72.5333" aria-hidden="true">
           <circle className={styles.thickTrack} cx="32" cy="32" r="32" fill="none" strokeWidth="8.5333" />
-          <path className={styles.arc} d="M32 0A32 32 0 0 1 64 32" fill="none" strokeWidth="8.5333" strokeLinecap="round" />
+          <path className={styles.arcStroke} d="M32 0A32 32 0 0 1 64 32" fill="none" strokeWidth="8.5333" strokeLinecap="round" />
         </svg>
       </span>
     )

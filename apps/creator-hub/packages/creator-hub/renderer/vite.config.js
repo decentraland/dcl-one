@@ -5,23 +5,13 @@ import { searchForWorkspaceRoot } from 'vite';
 import { configDefaults } from 'vitest/config';
 import vendors from '../.electron-vendors.cache.json' with { type: 'json' };
 import { rendererExpose } from '../preload/expose-plugin.js';
+import { dropUnusedSharedAssets } from '../../../../../library/ui/vite-assets.ts';
 
 const PACKAGE_ROOT = import.meta.dirname;
 const PACKAGE_DIR = join(PACKAGE_ROOT, '..');
 const SHOP_SRC = join(PACKAGE_ROOT, '../../../../../library/shop').replaceAll('\\', '/');
 const WEB_CORE_SRC = join(PACKAGE_ROOT, '../../../../../library/web-core').replaceAll('\\', '/');
-const CREATOR_UI = join(PACKAGE_ROOT, '../../../../../library/ui/apps/creatorHub.ts').replaceAll(
-  '\\',
-  '/',
-);
-const ATLAS_SRC = join(PACKAGE_ROOT, '../../../../../library/ui/components/ParcelAtlas').replaceAll(
-  '\\',
-  '/',
-);
-const TOOLTIP_SRC = join(PACKAGE_ROOT, '../../../../../library/ui/components/Tooltip').replaceAll(
-  '\\',
-  '/',
-);
+const UI_SRC = join(PACKAGE_ROOT, '../../../../../library/ui').replaceAll('\\', '/');
 
 // The renderer tests run in UTC, so a date that code makes in local time does not depend on the
 // zone of the machine. This file runs before Vitest starts a worker, which is where Vitest says to
@@ -50,8 +40,12 @@ const config = {
       },
       { find: '@shop', replacement: SHOP_SRC },
       { find: '@web-core', replacement: WEB_CORE_SRC },
-      // Only components supported by this React 18 renderer belong in its UI entry.
-      { find: /^@dcl\/one-ui$/, replacement: CREATOR_UI },
+      {
+        find: '@dcl/one-ui/text-styles.module.css',
+        replacement: UI_SRC + '/foundations/typography/text-styles.module.css',
+      },
+      { find: '@dcl/one-ui/foundations.css', replacement: UI_SRC + '/foundations/foundations.css' },
+      { find: /^@dcl\/one-ui$/, replacement: UI_SRC + '/index.ts' },
     ],
     // The library sources sit outside this workspace and must use the React installed here.
     dedupe: ['react', 'react-dom'],
@@ -60,14 +54,7 @@ const config = {
   server: {
     fs: {
       strict: true,
-      allow: [
-        searchForWorkspaceRoot(PACKAGE_ROOT),
-        SHOP_SRC,
-        WEB_CORE_SRC,
-        TOOLTIP_SRC,
-        ATLAS_SRC,
-        CREATOR_UI,
-      ],
+      allow: [searchForWorkspaceRoot(PACKAGE_ROOT), SHOP_SRC, WEB_CORE_SRC, UI_SRC],
     },
   },
   build: {
@@ -87,15 +74,11 @@ const config = {
     css: { include: /\.module\.css$/ },
     setupFiles: ['./tests/setupTests.ts'],
     include: ['./src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-    // These atom tests use @testing-library/jest-dom and @testing-library/user-event, which this
-    // workspace does not install yet.
-    exclude: [
-      ...configDefaults.exclude,
-      './src/atoms/{Address,Alert,AvatarFace,Button,Checkbox,Chip,Collapse,Dialog,IconButton,LineChart,Menu,Popover,ProgressBar,Radio,Select,Slider,Spinner,StackedBarChart,Tabs,Text,TextField,Toast,Toggle}.test.tsx',
-    ],
+    exclude: configDefaults.exclude,
   },
   plugins: [
     react(),
+    dropUnusedSharedAssets(UI_SRC),
     rendererExpose({
       preloadEntry: join(PACKAGE_ROOT, '../preload/src/index.ts'),
     }),

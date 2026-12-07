@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { cx } from '/@/lib/cx';
 
-import Button from '/@/atoms/Button';
-import TextField from '/@/atoms/TextField';
+import { CreatorDesktopButton as Button, CreatorTextField as TextField } from '@dcl/one-ui';
 
 import { analytics } from '#preload';
 import { useDispatch } from '#store';
@@ -62,7 +61,7 @@ function WalletField({
 }: {
   value: string;
   invalid: boolean;
-  inputRef: React.RefObject<HTMLInputElement>;
+  inputRef: React.RefObject<HTMLInputElement | null>;
   onChange: (value: string) => void;
   onBlur: () => void;
 }) {

@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import { OpenInNewIcon } from '/@/atoms/icons-material';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { useSelector } from '#store';
 import { t } from '/@/modules/store/translation/utils';

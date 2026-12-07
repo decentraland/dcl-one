@@ -1,6 +1,6 @@
 import type { InputHTMLAttributes, ReactNode, Ref, TextareaHTMLAttributes } from 'react';
 import { cx } from '/@/lib/cx';
-import TextField from '/@/atoms/TextField';
+import { CreatorTextField as TextField } from '@dcl/one-ui';
 
 import styles from './TextInput.module.css';
 

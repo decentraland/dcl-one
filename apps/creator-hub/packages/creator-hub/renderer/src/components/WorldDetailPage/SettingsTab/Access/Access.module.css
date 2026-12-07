@@ -9,7 +9,7 @@
   margin-top: -10px;
 }
 
-.section.section > .changePassword :global(.hub-button.btn) {
+.section.section > .changePassword :global(.hub-button[data-button-appearance="creator-desktop"]) {
   width: 192px;
   height: 40px;
   padding: 8px 24px;
@@ -135,7 +135,7 @@
   gap: 10px;
 }
 
-.addButtons.addButtons.addButtons :global(.hub-button.btn) {
+.addButtons.addButtons.addButtons :global(.hub-button[data-button-appearance="creator-desktop"]) {
   gap: 6px;
   min-width: 95px;
   height: 46px;

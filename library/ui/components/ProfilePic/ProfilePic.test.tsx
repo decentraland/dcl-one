@@ -68,6 +68,27 @@ describe('ProfilePic', () => {
     })
   })
 
+  describe('when a Creator Hub picture fails', () => {
+    it('should show the supplied fallback and try a new picture when its source changes', () => {
+      const onPictureError = vi.fn()
+      const picture = {
+        appearance: 'creator',
+        name: 'Ana',
+        size: 'large',
+        fallback: <span aria-hidden="true">Creator fallback</span>,
+        onPictureError
+      } as const
+      const { rerender } = render(<ProfilePic {...picture} src="https://faces.example/missing.png" />)
+
+      fireEvent.error(screen.getByRole('img', { name: 'Ana' }))
+      expect(screen.getByRole('img', { name: 'Ana' })).toHaveTextContent('Creator fallback')
+      expect(onPictureError).toHaveBeenCalledTimes(1)
+
+      rerender(<ProfilePic {...picture} src="https://faces.example/ana.png" />)
+      expect(screen.getByRole('img', { name: 'Ana' })).toHaveAttribute('src', 'https://faces.example/ana.png')
+    })
+  })
+
   describe('when the member has a connection status', () => {
     it('names the status beside the picture', () => {
       render(<ProfilePic name="Ana" src="https://faces.example/ana.png" status="online" />)

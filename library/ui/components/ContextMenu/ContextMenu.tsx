@@ -44,6 +44,8 @@ export type ContextMenuItem =
       label: ReactNode
       icon?: ReactNode
       danger?: boolean
+      title?: string
+      testId?: string
       onClick?: () => void
       items?: ContextMenuItem[]
       disabled?: boolean
@@ -52,6 +54,9 @@ export type ContextMenuItem =
 export interface ContextMenuProps {
   items: ContextMenuItem[]
   'aria-label'?: string
+  appearance?: 'creators'
+  tone?: 'dark'
+  testId?: string
   /** Scroll past a long list's maximum height (a submenu's list of names). */
   scroll?: boolean
   /** The surface's width in px. Unset, it fits its rows, from 180 to 280px. */
@@ -108,7 +113,10 @@ export function ContextMenu({
   width,
   whileSubmenuOpen,
   onBack,
-  'aria-label': ariaLabel
+  'aria-label': ariaLabel,
+  appearance,
+  tone,
+  testId
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
@@ -118,10 +126,12 @@ export function ContextMenu({
   return (
     <InMenu.Provider value={true}>
       <div
-        className={classes(styles.ctx, scroll && styles.scroll)}
+        className={classes(styles.ctx, scroll && styles.scroll, appearance === 'creators' && styles.creators)}
         style={width != null ? ({ '--menu-width': `${width}px` } as CSSProperties) : undefined}
         role="menu"
         aria-label={ariaLabel}
+        data-tone={tone}
+        data-testid={testId}
         onFocus={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-menu-row]')
           if (row != null && row.closest('[role="menu"]') === event.currentTarget) setCurrent(Number(row.dataset.menuRow))
@@ -226,10 +236,14 @@ export function ContextMenu({
               key={index}
               tabIndex={tabIndex(index)}
               data-menu-row={index}
-              disabled={item.disabled}
-              onClick={item.onClick}
+              disabled={appearance === 'creators' ? undefined : item.disabled}
+              aria-disabled={appearance === 'creators' && item.disabled ? true : undefined}
+              title={item.title}
+              data-testid={item.testId}
+              data-tone={appearance === 'creators' && item.danger ? 'danger' : undefined}
+              onClick={item.disabled ? undefined : item.onClick}
               onKeyDown={
-                item.kind === 'submenu'
+                item.kind === 'submenu' && !item.disabled
                   ? (event) => {
                       if (event.key !== 'ArrowRight') return
                       item.onClick?.()
@@ -500,6 +514,7 @@ export function Submenu({
             // Without the host's cancel, Escape closes the list as Left does.
             if (event.key !== 'Escape' || opened.current != null) return
             closeFromKeyboard()
+            event.preventDefault()
             event.stopPropagation()
           }}
         >

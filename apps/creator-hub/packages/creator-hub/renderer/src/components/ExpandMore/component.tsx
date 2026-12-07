@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import Collapse from '/@/atoms/Collapse';
-import IconButton from '/@/atoms/IconButton';
+import { useId, useState } from 'react';
+import Collapse from './Collapse';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Text from '/@/atoms/Text';
 import { ExpandMoreIcon } from '/@/atoms/icons-material';
 
@@ -9,6 +10,7 @@ import type { Props } from './types';
 import './styles.css';
 
 export function ExpandMore({ title, text }: Props) {
+  const panelId = useId();
   const [expanded, setExpanded] = useState(false);
 
   const handleToggle = () => {
@@ -22,6 +24,7 @@ export function ExpandMore({ title, text }: Props) {
           className="ExpandMoreToggle"
           onClick={handleToggle}
           aria-expanded={expanded}
+          aria-controls={panelId}
           aria-label={title || 'show more'}
         >
           <ExpandMoreIcon />
@@ -36,7 +39,12 @@ export function ExpandMore({ title, text }: Props) {
           </Text>
         )}
       </div>
-      <Collapse open={expanded}>{expanded && <Text variant="body2">{text}</Text>}</Collapse>
+      <Collapse
+        id={panelId}
+        open={expanded}
+      >
+        {expanded && <Text variant="body2">{text}</Text>}
+      </Collapse>
     </div>
   );
 }

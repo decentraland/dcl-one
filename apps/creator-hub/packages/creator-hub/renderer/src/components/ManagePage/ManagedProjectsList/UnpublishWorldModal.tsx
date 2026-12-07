@@ -5,7 +5,8 @@ import { useDispatch } from '#store';
 import { unpublishEntireWorld } from '/@/modules/store/management';
 import { t } from '/@/modules/store/translation/utils';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { Loader } from '../../Loader';
 import { Modal } from '../../Modals';
 

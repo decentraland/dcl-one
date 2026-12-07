@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react'
 import { Rarity } from '@dcl/schemas'
+import { Tag } from '@dcl/one-ui'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { formatRarityLabel, isRarity } from '@/data/lib/creators/rarities'
 import styles from './RarityPill.module.css'
@@ -29,8 +30,15 @@ export function RarityPill({ rarity, showSupply = true, size = 'default', testId
   const label = known ? t(`collection_detail_page.rarity.${rarity}`) : rarity
 
   return (
-    <span className={styles.pill} data-testid={testId} data-rarity={rarity} data-size={size} style={style}>
+    <Tag
+      variant="outlined"
+      size={size === 'large' ? 'lg' : 'md'}
+      className={styles.pill}
+      data-testid={testId}
+      data-rarity={rarity}
+      style={style}
+    >
       {showSupply ? formatRarityLabel(label, rarity) : label}
-    </span>
+    </Tag>
   )
 }

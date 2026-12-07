@@ -1,4 +1,4 @@
-button.btn {
+button[data-button-appearance="creator-desktop"] {
   display: revert;
   justify-content: revert;
   gap: revert;
@@ -6,85 +6,96 @@ button.btn {
   transition: none;
 }
 
-.btn--sm {
+:where([data-button-appearance="creator-desktop"])[data-size="sm"] {
   line-height: var(--type-h7-regular-line-height);
 }
 
-button.btn--sm:has(svg) {
+button:where([data-button-appearance="creator-desktop"])[data-size="sm"]:has(svg) {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   line-height: 18px;
 }
 
-.btn.btn--md,
-.btn.btn--lg {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-size="md"],
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-size="lg"] {
   --ctl-radius: var(--shape-borderRadiusLarge);
+  --creator-ctl-radius: var(--shape-borderRadiusLarge);
   --ctl-weight: var(--type-h6-semi-caps-weight);
+  --creator-ctl-weight: var(--type-h6-semi-caps-weight);
   line-height: 22px;
   text-transform: uppercase;
 }
 
-.btn.btn--md {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-size="md"] {
   height: var(--controlHeight-medium);
 }
 
-.btn.btn--lg {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-size="lg"] {
   height: var(--controlHeight-large);
 }
 
-.btn.info {
+[data-button-appearance="creator-desktop"].info {
   --brand-cta: var(--accent-blue-05);
+  --creator-brand-cta: var(--accent-blue-05);
   --brand-hover: var(--accent-blue-07);
+  --creator-brand-hover: var(--accent-blue-07);
 }
 
-.btn.info.btn--lg {
+[data-button-appearance="creator-desktop"].info:where([data-button-appearance="creator-desktop"])[data-size="lg"] {
   --ctl-weight: var(--type-h7-bold-caps-weight);
+  --creator-ctl-weight: var(--type-h7-bold-caps-weight);
 }
 
-.btn--secondary:active:not(:disabled):not(.is-disabled) {
+:where([data-button-appearance="creator-desktop"])[data-variant="secondary"]:active:not(:disabled):not([aria-disabled="true"]) {
   --fill-5: var(--fill-4);
+  --creator-fill-5: var(--fill-4);
 }
 
-.btn--primary:active:not(:disabled):not(.is-disabled) {
+:where([data-button-appearance="creator-desktop"])[data-variant="primary"]:active:not(:disabled):not([aria-disabled="true"]) {
   --brand-cta: var(--primary-dark);
+  --creator-brand-cta: var(--primary-dark);
   --brand-hover: var(--primary-dark);
+  --creator-brand-hover: var(--primary-dark);
 }
 
-.btn--primary.info:active:not(:disabled):not(.is-disabled) {
+:where([data-button-appearance="creator-desktop"])[data-variant="primary"].info:active:not(:disabled):not([aria-disabled="true"]) {
   --brand-cta: var(--accent-blue-08);
+  --creator-brand-cta: var(--accent-blue-08);
   --brand-hover: var(--accent-blue-08);
+  --creator-brand-hover: var(--accent-blue-08);
 }
 
-button.btn:disabled {
+button[data-button-appearance="creator-desktop"]:disabled {
   opacity: 0.2;
   background-color: var(--palette-whiteTransparent-subtle);
 }
 
-.btn.btn--primary:disabled {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-variant="primary"]:disabled {
   background-color: var(--brand-cta);
 }
 
-.btn.btn--ghost {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-variant="ghost"] {
   --fill-4: transparent;
+  --creator-fill-4: transparent;
   border: none;
   box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-blurry);
 }
 
-.btn.btn--ghost:hover:not(:disabled) {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-variant="ghost"]:hover:not(:disabled) {
   box-shadow: inset 0 0 0 1.5px var(--ui-designer-text);
 }
 
-.btn.btn--ghost:active:not(:disabled):not(.is-disabled) {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-variant="ghost"]:active:not(:disabled):not([aria-disabled="true"]) {
   box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-backdrop);
 }
 
-.btn.btn--ghost:disabled {
+[data-button-appearance="creator-desktop"]:where([data-button-appearance="creator-desktop"])[data-variant="ghost"]:disabled {
   background-color: transparent;
   box-shadow: inset 0 0 0 1.5px var(--palette-whiteTransparent-blurry);
 }
 
-.btn[data-tone="neutral"]:not(.btn--primary, .btn--secondary, .btn--ghost) {
+[data-button-appearance="creator-desktop"][data-tone="neutral"]:not(:where([data-button-appearance="creator-desktop"])[data-variant="primary"], :where([data-button-appearance="creator-desktop"])[data-variant="secondary"], :where([data-button-appearance="creator-desktop"])[data-variant="ghost"]) {
   &:has(svg) {
     display: inline-flex;
     align-items: center;

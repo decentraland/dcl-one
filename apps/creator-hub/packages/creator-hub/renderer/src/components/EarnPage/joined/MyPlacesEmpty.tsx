@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { cx } from '/@/lib/cx';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import type { Events } from '/shared/types/analytics';
 import type { Project } from '/shared/types/projects';

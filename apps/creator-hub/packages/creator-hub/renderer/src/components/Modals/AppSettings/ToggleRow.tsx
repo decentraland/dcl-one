@@ -1,5 +1,3 @@
-import { useId } from 'react';
-import Text from '/@/atoms/Text';
 import Toggle from '/@/atoms/Toggle';
 
 /** A switch with its text at the right. A click on the text also flips the switch. */
@@ -14,22 +12,13 @@ export function ToggleRow({
   onChange: (checked: boolean) => void;
   disabled?: boolean;
 }) {
-  const labelId = useId();
   return (
-    <label className="SettingsToggleRow">
-      <Toggle
-        checked={checked}
-        ariaLabelledBy={labelId}
-        disabled={disabled}
-        onChange={onChange}
-      />
-      <Text
-        as="span"
-        variant="body1"
-        id={labelId}
-      >
-        {label}
-      </Text>
-    </label>
+    <Toggle
+      className="SettingsToggleRow"
+      checked={checked}
+      label={label}
+      disabled={disabled}
+      onChange={onChange}
+    />
   );
 }

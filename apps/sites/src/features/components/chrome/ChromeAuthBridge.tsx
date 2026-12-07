@@ -12,7 +12,6 @@ import { NOTIFICATIONS_PREFIX } from "@/data/lib/catalyst/bases";
 import { catalystBase } from "@/data/lib/catalyst/client";
 import { loginPath } from "../../auth/login/redirect";
 import { navigateForAccountChange, openSignIn } from "../auth/signin-store";
-import { hubAccountActions } from "./explorer-host";
 import { usePrivateQueryLifecycle } from "./usePrivateQueryLifecycle";
 
 // The top bar's credits chip reads the balance through the document's Shop client: install it before any render.
@@ -74,7 +73,7 @@ export default function ChromeAuthBridge({ children }: { children: ReactNode }) 
       bodyUrl: bodyUrl || undefined,
       avatarColor: avatarColor || undefined,
       onSignIn: openSignIn,
-      ...hubAccountActions(disconnect),
+      onSignOut: disconnect,
       fetchNotifications,
       notificationsReady: mounted && isConnected,
     }),

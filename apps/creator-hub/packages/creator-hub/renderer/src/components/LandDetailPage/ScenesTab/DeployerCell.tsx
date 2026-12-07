@@ -1,4 +1,4 @@
-import Address from '/@/atoms/Address';
+import { Address } from '@dcl/one-ui';
 import AvatarFace, { type AvatarFaceProps } from '/@/atoms/AvatarFace';
 
 import { useProfile } from '/@/hooks/useProfile';

@@ -8,15 +8,11 @@ import { render } from '@testing-library/react';
 import { Button } from '.';
 
 const SRC = join(__dirname, '../..');
-const UI3_CLASS = /\.(btn[\w-]*|is-disabled)\b/g;
 
 const sources = (extension: string) =>
   readdirSync(SRC, { recursive: true, encoding: 'utf8' })
     .filter(file => file.endsWith(extension))
     .map(file => ({ file, text: readFileSync(join(SRC, file), 'utf8') }));
-
-const stylesheetsKeyedOnUi3Button = () =>
-  sources('.css').filter(({ text }) => /\.btn\b/.test(text));
 
 const renderedButtons = () => {
   const looks = (['primary', 'secondary', 'ghost', 'text'] as const).flatMap(variant =>
@@ -42,7 +38,7 @@ const renderedButtons = () => {
   return [...looks, gated].map(element => {
     const { container, unmount } = render(element);
     const node = container.firstElementChild as HTMLElement;
-    const rendered = { classes: [...node.classList], tone: node.dataset.tone };
+    const rendered = { appearance: node.dataset.buttonAppearance, tone: node.dataset.tone };
     unmount();
     return rendered;
   });
@@ -71,25 +67,11 @@ const buttonCallSites = () => {
   return found;
 };
 
-describe('when the inspector styles the ui3 Button', () => {
-  it('should key every stylesheet only on classes the ui3 Button renders', () => {
-    const rendered = new Set(renderedButtons().flatMap(({ classes }) => classes));
-    const stylesheets = stylesheetsKeyedOnUi3Button();
-    const unknown = Object.fromEntries(
-      stylesheets
-        .map(({ file, text }) => [
-          file,
-          [...new Set([...text.matchAll(UI3_CLASS)].map(([, name]) => name))].filter(
-            name => !rendered.has(name),
-          ),
-        ])
-        .filter(([, names]) => names.length),
+describe('when the inspector renders a shared button', () => {
+  it('should select the editor appearance for buttons and links', () => {
+    expect(new Set(renderedButtons().map(({ appearance }) => appearance))).toEqual(
+      new Set(['creator-desktop']),
     );
-
-    expect(stylesheets.map(({ file }) => file)).toContain(
-      join('components', 'Button', 'Button.css'),
-    );
-    expect(unknown).toEqual({});
   });
 
   it('should render the neutral tone the text look keys on', () => {

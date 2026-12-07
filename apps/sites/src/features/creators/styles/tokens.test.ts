@@ -4,13 +4,15 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const TOKENS = 'src/features/creators/styles/tokens.css'
-// The creators code: its components, and the logic layer that holds the theme.
-const ROOTS = ['src/features/creators', 'src/data/lib/creators']
+const ROOTS = ['src/features/creators', 'src/data/lib/creators', '../../library/ui/apps/sites/create']
+const SHARED_COMPONENTS = '../../library/ui/components'
 
 const read = (path: string) => readFileSync(path, 'utf8')
-const sources = ROOTS.flatMap(root =>
+const filesUnder = (root: string) =>
   (readdirSync(root, { recursive: true }) as string[]).map(path => `${root}/${path.replace(/\\/g, '/')}`)
-).filter(path => /\.(css|tsx?)$/.test(path) && !/\.test\.tsx?$/.test(path) && path !== TOKENS)
+const sources = ROOTS.flatMap(filesUnder)
+  .filter(path => /\.(css|tsx?)$/.test(path) && !/\.test\.tsx?$/.test(path) && path !== TOKENS)
+const stylesUsedBySharedComponents = filesUnder(SHARED_COMPONENTS).filter(path => path.endsWith('.css'))
 
 // Set by Sites' frame around the page, not by this app.
 const FROM_SITES = new Set(['--site-header-h'])
@@ -18,7 +20,10 @@ const FROM_SITES = new Set(['--site-header-h'])
 const SHARED = '--dcl-'
 
 const tokens = [...read(TOKENS).matchAll(/^\s*(--[\w-]+):/gm)].map(match => match[1])
-const used = new Set(sources.flatMap(path => [...read(path).matchAll(/var\((--[\w-]+)/g)].map(match => match[1])))
+const propertiesRead = (paths: string[]) =>
+  new Set(paths.flatMap(path => [...read(path).matchAll(/var\(\s*(--[\w-]+)/g)].map(match => match[1])))
+const used = propertiesRead(sources)
+const usedBySharedComponents = propertiesRead(stylesUsedBySharedComponents)
 // Custom properties a stylesheet declares for its own elements, or a component sets on `style` at runtime.
 const local = new Set(
   sources.flatMap(path =>
@@ -36,7 +41,7 @@ describe('tokens.css', () => {
   it('holds only tokens something reads', () => {
     expect(tokens.length).toBeGreaterThan(0)
     expect(
-      tokens.filter(name => !used.has(name)),
+      tokens.filter(name => !used.has(name) && !usedBySharedComponents.has(name)),
       'Delete the unused token'
     ).toEqual([])
   })

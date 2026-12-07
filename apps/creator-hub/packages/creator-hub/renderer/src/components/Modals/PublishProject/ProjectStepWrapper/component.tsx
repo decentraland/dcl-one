@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { cx } from '/@/lib/cx';
 import { PlaceIcon as PinIcon, GridViewRoundedIcon as ParcelsIcon } from '/@/atoms/icons-material';
 import { ChainId } from '@dcl/schemas';
-import Address from '/@/atoms/Address';
+import { Address } from '@dcl/one-ui';
 import Text from '/@/atoms/Text';
 import { addBase64ImagePrefix } from '/@/modules/image';
 import { formatWorldSize } from '/@/modules/world';

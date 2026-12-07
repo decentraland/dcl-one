@@ -2,6 +2,7 @@ import type { Exclusion, GalleryEntry } from '../registry'
 import { actionEntries } from './actions'
 import { backgroundEntries } from './backgrounds'
 import { cardEntries } from './cards'
+import { creatorDesktopControlEntries } from './creator-desktop-controls'
 import { feedbackEntries } from './feedback'
 import { formEntries } from './forms'
 import { navigationEntries } from './navigation'
@@ -9,6 +10,7 @@ import { navigationEntries } from './navigation'
 export const entries: readonly GalleryEntry[] = [
   ...actionEntries,
   ...formEntries,
+  ...creatorDesktopControlEntries,
   ...navigationEntries,
   ...cardEntries,
   ...feedbackEntries,
@@ -20,6 +22,16 @@ export const entries: readonly GalleryEntry[] = [
  * exports and are shown through a public parent instead (CardImage through EventCard and CommunityCard).
  */
 export const exclusions: readonly Exclusion[] = [
+  {
+    name: 'CheckboxInput',
+    reason:
+      'Unstyled native input for host-owned fields. Checkbox and CheckboxLabel show the styled controls.'
+  },
+  {
+    name: 'SelectOption',
+    reason:
+      'Select reads this descriptor’s props to render its choices. The descriptor does not mount.'
+  },
   {
     name: 'ParcelAtlasImage',
     reason:

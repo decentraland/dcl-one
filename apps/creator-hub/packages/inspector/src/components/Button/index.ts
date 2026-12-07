@@ -1,4 +1,3 @@
-import Button from '@atoms/Button';
 import './Button.css';
 
-export { Button };
+export { CreatorDesktopButton as Button } from '@dcl/one-ui';

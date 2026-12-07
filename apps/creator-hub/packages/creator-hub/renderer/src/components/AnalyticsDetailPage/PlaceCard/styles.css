@@ -124,6 +124,6 @@
     0 1px 5px 0 rgba(0, 0, 0, 0.12);
 }
 
-.PlaceCard .JumpIn.btn svg {
+.PlaceCard .JumpIn[data-button-appearance="creator-desktop"] svg {
   font-size: 20px;
 }

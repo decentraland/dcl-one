@@ -94,15 +94,15 @@ class UiStandardsTest(unittest.TestCase):
         self.assertEqual(len(issues), 1)
         self.assertIn('restricted to the listed Shop web preview adapters', issues[0])
 
-    def test_inspector_tooltip_import_is_limited_to_its_adapter_and_component(self):
+    def test_inspector_tooltip_uses_public_entry(self):
         adapter = 'apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts'
         shop = 'apps/sites/src/features/shop/detail/ItemDetail.tsx'
+        public = 'export { Tooltip } from "@dcl/one-ui"'
         tooltip = 'export { Tooltip } from "@dcl/one-ui/components/Tooltip/Tooltip"'
-        button = 'export { Button } from "@dcl/one-ui/components/Button/Button"'
+        self.assertEqual(ui_standards.shared_import_issues([adapter], {adapter: public}.__getitem__), [])
         sources = {adapter: tooltip, shop: tooltip}
         self.assertEqual([issue.split(':')[0] for issue in ui_standards.shared_import_issues(
-            sources, sources.__getitem__)], [shop])
-        self.assertTrue(ui_standards.shared_import_issues([adapter], {adapter: button}.__getitem__))
+            sources, sources.__getitem__)], [adapter, shop])
 
     def test_relative_shared_imports(self):
         found = ui_standards.relative_shared_imports('apps/sites/scripts/check.mts', (

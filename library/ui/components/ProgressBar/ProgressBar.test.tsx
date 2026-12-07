@@ -53,6 +53,30 @@ describe('ProgressBar', () => {
     })
   })
 
+  describe('when progress is indeterminate', () => {
+    it('exposes a named bar without a numeric range or a completion message', () => {
+      render(
+        <ProgressBar aria-label="Publishing" indeterminate appearance="compact" completedLabel="Done" />
+      )
+      const bar = screen.getByRole('progressbar', { name: 'Publishing' })
+      expect(bar).not.toHaveAttribute('aria-valuenow')
+      expect(bar).not.toHaveAttribute('aria-valuemin')
+      expect(bar).not.toHaveAttribute('aria-valuemax')
+      expect(bar).toHaveAttribute('data-appearance', 'compact')
+      expect(screen.queryByText('Done')).toBeNull()
+    })
+
+    it('retains danger styling through an appearance change', () => {
+      const view = render(<ProgressBar aria-label="Upload" indeterminate tone="danger" />)
+      expect(screen.getByRole('progressbar')).toHaveAttribute('data-tone', 'danger')
+      view.rerender(<ProgressBar aria-label="Upload" value={80} tone="danger" appearance="compact" />)
+      const bar = screen.getByRole('progressbar')
+      expect(bar).toHaveAttribute('aria-valuenow', '80')
+      expect(bar).toHaveAttribute('data-tone', 'danger')
+      expect(bar).not.toHaveAttribute('data-indeterminate')
+    })
+  })
+
   describe('when the value is outside its range', () => {
     it.each([
       [-5, '0', '0%'],

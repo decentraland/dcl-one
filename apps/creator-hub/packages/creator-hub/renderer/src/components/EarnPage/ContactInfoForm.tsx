@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import Button from '/@/atoms/Button';
-import TextField from '/@/atoms/TextField';
+import { CreatorDesktopButton as Button, CreatorTextField as TextField } from '@dcl/one-ui';
 
 import type { EnrollmentRequest } from '/shared/types/creator-fund';
 

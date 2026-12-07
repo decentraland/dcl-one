@@ -1,6 +1,6 @@
 import { useMemo, useState, type CSSProperties } from 'react'
 import { BodyShape, type SpringBoneParams } from '@dcl/schemas'
-import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
+import { ActionsMenu } from '../../ActionsMenu'
 import { Select } from '../../Select'
 import { useTranslation } from '@/data/lib/creators/intl'
 import {
@@ -147,25 +147,27 @@ export function SpringBonesEditor({
                 variant="row"
                 tone="dark"
                 testId={`${testId}-actions-${name}`}
-              >
-                <ActionsMenuItem
-                  testId={`${testId}-copy-${name}`}
-                  onClick={() => setCopied(pickTunableSpringBoneParams(bone))}
-                >
-                  {t('item_editor.spring_bones.copy_params')}
-                </ActionsMenuItem>
-                <ActionsMenuItem
-                  testId={`${testId}-paste-${name}`}
-                  disabled={disabled || !copied}
-                  onClick={() => paste(name)}
-                >
-                  {t('item_editor.spring_bones.paste_params')}
-                </ActionsMenuItem>
-                <ActionsMenuDivider />
-                <ActionsMenuItem testId={`${testId}-remove-${name}`} disabled={disabled} onClick={() => remove(name)}>
-                  {t('item_editor.spring_bones.remove')}
-                </ActionsMenuItem>
-              </ActionsMenu>
+                items={[
+                  {
+                    testId: `${testId}-copy-${name}`,
+                    onClick: () => setCopied(pickTunableSpringBoneParams(bone)),
+                    label: t('item_editor.spring_bones.copy_params')
+                  },
+                  {
+                    testId: `${testId}-paste-${name}`,
+                    disabled: disabled || !copied,
+                    onClick: () => paste(name),
+                    label: t('item_editor.spring_bones.paste_params')
+                  },
+                  { kind: 'separator' },
+                  {
+                    testId: `${testId}-remove-${name}`,
+                    disabled,
+                    onClick: () => remove(name),
+                    label: t('item_editor.spring_bones.remove')
+                  }
+                ]}
+              />
             </div>
             {SLIDERS.map(({ field, min, max }) => (
               <label className={styles.param} key={field}>

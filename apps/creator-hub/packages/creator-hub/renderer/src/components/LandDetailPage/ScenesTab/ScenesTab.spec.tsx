@@ -38,11 +38,6 @@ vi.mock('../../Button', async importOriginal => ({
 }));
 
 vi.mock('/@/atoms/AvatarFace', () => ({ default: () => null }));
-vi.mock('/@/atoms/Address', () => ({
-  default: ({ value, shorten }: { value: string; shorten?: boolean }) => (
-    <span>{shorten ? `short ${value}` : value}</span>
-  ),
-}));
 vi.mock('/@/lib/profile', () => ({
   default: { fetchProfile: () => Promise.resolve(undefined) },
 }));
@@ -232,7 +227,7 @@ describe('ScenesTab', () => {
       renderTab('manage', scenes, { [ANA]: 'Fixture Ana' });
 
       expect(await row('Scene A').findByText('Fixture Ana', {}, { timeout: 3000 })).toBeTruthy();
-      expect(await row('Scene B').findByText(`short ${BEN}`, {}, { timeout: 3000 })).toBeTruthy();
+      expect(await row('Scene B').findByText('0x0000…00b2', {}, { timeout: 3000 })).toBeTruthy();
       expect(fetchDeployersMock).toHaveBeenCalledWith(['a', 'b']);
     }, 15_000);
 

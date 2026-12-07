@@ -63,6 +63,7 @@
 
 .cycleSelect.cycleSelect {
   --focus-ring-color: var(--palette-info-light);
+  --creator-focus-ring-color: var(--palette-info-light);
   border-radius: var(--shape-borderRadiusMedium);
 }
 

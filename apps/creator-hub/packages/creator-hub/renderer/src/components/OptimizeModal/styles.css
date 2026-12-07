@@ -335,3 +335,29 @@
 .OptimizeModal .empty {
   opacity: 0.7;
 }
+
+
+.OptimizeModal .texture-quality-control {
+  --slider-compact-fill: var(--brand);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.OptimizeModal .texture-quality-value {
+  min-width: 34px;
+  color: var(--ink-85);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+html.theme-light .OptimizeModal .texture-quality-control {
+  --slider-compact-track: var(--dcl-transparencies-black-20);
+}
+
+html.theme-light .OptimizeModal .texture-quality-value {
+  color: var(--dcl-neutrals-shadow);
+}

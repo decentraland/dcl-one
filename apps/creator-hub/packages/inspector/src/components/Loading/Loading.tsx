@@ -1,5 +1,5 @@
 import { cx } from '../../lib/utils/cx';
-import Spinner from '@atoms/Spinner';
+import { Spinner } from '@dcl/one-ui';
 
 import type { Props, SpinnerProps, SpinnerSize } from './types';
 
@@ -20,7 +20,10 @@ const SPINNER_PX: Record<SpinnerSize, number> = {
 export function LoadingSpinner({ size = 'medium' }: SpinnerProps) {
   return (
     <span className={styles.spinner}>
-      <Spinner size={SPINNER_PX[size]} />
+      <Spinner
+        variant="arc"
+        size={SPINNER_PX[size]}
+      />
     </span>
   );
 }

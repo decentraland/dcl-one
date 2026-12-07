@@ -15,7 +15,7 @@ const WIDTH = 240;
 interface WidgetPickerProps {
   parent?: Entity;
   onAdd?: (type: UINodeType, preset?: WidgetPreset) => void;
-  anchorRef: React.RefObject<HTMLElement>;
+  anchorRef: React.RefObject<HTMLElement | null>;
   onDismiss: () => void;
 }
 

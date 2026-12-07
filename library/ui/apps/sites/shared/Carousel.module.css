@@ -144,12 +144,33 @@
 /* Source's desktop (useDesktopMediaQuery, 991px): the 750px slide and the arrows. */
 @media (min-width: 991px) {
   .track {
-    --carousel-slide-width: 750px;
+    --carousel-slide-width: var(--carousel-desktop-width, 750px);
     --carousel-gap: var(--dcl-space-24);
   }
 
   .arrow {
     display: block;
+  }
+}
+
+@media (min-width: 600px) and (max-width: 990.95px) {
+  .carousel[data-appearance='creators'] .track {
+    --carousel-gap: var(--dcl-space-24);
+  }
+
+  .carousel[data-appearance='creators'] .slide {
+    opacity: 1;
+    transform: none;
+    mask-image: none;
+    box-shadow: none;
+  }
+
+  .carousel[data-appearance='creators'] .slide:is(.peekStart, .peekEnd) {
+    opacity: 0.7;
+  }
+
+  .carousel[data-appearance='creators'] .slide > * {
+    width: 100%;
   }
 }
 

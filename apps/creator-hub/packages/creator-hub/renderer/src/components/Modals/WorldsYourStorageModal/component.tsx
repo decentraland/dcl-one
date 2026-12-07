@@ -12,7 +12,8 @@ import { formatSize } from '/@/modules/file';
 import { getMbsFromAccountHoldings, type AccountHoldings } from '/@/lib/account';
 import { analytics, misc } from '#preload';
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import './styles.css';
 
 type Props = {

@@ -1,4 +1,4 @@
-import styles from './Switch.module.css'
+import { Switch as SharedSwitch } from '@dcl/one-ui'
 
 type Props = {
   checked: boolean
@@ -10,18 +10,14 @@ type Props = {
 
 export function Switch({ checked, onChange, disabled, label, testId }: Props) {
   return (
-    <button
-      className={styles.track}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
+    <SharedSwitch
+      appearance="creators"
+      checked={checked}
       disabled={disabled}
-      data-checked={checked || undefined}
+      label={label}
+      labelHidden
       data-testid={testId}
-      onClick={() => onChange(!checked)}
-    >
-      <span className={styles.knob} aria-hidden />
-    </button>
+      onCheckedChange={onChange}
+    />
   )
 }

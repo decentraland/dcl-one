@@ -1,5 +1,6 @@
 import type { HTMLAttributes } from 'react';
 import { createElement } from 'react';
+import { textClasses } from '@dcl/one-ui';
 import styles from './Text.module.css';
 
 export type TextVariant =
@@ -54,6 +55,14 @@ const DEFAULT_ELEMENT: Record<TextVariant, TextElement> = {
   overline: 'span',
 };
 
+const SHARED_TEXT_CLASSES: Partial<Record<TextVariant, string>> = {
+  subtitle1: textClasses.bodyMd,
+  subtitle2: textClasses.bodySmStrong,
+  body1: textClasses.bodyMd,
+  body2: textClasses.bodySm,
+  caption: textClasses.bodyXs,
+};
+
 export default function Text({
   variant = 'body1',
   as,
@@ -68,7 +77,7 @@ export default function Text({
     as ?? DEFAULT_ELEMENT[variant],
     {
       ...rest,
-      className: className ? styles.root + ' ' + className : styles.root,
+      className: [styles.root, SHARED_TEXT_CLASSES[variant], className].filter(Boolean).join(' '),
       'data-variant': variant,
       'data-tone': tone === 'inherit' ? undefined : tone,
       'data-align': align,

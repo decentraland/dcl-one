@@ -394,14 +394,13 @@ SHARED_IMPORT_KEPT = frozenset(
     ('apps/sites/src/features/shop/detail/components/AvatarStage.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/detail/components/AvatarStage.test.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/sites/src/features/shop/discovery/components/LivePromo.tsx', SHOP_PREVIEW_ENTRY),
-    ('apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts',
-     '@dcl/one-ui/components/Tooltip/Tooltip'),
 }
 
 
 # library/ui files apps/ may import by relative path: Node-only Figma review tooling, not UI, which the entry does
 # not export (library/ui/package.json, "Node-only Figma tooling in figma/").
 SHARED_RELATIVE_TOOLING = frozenset({
+    'library/ui/vite-assets.ts',  # build-time asset pruning for hosts of the shared entry
     'library/ui/figma/review/scripts/capture-browser.mjs',  # the headless browser launcher of the capture tests
 })
 STYLESHEET_SPECIFIER = re.compile(r'\.css(?:\?\S*)?$')
@@ -569,7 +568,7 @@ PRIMITIVES_CSS = ROOT / 'library' / 'ui' / 'apps' / 'sites' / 'primitives.css'
 # The parity pages, their chrome and the shared components: surfaces that have moved onto library/ui.
 FLOOR_PATHS = ('apps/sites/src/features', 'apps/sites/src/pages', 'library/ui/components', 'library/ui/apps/sites/profile',
                'library/ui/apps/sites/CopyAddress.module.css', 'library/ui/apps/sites/cast',
-               'library/ui/apps/sites/social', 'library/ui/apps/sites/invite')
+               'library/ui/apps/sites/social', 'library/ui/apps/sites/invite', 'library/ui/apps/sites/create')
 PROPERTY_DEFINITION = re.compile(r'(?<![\w-])(--[\w-]+)\s*:')
 VAR_USE = re.compile(r'var\(\s*(--[\w-]+)')
 

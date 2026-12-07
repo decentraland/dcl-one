@@ -47,7 +47,7 @@ async function latestReleaseInTime() {
 }
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  // `dcl-scene-cli start` still links here with `?projectUrl=`; scenes are edited in the desktop app.
+  // Keep links from older CLI releases pointing to the desktop authoring app.
   if (new URL(request.url).searchParams.has("projectUrl")) {
     throw redirect(CREATOR_HUB_DOWNLOAD, { headers: { "Cache-Control": "private, no-store" } });
   }

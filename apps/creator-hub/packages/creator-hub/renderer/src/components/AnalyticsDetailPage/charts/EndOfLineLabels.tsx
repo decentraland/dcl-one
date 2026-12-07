@@ -1,4 +1,4 @@
-import type { LineChartScales } from '/@/atoms/LineChart';
+import type { LineChartScales } from './LineChart';
 
 import { END_MARKER_RADIUS } from './theme';
 

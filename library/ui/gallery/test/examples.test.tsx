@@ -23,9 +23,12 @@ import { instrumentComponents } from './instrument'
 const instrumentation = vi.hoisted(() => ({ mounted: new Set<string>() }))
 vi.mock('@dcl/one-ui', async (importOriginal) => {
   const { instrumentComponents: instrument } = await import('./instrument')
-  return instrument(await importOriginal<Record<string, unknown>>(), (name) =>
-    instrumentation.mounted.add(name)
-  )
+  const entry = await importOriginal<Record<string, unknown>>()
+  return {
+    ...instrument(entry, (name) => instrumentation.mounted.add(name)),
+    // Select identifies its choice descriptor by its type.
+    SelectOption: entry.SelectOption
+  }
 })
 
 stubElementScroll()

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId } from 'react';
-import { AppleIcon } from '/@/atoms/BrandIcons';
+import { GeneralApple, CreatorDesktopButton as Button } from '@dcl/one-ui';
 import Text from '/@/atoms/Text';
 import { actions } from '/@/modules/store/editor';
 import { analytics } from '#preload';
 import { useDispatch } from '#store';
 import { t } from '/@/modules/store/translation/utils';
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
+
 import LogoDCLSVG from '/assets/images/logo-dcl.svg';
 import type { Props } from './types';
 
@@ -56,7 +56,8 @@ export function InstallClient({ open, onClose }: Props) {
   const { icon, text } = isMacOS()
     ? {
         icon: (
-          <AppleIcon
+          <GeneralApple
+            aria-hidden="true"
             size={14}
             className="AppleIcon"
           />
