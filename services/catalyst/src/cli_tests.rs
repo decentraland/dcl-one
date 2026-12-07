@@ -290,6 +290,58 @@ fn notice_rewind_takes_one_starting_point_in_range() {
     });
 }
 
+/// `notice-rewind` checks a `--since` history against the chains the server
+/// walks: unset, the pair `ETH_NETWORK` names, so a Sepolia node reads its own
+/// chains and not mainnet's. An explicit id still wins.
+#[test]
+fn notice_rewind_follows_the_nodes_chain_pair() {
+    on_a_wide_stack(|| {
+        let chains = |extra: &[&str]| {
+            let mut args = vec![
+                "catalyst",
+                "shop",
+                "notice-rewind",
+                "--database-url",
+                "postgres://example.invalid/db",
+                "--producer",
+                "transfer_received",
+                "--from-block",
+                "10",
+            ];
+            args.extend_from_slice(extra);
+            let cli = <crate::Cli as clap::Parser>::try_parse_from(args).unwrap();
+            let crate::Command::Shop {
+                command:
+                    crate::ShopCommand::NoticeRewind {
+                        eth_network,
+                        marketplace_index_chain_id_ethereum,
+                        marketplace_index_chain_id_matic,
+                        ..
+                    },
+            } = cli.command
+            else {
+                panic!("not notice-rewind");
+            };
+            catalyst_config::config::index_chain_ids(
+                &eth_network,
+                marketplace_index_chain_id_ethereum,
+                marketplace_index_chain_id_matic,
+            )
+        };
+        assert_eq!(chains(&[]), (1, 137));
+        assert_eq!(chains(&["--eth-network", "sepolia"]), (11_155_111, 80_002));
+        assert_eq!(
+            chains(&[
+                "--eth-network",
+                "sepolia",
+                "--marketplace-index-chain-id-matic",
+                "137"
+            ]),
+            (11_155_111, 137)
+        );
+    });
+}
+
 /// `storage gc` refuses while another run holds the fleet-wide run lock, and runs once it ends.
 #[tokio::test]
 async fn storage_gc_refuses_while_another_run_holds_the_run_lock() {

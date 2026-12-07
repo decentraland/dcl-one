@@ -1013,16 +1013,35 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         withheld_blobs = withheld,
         "creator routes"
     );
-    if builder.registry_indexed()
-        && !config
-            .marketplace
-            .marketplace_third_party_registry_index_enabled
+    if !config
+        .marketplace
+        .marketplace_third_party_registry_index_enabled
     {
         tracing::warn!(
-            "builder third parties: on Polygon the registry is read from the shop's published \
-             index, and this node does not run it; the third-party routes answer 503 unless \
-             another node publishes it on this database \
+            "builder third parties: the registry is read from the shop's published index, and \
+             this node does not run it; the third-party routes answer 503 unless another node \
+             publishes it on this database \
              (MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true)"
+        );
+    }
+    let committee_chain = market
+        .settings
+        .market
+        .indexes
+        .chain_id(shop::market::chain_walk::ChainNet::Matic);
+    if let Some(gap) = committee_index_gap(
+        market.settings.market.indexes.committee_enabled,
+        market.walks_committee(),
+        committee_chain,
+        builder.settings.network.chain_id,
+    ) {
+        tracing::warn!(
+            committee_index_chain_id = committee_chain,
+            builder_chain_id = builder.settings.network.chain_id,
+            "builder committee: the curation committee is read from the shop's published \
+             committee index, and {gap}, as this process is configured; the walk itself runs \
+             under `catalyst index`. Every committee decision answers 503 unless some node \
+             publishes the index on this database"
         );
     }
     if config.create.create_writes_enabled {
@@ -1765,6 +1784,57 @@ mod staging_sweep_tests {
         );
         jobs.shutdown(Duration::from_secs(1)).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+}
+
+/// What keeps this node's committee index from answering the builder's
+/// committee decisions, if anything does: the walk is off, it has no
+/// JSON-RPC endpoint for its Polygon chain, or it walks another chain than
+/// the builder reads. In each case every committee decision answers 503
+/// unless another node publishes the index on this database.
+fn committee_index_gap(
+    enabled: bool,
+    walks: bool,
+    index_chain: i64,
+    builder_chain: i64,
+) -> Option<&'static str> {
+    match (enabled, walks, index_chain == builder_chain) {
+        (false, ..) => Some("this node does not run it (MARKETPLACE_COMMITTEE_INDEX_ENABLED=true)"),
+        (true, false, _) => Some(
+            "this node runs it with no JSON-RPC endpoint for its Polygon chain (TRADE_RPC_URLS, \
+             or RPC_ENDPOINT_POLYGON where that is the chain ETH_NETWORK pairs), so the walk \
+             stays off",
+        ),
+        (true, true, false) => Some(
+            "this node walks it on another chain than the builder reads \
+             (MARKETPLACE_INDEX_CHAIN_ID_MATIC against the Polygon chain ETH_NETWORK pairs)",
+        ),
+        (true, true, true) => None,
+    }
+}
+
+#[cfg(test)]
+mod committee_index_gap_tests {
+    use super::committee_index_gap;
+
+    /// A node that walks the committee on the chain the builder reads has
+    /// no gap; each of the three ways the index cannot answer names itself.
+    #[test]
+    fn every_way_the_committee_index_cannot_answer_is_named() {
+        assert_eq!(committee_index_gap(true, true, 137, 137), None);
+        let named = |gap: Option<&str>, word: &str| gap.is_some_and(|g| g.contains(word));
+        assert!(named(
+            committee_index_gap(false, false, 137, 137),
+            "MARKETPLACE_COMMITTEE_INDEX_ENABLED"
+        ));
+        assert!(named(
+            committee_index_gap(true, false, 137, 137),
+            "no JSON-RPC endpoint"
+        ));
+        assert!(named(
+            committee_index_gap(true, true, 137, 80_002),
+            "another chain"
+        ));
     }
 }
 
