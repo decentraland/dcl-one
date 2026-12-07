@@ -6,8 +6,9 @@
 //! Exit contract of `avatar_render`: 0 with both pictures written; 3
 //! ([`INCOMPLETE_AVATAR_EXIT`]) with none written means the avatar could not be
 //! drawn complete for a reason a retry cannot fix (a body, wearable model,
-//! wearable fetch or texture failed to load, and not only because a download
-//! failed in a way that may pass), and the node serves no picture of it. `queue` remembers that outcome,
+//! wearable fetch or texture failed to load, and not only because a
+//! download failed in a way that may pass), and the node serves no picture
+//! of it. `queue` remembers that outcome,
 //! and only that one, for a few minutes, so an avatar that stays broken is not
 //! rendered again on every request. Every other failure is answered as a failed
 //! render and not remembered: any other exit code (1 for avatars that never
