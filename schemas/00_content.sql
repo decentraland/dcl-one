@@ -198,6 +198,30 @@ CREATE TABLE content.denylist (
 -- Case-insensitive pointer checks use the same indexed authority as exact ids.
 CREATE INDEX content_denylist_lower_id_idx ON content.denylist (lower(id));
 
+-- The remote moderation lists (DENYLIST_URLS, src/content/denylist.rs) as one
+-- process of the node last fetched them, so every process hides the same ids
+-- and the node asks each URL once per interval. `source` is the SHA-256 of
+-- the list's URL, never the URL: its query may carry a credential. A source
+-- row with no id rows is a list that answered empty. The leased
+-- `content-denylist-remote` job alone writes both tables, each list replaced
+-- in one fenced transaction; every process reads them every 30 s. A cache of
+-- upstream lists: not local authority, never the operator's `content.denylist`.
+CREATE TABLE content.denylist_remote_source (
+    source text NOT NULL,
+    fetched_at timestamp without time zone NOT NULL,
+    CONSTRAINT denylist_remote_source_pkey PRIMARY KEY (source),
+    CONSTRAINT denylist_remote_source_check CHECK (source ~ '^[0-9a-f]{64}$')
+);
+
+CREATE TABLE content.denylist_remote (
+    source text NOT NULL,
+    id text NOT NULL,
+    CONSTRAINT denylist_remote_pkey PRIMARY KEY (source, id),
+    CONSTRAINT denylist_remote_source_fkey FOREIGN KEY (source)
+        REFERENCES content.denylist_remote_source (source) ON DELETE CASCADE,
+    CONSTRAINT denylist_remote_id_check CHECK (id <> '' AND octet_length(id) <= 512)
+);
+
 -- The upstream forwarding outbox (src/content/forward.rs): one row per local
 -- deploy (`POST /entities`) this node sends on, unchanged, to
 -- CONTENT_FORWARD_UPSTREAM_URL. The deploy statement inserts it beside the

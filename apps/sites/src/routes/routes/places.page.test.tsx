@@ -657,8 +657,8 @@ describe("Places page", () => {
         await pickCategory(user, select!, "Music");
       });
 
-      it("should put the category in ?category", () => {
-        expect(location()).toBe("/places?category=music");
+      it("should put the category in ?category", async () => {
+        await waitFor(() => expect(location()).toBe("/places?category=music"));
       });
 
       it("should filter the feed", async () => {
@@ -669,11 +669,11 @@ describe("Places page", () => {
 
       describe("and then removes it from the chip", () => {
         beforeEach(async () => {
-          await user.click(screen.getByRole("button", { name: "Remove filter: Music" }));
+          await user.click(await screen.findByRole("button", { name: "Remove filter: Music" }));
         });
 
-        it("should clear ?category", () => {
-          expect(location()).toBe("/places");
+        it("should clear ?category", async () => {
+          await waitFor(() => expect(location()).toBe("/places"));
         });
       });
     });

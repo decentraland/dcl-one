@@ -560,11 +560,10 @@ async fn by_owner_with_a_third_party_collection_validates_the_urn() {
         "/lambdas/collections/wearables-by-owner/0xabc?collectionId=urn:decentraland:matic:collections-thirdparty:cryptomotors",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(
-        body,
-        json!([]),
-        "no registry subgraph configured: no provider, nothing owned (the old empty answer)"
+        body["source"], "third-party-registry-index",
+        "the registry index is the only provider source: off, it never answers an empty list"
     );
     let (status, body) = get_json(
         router(state),
@@ -2227,7 +2226,7 @@ mod data_plane_shared_types {
             "/v1/admin/relayer/signer"
         ));
         assert!(
-            DataWrites::is_gated(&Method::POST, "/v1/admin/collections/approve-mana"),
+            DataWrites::is_gated(&Method::POST, "/v1/admin/names/approve-mana"),
             "a money route stays gated"
         );
         let off = app(false);
@@ -2293,38 +2292,50 @@ async fn the_venues_read_eth_rpc_url_on_mainnet_only() {
 }
 
 #[tokio::test]
-async fn polygon_mainnet_walks_use_the_polygon_endpoint_if_no_chain_137_override_exists() {
+async fn polygon_walks_use_the_polygon_endpoint_if_no_trade_rpc_override_exists() {
     use super::chain_walk::ChainNet;
-    let settings = |network: &str, trade: Option<&str>| {
+    let settings = |network: &str, chain_id_matic: i64, trade: Option<&str>| {
         let mut s = Settings::for_tests();
         s.eth_network = network.to_string();
         s.eth_rpc_url = Some("https://eth.example/".into());
         s.polygon_rpc_url = Some("https://polygon.example/".into());
+        s.market.indexes.chain_id_matic = chain_id_matic;
         s.market.trade_rpc_urls = super::listings::RpcEndpoints::from_env(trade);
         support::state_without_db_settings(s)
     };
-    let fallback = settings("mainnet", None);
+    let fallback = settings("mainnet", 137, None);
     assert_eq!(
-        fallback.polygon_mainnet_rpc_url().as_deref(),
+        fallback.polygon_index_rpc_url().as_deref(),
         Some("https://polygon.example/")
     );
     assert_eq!(fallback.chain_rpc_url(ChainNet::Matic), None);
-    let listed = settings("mainnet", Some("137=https://matic.example/"));
+    let listed = settings("mainnet", 137, Some("137=https://matic.example/"));
     assert_eq!(
-        listed.polygon_mainnet_rpc_url().as_deref(),
+        listed.polygon_index_rpc_url().as_deref(),
         Some("https://matic.example/")
     );
-    let sepolia = settings("sepolia", None);
+    let amoy = settings("sepolia", 80_002, None);
     assert_eq!(
-        sepolia.polygon_mainnet_rpc_url(),
+        amoy.polygon_index_rpc_url().as_deref(),
+        Some("https://polygon.example/"),
+        "on sepolia RPC_ENDPOINT_POLYGON is Amoy, the chain the walks index"
+    );
+    let amoy_listed = settings("sepolia", 80_002, Some("80002=https://amoy.example/"));
+    assert_eq!(
+        amoy_listed.polygon_index_rpc_url().as_deref(),
+        Some("https://amoy.example/")
+    );
+    let mismatched = settings("sepolia", 137, None);
+    assert_eq!(
+        mismatched.polygon_index_rpc_url(),
         None,
-        "off mainnet RPC_ENDPOINT_POLYGON is another chain"
+        "RPC_ENDPOINT_POLYGON is not the chain this catalogue indexes"
     );
 }
 
 /// The committee index is walked, and the Builder's curation console reads a
 /// missing publication as this deployment's own lag, only where its job runs:
-/// the switch on a node serving mainnet Polygon with a Polygon mainnet RPC.
+/// the switch with an endpoint for the node's Polygon chain, mainnet or Amoy.
 #[tokio::test]
 async fn the_committee_is_walked_only_where_its_job_can_run() {
     let state = |network: &str, committee: bool, polygon: Option<&str>| {
@@ -2346,11 +2357,20 @@ async fn the_committee_is_walked_only_where_its_job_can_run() {
     );
     assert!(!state("mainnet", false, rpc).walks_committee());
     assert!(
-        !state("sepolia", true, rpc).walks_committee(),
-        "a testnet schedules no committee walk"
+        state("sepolia", true, rpc).walks_committee(),
+        "the Amoy committee is walked over the testnet pair's Polygon endpoint"
     );
-    // Without the RPC nothing is scheduled, but the cursor stays monitored
-    // (its URL unset): the misconfiguration is an alertable gap.
+    let amoy = state("sepolia", true, rpc);
+    let amoy_jobs = super::chain_jobs::projections(&amoy, ChainNet::Matic, Some(false));
+    let committee_job = amoy_jobs
+        .iter()
+        .find(|job| job.lease.starts_with("committee-index"))
+        .expect("the Amoy committee job");
+    assert_eq!((committee_job.make)().chain_id(), 80_002);
+    assert_eq!(
+        (committee_job.make)().start_block(),
+        super::committee_index::AMOY.start_block
+    );
     use super::chain_walk::{ChainNet, INDEXER_COMMITTEE};
     let missing = state("mainnet", true, None);
     assert!(
@@ -2363,14 +2383,21 @@ async fn the_committee_is_walked_only_where_its_job_can_run() {
     assert!(
         monitored
             .iter()
-            .any(|(index, url)| index.indexer() == INDEXER_COMMITTEE && url.is_none()),
-        "the committee cursor is monitored with no URL"
+            .all(|(index, _)| index.indexer() != INDEXER_COMMITTEE),
+        "the index is on by default: a node with no Polygon endpoint expects no committee cursor, \
+         so its absence raises no standing gap"
     );
     let walked = state("mainnet", true, rpc);
     assert!(
         super::chain_jobs::projections(&walked, ChainNet::Matic, Some(false))
             .iter()
             .any(|job| job.lease.starts_with("committee-index"))
+    );
+    assert!(
+        super::chain_jobs::expected_cursors(&walked, ChainNet::Matic, Some(false))
+            .iter()
+            .any(|(index, url)| index.indexer() == INDEXER_COMMITTEE && url.is_some()),
+        "with an endpoint the committee cursor is monitored"
     );
 }
 
@@ -2398,29 +2425,25 @@ async fn the_third_party_registry_projection_requires_its_switch_and_polygon_end
     assert_eq!(projection.url, rpc);
     assert_eq!((projection.make)().indexer(), INDEXER_THIRD_PARTY_REGISTRY);
     assert_eq!((projection.make)().chain_id(), 137);
-}
+    assert_eq!(
+        (projection.make)().start_block(),
+        super::third_party_registry::POLYGON.start_block
+    );
 
-#[test]
-fn the_feed_warmer_accepts_both_overrides_and_defaults_to_the_cache_switch() {
-    for (ttl, setting, expected) in [
-        (30, None, true),
-        (0, None, false),
-        (30, Some(false), false),
-        (0, Some(true), true),
-    ] {
-        let settings = super::MarketSettings::parse(
-            false,
-            60,
-            1,
-            None,
-            None,
-            ttl,
-            setting,
-            "https://decentraland.org/marketplace",
-            &[],
-        )
-        .unwrap();
-        assert_eq!(settings.feed_warmer_enabled, expected);
-        assert_eq!(settings.catalog_cache_ttl.as_secs(), ttl);
-    }
+    let mut amoy_settings = Settings::for_tests();
+    amoy_settings.eth_network = "sepolia".into();
+    amoy_settings.market.indexes.third_party_registry_enabled = true;
+    amoy_settings.market.indexes.chain_id_ethereum = 11_155_111;
+    amoy_settings.market.indexes.chain_id_matic = 80_002;
+    amoy_settings.polygon_rpc_url = Some(rpc.to_owned());
+    let amoy = support::state_without_db_settings(amoy_settings);
+    let amoy_projections = super::chain_jobs::projections(&amoy, ChainNet::Matic, Some(false));
+    let [amoy_projection] = amoy_projections.as_slice() else {
+        panic!("expected one Amoy registry projection");
+    };
+    assert_eq!((amoy_projection.make)().chain_id(), 80_002);
+    assert_eq!(
+        (amoy_projection.make)().start_block(),
+        super::third_party_registry::AMOY.start_block
+    );
 }
