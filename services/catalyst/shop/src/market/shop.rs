@@ -36,6 +36,7 @@ pub use queries::{
     build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
     build_unified_listings_sql,
 };
+pub(crate) use queries::{TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, store_items_predicate};
 #[cfg(test)]
 use queries::{
     id_contracts, named_contracts, related_rarity_sort_key, unified_branch, unified_selection,
@@ -55,7 +56,6 @@ use recommendations::{
 use recommendations::{MIN_PERSONAL_ROWS, personal_rows};
 pub use recommendations::{aggregate_sales, rank_trending};
 
-use crate::content::Denylist;
 use crate::types::{ASSET_TYPE_ERC20, ASSET_TYPE_USD_PEGGED_MANA, ManaUsdRate};
 use std::collections::{HashMap, HashSet};
 
@@ -71,14 +71,14 @@ use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use super::catalog::{
-    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_listing,
+    Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_items,
 };
 use super::catalogue::CatalogueRead;
 use super::items::{
     USD_WEI_PER_CREDIT, mana_usd_rate, priced_preflight, priced_read, rate_to_numeric_string,
 };
 use super::readers::{self, Ttl, memoized_holding};
-use super::search::{CreatorProfile, creator_profiles, directory_snapshot};
+use super::search::{self, CreatorProfile};
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
     ApiError, ChainId, DataTotal, Network, Params, body_shapes_for_genders, emote_play_mode_clause,
@@ -1260,6 +1260,9 @@ pub struct SaleSignal {
 }
 
 /// The trending rail over `sales` ([`trending_sales::recent`] on `read`).
+/// Only the keys the ranking can reach are hydrated, in rounds on `read`'s
+/// one snapshot (`recommendations::TrendingRounds`): the answer is the one
+/// every key's rows would give.
 pub async fn trending_items(
     state: &MarketplaceState,
     read: &mut CatalogueRead,
@@ -1272,12 +1275,35 @@ pub async fn trending_items(
     let signals = aggregate_sales(sales);
     // Each sold item on its own network: a listing on the other network at
     // the same contract and item ID neither shadows nor stands in for it.
-    let mut keys: Vec<trending_sales::ItemKey> = signals.keys().cloned().collect();
-    keys.sort_unstable();
-    let items = items_by_keys(state, read, &keys, filters, rate)
+    let mut hydrator = KeysOnRead {
+        state,
+        read,
+        filters,
+        rate,
+    };
+    let items = recommendations::hydrate_trending(&signals, first, &mut hydrator)
         .await
         .map_err(readers::index_api_error)?;
     Ok(rank_trending(items, &signals, first))
+}
+
+/// The trending rounds' rows: [`items_by_keys`] on one catalogue read.
+struct KeysOnRead<'r> {
+    state: &'r MarketplaceState,
+    read: &'r mut CatalogueRead,
+    filters: &'r UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+}
+
+impl recommendations::HydrateKeys for KeysOnRead<'_> {
+    type Error = ApiError;
+
+    async fn hydrate(
+        &mut self,
+        keys: Vec<trending_sales::ItemKey>,
+    ) -> Result<Vec<UnifiedItem>, ApiError> {
+        items_by_keys(self.state, self.read, &keys, self.filters, self.rate).await
+    }
 }
 
 #[cfg(test)]
@@ -1537,8 +1563,9 @@ fn body_of(v: impl Serialize) -> Result<Value, ApiError> {
     serde_json::to_value(v).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
-/// A grouped browse read carries creator profiles, added after the
-/// listing snapshot is released.
+/// A grouped browse read carries its creators' profiles, read after the
+/// listing snapshot is released, for the page's creators only
+/// ([`page_creator_profiles`]).
 pub async fn get_unified_catalog(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,
@@ -1556,7 +1583,6 @@ pub async fn get_unified_catalog(
         Ok(read) => read,
         Err(r) => return r,
     };
-    let sources = read.sources();
     let result = match group_by {
         UnifiedGroupBy::Item => unified_items(&state, &mut read, &filters, rate)
             .await
@@ -1565,13 +1591,16 @@ pub async fn get_unified_catalog(
             .await
             .and_then(|(data, total)| body_of(DataTotal { data, total })),
     };
+    let sources = read.sources();
     drop(read);
-    let directory = match with_profiles && result.is_ok() {
-        true => directory_snapshot(&state, &sources).await,
-        false => None,
+    let profiles = match (&result, with_profiles) {
+        (Ok(body), true) => {
+            page_creator_profiles(&state, search::Caller::Unified, &sources, body).await
+        }
+        _ => None,
     };
     match result {
-        Ok(body) => with_creator_profiles(&state, body, directory.as_deref()),
+        Ok(body) => with_creator_profiles(body, profiles.as_ref()),
         Err(e) => readers::index_api_error(e),
     }
 }
@@ -1694,30 +1723,61 @@ pub async fn get_trending_catalog(
         },
     };
     let data = trending_items(&state, &mut read, Some(first), &sales, &req.filters, rate).await;
-    let sources = read.sources();
-    drop(read);
     let body = match data.and_then(|data| {
         body_of(TrendingResponseBody { data }).map_err(IntoResponse::into_response)
     }) {
         Ok(body) => body,
         Err(e) => return e.into_response(),
     };
-    let directory = directory_snapshot(&state, &sources).await;
+    let sources = read.sources();
+    drop(read);
+    let profiles = page_creator_profiles(&state, search::Caller::Trending, &sources, &body).await;
     // The page answers only while the sales it ranked are still published.
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
     }
-    with_creator_profiles(&state, body, directory.as_deref())
+    with_creator_profiles(body, profiles.as_ref())
 }
 
-/// Apply the current profile denylist and revalidate every listing page.
+/// The profiles of the creators of `body`'s rows, read by `sources`' bounded
+/// page seek (`search::ranked_profiles`) with no connection of the page held.
+/// `None` when it can't answer in time: the page then answers without inline
+/// profiles, and its cards ask `/lambdas/profiles`.
+async fn page_creator_profiles(
+    state: &SharedState,
+    caller: search::Caller,
+    sources: &str,
+    body: &Value,
+) -> Option<HashMap<String, CreatorProfile>> {
+    let mut creators: Vec<String> = page_creators(body).into_iter().collect();
+    creators.sort_unstable();
+    search::ranked_profiles(state, caller, sources, &creators).await
+}
+
+/// The creators of `body`'s rows, lowercase.
+fn page_creators(body: &Value) -> HashSet<String> {
+    body.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(creator_of)
+        .collect()
+}
+
+/// A row's creator, lowercase.
+fn creator_of(row: &Value) -> Option<String> {
+    row.get("creator")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase)
+}
+
+/// Name the page's creators, and revalidate every listing page.
 fn with_creator_profiles(
-    state: &MarketplaceState,
     mut body: Value,
-    directory: Option<&Value>,
+    profiles: Option<&HashMap<String, CreatorProfile>>,
 ) -> Response {
-    if let Some(directory) = directory {
-        name_creators(&mut body, directory, &state.denylist);
+    if let Some(profiles) = profiles {
+        name_creators(&mut body, profiles);
     }
     (profiles_revalidate(), Json(body)).into_response()
 }
@@ -1740,19 +1800,12 @@ fn profiles_revalidate() -> HeaderMap {
     headers
 }
 
-/// Sets each row's `creatorProfile` from the creator directory (rows of creators it does not hold
-/// get none, and the cards ask `/lambdas/profiles`), so the overview's cards need no request.
-fn name_creators(body: &mut Value, directory: &Value, denylist: &Denylist) {
+/// Sets each row's `creatorProfile` from its creator's profile (rows of creators with none get
+/// none, and the cards ask `/lambdas/profiles`), so the overview's cards need no request.
+fn name_creators(body: &mut Value, profiles: &HashMap<String, CreatorProfile>) {
     let Some(rows) = body.get_mut("data").and_then(Value::as_array_mut) else {
         return;
     };
-    let creator_of = |row: &Value| {
-        row.get("creator")
-            .and_then(Value::as_str)
-            .map(str::to_lowercase)
-    };
-    let wanted: HashSet<String> = rows.iter().filter_map(creator_of).collect();
-    let profiles = creator_profiles(directory, &wanted, denylist);
     for row in rows.iter_mut() {
         let profile = creator_of(row).and_then(|c| profiles.get(&c));
         let Some(fields) = row.as_object_mut() else {
@@ -2036,7 +2089,7 @@ pub async fn get_top_creators(
         }
     };
     let ids: Vec<_> = data.iter().map(|creator| creator.id.clone()).collect();
-    let profiles = super::search::ranked_profiles(&state, &sources, &ids).await;
+    let profiles = search::ranked_profiles(&state, search::Caller::Creators, &sources, &ids).await;
     if let Err(r) = trending_sales::ensure_fresh(published.as_ref()) {
         return r;
     }
@@ -2050,6 +2103,18 @@ pub async fn get_top_creators(
     };
     (cache, Json(TopCreatorsResponseBody { data })).into_response()
 }
+
+#[cfg(test)]
+#[path = "items_by_keys_parity.rs"]
+mod items_by_keys_parity;
+
+#[cfg(test)]
+#[path = "discounted_scope_parity.rs"]
+mod discounted_scope_parity;
+
+#[cfg(test)]
+#[path = "item_offer_tests.rs"]
+mod item_offer_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2765,8 +2830,6 @@ mod tests {
             total: 2,
         })
         .unwrap();
-        let directory = json!([{ "address": "0xaa", "entity_id": "bafyquack", "name": "Quack", "face": null, "claimed": true, "names": ["Quack"], "items": 2, "collections": 1 }]);
-        let denylist = Denylist::default();
         assert!(
             page["data"]
                 .as_array()
@@ -2775,28 +2838,25 @@ mod tests {
                 .all(|r| r.get("creatorProfile").is_none()),
             "a memoized page carries no profile"
         );
+        let profiles = HashMap::from([(
+            "0xaa".to_string(),
+            CreatorProfile {
+                name: "Quack".into(),
+                face: None,
+                claimed: true,
+            },
+        )]);
         let mut body = page.clone();
-        name_creators(&mut body, &directory, &denylist);
+        name_creators(&mut body, &profiles);
         assert_eq!(
             body["data"][0]["creatorProfile"],
-            json!({ "name": "Quack", "face": null, "claimed": true })
+            json!({ "name": "Quack", "face": null, "claimed": true }),
+            "a row's creator is matched in lowercase"
         );
         assert!(
             body["data"][1].get("creatorProfile").is_none(),
             "an unknown creator is left to the client: {}",
             body["data"][1]
-        );
-        // A profile denylisted since the page was memoized leaves the next response, as
-        // /lambdas/profiles leaves it out.
-        denylist.set_remote(
-            "https://registry.example/denylist",
-            ["bafyquack".to_string()],
-        );
-        let mut body = page.clone();
-        name_creators(&mut body, &directory, &denylist);
-        assert_eq!(
-            body["data"][0]["creatorProfile"],
-            json!({ "name": "", "face": null, "claimed": false })
         );
     }
 
@@ -2832,6 +2892,154 @@ mod tests {
             first([Network::Matic, Network::Ethereum]),
             Network::Ethereum
         );
+    }
+
+    /// The rows of the `available` keys, as a hydration of one snapshot
+    /// answers them; it fails a test that asks for a key twice.
+    struct Masked<'a> {
+        available: &'a HashSet<trending_sales::ItemKey>,
+        seen: HashSet<trending_sales::ItemKey>,
+        calls: usize,
+    }
+
+    impl super::recommendations::HydrateKeys for Masked<'_> {
+        type Error = ();
+
+        async fn hydrate(
+            &mut self,
+            keys: Vec<trending_sales::ItemKey>,
+        ) -> Result<Vec<UnifiedItem>, ()> {
+            self.calls += 1;
+            let mut rows = Vec::new();
+            for key in keys {
+                assert!(self.seen.insert(key.clone()), "{key:?} hydrated twice");
+                if self.available.contains(&key) {
+                    let (network, contract, item) = &key;
+                    let mut row = unified_item(contract, item);
+                    row.network = Network::parse(network).unwrap();
+                    rows.push(row);
+                }
+            }
+            Ok(rows)
+        }
+    }
+
+    /// Hydrating the trending keys in rounds (`TrendingRounds`) ranks what
+    /// hydrating every key ranks:
+    /// - over generated signals tied on sales and on volume, on both
+    ///   networks, some at one contract and item ID on each;
+    /// - with nothing, everything, every other key, or the top of both
+    ///   orders sold out, or a random third available;
+    /// - for pages of 1, 12 and 50.
+    ///
+    /// No key is hydrated twice, a page whose top is available takes one
+    /// round, and the rounds stay within `2 + log2(n / (2 × first) + 1)`.
+    #[tokio::test]
+    async fn ranked_hydration_ranks_what_every_key_ranks() {
+        let mut seed: u64 = 0x5eed;
+        let mut next = move |m: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % m
+        };
+        for n in [0, 1, 7, 60, 463] {
+            let mut signals: HashMap<trending_sales::ItemKey, SaleSignal> = HashMap::new();
+            while signals.len() < n {
+                let network = if next(2) == 0 { "matic" } else { "ethereum" };
+                let key = (
+                    network.to_string(),
+                    format!("0x{:040x}", next(n as u64 / 3 + 1)),
+                    next(4).to_string(),
+                );
+                let signal = SaleSignal {
+                    sales: 1 + next(4) as i64,
+                    volume: u128::from(next(3)) * 1_000_000_000_000_000_000,
+                };
+                signals.insert(key, signal);
+            }
+            let mut ordered: Vec<&trending_sales::ItemKey> = signals.keys().collect();
+            ordered.sort_by(|a, b| {
+                let (sa, sb) = (&signals[*a], &signals[*b]);
+                sb.sales.cmp(&sa.sales).then(a.cmp(b))
+            });
+            let mut by_volume = ordered.clone();
+            by_volume.sort_by(|a, b| {
+                let (sa, sb) = (&signals[*a], &signals[*b]);
+                sb.volume.cmp(&sa.volume).then(a.cmp(b))
+            });
+            let top: HashSet<&trending_sales::ItemKey> = ordered
+                .iter()
+                .take(30)
+                .chain(by_volume.iter().take(30))
+                .copied()
+                .collect();
+            let masks: Vec<(&str, HashSet<trending_sales::ItemKey>)> = vec![
+                ("none", HashSet::new()),
+                ("all", signals.keys().cloned().collect()),
+                (
+                    "every other",
+                    ordered.iter().step_by(2).map(|k| (*k).clone()).collect(),
+                ),
+                (
+                    "top sold out",
+                    signals
+                        .keys()
+                        .filter(|k| !top.contains(k))
+                        .cloned()
+                        .collect(),
+                ),
+                (
+                    "a third",
+                    signals.keys().filter(|_| next(3) == 0).cloned().collect(),
+                ),
+            ];
+            let row = |(network, contract, item): &trending_sales::ItemKey| {
+                let mut row = unified_item(contract, item);
+                row.network = Network::parse(network).unwrap();
+                row
+            };
+            for (mask, available) in &masks {
+                let every_key: Vec<UnifiedItem> = available.iter().map(row).collect();
+                for first in [1, 12, 50] {
+                    let what = format!("{n} keys, {mask} available, first {first}");
+                    let ids = |r: Vec<TrendingItem>| {
+                        r.into_iter()
+                            .map(|t| {
+                                (
+                                    t.item.network,
+                                    t.item.contract_address,
+                                    t.item.item_id,
+                                    t.trending_sales,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let expected = ids(rank_trending(every_key.clone(), &signals, first));
+                    let mut fake = Masked {
+                        available,
+                        seen: HashSet::new(),
+                        calls: 0,
+                    };
+                    let rows = super::recommendations::hydrate_trending(&signals, first, &mut fake)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        ids(rank_trending(rows, &signals, first)),
+                        expected,
+                        "{what}"
+                    );
+                    let calls = fake.calls;
+                    if n > 0 {
+                        let bound = 2.0 + (n as f64 / (2.0 * first as f64) + 1.0).log2().ceil();
+                        assert!(calls as f64 <= bound, "{what}: {calls} rounds");
+                    }
+                    if *mask == "all" && n >= 2 * first as usize {
+                        assert_eq!(calls, 1, "{what}");
+                    }
+                }
+            }
+        }
     }
 
     /// The suggested rail's trending fill takes an item by its network,

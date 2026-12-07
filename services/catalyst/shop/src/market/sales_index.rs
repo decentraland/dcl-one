@@ -442,8 +442,12 @@ pub async fn insert_events(
 /// `sale_event_bidder_idx` per bid (`LATERAL … LIMIT 1`), not a join of two
 /// key sets: the planner estimates `created` at one row, and as a join it
 /// rescanned every key per key, which a full fold of Polygon's history
-/// (about 66k bids) did not finish within the hour.
-const FOLD_BIDS_SQL: &str = concat!(include_str!("bid_fold_nft.sql"), "mark AS (
+/// (about 66k bids) did not finish within the hour. Each touched key's latest
+/// `bid_created` (`created`) is one such probe too: as a join of `touched`
+/// with the network's creations, the planner read every `bid_created` entry
+/// of the network even on an idle pass (1,189 buffers on Ethereum; as a
+/// generic plan, 3,747 buffers and 1.3 s on Polygon).
+pub(crate) const FOLD_BIDS_SQL: &str = concat!(include_str!("bid_fold_nft.sql"), "mark AS (
     SELECT COALESCE(m.walked, -1) AS walked, COALESCE(m.folded, false) AS folded,
            COALESCE(m.rewinds, -1) AS rewinds
     FROM (SELECT 1) one
@@ -499,13 +503,17 @@ const FOLD_BIDS_SQL: &str = concat!(include_str!("bid_fold_nft.sql"), "mark AS (
     JOIN shop.nft_bid b ON b.network = $1 AND b.contract_address = q.contract_address
     WHERE b.seller IS NULL
 ), created AS (
-    SELECT DISTINCT ON (e.contract_address, e.token_id, e.buyer)
-        e.contract_address, e.token_id, e.buyer AS bidder, e.bid_id, e.price, e.expires_at,
+    SELECT t.contract_address, t.token_id, t.bidder, e.bid_id, e.price, e.expires_at,
         e.block_number, e.log_index, e.block_time, e.fingerprint
     FROM touched t
-    JOIN shop.sale_event e ON e.network = $1 AND e.contract_address = t.contract_address
-        AND e.token_id = t.token_id AND e.buyer = t.bidder AND e.kind = 'bid_created'
-    ORDER BY e.contract_address, e.token_id, e.buyer, e.block_number DESC, e.log_index DESC
+    CROSS JOIN LATERAL (
+        SELECT e.bid_id, e.price, e.expires_at, e.block_number, e.log_index, e.block_time, e.fingerprint
+        FROM shop.sale_event e
+        WHERE e.network = $1 AND e.contract_address = t.contract_address AND e.token_id = t.token_id
+          AND e.buyer = t.bidder AND e.kind = 'bid_created'
+        ORDER BY e.block_number DESC, e.log_index DESC
+        LIMIT 1
+    ) e
 )
 ", include_str!("bid_fold_rows.sql"));
 
