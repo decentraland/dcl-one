@@ -513,6 +513,8 @@ impl SocketControl for WebSocket {
 
 // The socket goes with the scene's last hold on it: its handlers and its timer before their
 // closures, the socket itself if it is still open, and its slot.
+// R14 exception: nothing else owns the browser socket. Its handlers are detached and it is closed
+// by synchronous calls, on the thread that created it (a `JsValue` cannot leave it).
 impl Drop for WebSocket {
     fn drop(&mut self) {
         for name in ["onopen", "onmessage", "onerror", "onclose"] {
