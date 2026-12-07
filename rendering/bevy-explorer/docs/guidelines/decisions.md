@@ -1718,17 +1718,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
 - **An untrusted start-up realm stops on the launch gate, not on a dialog of its own.** The rule
-  matches unity-explorer's: loopback, the named
-  `decentraland.org` hosts, https under `decentraland.zone`, a custom base domain, the catalyst
-  server list. Kept differences: the question is the gate other launch parameters stop on (Exit
-  first, Continue behind Advanced), with its copy; the engine starts held on the home realm and
-  travels on Continue, where Unity asks before it sets any realm; the realm provider, worlds
-  server and catalyst the session resolved are trusted without the lookup, which is what lets a
-  dcl-one node serve its own realms; a server list that cannot be read asks the player, where
-  Unity's start-up fails; a listed catalyst matches without regard to trailing slashes. Exempt
-  here beyond local scene development (`--preview`, `--editor`): runs with nobody to answer
-  (`--autopilot`, `--testing`, `--system-scene`). On web no link parameter exempts a realm,
-  `preview` included, because a link can set it; a preview served from loopback passes anyway.
+  follows unity-explorer's: loopback on any scheme; over https the named `decentraland.org` hosts,
+  any host under `decentraland.zone` and a custom base domain; the catalyst server list. Kept
+  differences: the named hosts count over https only, where unity-explorer trusts them on any
+  scheme, because on cleartext whoever sits on the network answers as the host; the question is the
+  gate other launch parameters stop on (Exit first, Continue behind Advanced), with its copy; the
+  engine starts held on the home realm and travels on Continue, where Unity asks before it sets any
+  realm; the realm provider, worlds server and catalyst the session resolved are trusted without the
+  lookup, which is what lets a dcl-one node serve its own realms; a server list that cannot be read
+  asks the player, where Unity's start-up fails; a listed catalyst matches without regard to
+  trailing slashes. Exempt here beyond local scene development (`--preview`, `--editor`): runs with
+  nobody to answer (`--autopilot`, `--testing`, `--system-scene`). On web no link parameter exempts
+  a realm, `preview` included, because a link can set it; a preview served from loopback passes
+  anyway.
 - **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
   ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
   client here yet, and the permission prompt belongs to a scene, so the command that stands in

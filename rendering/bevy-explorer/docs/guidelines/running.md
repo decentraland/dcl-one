@@ -28,13 +28,13 @@ to `~/.local/share/cef` at runtime; on Linux the loader needs `LD_LIBRARY_PATH` 
 
 A `--realm` (or a `--deep-link`'s realm) that is not Decentraland's or the deployment's own asks
 first: the client holds the world on the home realm and the HUD shows its launch gate, where
-Continue travels to the realm and Exit quits. Trusted without asking: a world name, loopback, the
-three named `decentraland.org` hosts and any https host under `decentraland.zone`, a host under a
-custom `--base-domain`, and the realm provider, worlds server and catalyst the client resolved
-(`common::trusted_realm`); the HUD also looks the realm up in the catalyst server list before it
-asks. `--preview` and `--editor` never ask, and neither does a run with nobody to answer
-(`--autopilot`, `--testing`, `--system-scene`). The web page applies the same rule to `?realm=`
-before the engine loads, with no exemption a link could set.
+Continue travels to the realm and Exit quits. Trusted without asking: a world name; loopback on any
+scheme; over https only, the three named `decentraland.org` hosts, any host under
+`decentraland.zone` and a host under a custom `--base-domain`; and the realm provider, worlds server
+and catalyst the client resolved (`common::trusted_realm`); the HUD also looks the realm up in the
+catalyst server list before it asks. `--preview` and `--editor` never ask, and neither does a run
+with nobody to answer (`--autopilot`, `--testing`, `--system-scene`). The web page applies the same
+rule to `?realm=` before the engine loads, with no exemption a link could set.
 
 For an isolated native session, set `DCL_PROFILE_DIR` to an absolute directory before launching.
 Config, logs and content cache use that directory instead of the OS profile. Temporary
