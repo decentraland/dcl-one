@@ -6,12 +6,20 @@ import {
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
+  DateCalendarDay,
+  DatePresetItem,
   DateRangeDropdown,
+  DateRangePicker,
+  DateRangePickerMobile,
+  DateRangeTrigger,
   NotificationsPanel,
   SpecialNotification,
   Radio,
   RadioLabel,
   SearchBar,
+  Step,
+  StepConnector,
+  StepIndicator,
   Stepper,
   Switch,
   WebSelect,
@@ -385,6 +393,29 @@ export const formEntries: GalleryEntry[] = [
             summary="Step 2 of 4 · Media"
           />
         )
+      },
+      {
+        id: 'parts',
+        title: 'Steps, markers and connectors',
+        render: () => (
+          <div className={layout.stack}>
+            <ol
+              aria-label="Step 2 of 3"
+              style={{ display: 'flex', gap: 8, margin: 0, padding: 0, listStyle: 'none' }}
+            >
+              <Step number={1} state="done" label="Details" connector />
+              <Step number={2} state="current" label="Media" connector />
+              <Step number={3} state="todo" label="Review" />
+            </ol>
+            <div className={layout.row}>
+              <StepIndicator number={1} state="done" />
+              <StepConnector reached />
+              <StepIndicator number={2} state="current" />
+              <StepConnector />
+              <StepIndicator number={3} state="todo" />
+            </div>
+          </div>
+        )
       }
     ]
   },
@@ -401,7 +432,53 @@ export const formEntries: GalleryEntry[] = [
       'DatePresetItem'
     ],
     minHeight: 600,
-    examples: [{ id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> }]
+    examples: [
+      { id: 'choose', title: 'Pick an interval', render: () => <DateRangeDemo /> },
+      {
+        id: 'parts',
+        title: 'Trigger, preset, day and the open pickers',
+        render: () => (
+          <div className={layout.stack}>
+            <div className={layout.row}>
+              <DateRangeTrigger
+                expanded={false}
+                controls="gallery-date-range"
+                onClick={() => undefined}
+              >
+                Last 30 days
+              </DateRangeTrigger>
+              <DatePresetItem selected onClick={() => undefined}>
+                Last 30 days
+              </DatePresetItem>
+              <DateCalendarDay
+                date="2026-10-12"
+                name="Monday, October 12, 2026"
+                selected
+                endpoint="start"
+                inRange
+                onPick={() => undefined}
+              />
+            </div>
+            <div className={layout.strip}>
+              <DateRangePicker
+                value={sampleDateRange}
+                max="2026-10-26"
+                presets={rangePresets}
+                onApply={() => undefined}
+                onCancel={() => undefined}
+              />
+            </div>
+            <DateRangePickerMobile
+              value={sampleDateRange}
+              max="2026-10-26"
+              presets={rangePresets}
+              onApply={() => undefined}
+              onCancel={() => undefined}
+            />
+          </div>
+        )
+      }
+    ]
   },
   {
     name: 'NotificationsPanel',

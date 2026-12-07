@@ -215,4 +215,22 @@
   .picker[data-compact] .footer > button {
     flex: 1;
   }
+
+  /* The two-month picker on a phone-wide screen, where a host shows it instead of the compact one: presets above
+     the calendar and one month under the other, so no day squeezes into its neighbour. */
+  @media (max-width: 640px) {
+    .picker:has(.presets) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .calendar {
+      flex-direction: column;
+      grid-column: 1 / -1;
+    }
+
+    .month + .month {
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--dcl-border-subtle);
+    }
+  }
 }
