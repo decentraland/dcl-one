@@ -236,6 +236,15 @@ impl ServedItems {
         }
     }
 
+    /// Every proven testnet row, for the statement tests.
+    #[cfg(test)]
+    pub(crate) fn testnets() -> Self {
+        Self {
+            catalogue: Catalogue::Testnet,
+            nets: ChainNet::ALL.to_vec(),
+        }
+    }
+
     /// The predicate over `alias`; `FALSE` when the read admitted no network.
     fn sql(&self, alias: &str) -> String {
         let members: Vec<String> = self
@@ -696,16 +705,6 @@ pub(crate) enum ItemOffers<'a> {
     Winners(&'a ItemWinners),
 }
 
-impl ItemOffers<'_> {
-    /// Whether the statement may be prepared once and reused. The winners'
-    /// arrays are estimated by their length only in a plan made for their
-    /// values; a cached generic plan takes them for 10 rows. Unnamed, the
-    /// statement is planned for its own arrays on every request.
-    fn prepared(self) -> bool {
-        matches!(self, Self::PerItem)
-    }
-}
-
 /// How a statement that joins the winners is planned: without nested
 /// loops, for the transaction (`SET LOCAL`) until [`fetch_items`] sets it
 /// back. A page that walks an index to its LIMIT expects to stop early, so
@@ -716,25 +715,35 @@ impl ItemOffers<'_> {
 /// probe and each table is read once (44 ms).
 const NESTED_LOOPS_OFF: &str = "SET LOCAL enable_nestloop = off";
 
-/// Fetches an items statement on `conn`. One that joins the winners runs
-/// with [`NESTED_LOOPS_OFF`], set back to the default after it: the reads
-/// never set it for the session, so the read's other statements plan as
-/// before.
+/// Fetches an items statement on `conn`. One that joins the winners is
+/// never prepared: their arrays are estimated by their length only in a
+/// plan made for their values, and a cached generic plan takes them for 10
+/// rows, so unnamed it is planned for its own arrays on every request. It
+/// runs with [`NESTED_LOOPS_OFF`], and the transaction's own value is put
+/// back after it, so the read's other statements plan as they would have,
+/// whatever the caller set.
 async fn fetch_items(
     conn: &mut sqlx::PgConnection,
     (sql, args): (String, sqlx::postgres::PgArguments),
     offers: ItemOffers<'_>,
 ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
-    let hashed = matches!(offers, ItemOffers::Winners(_));
-    if hashed {
+    let winners = matches!(offers, ItemOffers::Winners(_));
+    let before: Option<String> = if winners {
+        let before = sqlx::query_scalar("SELECT current_setting('enable_nestloop')")
+            .fetch_one(&mut *conn)
+            .await?;
         sqlx::query(NESTED_LOOPS_OFF).execute(&mut *conn).await?;
-    }
+        Some(before)
+    } else {
+        None
+    };
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-        .persistent(offers.prepared())
+        .persistent(!winners)
         .fetch_all(&mut *conn)
         .await?;
-    if hashed {
-        sqlx::query("SET LOCAL enable_nestloop TO DEFAULT")
+    if let Some(before) = before {
+        sqlx::query("SELECT set_config('enable_nestloop', $1, true)")
+            .bind(before)
             .execute(&mut *conn)
             .await?;
     }
@@ -820,6 +829,14 @@ pub(crate) fn build_items_query_over(
     let mut b = Builder::new();
     b.push("WITH ");
     let keyed = catalog.is_some() && rate.is_some() && !f.ids.is_empty();
+    // `reads_winners` never routes `ids=` to the winners: a call that does is
+    // a bug the tests stop on. A release build still reads per item, since
+    // the winners' statement would leave out the `ids=` filter, which only
+    // the lateral's form applies to a keyed read.
+    debug_assert!(
+        !(keyed && matches!(offers, ItemOffers::Winners(_))),
+        "a keyed read takes its items' orders per item"
+    );
     let offers = if keyed { ItemOffers::PerItem } else { offers };
     // The lateral's rows: the requested items' live orders, or every open
     // trade's; none for the winners, which the statement carries.
@@ -2393,37 +2410,76 @@ mod tests {
         }
     }
 
+    /// A keyed read (`ids=`) reads its items' orders per item: handing it the
+    /// winners is the caller's bug, which a debug build stops on.
+    #[test]
+    #[should_panic(expected = "a keyed read takes its items' orders per item")]
+    fn a_keyed_read_is_never_handed_the_winners() {
+        let pairs: Vec<(String, String)> = [
+            ("id", "0x00000000000000000000000000000000000000aa-1"),
+            ("sortBy", "cheapest"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .to_vec();
+        let f = parse_filters(&pairs).unwrap();
+        let catalog = parse_catalog_items_params(&pairs);
+        let winners = ItemWinners(std::array::from_fn(|_| Vec::new()));
+        let now = chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let _ = build_items_query_over(
+            &f,
+            &ServedItems::mainnets(),
+            Some("0.5"),
+            Some(&catalog),
+            now,
+            None,
+            false,
+            ItemOffers::Winners(&winners),
+        );
+    }
+
     /// [`fetch_items`] runs a statement that joins the winners, and only
-    /// that statement, with nested loops off: the setting is back to the
-    /// default after it, for the read's next statement.
+    /// that statement, with nested loops off: the transaction's own value is
+    /// back after it, for the read's next statement.
     #[tokio::test]
     async fn only_the_winners_statements_run_without_nested_loops() {
         let Some(pool) = crate::db::scratch::pool(1).await else {
             return;
         };
-        let mut tx = pool.begin().await.unwrap();
         let winners = ItemWinners(std::array::from_fn(|_| Vec::new()));
         let setting = "SELECT current_setting('enable_nestloop') AS setting";
-        for (offers, during) in [
-            (ItemOffers::PerItem, "on"),
-            (ItemOffers::Winners(&winners), "off"),
-            (ItemOffers::PerItem, "on"),
-        ] {
-            let rows = fetch_items(&mut tx, (setting.to_owned(), Default::default()), offers)
+        // The transaction's own value, whichever it is, holds after each.
+        for own in ["on", "off"] {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SELECT set_config('enable_nestloop', $1, true)")
+                .bind(own)
+                .execute(&mut *tx)
                 .await
                 .unwrap();
-            assert_eq!(rows[0].get::<String, _>("setting"), during);
-            let after: String = sqlx::query_scalar(setting)
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap();
-            assert_eq!(after, "on");
+            for (offers, during) in [
+                (ItemOffers::PerItem, own),
+                (ItemOffers::Winners(&winners), "off"),
+                (ItemOffers::PerItem, own),
+            ] {
+                let rows = fetch_items(&mut tx, (setting.to_owned(), Default::default()), offers)
+                    .await
+                    .unwrap();
+                assert_eq!(rows[0].get::<String, _>("setting"), during, "own {own}");
+                let after: String = sqlx::query_scalar(setting)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                assert_eq!(after, own, "own {own}");
+            }
+            tx.rollback().await.unwrap();
         }
     }
 
     /// With [`NESTED_LOOPS_OFF`], the winners join the grid's page and total
     /// by hash, in the plan made for their values (the one they get,
-    /// [`ItemOffers::prepared`]) and in a generic plan, which takes them for
+    /// [`fetch_items`]) and in a generic plan, which takes them for
     /// 10 rows: no plan reads a trade, and the winners' scan is never on a
     /// Nested Loop's inner side, where each item would scan them again.
     /// Without it, a generic plan does put them there on a page that walks
@@ -2571,7 +2627,10 @@ mod tests {
         }
         assert!(
             !nested_without.is_empty(),
-            "no plan nests the winners with nested loops on: the fixture no longer shows what the setting rules out"
+            "no plan nests the winners with nested loops on. That is the planner's choice on this fixture, \
+             not a regression: if a Postgres upgrade or new statistics now hash them unaided, the expected \
+             follow-up is to drop NESTED_LOOPS_OFF from fetch_items after checking the dense and sparse \
+             pages in METRICS.md, not to change this fixture until a plan nests again"
         );
     }
 }
