@@ -2082,6 +2082,10 @@ pub async fn get_top_creators(
 mod items_by_keys_parity;
 
 #[cfg(test)]
+#[path = "discounted_scope_parity.rs"]
+mod discounted_scope_parity;
+
+#[cfg(test)]
 mod tests {
     #![allow(
         clippy::cast_possible_truncation,
