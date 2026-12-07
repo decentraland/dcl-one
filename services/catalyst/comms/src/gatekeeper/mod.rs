@@ -122,7 +122,7 @@ pub struct RawSettings {
     /// `PRIVATE_MESSAGES_ROOM_ID` (default `private-messages`).
     pub private_messages_room_id: String,
     /// `AUTHORITATIVE_SERVER_ADDRESS`: the one wallet that may mint the host
-    /// token; unset refuses every `/get-server-scene-adapter` caller.
+    /// token and read `/v1/scene-rooms`; unset refuses the mint and makes the reads 503.
     pub authoritative_server_address: Option<String>,
     /// `MODERATOR_TOKEN`: the bearer of the user-moderation routes.
     pub moderator_token: Option<String>,
@@ -166,6 +166,29 @@ pub struct RawSettings {
     pub allow_local_preview: bool,
     /// `REALM_NAME`: this node's Genesis City realm name (default `main`).
     pub realm_name: Option<String>,
+}
+
+const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
+const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
+const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
+const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
+
+const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
+
+/// Every serve can compact shared webhook receipts. The other cleanup leases
+/// also need a replica configured to perform their media operations.
+pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
+    if media_cleanup {
+        &[
+            WEBHOOK_COMPACTION_JOB,
+            BAN_REMOVAL_JOB,
+            STREAMING_CLEANUP_JOB,
+            PLACE_REMOVAL_JOB,
+            VOICE_EXPIRATION_JOB,
+        ]
+    } else {
+        &[WEBHOOK_COMPACTION_JOB]
+    }
 }
 
 impl RawSettings {
@@ -351,7 +374,16 @@ impl Settings {
         let gatekeeper_auth_token = raw.gatekeeper_auth_token.filter(|s| !s.is_empty());
         if authoritative_server_address.is_none() {
             tracing::warn!(
-                "AUTHORITATIVE_SERVER_ADDRESS unset; POST /get-server-scene-adapter rejects every caller"
+                "AUTHORITATIVE_SERVER_ADDRESS unset; POST /get-server-scene-adapter refuses every caller and GET /v1/scene-rooms answers 503"
+            );
+        }
+        let realm_name = raw
+            .realm_name
+            .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string());
+        if admission::scene_rooms::genesis_room_realm(&realm_name).is_none() {
+            tracing::warn!(
+                realm_name,
+                "REALM_NAME cannot name a Genesis City room; GET /v1/scene-rooms/main/... answers 503 genesis-not-hosted"
             );
         }
         if moderator_token.is_none() && moderator_addresses.is_empty() {
@@ -410,9 +442,7 @@ impl Settings {
             },
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
-            realm_name: raw
-                .realm_name
-                .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string()),
+            realm_name,
         })
     }
 
@@ -595,8 +625,8 @@ impl CommsState {
     /// A failed refresh keeps the last document with no age limit, so a
     /// revocation waits for the next successful refresh. Social's
     /// `social_dapps_flags_last_refresh_timestamp_seconds` shows its age; it
-    /// exists only after a process's first successful refresh, so a staleness
-    /// alert must also fire while it is absent.
+    /// exists only once a document is stored, so a staleness alert must also
+    /// fire while it is absent.
     pub fn platform_moderators(&self) -> std::borrow::Cow<'_, [Address]> {
         let held = self
             .platform_moderator_flags
@@ -870,11 +900,8 @@ impl CommsState {
         self.eip1654.as_deref()
     }
 
-    /// The RoomService client over the shared unguarded client (the API host
-    /// is operator configuration, commonly a private address).
-    /// Read-only local recovery runs in every serving replica, independently
-    /// of fleet-wide jobs and the primary connector assignment subscriber.
-    /// Every replica applies any replica's World room events to its online view.
+    /// Every serving replica recovers presence, webhook work and room metadata
+    /// independently of fleet leases. World room events feed each replica's online view.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();
@@ -905,6 +932,7 @@ impl CommsState {
         Ok(())
     }
 
+    /// RoomService uses the shared unguarded client for the operator's LiveKit API host.
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
         livekit::RoomServiceClient::new(
             self.http.raw(),
@@ -928,18 +956,32 @@ impl CommsState {
     /// the rows.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         // Every serve dials the existing link for read-only island validation.
-        // Fleet-disabled replicas still start no destructive subscriber/job.
+        // Connector ownership is assigned separately from cleanup leases.
         self.bus.connect();
         streaming::spawn_jobs(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-place-maintenance",
+            PLACE_REMOVAL_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
             move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_until(&state, &ctx.cancel).await }
+                async move { moderation::maintenance::drain_removed_places(&state, &ctx.cancel).await }
+            },
+        );
+        let state = self.clone();
+        jobs.spawn_periodic_leased(
+            "comms-room-maintenance",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let state = state.clone();
+                async move {
+                    if ctx.cancel.is_cancelled() {
+                        return Ok(());
+                    }
+                    revocation::sweep(&state).await
+                }
             },
         );
         let pool = self.pool.clone();
@@ -960,7 +1002,7 @@ impl CommsState {
         );
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-voice-expiration",
+            VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
             move |_ctx| {
@@ -1070,6 +1112,14 @@ pub fn router(state: SharedState) -> Router {
         .route(
             "/scene-participants",
             get(admission::handlers::list_participants),
+        )
+        .route(
+            admission::scene_rooms::LIST_PATH,
+            get(admission::scene_rooms::list),
+        )
+        .route(
+            admission::scene_rooms::MEMBER_PATH,
+            get(admission::scene_rooms::get),
         )
         .route(
             "/scene-admin",

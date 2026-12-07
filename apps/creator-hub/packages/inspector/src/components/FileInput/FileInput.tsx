@@ -24,15 +24,19 @@ export const FileInput = React.forwardRef<InputRef, React.PropsWithChildren<Prop
     const [{ isHover }, drop] = useDrop(
       () => ({
         accept: [NativeTypes.FILE],
-        drop(item: { files: File[] }) {
+        drop(item: { files: File[] }, monitor) {
+          // A nested file target (an asset field) already took the files.
+          if (monitor.didDrop()) return;
           if (onDrop) onDrop(item.files);
         },
         canDrop(item: { files: File[] }) {
           if (disabled || acceptExtensions.length === 0) return !disabled;
           return item.files.every(file => !!acceptExtensions.find(ext => file.name.endsWith(ext)));
         },
+        // Document-wide, the target counts as hovered only when no nested file target (an
+        // asset field) is under the pointer, so that field can show it takes the files.
         collect: monitor => ({
-          isHover: monitor.canDrop() && monitor.isOver(),
+          isHover: monitor.canDrop() && monitor.isOver({ shallow: dropTarget === 'document' }),
         }),
       }),
       [props],

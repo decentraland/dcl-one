@@ -68,12 +68,14 @@ import {
   SHOP_EVENT,
   SHOP_METHODS,
   SHOP_PROTOCOL,
+  balanceManaAsk,
   isTerminal,
   MAX_PURCHASE_UNITS,
   sameItem,
   unitsOf,
   TERMINAL_STATES,
   type ShopBalance,
+  type ShopManaBalance,
   type ShopBuyRequest,
   type ShopCapabilities,
   type ShopOperation,
@@ -1236,6 +1238,16 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       return direct && direct === deps.wallet.provider(buyer) ? direct : null
     },
     enabled: () => productionNameManaBuild() && remoteFlag(REMOTE_FLAG.nameEthereumMana) === true,
+    credits: async buyer => {
+      const who = signedIn()
+      if (who?.buyer !== buyer) return { price: null, balance: null }
+      const client = confirmedClient(loginKey(who.login))
+      const [price, balance] = await Promise.allSettled([svc.namePrice(client), svc.balance(buyer, client)])
+      // The quote is in US cents; the dialog's prices and balance are whole Credits.
+      const cents = price.status === 'fulfilled' ? price.value : null
+      const have = balance.status === 'fulfilled' ? balance.value.credits : null
+      return { price: cents != null && Number.isFinite(cents) && cents > 0 ? creditsCeil(cents) : null, balance: Number.isSafeInteger(have) && have! >= 0 ? have : null }
+    },
     refresh: svc.primeFlags,
     balance: buyer => svc.manaBalance(buyer, CHAIN.ETHEREUM),
     code: buyer => svc.reader().code(CHAIN.ETHEREUM, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),
@@ -3605,16 +3617,36 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       flagsRead = null
     }))
 
-  const balance = async (): Promise<ShopBalance | null> => {
+  const balance = async (params: unknown): Promise<ShopBalance | ShopManaBalance | null> => {
     const who = signedIn()
     if (!who) return null
-    // The MANA rule reads the flags file, as capabilities does; a MANA read that fails or is late shows none.
-    await readFlagsOnce()
+    const ask = balanceManaAsk(params)
+    if (ask === 'header') return headerMana(who.buyer)
+    // `mana: false` (the Credits counter, the lobby, the header's Credits): the Credits alone, never waiting on the chain.
+    // No params, a HUD from before them: the Polygon MANA too where MANA pays here, as it was then (the flags file read
+    // first, as capabilities does); a MANA read that fails or is late shows none.
+    if (ask === 'legacy') await readFlagsOnce()
     const [credits, mana] = await Promise.all([
       readShellBalance(deps.login, { client: svc.client, balance: svc.balance }),
-      capabilities().mana ? manaFlow.readManaInTime(who.buyer) : null
+      ask === 'legacy' && capabilities().mana ? manaFlow.readManaInTime(who.buyer) : null
     ])
     return credits != null && mana != null ? { ...credits, mana: mana.toString() } : credits
+  }
+
+  /**
+   * The Shop header's MANA (ShopBalanceParams' `mana: true`): a self-custody wallet's buyer is told the MANA they hold, on
+   * the chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays here
+   * yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; the header shows a balance
+   * only while it holds some. No Credits read: the header reads them apart, so neither waits on nor fails with the other.
+   * A read that fails or is late shows none.
+   */
+  const headerMana = async (buyer: string): Promise<ShopManaBalance> => {
+    const web3 = deps.wallet?.kind(buyer) === 'web3'
+    const [mana, ethereumMana] = await Promise.all([
+      web3 ? manaFlow.readManaInTime(buyer) : null,
+      web3 ? manaFlow.readManaInTime(buyer, ethereumChainId()) : null
+    ])
+    return { v: SHOP_PROTOCOL, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }
   }
 
   /** One operation by id; with no id, the signed-in buyer's, newest first. */
@@ -3700,7 +3732,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         case SHOP_METHODS.nameStatus:
           return liveStatus()
         case SHOP_METHODS.balance:
-          return balance()
+          return balance(params)
         case SHOP_METHODS.buy:
           return buy(params)
         case SHOP_METHODS.buyName:

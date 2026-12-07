@@ -120,5 +120,6 @@ wgpu-types = { git = "https://github.com/decentraland/dcl-one", rev = "189227bff
 naga = { git = "https://github.com/decentraland/dcl-one", rev = "189227bff6dafe7e2cdb720ae028a12072dd642f" }
 bevy_console = { git = "https://github.com/decentraland/dcl-one", rev = "62b94f3c152da9e748d7790c7e9126aed493d327" }
 bevy_kira_audio = { git = "https://github.com/decentraland/dcl-one", rev = "343c72eb0e0e4b232aea96a4f5210209d06e113b" }
+taffy = { git = "https://github.com/decentraland/dcl-one", rev = "51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5" }
 [patch."https://github.com/robtfm/bevy"]
 bevy = { git = "https://github.com/decentraland/dcl-one", rev = "75d9cd7ec4f817df918185e498b7c27ac74aa1ca" }
