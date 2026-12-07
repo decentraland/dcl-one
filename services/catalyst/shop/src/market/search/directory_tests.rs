@@ -254,6 +254,10 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
         ("Spaced", false)
     );
     assert!(seek[HOARDER].claimed && seek[HOARDER].face.is_some());
+    assert!(
+        !seek[CASED].claimed,
+        "a NAME spelled in another case is not the profile name"
+    );
     // With the directory fresh, a page reads it.
     assert_eq!(
         ranked_profiles(&state, Caller::Unified, "mirror", &page).await,
@@ -290,4 +294,150 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
             r#"catalyst_shop_ranked_profiles_total{caller="trending",answer="none"} 1"#,
         ],
     );
+}
+
+/// The entries `plan`'s nodes visit in `index`: rows returned plus rows its
+/// filter removed, over every loop.
+fn index_entries_visited(plan: &serde_json::Value, index: &str) -> f64 {
+    let own = if plan["Index Name"] == index {
+        let rows = plan["Actual Rows"].as_f64().unwrap_or(0.0)
+            + plan["Rows Removed by Filter"].as_f64().unwrap_or(0.0);
+        rows * plan["Actual Loops"].as_f64().unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    own + plan["Plans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| index_entries_visited(p, index))
+        .sum::<f64>()
+}
+
+/// A page seek's claim probe reads `nft_named_owner_idx`, and the whole seek
+/// visits at most as many of its entries as the index holds: one probe per
+/// creator by owner, or a single pass, whichever the planner prefers. A
+/// probe by label, lowercased, passed over that whole index once per creator.
+#[tokio::test]
+async fn a_page_seek_reads_the_name_index_at_most_once() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    seed(&pool).await;
+    exec(&pool, "VACUUM (ANALYZE) shop.nft").await;
+    let names: f64 =
+        sqlx::query_scalar("SELECT count(*)::float8 FROM shop.nft WHERE ens_subdomain IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut page: Vec<String> = CREATORS.iter().map(|a| a.to_string()).collect();
+    page.sort();
+    let explained: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) {RANKED_PROFILES_SQL}"
+    )))
+    .bind(&page)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let plan = &explained[0]["Plan"];
+    let visited = index_entries_visited(plan, "nft_named_owner_idx");
+    assert!(
+        visited > 0.0 && visited <= names,
+        "{visited} entries of {names}: {explained:#}"
+    );
+}
+
+/// Every node of `plan`, itself first.
+fn plan_nodes(plan: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let mut nodes = vec![plan];
+    for child in plan["Plans"].as_array().into_iter().flatten() {
+        nodes.extend(plan_nodes(child));
+    }
+    nodes
+}
+
+/// The page seek for `page`, explained under `plan_cache_mode` `mode` in a
+/// transaction rolled back.
+async fn explain_seek(pool: &PgPool, page: &[String], mode: &str) -> serde_json::Value {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL plan_cache_mode = {mode}; PREPARE ranked_seek(text[]) AS {RANKED_PROFILES_SQL}"
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // EXPLAIN EXECUTE takes no bind parameters: the page goes in as a literal.
+    let literal = page
+        .iter()
+        .map(|address| format!("'{}'", address.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let plan = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (FORMAT JSON) EXECUTE ranked_seek(ARRAY[{literal}]::text[])"
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    // A prepared statement outlives the transaction.
+    exec_on(&mut tx, "DEALLOCATE ranked_seek").await;
+    tx.rollback().await.unwrap();
+    plan
+}
+
+async fn exec_on(tx: &mut sqlx::PgConnection, sql: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+        .execute(tx)
+        .await
+        .unwrap();
+}
+
+/// The claim probe looks each creator's NAMEs up by owner on
+/// `nft_named_owner_idx`, under the custom plan and the generic one alike:
+/// every scan of `shop.nft` is that index with an owner condition, never the
+/// label index nor the holder's NFTs. Other wallets hold 20,000 NAMEs, as on a
+/// real catalogue: over sixteen, one pass of the index would cost less than a
+/// probe per creator (bounded by
+/// `a_page_seek_reads_the_name_index_at_most_once`).
+#[tokio::test]
+async fn a_page_seek_probes_each_creators_names_by_owner() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    seed(&pool).await;
+    exec(
+        &pool,
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, transferred_block, transferred_log, transferred_at) \
+         SELECT 'ethereum', '0x00000000000000000000000000000000000000ee', 1000 + g, \
+                '0x' || lpad(to_hex(4096 + g % 5000), 40, '0'), 'other' || g, g, g, g, 0, g \
+         FROM generate_series(1, 20000) g",
+    )
+    .await;
+    exec(&pool, "VACUUM (ANALYZE) shop.nft").await;
+    let mut page: Vec<String> = CREATORS.iter().map(|a| a.to_string()).collect();
+    page.sort();
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        let explained = explain_seek(&pool, &page, mode).await;
+        let nodes = plan_nodes(&explained[0]["Plan"]);
+        assert!(
+            !nodes
+                .iter()
+                .any(|n| n["Index Name"] == "nft_ens_label_idx"
+                    || n["Index Name"] == "nft_owner_idx"),
+            "{mode}: {explained:#}"
+        );
+        let scans: Vec<_> = nodes
+            .into_iter()
+            .filter(|n| n["Relation Name"] == "nft")
+            .collect();
+        assert!(!scans.is_empty(), "{mode}: {explained:#}");
+        for scan in scans {
+            assert!(
+                scan["Index Name"] == "nft_named_owner_idx"
+                    && scan["Index Cond"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("owner")),
+                "{mode}: {explained:#}"
+            );
+        }
+    }
 }

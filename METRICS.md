@@ -2162,6 +2162,19 @@ Both NAME probes bitmap-scanned every NFT the creator holds; the sample's top ho
 
 **After.** The directory's two NAME probes read `nft_named_owner_idx` index-only (asserted in the plan test). The feeds and the trending rail start no directory read. The deployment's figures follow the deploy.
 
+**The page seek once `nft_named_owner_idx` was valid (2026-12-07).** After that deploy, every feed, trending and top-creators page on the development deployment answered without inline profiles. The same unified page took 805–952 ms with the seek and 242–374 ms without it. The seek's label probe had become a pass over the whole NAME index per creator. On a synthetic fixture (5.5M NFTs, 300k NAMEs, 1,500 creators, 1.2M profile deployments), 7 runs each, the generic plan included:
+
+| Page | NAME index | Label probe (before) | Owner probe (now) |
+| --- | --- | ---: | ---: |
+| 13 creators | valid | 3,757–4,203 ms | 2.0–2.5 ms |
+| 60 creators | valid | 19,956–22,470 ms | 0.3–6.5 ms |
+| 13 creators | not yet built | 0.1–11 ms | 89–164 ms |
+| 60 creators | not yet built | 0.5–29 ms | 0.5–10 ms |
+
+The 13 creators of the last rows hold about 3,700 NFTs each, which the owner probe reads until the index exists.
+
+With the index valid, the probe reads only the creator's NAMEs, and the cost grows linearly with how many it holds. One creator of the 13-creator page held 200, 10,000 and 50,000 NAMEs in turn. Its profile name was unclaimed, so every one was read. The page took 2.5–3.0 ms, 12.3–13.3 ms and 46–50 ms, with the custom and the generic plan alike, 5 runs each. The deployment's figures follow the deploy.
+
 **Series.** The serve process counts how each page's profiles were answered:
 - `catalyst_shop_ranked_profiles_total{caller,answer}` counts one answer per nonempty page.
   - `caller` is `creators`, `unified` or `trending`.
