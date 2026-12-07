@@ -1486,15 +1486,15 @@ impl SceneColliderData {
         Some(Vec3::new(c.x as f32, c.y as f32, c.z as f32))
     }
 
-    /// Removes `id`'s collider if `entity` still holds it. Another entity may have taken the id
-    /// over since: a glTF's replacement registers its colliders under the same ids while the old
-    /// model is still shown.
-    pub fn remove_collider_of(&mut self, id: &ColliderId, entity: Entity) {
-        if self
-            .collider_state
-            .get(id)
-            .is_some_and(|state| state.entity == Some(entity))
-        {
+    /// Removes `id`'s collider if `entity` still holds it there as its `T`. Another holder may
+    /// have taken the id over since. Another entity: a glTF's replacement registers its colliders
+    /// under the same ids while the old model is still shown. The same entity's other collider:
+    /// an id names no type, and a glTF node that is both a collider and a trigger has an index
+    /// for each, which trade places when its container's masks change.
+    pub fn remove_collider_of<T: ColliderType>(&mut self, id: &ColliderId, entity: Entity) {
+        if self.collider_state.get(id).is_some_and(|state| {
+            state.entity == Some(entity) && state.base_collider.is_sensor() == T::is_trigger()
+        }) {
             self.remove_collider(id);
         }
     }
@@ -2047,7 +2047,7 @@ pub(crate) fn update_colliders<T: ColliderType>(
         // a collider that changed its id leaves the old one: a glTF node's index, which follows
         // the colliders its container's masks give the nodes before it
         if let Some(HasCollider(old_id, _)) = has_collider.filter(|old| old.0 != collider_id) {
-            scene_data.remove_collider_of(old_id, ent);
+            scene_data.remove_collider_of::<T>(old_id, ent);
         }
         scene_data.set_collider(&collider_id, collider, Some(ent));
         // Input runs before the next PostUpdate transform sync. Publishing a new
@@ -2066,7 +2066,7 @@ pub(crate) fn update_colliders<T: ColliderType>(
             continue;
         };
 
-        scene_data.remove_collider_of(&collider.0, ent);
+        scene_data.remove_collider_of::<T>(&collider.0, ent);
 
         commands.entity(ent).remove::<HasCollider<T>>();
     }
@@ -2080,7 +2080,7 @@ fn on_collider_removed<T: ColliderType>(
     let entity = trigger.target();
     if let Ok((has_collider, container)) = collider_query.get(entity) {
         if let Ok(mut scene_data) = scene_data.get_mut(container.root) {
-            scene_data.remove_collider_of(&has_collider.0, entity);
+            scene_data.remove_collider_of::<T>(&has_collider.0, entity);
         }
     }
 }

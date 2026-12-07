@@ -9,7 +9,10 @@ use std::{
 use bevy::{
     animation::AnimationTarget,
     asset::{LoadState, RenderAssetTransferPriority},
-    ecs::system::SystemParam,
+    ecs::{
+        schedule::ScheduleConfigs,
+        system::{ScheduleSystem, SystemParam},
+    },
     gltf::{Gltf, GltfExtras, GltfLoaderSettings},
     pbr::NotShadowCaster,
     platform::{
@@ -229,22 +232,10 @@ impl Plugin for GltfDefinitionPlugin {
 
         app.init_resource::<GltfNameCache>()
             .init_resource::<SharedMeshes>();
-        app.add_systems(Update, update_gltf.in_set(SceneSets::PostLoop));
-        app.add_systems(
-            Update,
-            (retry_repaired_gltfs, update_gltf_masks)
-                .in_set(SceneSets::PostLoop)
-                .before(update_gltf),
-        );
+        app.add_systems(Update, model_write_systems().in_set(SceneSets::PostLoop));
         app.add_systems(Update, (maintain_gltf_name_cache, maintain_shared_meshes));
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
         app.add_systems(Update, check_gltfs_ready.in_set(SceneSets::PostInit));
-        app.add_systems(
-            Update,
-            (expose_gltfs, update_gltf_linked_visibility)
-                .chain()
-                .in_set(SceneSets::PostLoop),
-        );
         app.add_systems(
             PostUpdate,
             update_gltf_linked_transforms
@@ -446,6 +437,7 @@ fn update_gltf(
             Has<GltfProcessed>,
             Option<&GltfSource>,
             Option<&GltfPart>,
+            Option<&GltfReady>,
         ),
         Changed<GltfDefinition>,
     >,
@@ -469,6 +461,12 @@ fn update_gltf(
     containing_scenes: ContainingScene,
     oow_player: Query<Entity, (With<OutOfWorld>, With<PrimaryUser>)>,
     no_render_app: Option<Res<NoRenderApp>>,
+    collider_nodes: Query<(
+        &ColliderSource,
+        Option<&MeshCollider<CtCollider>>,
+        Option<&MeshCollider<CtTrigger>>,
+    )>,
+    linked_nodes: Query<(), With<RendererNodeLink>>,
 ) {
     let immediate_scene = oow_player
         .single()
@@ -499,11 +497,43 @@ fn update_gltf(
         };
     };
 
-    for (ent, scene_ent, gltf, maybe_loaded, has_gltf_processed, source, part) in new_gltfs.iter() {
+    for (ent, scene_ent, gltf, maybe_loaded, has_gltf_processed, source, part, ready) in
+        new_gltfs.iter()
+    {
         // the value last acted on, put again (some scenes do it every tick): the model it loaded
         // stays, and one that could not load is not tried again; a different value is
         if source.is_some_and(|source| source.0 == gltf.0) {
             continue;
+        }
+        // a value that differs in the collision masks alone, on a model that is shown and
+        // processed: the model stays, with its pose and its player, and its nodes take the
+        // colliders the new masks give them. Not a stand-in's part, which no scene writes, and
+        // not a model with a node a scene has linked (`GltfNode`), whose colliders are the scene
+        // entity's by then: those load again, as does a model still loading, being processed or
+        // being replaced
+        if let (Some(source), Some(ready), true, None) = (source, ready, has_gltf_processed, part) {
+            let masks_alone = source.0
+                == PbGltfContainer {
+                    visible_meshes_collision_mask: source.0.visible_meshes_collision_mask,
+                    invisible_meshes_collision_mask: source.0.invisible_meshes_collision_mask,
+                    ..gltf.0.clone()
+                };
+            let mut nodes = scene_spawner.iter_instance_entities(ready.0);
+            if masks_alone && !nodes.any(|node| linked_nodes.contains(node)) {
+                // the indices a first load hands out: one count over the nodes in its order
+                let mut counter = HashMap::default();
+                for node in scene_spawner.iter_instance_entities(ready.0) {
+                    let Ok((collider_source, collider, trigger)) = collider_nodes.get(node) else {
+                        continue;
+                    };
+                    let (new_collider, new_trigger) =
+                        collider_source.colliders(&gltf.0, &mut counter);
+                    set_node_collider(&mut commands, node, collider, new_collider);
+                    set_node_collider(&mut commands, node, trigger, new_trigger);
+                }
+                commands.entity(ent).try_insert(GltfSource(gltf.0.clone()));
+                continue;
+            }
         }
         debug!("{} has {}", scene_ent.id, gltf.0.src);
 
@@ -655,59 +685,18 @@ fn update_gltf(
     }
 }
 
-/// Follows a change of a shown model's collision masks alone: the model stays, with its pose and
-/// its player, and each node gets the colliders the new masks give it, under the indices a
-/// first load hands out. [`update_gltf`], which runs after it, then finds the value it last
-/// acted on.
-///
-/// Any other change is left to `update_gltf`, which loads the model again: another file, a
-/// model still loading or being processed, and a model with a node a scene has linked
-/// (`GltfNode`), whose colliders are the scene entity's by then.
-fn update_gltf_masks(
-    mut commands: Commands,
-    mut containers: Query<
-        (&GltfDefinition, &mut GltfSource, &GltfReady, &GltfProcessed),
-        (Changed<GltfDefinition>, Without<GltfPart>),
-    >,
-    scene_spawner: Res<SceneSpawner>,
-    nodes: Query<(
-        &ColliderSource,
-        Option<&MeshCollider<CtCollider>>,
-        Option<&MeshCollider<CtTrigger>>,
-    )>,
-    linked: Query<(), With<RendererNodeLink>>,
-) {
-    for (definition, mut source, ready, processed) in &mut containers {
-        let masks_alone = source.0 != definition.0
-            && source.0
-                == PbGltfContainer {
-                    visible_meshes_collision_mask: source.0.visible_meshes_collision_mask,
-                    invisible_meshes_collision_mask: source.0.invisible_meshes_collision_mask,
-                    ..definition.0.clone()
-                };
-        // while a model replaces the shown one, the container is not processed
-        if !masks_alone || processed.instance_id != Some(ready.0) {
-            continue;
-        }
-        if scene_spawner
-            .iter_instance_entities(ready.0)
-            .any(|node| linked.contains(node))
-        {
-            continue;
-        }
-
-        let mut counter = HashMap::default();
-        for node in scene_spawner.iter_instance_entities(ready.0) {
-            let Ok((collider_source, collider, trigger)) = nodes.get(node) else {
-                continue;
-            };
-            let (new_collider, new_trigger) =
-                collider_source.colliders(&definition.0, &mut counter);
-            set_node_collider(&mut commands, node, collider, new_collider);
-            set_node_collider(&mut commands, node, trigger, new_trigger);
-        }
-        source.0 = definition.0.clone();
-    }
+/// The systems that follow a scene's writes to its models and its `GltfNode` links, in order.
+/// `update_gltf` comes before `expose_gltfs`: a node linked in the tick its container's masks
+/// change is linked with the colliders that change gives it, which `expose_gltfs` moves to the
+/// scene entity.
+fn model_write_systems() -> ScheduleConfigs<ScheduleSystem> {
+    (
+        retry_repaired_gltfs,
+        update_gltf,
+        expose_gltfs,
+        update_gltf_linked_visibility,
+    )
+        .chain()
 }
 
 /// Gives `node` the collider it is `wanted` to have; one with the same mask and index is left
@@ -1078,7 +1067,7 @@ fn convert_mesh(
 
 /// What the colliders of a model's mesh node are made from. A live scene's nodes keep it, so
 /// a change of the container's masks makes their colliders again without loading the model
-/// ([`update_gltf_masks`]). The shape is the one [`SharedMeshes`] holds for the mesh.
+/// ([`update_gltf`]). The shape is the one [`SharedMeshes`] holds for the mesh.
 #[derive(Component)]
 struct ColliderSource {
     /// the node's name, or else its parent's, when it marks a collider (`_collider`): such a
