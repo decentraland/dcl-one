@@ -427,6 +427,62 @@ The owner is the seller with the most open legacy orders (1,409).
   - the two bulk rewrites: 890 and 163 ms.
 - **Blocking.** One commit was held two seconds after its commit phase, its identities held. Meanwhile an unrelated commit on the same network took 16.0 ms against a 16.5 ms baseline, and one on the other network 10.7 ms against 15.2 ms.
 
+**Network-wide writes and the recompute job (2026-12-07).** A transaction past 4,096 captured rows, or 256 collections in its closure, marks its networks dirty instead of recomputing in its commit. Account reads of a dirty network use the exact reader until the leased job's pass has recomputed every key in bounded pages.
+
+- **Fixture.** A local PostgreSQL 17 database, synthetic apart from the trades.
+  - **Polygon:** 157,686 trades copied from a local fixture; 6,300 collections; 4.9 M tokens with their transfer events; 69,999 open legacy orders (70,000 keys). Two sellers hold 1,409 and 1,100 of those orders.
+  - **Ethereum:** 200 collections with 50,000 tokens, 30,000 NAMEs, 90,000 LAND parcels with their rights and transfer events, and 4,000 open orders.
+- **Method.**
+  - Each writer runs as one transaction, as its indexer does.
+  - Meanwhile another session inserts a two-leg v3 trade on the most-listed token every 250 ms. Each insert is timed from BEGIN to COMMIT on the server.
+  - The writer's `pg_locks` are sampled every 100 ms.
+  - The pass runs the job's SQL steps, alongside the same inserter and a loop of the exact reader. The loop reads the Account page of five sellers: the two above, an Ethereum seller with 10 orders, and two with 2 each. It is a debug build with a warm cache.
+  - "Before" is the same database at the previous design, which recomputed everything inside the source commit.
+
+| Writer (one transaction) | COMMIT before → after | Advisory locks, peak | Concurrent trade insert, max |
+| --- | ---: | ---: | ---: |
+| Trade rewind (`folded_block = -1` on every Polygon verdict) | 299.5 s → 4.5 ms | 1,296 → 0 | 292.8 s → 32 ms |
+| Trade refold (every Polygon verdict rewritten) | 407.6 s → 2.3 ms | 1,296 → 0 | 400.9 s → 25 ms |
+| Full NFT and order fold, Polygon (`since = None`) | 480.4 s → 6.9 ms | 6,300 → 0 | 442.9 s → 42 ms |
+| LAND rights rewrite, 90,000 parcels (Ethereum) | not run → 2.4 ms | 0 | 23 ms |
+
+Without triggers, the same writers commit in under 1 ms, and the concurrent inserts take 11–13 ms at the median.
+
+**The pass after each write.** On Polygon, the pass walks 70,000 keys in 71 pages of at most 1,024 keys and 256 collections each.
+
+| Pass after | Pass | Page statement p50 / p95 | Page commit p50 / p95 / max | Trade insert p50 / p95 / max | Exact reader p95 (1,409 / 1,100 orders) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| rewind | 53 s | 116 / 937 ms | 375 / 521 / 922 ms | 17 / 26 / 592 ms | 272 / 124 ms |
+| refold | 76 s | 117 / 686 ms | 725 / 885 / 1,008 ms | 19 / 27 / 780 ms | 253 / 116 ms |
+| NFT fold | 74 s | 160 / 1,129 ms | 580 / 758 / 1,223 ms | 21 / 28 / 856 ms | 371 / 160 ms |
+| LAND rewrite (Ethereum: 4,000 keys, 4 pages) | 2.3 s | 483 / 483 ms | 248 / 248 / 280 ms | 17 / 19 / 24 ms | 300 / 142 ms |
+
+- **Trade inserts.** An insert waits at most for the commit of the page that holds its collection. The worst waits were 0.6–0.9 s, and the p95 stayed under 30 ms.
+- **The exact reader.**
+  - With no pass running, the two large sellers read at 278 and 124 ms p95 (360 ms max), and the small sellers in under 4 ms.
+  - During a pass, the large sellers' p95 is 253–371 ms.
+- **Largest closure per page:** 256 collections (the bound), with 92 at p95. The largest signature set, in the build, was 7,945.
+- **The build** shares the pages. It covers 74,000 keys on both networks in 75 pages and takes 54 s. Its page commits take 422 / 665 / 782 ms (p50 / p95 / max). At the previous design, the Polygon side alone took 10–12 minutes, and the 60 s statement timeout cancelled one of its pages.
+
+**Two plans fixed by these runs.** A page recomputes every key of its collections, so a per-key cost that ordinary writes never noticed adds up over a page.
+- **`account_listing_offer` had no index on the key alone.**
+  - The commit phase's join for identity and tighten keys scanned the whole primary key once per key. That key leads with the seller, and it is 54 MB here.
+  - After the NFT fold changed the owners of 2,509 listed tokens, the pass committed pages in up to 15 s, and one trade insert waited 9.2 s.
+  - `account_listing_offer_key (network, contract, token_id)` now serves that join, the page's existing-offers capture and the pruner. With it, the same owner change commits its pages in at most 0.9 s.
+- **A page's trade probe went by the collection.**
+  - For a collection with 26,619 sent legs, the planner read every leg for each key: 4.9 M buffers and 2.5 s per page.
+  - Probing by token first, then each asset by its id, takes 71 k buffers and 75 ms.
+
+**Time in fallback.** A dirty network is read exactly from its overflow's commit until its pass finishes. That window is:
+- the wait for the job, at most `RECOMPUTE_INTERVAL` (30 s);
+- then the pass: 53–76 s for Polygon's 70,000 keys here.
+
+A write that overflows during a pass makes the next pass repeat it. A rewind and the refold that follows it are two overflows, about 1.5–2 minutes of fallback together.
+
+The expected share of time in fallback is about (overflows per day) × 90 s / 86,400 s: roughly 0.1% for each daily overflow. During a window, every Account page of that network costs what the exact reader costs. Here the two large sellers read at 253–371 ms p95. On the dev database, the 1,409-order seller took 4.0 s on a cold first read and 0.48 s on the next ("On-sale NFT reads (2026-12-03)", Scoped).
+
+Production's overflow frequency is still to be measured: the growth of the trade indexer's `reorg_rewinds`, the full folds per day, and the captured rows and collections per writer transaction.
+
 **Before.** `on_sale` held every listed token: 75,764 of them, from all 73,154 open, unexpired legacy orders and 2,624 v3 listings.
 - An owner's read probed `nft_pkey` once per listed token to find the owner's: 74,170 probes in the count and again in the page. That cost 32,597 + 14,609 blocks read on run 1.
 - The LAND and NAMEs reads spent most of their time in `v3_listed`, which checked 19,298 public listing legs (3.9 s and 5.5k blocks read cold for LAND), and in the `nft_order` sequential scan (13,716 blocks).

@@ -369,8 +369,8 @@ pub struct MarketplaceConfig {
 
     /// The Account on-sale rows on a mainnet catalogue: `serve` installs their
     /// capture, builds them and serves the Account page from them; `build`
-    /// builds them and keeps the exact reader; `off` builds nothing and stops
-    /// serving from them.
+    /// builds them and keeps the exact reader; `off` stops capture and serving
+    /// (turning it on again rebuilds them).
     #[arg(long, env = "ACCOUNT_LISTINGS", default_value = "serve", value_parser = ["serve", "build", "off"])]
     pub account_listings: String,
 

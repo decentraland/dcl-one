@@ -6774,6 +6774,7 @@ recorded, not by testing every trade of the network:
     object pass's seed again. Both resets run at READ COMMITTED, where the
     reseed's read sees what the writers the TRUNCATE waited for committed;
     at REPEATABLE READ or SERIALIZABLE the reset is refused and rolled back.
+    Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
 
   Only the digest step drains it. After its pass, in the fold's transaction,
   one statement deletes the network's rows its snapshot shows need no step:
@@ -7569,7 +7570,7 @@ correctly indexed view of the same Polygon deployment.
     with live replay for marked collections on its snapshot. The first fill, a
     different rescue-start block, or truncation of either source requires full
     replay until publication. Truncating a source also truncates the publication
-    marker so older snapshots observe the same visibility for both. Repair
+    marker so older snapshots observe the same visibility for both. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). Repair
     reads and status publication take shared relation locks on the sources
     before opening the marker. Ordinary event and receipt writes can proceed.
     The schema object pass installs the tables,
@@ -8265,7 +8266,7 @@ snapshot.
 Neither table is truncated online: TRUNCATE bypasses the DELETE triggers
 that keep the set, so a BEFORE TRUNCATE trigger on each refuses it. Delete
 the rows instead. Truncating one during drained maintenance needs its triggers
-disabled and the set rebuilt afterwards from the anti-join:
+disabled and the set rebuilt afterwards from the anti-join. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
 
 ```sql
 DELETE FROM shop.nft_watch_missing;
@@ -8369,7 +8370,7 @@ snapshot taken before it sees the source empty while the kept state is still
 the old one. A BEFORE TRUNCATE trigger on each refuses it, so delete the rows
 instead. A truncation during drained maintenance needs these triggers
 disabled, then the state rebuilt in one transaction with the writers still
-stopped. The transaction keeps the fence rows:
+stopped. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). The transaction keeps the fence rows:
 
 ```sql
 BEGIN;
@@ -10681,34 +10682,119 @@ transaction:
 
 A cursor move or the passage of time writes no row.
 
+**Bounds of a commit phase.** A source transaction that touches a whole
+network (a trade verdict rewind and its refold, a full NFT fold) would
+otherwise take one collection lock per collection and one fence per token
+inside its COMMIT, and recompute every row there. Two bounds are checked
+before any lock:
+- more than 4,096 capture rows (`shop.account_listing_max_captures()`): the triggers count them per transaction in a transaction-local setting, and past the bound one `overflow` row replaces the rest;
+- more than 256 collection identities in the closure (`shop.account_listing_max_collections()`).
+
+Past either bound the transaction overflows. It raises `dirty` on the
+networks its captures named in `shop.account_listing_network`, atomically
+with its writes, and drops its capture. A trade asset or cancellation row
+names no network, so it names both. The transaction takes no identity and
+recomputes nothing. A savepoint rolled back past the bound reverts the count
+with its capture rows. Build and recompute pages, prune batches and
+missing-set batches set `shop.account_listing_bounded` and never overflow:
+each is bounded by construction.
+
+While any network has `dirty > clean`, every default Account page reads the
+exact page (reason `network_recompute`). The page merges both networks into
+one order and one total, so one dirty network sends every Account page there.
+
+**Recompute job.** Every 30 seconds a leased job (`account-listings-recompute`)
+passes over each dirty network. It runs on a mainnet catalogue only, and does
+nothing while capture is off or no build has finished. A pass:
+1. **Starts.** It takes a new pass id on the network row, which supersedes an older runner's pass, and reads `dirty` as d.
+2. **Settles.** A later transaction takes its own id as the point, and the pass waits until every transaction up to it has ended, in the whole cluster: a long write transaction of any database delays it. The deadline is 600 s; past it the run fails and the next one retries.
+   - A READ COMMITTED writer whose commit phase read the sources before the overflow committed was assigned its id by then, so its id is below the point, and its rows are committed before the next step.
+   - A REPEATABLE READ or SERIALIZABLE commit phase first share-locks both network rows. If its snapshot predates an overflow, a build's stamp or a pass start, it fails to serialize and retries.
+3. **Enumerates once** into `shop.account_listing_todo`: every key of the network with an open legacy order, an NFT order's sent leg, a row or an offer. A key that gains its first source, row or offer later got it from a commit phase that ran after the settle.
+4. **Runs pages.** Each page is a READ COMMITTED transaction:
+   - it takes the next keys in key order, at most 1,024 and at most 256 collections, without `SKIP LOCKED`;
+   - it checks the pass id under a share lock of the network row;
+   - its own commit phase recomputes the keys exactly, with the trades that sell them, under the writers' identities;
+   - it deletes the missing entries of keys present again under its shared collections.
+5. **Finishes.** `clean` moves to d only if the pass id is still the network's, no overflow came in since, capture is on and the list is empty. Otherwise the next pass starts over.
+
+A build runs the same steps over both networks. After the capture-point wait
+it stamps the network rows (the stamp is what fails an older REPEATABLE READ
+snapshot), settles, enumerates and pages. Its finish covers the overflows up
+to the stamp; later ones stay for a pass. The build also enumerates the
+existing rows and offers, so a rebuild while capture is on drops a row whose
+source went while its trigger was missing.
+
+**The window.** From an overflow's commit to its pass's finish, Account pages
+read the exact reader. A page holds at most 1,024 token fences and up to 256
+collection locks for its own keys, plus the collections of other sent legs of
+the same trades. A trade insert is far below both bounds. It never waits for
+an overflowing transaction, which takes no identity; it can wait for a page
+that holds one of its identities, for at most that page's commit. The
+measured window, its parts and the exact reader's latency during it are in
+`METRICS.md`.
+
+**Knobs.**
+| Bound | Value | Where |
+| --- | ---: | --- |
+| Capture rows per source transaction | 4,096 | `shop.account_listing_max_captures()` |
+| Collection identities per commit phase, page or batch | 256 | `shop.account_listing_max_collections()` |
+| Keys per build or recompute page | 1,024 | `PAGE_KEYS` |
+| Keys per prune batch | 512 | `PRUNE_BATCH` |
+| Batches per prune or missing-set sweep | 10,000 | `MAX_BATCHES` (the next run continues) |
+| Recompute job interval | 30 s | `RECOMPUTE_INTERVAL` |
+| Settle deadline | 600 s | `SETTLE_DEADLINE` |
+
+**Metrics and logs.**
+- `catalyst_account_listing_dirty_age_seconds{network}`: how long the network has been dirty, 0 when clean.
+- `catalyst_account_listing_overflows{network,reason}`: cumulative overflows by `captures` or `collections`.
+- Both are gauges, read from the database by whichever replica holds the recompute job's lease.
+- `catalyst_account_listing_exact_reads_total{reason}` counts the Account pages the exact reader answered, by reason: `pre_cutover`, `not_activated`, `rollback`, `configuration_cutover`, `pruned_clock` or `network_recompute`. Each is also logged at debug level, with its latency.
+- Info logs cover:
+  - a pass's start (network, d), a settle that waits more than five seconds, its end (keys, pages, settle and enumeration time, elapsed), and a superseded pass;
+  - a build's start, enumeration, pages and end;
+  - parity, serving and stops.
+
 **Operations.** The index role runs it on a mainnet catalogue. Every ten minutes a leased job, under `ACCOUNT_LISTINGS`, does the following:
 1. **Installs** what `shop.account_listing_installs()` lists on the existing tables: the capture triggers, the TRUNCATE guards and the flagged-contracts index.
    - Each one is its own transaction with a two-second lock timeout, and a busy table waits for a later round.
    - The schema pass installs none of them, so a migration never queues the writers of a hot table.
 2. **Builds** when nothing is built, when the built rows' constants (registrar, LAND registries, watched venues, served chains) are not the binary's, or when an install was missing while capture was on.
-   - Starting a build turns capture on. Once that has committed, a later transaction takes its own id as the capture point, and the build waits until every transaction up to that id has ended. A writer whose trigger read capture off was assigned its id before the start committed, so it is below the point. Then the build recomputes every key with an open order or an NFT order's sent leg, page by page.
+   - Starting a build turns capture on. Once that has committed, a later transaction takes its own id as the capture point, and the build waits until every transaction up to that id has ended. A writer whose trigger read capture off was assigned its id before the start committed, so it is below the point.
+   - Then it runs the steps above: stamp, settle, one enumeration, pages.
    - An interrupted build is started over by the next pass; the old build's pages and finalizer are refused.
 3. **Serves or stops serving**, by the value of `ACCOUNT_LISTINGS`:
-   - `serve` (the default) serves the built rows;
-   - `build` keeps the exact reader;
-   - `off` builds nothing and stops serving.
+   - `serve` (the default) serves the built rows. It does not while an operator's rollback holds them, nor while a network is dirty: the reader falls back anyway, and the comparison below would see stale rows.
+   - `build` keeps the exact reader.
+   - `off` stops capture and serving (`shop.account_listing_stop()`), and installs nothing.
 
    A rebuild stops serving first. Rows not yet served are compared before they are served: for the three sellers with the most listed tokens, and up to six sellers picked at random from the open legacy orders and v3 NFT orders, the first page, its total and its v3 orders are read by both readers on one repeatable-read snapshot. Any difference is logged, and the rows stay unserved; the next pass compares again. It is a smoke check: nine sellers catch a systematic difference, not a single stale key, and do not prove the rows exact.
 
-The operator commands do the same steps by hand, without the comparison: `catalyst shop account-listings-build` (prints the epoch), `account-listings-activate --epoch N` and `account-listings-rollback` (back to the exact reader; capture continues).
+The operator commands do the same steps by hand, without the comparison:
+- `catalyst shop account-listings-build` prints the epoch.
+- `account-listings-activate --epoch N` serves it, and lifts a rollback's hold.
+- `account-listings-rollback` goes back to the exact reader and holds it there: the job keeps building but does not serve again until an activation. Capture continues.
+- `account-listings-stop` does what `off` does.
+
+**Stopping.** Stopping clears `capturing`, `built` and `serving`; turning
+capture on again takes a full build, which starts from empty rows. The
+triggers stay installed and still fire: each captured row costs one read of
+the state row, plus a share lock of it for a REPEATABLE READ writer, and
+writes nothing. A broken trigger function is not switched off by a stop, and
+uninstalling the triggers is not part of it.
 
 **Pruning.**
 - `catalyst shop account-listings-prune` drops rows and offers expired before a margin. The index role runs the same pruner every ten minutes with a one-hour margin.
+- Each prune transaction names the next expired keys in key order, at most 512 and at most 256 collections, and recomputes them in its commit phase.
 - A read at a clock older than the watermark uses the exact reader.
-- Every minute the index role recomputes missing entries that no row references, at READ COMMITTED. While one exists, pages take the wide reader, which applies the set per row.
-- Exact Account reads log their reason and elapsed time.
+- Every minute the index role recomputes missing entries that no row references, at READ COMMITTED, 256 collections per transaction. While one exists, pages take the wide reader, which applies the set per row.
 
 **Constraints and resets.**
 - **One commit phase per transaction.** Source writers normally leave constraints deferred, so each transaction runs one commit phase and takes its identities in one global order. A transaction that sets constraints immediate runs a phase per statement, and a later phase would take collection locks after the earlier phase's fence rows. Maintenance that sets constraints immediate must therefore first drain competing writers.
 - Once the job has installed its guards, online TRUNCATE of a source or of these tables is refused. For a physical reset:
-  1. drain readers and writers;
-  2. in one transaction, set `capturing`, `built` and `serving` to false;
-  3. `SET LOCAL shop.account_listing_offline_reset = on`;
+  1. stop capture (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role);
+  2. drain readers and writers;
+  3. `SET LOCAL shop.account_listing_offline_reset = on`, with the table's own reset setting if it has one;
   4. truncate.
 
   The next build starts from empty rows.
@@ -10906,7 +10992,7 @@ The first transfer's block then orders as its time, and a block's tokens order b
 
 **Name order.** The same default sections and publication gate serve `sortBy=name`.
 `land_authz.token_name_rank` joins two independently written facts by registry and numeric token ID.
-The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
+The LAND rights transaction maintains ownership and nonempty-estate eligibility. The NFT metadata transaction maintains the name from `shop.land_data`. Statements that insert, delete, truncate or update the key, owner, estate size or name take one transaction advisory lock before locking source rows. They also require the rank's installation marker, the one row of `land_authz.long_name_writer`, to be visible: a repeatable-read writer whose snapshot predates the installation fails with a serialization error and retries, rather than writing through rank rows it cannot see. This prevents the two folds acquiring rank keys in opposite orders. Such writers can wait through the other writer’s commit, including a rebuild. A mint-position-only update and read-only requests do not take this lock. Each upsert writes only its source’s fields, including when metadata precedes the right. Online clears use transactional `DELETE`, which preserves old route snapshots. An online `TRUNCATE` of either source is refused. For drained maintenance, stop readers and the respective writers before using the existing `land_authz.offline_reset` setting for rights, or `shop.trade_listing_offline_reset` for metadata. Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)). The reset trigger clears only that source’s fields. A missing metadata row sorts like a NULL name. An empty string keeps its database sort position.
 
 Each registry seeks its eligible keys in name order, NULLs last. All LAND merges the parcel and nonempty-estate windows, with registry address and numeric token ID breaking ties. The reader applies the offset once and fetches details for the winning keys. Metadata names can exceed the B-tree key-size limit. The regular indexes accept up to 2,000 bytes. Longer names have a separate ordered index per eligible section, on an ordinal the metadata writer keeps for every oversize name of a registry, including names waiting for a right. Ordinals start 2^32 apart and equal names share one. The writer places a new or changed oversize name by binary search over its registry's ordinals: at most 63 index probes, each comparing the original names in the database collation. It then takes an equal name's ordinal, or one between the neighbours. When no integer is left in a gap, the registry's ordinals are respaced in their current order without comparing names. A statement that writes more than 256 oversize names in a registry, and more than a quarter of the registry's, ranks that registry by name once instead. A rank row whose name changes loses its ordinal in the same row trigger. Each statement then places every key it wrote whose oversize name has no ordinal, a key moved onto an equal name included, so an upsert's INSERT and UPDATE batches each place names only against ordinals that still follow their names. Writers placing oversized names also update the marker row, so a repeatable-read writer whose snapshot misses a newer writer's placement fails with a serialization error and retries on a fresh snapshot. Removing or shortening a name leaves the other ordinals in place. The read takes at most one window from each index and compares the original names when merging them.
 
@@ -11293,6 +11379,8 @@ The procedure:
 2. In one session, `SET land_authz.offline_reset = on`, then `TRUNCATE` the rights.
 3. Restart the writer.
 4. Reopen reads once the cursor is published again (`folded_block` not NULL).
+
+Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
 
 ### The LAND on-sale offers: the LAND page's recently listed and cheapest reads
 

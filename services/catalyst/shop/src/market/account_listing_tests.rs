@@ -251,7 +251,7 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
 
     assert!(matches!(
         mode(&mut conn, Utc::now()).await.unwrap(),
-        Mode::Exact("rollback")
+        Mode::Exact("not_activated")
     ));
     activate(pool, epoch).await.unwrap();
     assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
@@ -273,8 +273,17 @@ async fn capture_starts_with_the_first_build_and_reads_switch_on_activation() {
     deactivate(pool).await.unwrap();
     assert!(matches!(
         mode(&mut conn, Utc::now()).await.unwrap(),
-        Mode::Exact("rollback")
+        Mode::Exact("not_activated")
     ));
+    // A manual build of a served deployment is not served until activated.
+    activate(pool, epoch).await.unwrap();
+    let next = build(pool).await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("not_activated")
+    ));
+    activate(pool, next).await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == next));
     drop(conn);
     db.drop().await;
 }
@@ -539,13 +548,32 @@ async fn online_truncate_is_refused_and_an_offline_reset_needs_a_new_build() {
             Some("55000"),
             "{table}"
         );
+        assert!(
+            err.to_string().contains("account-listings-stop"),
+            "{table}: {err}"
+        );
         tx.rollback().await.unwrap();
     }
-    // Offline: capture off, then truncate; the next build starts clean.
+    // Offline: capture stopped. The Account guard fires before the table's
+    // own and names its setting; with both set, the reset goes through and
+    // the next build starts clean.
+    assert!(stop(pool).await.unwrap());
+    assert!(!stop(pool).await.unwrap());
+    let mut tx = pool.begin().await.unwrap();
+    exec(&mut *tx, "SET LOCAL shop.trade_listing_offline_reset = on").await;
+    let err = sqlx::raw_sql("TRUNCATE shop.nft_order")
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("set shop.account_listing_offline_reset = on"),
+        "{err}"
+    );
+    tx.rollback().await.unwrap();
     exec(
         pool,
-        "BEGIN; UPDATE shop.account_listing_state SET capturing = false, built = false, serving = false;
-         SET LOCAL shop.account_listing_offline_reset = on; SET LOCAL shop.trade_listing_offline_reset = on;
+        "BEGIN; SET LOCAL shop.account_listing_offline_reset = on; SET LOCAL shop.trade_listing_offline_reset = on;
          TRUNCATE shop.nft_order, shop.account_listing_token, shop.account_listing_offer; COMMIT;",
     )
     .await;
@@ -559,6 +587,143 @@ async fn online_truncate_is_refused_and_an_offline_reset_needs_a_new_build() {
     assert_eq!(rows(pool).await.0.len(), 0);
     drop(conn);
     db.drop().await;
+}
+
+/// `ACCOUNT_LISTINGS=off` stops capture as well as serving: source writes
+/// capture nothing, the pruner names nothing, and turning it on again
+/// rebuilds from the sources.
+#[tokio::test]
+async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
+    let Some(db) = OwnDb::create("account_off").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert_eq!(rows(pool).await.0.len(), 1);
+
+    ensure(&state, Switch::Off).await.unwrap();
+    let state_row: (bool, bool, bool) =
+        sqlx::query_as("SELECT capturing, built, serving FROM shop.account_listing_state")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(state_row, (false, false, false));
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("pre_cutover")
+    ));
+    exec(pool, &order(2, SELLER, 4102444800000)).await;
+    exec(pool, &trade(3, SELLER, 3)).await;
+    let captured: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM shop.account_listing_capture) + (SELECT count(*) FROM shop.account_listing_commit_marker)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(captured, 0);
+    assert_eq!(rows(pool).await.0.len(), 1);
+    // Every row is expired by this clock, yet nothing is named or pruned.
+    let far = chrono::NaiveDate::from_ymd_opt(2200, 1, 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    assert_eq!(prune(pool, far).await.unwrap(), 0);
+    assert_eq!(rows(pool).await.0.len(), 1);
+    // A second pass changes nothing.
+    ensure(&state, Switch::Off).await.unwrap();
+
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Serving(_)
+    ));
+    assert_eq!(rows(pool).await.0.len(), 3);
+    drop(conn);
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The fast reader takes only the default Account page: an owner, on sale,
+/// 24 from 0, social emotes not excluded, on a mainnet catalogue. Any other
+/// filter, page or catalogue goes to the exact reader.
+#[test]
+fn only_the_default_account_page_takes_the_rows() {
+    use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
+    use crate::market::nft_reads::account_on_sale_page;
+    let base = format!("owner={SELLER}&isOnSale=true&first=24&skip=0");
+    let gate = |query: &str, land| {
+        let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect();
+        let f = crate::market::nfts::parse_filters(&pairs)
+            .unwrap_or_else(|_| panic!("{query} does not parse"));
+        let (first, skip) = crate::market::nfts::index_page(&f);
+        account_on_sale_page(&f, first, skip, land)
+    };
+    assert!(gate(&base, None));
+    assert!(gate(&base, Some(LAND_MAINNET)));
+    assert!(gate(&format!("{base}&includeSocialEmotes=true"), None));
+    // `skip` defaults to 0; `first` defaults to 100.
+    assert!(gate(
+        &format!("owner={SELLER}&isOnSale=true&first=24"),
+        None
+    ));
+    assert!(!gate(&base, Some(LAND_SEPOLIA)));
+    for query in [
+        format!("owner={SELLER}&isOnSale=true"),
+        format!("owner={SELLER}&isOnSale=true&first=25&skip=0"),
+        format!("owner={SELLER}&isOnSale=true&first=12&skip=0"),
+        format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
+        format!("owner={SELLER}&isOnSale=false&first=24&skip=0"),
+        format!("owner={SELLER}&first=24&skip=0"),
+        "isOnSale=true&first=24&skip=0".to_owned(),
+    ] {
+        assert!(!gate(&query, None), "{query}");
+    }
+    for extra in [
+        "includeSocialEmotes=false",
+        "sortBy=newest",
+        "sortBy=recently_listed",
+        "category=wearable",
+        "category=parcel",
+        "network=MATIC",
+        "network=ETHEREUM",
+        "contractAddress=0x00000000000000000000000000000000000000c1",
+        "contractAddress=0x00000000000000000000000000000000000000c1&tokenId=1",
+        "itemId=0",
+        "itemRarity=rare",
+        "search=hat",
+        "creator=0x00000000000000000000000000000000000000c2",
+        "isLand=true",
+        "isWearableHead=true",
+        "isWearableAccessory=true",
+        "isWearableSmart=true",
+        "wearableCategory=hat",
+        "wearableGender=male",
+        "emoteCategory=dance",
+        "emoteGender=female",
+        "emotePlayMode=loop",
+        "emoteHasGeometry=true",
+        "emoteHasSound=true",
+        "emoteOutcomeType=simple_outcome",
+        "isOnRent=true",
+        "rentalStatus=open",
+        "rentalDays=1",
+        "adjacentToRoad=true",
+        "minDistanceToPlaza=1",
+        "maxDistanceToPlaza=1",
+        "minEstateSize=1",
+        "maxEstateSize=1",
+        "minPrice=1",
+        "maxPrice=1",
+        "id=0x00000000000000000000000000000000000000c1-1",
+    ] {
+        assert!(!gate(&format!("{base}&{extra}"), None), "{extra}");
+    }
 }
 
 #[tokio::test]
@@ -678,13 +843,20 @@ async fn the_index_job_installs_builds_and_serves_by_its_switch() {
     ensure(&state, Switch::Build).await.unwrap();
     assert!(matches!(
         mode(&mut conn, Utc::now()).await.unwrap(),
-        Mode::Exact("rollback")
+        Mode::Exact("not_activated")
     ));
-    ensure(&state, Switch::Off).await.unwrap();
+    // An operator's rollback holds: the job builds but does not serve.
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    rollback(pool).await.unwrap();
+    ensure(&state, Switch::Serve).await.unwrap();
     assert!(matches!(
         mode(&mut conn, Utc::now()).await.unwrap(),
         Mode::Exact("rollback")
     ));
+    activate(pool, epoch).await.unwrap();
+    ensure(&state, Switch::Serve).await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
 
     // Constants that are not this binary's: the next pass rebuilds and serves.
     exec(
@@ -714,7 +886,7 @@ async fn a_row_that_differs_from_the_exact_reader_is_not_served() {
     let mut conn = pool.acquire().await.unwrap();
     assert!(matches!(
         mode(&mut conn, Utc::now()).await.unwrap(),
-        Mode::Exact("rollback")
+        Mode::Exact("not_activated")
     ));
     let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM shop.account_listing_state")
         .fetch_one(pool)
@@ -734,7 +906,7 @@ async fn a_row_that_differs_from_the_exact_reader_is_not_served() {
     assert!(ensure(&state, Switch::Serve).await.is_err());
     assert!(matches!(
         mode(&mut conn, Utc::now()).await.unwrap(),
-        Mode::Exact("rollback")
+        Mode::Exact("not_activated")
     ));
 
     // A rebuild restores the row; the next pass serves it.
@@ -783,8 +955,8 @@ async fn a_writer_in_flight_at_install_is_read_by_the_build() {
     db.drop().await;
 }
 
-/// Pages wait for every writer whose transaction is older than the capture
-/// start: it may have written without capture.
+/// The enumeration and the pages wait for every writer whose transaction is
+/// older than the capture start: it may have written without capture.
 #[tokio::test]
 async fn build_pages_wait_for_writers_older_than_the_capture_start() {
     let Some(db) = OwnDb::create("account_settle").await else {
@@ -828,16 +1000,21 @@ async fn build_pages_wait_for_writers_older_than_the_capture_start() {
             .unwrap()
     );
     assert!(!settled().await);
-    let refused = sqlx::query("SELECT shop.account_listing_build_page($1, $2, '', 16)")
-        .bind(build_id)
-        .bind(epoch)
-        .execute(pool)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.as_database_error().unwrap().code().as_deref(),
-        Some("55000")
-    );
+    for refused in [
+        "SELECT shop.account_listing_build_enumerate($1, $2)",
+        "SELECT shop.account_listing_build_page($1, $2, 16)",
+    ] {
+        let refused = sqlx::query(refused)
+            .bind(build_id)
+            .bind(epoch)
+            .execute(pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.as_database_error().unwrap().code().as_deref(),
+            Some("55000")
+        );
+    }
     exec(&mut writer, "COMMIT").await;
     // Other sessions on the cluster may hold older transactions for a while.
     let started = Instant::now();
@@ -940,6 +1117,720 @@ async fn a_writer_that_read_capture_off_inside_the_start_is_read_by_the_build() 
     .unwrap();
     assert_eq!(listed, 1, "the build missed the writer's order");
     drop((start, writer));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// Polygon tokens owned by OTHER with no order: one transaction that touches
+/// them all writes more capture rows than the commit phase's bound.
+const FILLER: &str = "0x00000000000000000000000000000000000000f1";
+
+async fn seed_filler(pool: &PgPool) {
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at,
+                 transferred_block, transferred_log, transferred_at)
+             SELECT 'matic', '{FILLER}', g, '{OTHER}', 0, g, 1, 1, 1, 0, 1 FROM generate_series(1, 4100) g"
+        ),
+    )
+    .await;
+}
+
+/// One capture row per filler token: past the bound.
+fn overflow_filler() -> String {
+    format!(
+        "UPDATE shop.nft SET transferred_block = transferred_block + 1 WHERE contract_address = '{FILLER}'"
+    )
+}
+
+/// Token 1 of COLLECTION changes hands to OTHER.
+fn transfer_away() -> String {
+    format!(
+        "UPDATE shop.nft SET owner = '{OTHER}' WHERE contract_address = '{COLLECTION}' AND token_id = 1"
+    )
+}
+
+/// Each network's (dirty, clean).
+async fn networks(pool: &PgPool) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT network::text, dirty, clean FROM shop.account_listing_network ORDER BY network",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+fn net_state(eth: (i64, i64), matic: (i64, i64)) -> Vec<(String, i64, i64)> {
+    vec![
+        ("ethereum".to_owned(), eth.0, eth.1),
+        ("matic".to_owned(), matic.0, matic.1),
+    ]
+}
+
+/// Whether SELLER's row on token `token` of `contract` is the page row.
+async fn owner_match(pool: &PgPool, contract: &str, token: u32) -> Option<bool> {
+    sqlx::query_scalar(
+        "SELECT owner_match FROM shop.account_listing_token
+         WHERE seller = shop.account_listing_address($1) AND contract = $2 AND token_id = $3",
+    )
+    .bind(SELLER)
+    .bind(contract)
+    .bind(i64::from(token))
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+/// A transaction past the capture bound marks its network dirty in its
+/// commit phase without taking an identity or recomputing; the reader falls
+/// back until the recompute job's pass, after which the rows are exact.
+#[tokio::test]
+async fn a_transaction_past_the_capture_bound_marks_its_network_dirty() {
+    let Some(db) = OwnDb::create("account_overflow_captures").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    pause_table(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(true));
+
+    // Held after its commit phase, before its commit.
+    let holder = hold_pause(pool, 1).await;
+    let mut w = connect(pool).await;
+    let w_pid = pid(&mut w).await;
+    exec(
+        &mut w,
+        &format!(
+            "BEGIN; {}; {}; INSERT INTO public.commit_pause VALUES (1)",
+            transfer_away(),
+            overflow_filler()
+        ),
+    )
+    .await;
+    let commit = tokio::spawn(async move { w.execute("COMMIT").await.map(|_| ()) });
+    wait_blocked(pool, w_pid).await;
+    let (advisory, fence): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE locktype = 'advisory'),
+                count(*) FILTER (WHERE locktype = 'relation' AND relation = 'shop.account_listing_fence'::regclass)
+         FROM pg_locks WHERE pid = $1",
+    )
+    .bind(w_pid)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (advisory, fence),
+        (0, 0),
+        "the overflowing commit phase took identities"
+    );
+    drop(holder);
+    commit.await.unwrap().unwrap();
+
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 0)));
+    let (captures, overflows): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM shop.account_listing_capture),
+                (SELECT overflow_captures FROM shop.account_listing_network WHERE network = 'matic')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((captures, overflows), (0, 1));
+    // Nothing was recomputed: the row is stale, and the reader falls back.
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(true));
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(
+        mode(&mut conn, Utc::now()).await.unwrap(),
+        Mode::Exact("network_recompute")
+    ));
+    recompute(pool).await.unwrap();
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    drop(conn);
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// A transaction whose identities span more collections than the bound
+/// overflows too, and marks every network it named: here a Polygon token of
+/// each of 257 collections and an Ethereum NAME change hands together. The
+/// NAME's row is exact after the pass.
+#[tokio::test]
+async fn a_transaction_past_the_collection_bound_marks_every_named_network_dirty() {
+    let Some(db) = OwnDb::create("account_overflow_collections").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let registrar = super::super::nft_index::DCL_REGISTRAR;
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at,
+                 transferred_block, transferred_log, transferred_at)
+             SELECT 'matic', '0x' || lpad(to_hex(4096 + g), 40, '0'), 1, '{SELLER}', 0, 1, 1, 1, 1, 0, 1
+             FROM generate_series(1, 257) g;
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at,
+                 transferred_block, transferred_log, transferred_at)
+             VALUES ('ethereum', '{registrar}', 7, '{SELLER}', 'seven', 1, 1, 1, 0, 1);
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status,
+                 seller, price, expires_at, created_at, updated_at, updated_block, updated_log)
+             VALUES ('ethereum', '{registrar}', 7, 'name7', '{VENUE}', 'open', '{SELLER}', 1, 4102444800000, 1, 1, 1, 0)"
+        ),
+    )
+    .await;
+    build(pool).await.unwrap();
+    assert_eq!(owner_match(pool, registrar, 7).await, Some(true));
+    exec(
+        pool,
+        &format!(
+            "BEGIN;
+             UPDATE shop.nft SET owner = '{OTHER}' WHERE network = 'matic' AND token_id = 1 AND contract_address <> '{COLLECTION}';
+             UPDATE shop.nft SET owner = '{OTHER}' WHERE contract_address = '{registrar}';
+             COMMIT"
+        ),
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((1, 0), (1, 0)));
+    let overflows: Vec<i64> = sqlx::query_scalar(
+        "SELECT overflow_collections FROM shop.account_listing_network ORDER BY network",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(overflows, vec![1, 1]);
+    assert_eq!(owner_match(pool, registrar, 7).await, Some(true));
+    recompute(pool).await.unwrap();
+    assert_eq!(networks(pool).await, net_state((1, 1), (1, 1)));
+    assert_eq!(owner_match(pool, registrar, 7).await, Some(false));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The bound counts what a transaction keeps: a savepoint rolled back past it
+/// leaves the transaction captured as usual, and a later transaction on the
+/// same connection starts from zero (its settings read as '').
+#[tokio::test]
+async fn a_savepoint_rollback_and_a_later_transaction_reset_the_capture_bound() {
+    let Some(db) = OwnDb::create("account_overflow_savepoint").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    build(pool).await.unwrap();
+    let mut conn = connect(pool).await;
+    exec(
+        &mut conn,
+        &format!(
+            "BEGIN; SAVEPOINT s; {}; ROLLBACK TO SAVEPOINT s; {}; COMMIT",
+            overflow_filler(),
+            order(2, SELLER, 4102444800000)
+        ),
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    assert_eq!(owner_match(pool, COLLECTION, 2).await, Some(true));
+    exec(&mut conn, &format!("BEGIN; {}; COMMIT", overflow_filler())).await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 0)));
+    exec(
+        &mut conn,
+        &format!("BEGIN; {}; COMMIT", order(3, SELLER, 4102444800000)),
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 0)));
+    assert_eq!(owner_match(pool, COLLECTION, 3).await, Some(true));
+    recompute(pool).await.unwrap();
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
+    drop(conn);
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The pass's steps, without its settle, for tests that interleave writers.
+async fn pass_pages(pool: &PgPool, net: &'static str, pass_id: i64) -> u64 {
+    run_pages(pool, move |conn| {
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT shop.account_listing_pass_page($1, $2, $3)")
+                .bind(net)
+                .bind(pass_id)
+                .bind(PAGE_KEYS)
+                .fetch_one(conn)
+                .await
+        })
+    })
+    .await
+    .unwrap()
+}
+
+async fn pass_start(pool: &PgPool, net: &str) -> (i64, i64) {
+    sqlx::query_as("SELECT pass, dirty FROM shop.account_listing_pass_start($1)")
+        .bind(net)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn pass_finish(pool: &PgPool, net: &str, pass_id: i64, dirty: i64) -> bool {
+    sqlx::query_scalar("SELECT shop.account_listing_pass_finish($1, $2, $3)")
+        .bind(net)
+        .bind(pass_id)
+        .bind(dirty)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// An overflow during a pass leaves the network dirty: the pass's finish
+/// misses, and the next pass covers it.
+#[tokio::test]
+async fn an_overflow_during_a_pass_leaves_the_network_dirty_for_the_next() {
+    let Some(db) = OwnDb::create("account_overflow_during_pass").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    build(pool).await.unwrap();
+    exec(pool, &format!("BEGIN; {}; COMMIT", overflow_filler())).await;
+    let (pass_id, dirty) = pass_start(pool, "matic").await;
+    assert_eq!(dirty, 1);
+    exec(
+        pool,
+        &format!("BEGIN; {}; {}; COMMIT", transfer_away(), overflow_filler()),
+    )
+    .await;
+    let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_pass_enumerate('matic', $1)")
+        .bind(pass_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(keys > 0);
+    pass_pages(pool, "matic", pass_id).await;
+    assert!(!pass_finish(pool, "matic", pass_id, dirty).await);
+    assert_eq!(networks(pool).await, net_state((0, 0), (2, 0)));
+    recompute(pool).await.unwrap();
+    assert_eq!(networks(pool).await, net_state((0, 0), (2, 2)));
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// A READ COMMITTED writer whose commit phase read token 1 before an
+/// overflowing transfer of it committed, and that commits only later: the
+/// pass's settle waits for it, so its first order on the token is
+/// enumerated and recomputed with the transfer.
+#[tokio::test]
+async fn a_pass_waits_for_a_writer_whose_commit_phase_read_before_the_overflow() {
+    let Some(db) = OwnDb::create("account_pass_settle").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    pause_table(pool).await;
+    build(pool).await.unwrap();
+    let holder = hold_pause(pool, 1).await;
+    let mut w = connect(pool).await;
+    let w_pid = pid(&mut w).await;
+    exec(
+        &mut w,
+        &format!(
+            "BEGIN; {}; INSERT INTO public.commit_pause VALUES (1)",
+            order(1, SELLER, 4102444800000)
+        ),
+    )
+    .await;
+    let commit_w = tokio::spawn(async move { w.execute("COMMIT").await.map(|_| ()) });
+    wait_blocked(pool, w_pid).await;
+    exec(
+        pool,
+        &format!("BEGIN; {}; {}; COMMIT", transfer_away(), overflow_filler()),
+    )
+    .await;
+    let passing = tokio::spawn({
+        let pool = pool.clone();
+        async move { pass(&pool, "matic").await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !passing.is_finished(),
+        "the pass ran while a writer older than the overflow was open"
+    );
+    drop(holder);
+    commit_w.await.unwrap().unwrap();
+    assert!(passing.await.unwrap().unwrap());
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// A REPEATABLE READ writer whose snapshot predates an overflow, and whose
+/// commit phase runs after the pass, would write from sources older than the
+/// overflow: it fails to serialize instead, and its retry reads them.
+#[tokio::test]
+async fn a_repeatable_read_writer_older_than_an_overflow_fails_to_serialize() {
+    let Some(db) = OwnDb::create("account_overflow_rr").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    build(pool).await.unwrap();
+    let mut w = connect(pool).await;
+    exec(&mut w, "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1").await;
+    exec(
+        pool,
+        &format!("BEGIN; {}; {}; COMMIT", transfer_away(), overflow_filler()),
+    )
+    .await;
+    recompute(pool).await.unwrap();
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
+    // Its snapshot still has SELLER owning token 1.
+    let first = order(1, SELLER, 4102444800000);
+    exec(&mut w, &first).await;
+    let late = w.execute("COMMIT").await.map(|_| ());
+    assert_eq!(
+        late.as_ref()
+            .unwrap_err()
+            .as_database_error()
+            .unwrap()
+            .code()
+            .as_deref(),
+        Some("40001")
+    );
+    committed(pool, late, "REPEATABLE READ", &first).await;
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// The build's stamp and settle: a captured writer whose commit phase read
+/// token 1 before an uncaptured start-window transfer of it committed, and
+/// that commits after the capture settle, is waited for before the
+/// enumeration, so the build recomputes its order with the transfer.
+#[tokio::test]
+async fn a_build_waits_for_a_captured_writer_that_read_before_a_start_window_writer() {
+    let Some(db) = OwnDb::create("account_build_stamp").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    pause_table(pool).await;
+    assert_eq!(install(pool).await.unwrap().1, 0);
+    // U: uncaptured (capture is off), open across the start.
+    let mut u = connect(pool).await;
+    exec(&mut u, &format!("BEGIN; {}", transfer_away())).await;
+    let building = tokio::spawn({
+        let pool = pool.clone();
+        async move { build(&pool).await }
+    });
+    // The point is taken once the start has committed.
+    let started = Instant::now();
+    while sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT capture_point FROM shop.account_listing_state WHERE singleton",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    .is_none()
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "no capture point"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // W: captured, its commit phase reads SELLER as the owner; held after it.
+    let holder = hold_pause(pool, 1).await;
+    let mut w = connect(pool).await;
+    let w_pid = pid(&mut w).await;
+    exec(
+        &mut w,
+        &format!(
+            "BEGIN; {}; INSERT INTO public.commit_pause VALUES (1)",
+            order(1, SELLER, 4102444800000)
+        ),
+    )
+    .await;
+    let commit_w = tokio::spawn(async move { w.execute("COMMIT").await.map(|_| ()) });
+    wait_blocked(pool, w_pid).await;
+    exec(&mut u, "COMMIT").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !building.is_finished(),
+        "the build enumerated while a writer older than its stamp was open"
+    );
+    drop(holder);
+    commit_w.await.unwrap().unwrap();
+    building.await.unwrap().unwrap();
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
+    drop(u);
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// Prune and the missing-set sweep cut each batch at the collection bound,
+/// mark no network dirty, and drop everything over their batches: 300
+/// collections, each with a token on an expired order and an unreferenced
+/// missing entry.
+#[tokio::test]
+async fn prune_and_the_missing_sweep_cut_their_batches_at_the_collection_bound() {
+    let Some(db) = OwnDb::create("account_prune_bound").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at,
+                 transferred_block, transferred_log, transferred_at)
+             SELECT 'matic', '0x' || lpad(to_hex(8192 + g), 40, '0'), 1, '{SELLER}', 0, 1, 1, 1, 1, 0, 1
+             FROM generate_series(1, 300) g;
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status,
+                 seller, price, expires_at, created_at, updated_at, updated_block, updated_log)
+             SELECT 'matic', '0x' || lpad(to_hex(8192 + g), 40, '0'), 1, 'x' || g, '{VENUE}', 'open', '{SELLER}', 1,
+                 1000, 1, 1, 1, 0
+             FROM generate_series(1, 300) g"
+        ),
+    )
+    .await;
+    build(pool).await.unwrap();
+    assert_eq!(rows(pool).await.0.len(), 300);
+    let before = Utc::now().naive_utc();
+    let mut tx = pool.begin().await.unwrap();
+    let first: (i32, bool) =
+        sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, 512)")
+            .bind(before)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(first, (256, true));
+    assert_eq!(prune(pool, before).await.unwrap(), 44);
+    assert_eq!(rows(pool).await.0.len(), 0);
+
+    exec(
+        pool,
+        "INSERT INTO shop.account_listing_missing
+         SELECT 'matic:0x' || lpad(to_hex(8192 + g), 40, '0') || ':9' FROM generate_series(1, 300) g",
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    let first: (i32, bool) =
+        sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(first, (256, true));
+    recompute_missing(pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.account_listing_missing")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    db.drop().await;
+}
+
+/// A page captures more rows than a source transaction may (1,024 keys and
+/// 4 trades on each) and still recomputes them itself: bounded maintenance
+/// never marks a network dirty.
+#[tokio::test]
+async fn a_page_past_the_capture_bound_does_not_dirty_its_network() {
+    let Some(db) = OwnDb::create("account_large_page").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, issued_id, minted_block, minted_at,
+                 transferred_block, transferred_log, transferred_at)
+             SELECT 'matic', '{COLLECTION}', g, '{SELLER}', 0, g, 1, 1000 + g, 1, 0, 1 FROM generate_series(6, 1100) g;
+             INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, expires_at,
+                 effective_since, contract, created_at)
+             SELECT md5('bt' || g)::uuid, 'MATIC', 137, 'bs' || g, 'bh' || g, '{{}}', '{SELLER}', 'public_nft_order',
+                 '2100-01-01', '2020-01-01', '{VENUE}', timestamp '2025-11-01' + g * interval '1 second'
+             FROM generate_series(1, 4400) g;
+             INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, extra)
+             SELECT md5('bs' || g)::uuid, md5('bt' || g)::uuid, 'sent', 3, '{COLLECTION}', '0x' FROM generate_series(1, 4400) g;
+             INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, extra)
+             SELECT md5('br' || g)::uuid, md5('bt' || g)::uuid, 'received', 1, '{PAYMENT}', '0x' FROM generate_series(1, 4400) g;
+             INSERT INTO shop.trade_assets_erc721 (asset_id, token_id)
+             SELECT md5('bs' || g)::uuid, ((g - 1) / 4 + 1)::text FROM generate_series(1, 4400) g;
+             INSERT INTO shop.trade_assets_erc20 (asset_id, amount) SELECT md5('br' || g)::uuid, 100 FROM generate_series(1, 4400) g;
+             INSERT INTO shop.trade_chain_state (trade_id, network, digest, status, folded_block)
+             SELECT md5('bt' || g)::uuid, 'matic', 'bd' || g, 'open', 1 FROM generate_series(1, 4400) g"
+        ),
+    )
+    .await;
+    build(pool).await.unwrap();
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let (tokens, offers): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM shop.account_listing_token), (SELECT count(*) FROM shop.account_listing_offer)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!((tokens, offers), (1100, 4400));
+    db.drop().await;
+}
+
+/// A rebuild while capturing drops a row whose source went while its capture
+/// trigger was missing: the build also enumerates the existing rows' keys.
+#[tokio::test]
+async fn a_rebuild_while_capturing_drops_a_row_whose_source_went_uncaptured() {
+    let Some(db) = OwnDb::create("account_stale_row").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let state = market_state(pool);
+    seed(pool).await;
+    exec(pool, &order(1, SELLER, 4102444800000)).await;
+    exec(pool, &order(2, SELLER, 4102444800000)).await;
+    ensure(&state, Switch::Build).await.unwrap();
+    assert_eq!(rows(pool).await.0.len(), 2);
+    exec(
+        pool,
+        "DROP TRIGGER account_listing_capture ON shop.nft_order;
+         DELETE FROM shop.nft_order WHERE token_id = 1",
+    )
+    .await;
+    assert_eq!(rows(pool).await.0.len(), 2);
+    // The job reinstalls the trigger while capturing, and rebuilds.
+    ensure(&state, Switch::Build).await.unwrap();
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, None);
+    assert_eq!(owner_match(pool, COLLECTION, 2).await, Some(true));
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// An overflowing catalogue change that makes a missing key present leaves
+/// its entry; the pass's page drops it under the collection's shared lock.
+#[tokio::test]
+async fn a_pass_drops_the_missing_entry_of_a_key_an_overflow_made_present() {
+    let Some(db) = OwnDb::create("account_overflow_missing").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    exec(pool, &order(2, SELLER, 4102444800000)).await;
+    build(pool).await.unwrap();
+    exec(
+        pool,
+        &format!("UPDATE shop.nft SET item_id = 7 WHERE contract_address = '{COLLECTION}' AND token_id = 2"),
+    )
+    .await;
+    let missing = async || {
+        sqlx::query_scalar::<_, String>("SELECT item_key FROM shop.account_listing_missing")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(missing().await, vec![format!("matic:{COLLECTION}:7")]);
+    exec(
+        pool,
+        &format!(
+            "BEGIN;
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity,
+                 total_supply, max_supply, available, price, name, category, created_at, updated_at, reviewed_at, mirrored_at)
+             VALUES ('matic', '{COLLECTION}', 7, 137, 'wearable_v2', 'urn:test:{COLLECTION}:7', '{SELLER}', 'rare', 1, 9, 1,
+                 1, 'cap', 'hat', 1, 1, 1, now());
+             {};
+             COMMIT",
+            overflow_filler()
+        ),
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 0)));
+    assert_eq!(missing().await, vec![format!("matic:{COLLECTION}:7")]);
+    recompute(pool).await.unwrap();
+    assert!(missing().await.is_empty());
+    assert_rebuilds(pool).await;
+    db.drop().await;
+}
+
+/// Two runners on one network: a page of the first holds the second's start
+/// until it commits; the first is then superseded on its next page and at
+/// its finish, which only the second's can pass, and only with an empty list.
+#[tokio::test]
+async fn a_second_runner_supersedes_the_first_pass() {
+    let Some(db) = OwnDb::create("account_two_runners").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed(pool).await;
+    seed_filler(pool).await;
+    for token in 1..=3 {
+        exec(pool, &order(token, SELLER, 4102444800000)).await;
+    }
+    build(pool).await.unwrap();
+    exec(
+        pool,
+        &format!("BEGIN; {}; {}; COMMIT", transfer_away(), overflow_filler()),
+    )
+    .await;
+    let (a_pass, dirty) = pass_start(pool, "matic").await;
+    sqlx::query("SELECT shop.account_listing_pass_enumerate('matic', $1)")
+        .bind(a_pass)
+        .execute(pool)
+        .await
+        .unwrap();
+    // A page of the first runner, open.
+    let mut a = connect(pool).await;
+    exec(&mut a, "BEGIN ISOLATION LEVEL READ COMMITTED").await;
+    let taken: i32 = sqlx::query_scalar("SELECT shop.account_listing_pass_page('matic', $1, 1)")
+        .bind(a_pass)
+        .fetch_one(&mut a)
+        .await
+        .unwrap();
+    assert_eq!(taken, 1);
+    let mut b = connect(pool).await;
+    let b_pid = pid(&mut b).await;
+    let b_start = tokio::spawn(async move {
+        let started: (i64, i64) =
+            sqlx::query_as("SELECT pass, dirty FROM shop.account_listing_pass_start('matic')")
+                .fetch_one(&mut b)
+                .await
+                .unwrap();
+        started
+    });
+    wait_blocked(pool, b_pid).await;
+    exec(&mut a, "COMMIT").await;
+    let (b_pass, b_dirty) = b_start.await.unwrap();
+    assert_eq!((b_pass, b_dirty), (a_pass + 1, dirty));
+    let superseded = sqlx::query("SELECT shop.account_listing_pass_page('matic', $1, 1)")
+        .bind(a_pass)
+        .execute(pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        superseded.as_database_error().unwrap().code().as_deref(),
+        Some("40001")
+    );
+    sqlx::query("SELECT shop.account_listing_pass_enumerate('matic', $1)")
+        .bind(b_pass)
+        .execute(pool)
+        .await
+        .unwrap();
+    // The list is not empty yet: no finish passes.
+    assert!(!pass_finish(pool, "matic", b_pass, dirty).await);
+    pass_pages(pool, "matic", b_pass).await;
+    assert!(!pass_finish(pool, "matic", a_pass, dirty).await);
+    assert!(pass_finish(pool, "matic", b_pass, dirty).await);
+    assert_eq!(networks(pool).await, net_state((0, 0), (1, 1)));
+    assert_eq!(owner_match(pool, COLLECTION, 1).await, Some(false));
     assert_rebuilds(pool).await;
     db.drop().await;
 }

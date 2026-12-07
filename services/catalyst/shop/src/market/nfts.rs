@@ -1023,7 +1023,7 @@ fn merge_key(v: &Value, order_by: &str) -> (u128, String) {
     }
 }
 
-fn index_page(f: &NftFilters) -> (i64, i64) {
+pub(super) fn index_page(f: &NftFilters) -> (i64, i64) {
     (
         f.first
             .unwrap_or(DEFAULT_FIRST)

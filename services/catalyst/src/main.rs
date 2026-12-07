@@ -116,15 +116,26 @@ enum ShopCommand {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
     },
-    /// Serve Account on-sale pages from the rows of a finished build.
+    /// Serve Account on-sale pages from the rows of a finished build, and lift
+    /// a rollback's hold.
     AccountListingsActivate {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
         #[arg(long)]
         epoch: i64,
     },
-    /// Switch Account reads back to the exact reader; capture continues.
+    /// Switch Account reads back to the exact reader and keep them there: the
+    /// index job keeps the rows built but serves them again only after
+    /// `account-listings-activate`. Capture continues.
     AccountListingsRollback {
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+        database_url: String,
+    },
+    /// Stop capture and serving: the capture triggers and the commit phase do
+    /// nothing from the next commit on. Set ACCOUNT_LISTINGS=off on the index
+    /// role too, or its next pass builds again. Turning it on again takes a
+    /// build, which clears the rows.
+    AccountListingsStop {
         #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         database_url: String,
     },
@@ -928,7 +939,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
                 .await
                 .context("connecting to DATABASE_URL")?;
-            catalyst::shop::market::account_listing::deactivate(&pool).await?;
+            catalyst::shop::market::account_listing::rollback(&pool).await?;
+            Ok(())
+        }
+        Command::Shop {
+            command: ShopCommand::AccountListingsStop { database_url },
+        } => {
+            let pool = db::connect_pool(&database_url, &db::PoolSettings::default())
+                .await
+                .context("connecting to DATABASE_URL")?;
+            let stopped = catalyst::shop::market::account_listing::stop(&pool).await?;
+            println!(
+                "{}",
+                if stopped {
+                    "stopped"
+                } else {
+                    "already stopped"
+                }
+            );
             Ok(())
         }
         Command::Shop {

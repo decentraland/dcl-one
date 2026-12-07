@@ -54,10 +54,13 @@ CREATE TABLE shop.account_listing_state (
     capture_point bigint,
     build_id bigint NOT NULL DEFAULT 0,
     epoch bigint NOT NULL DEFAULT 0,
-    cursor text,
     built boolean NOT NULL DEFAULT false,
     serving boolean NOT NULL DEFAULT false,
-    CHECK (NOT built OR capturing)
+    -- An operator's rollback: the job does not serve the rows again until an
+    -- operator activates an epoch.
+    held boolean NOT NULL DEFAULT false,
+    CHECK (NOT built OR capturing),
+    CHECK (NOT serving OR built)
 );
 INSERT INTO shop.account_listing_state (singleton) VALUES (true);
 
@@ -76,6 +79,43 @@ CREATE TABLE shop.account_listing_venue (
 CREATE TABLE shop.account_listing_pruned (
     singleton boolean PRIMARY KEY CHECK (singleton),
     before timestamp(3) NOT NULL
+);
+
+-- The bounds of one source transaction's commit phase: capture rows, and
+-- collection identities. Past either it marks its networks dirty instead
+-- (account_listing_overflow).
+CREATE FUNCTION shop.account_listing_max_captures() RETURNS integer LANGUAGE sql IMMUTABLE PARALLEL SAFE AS 'SELECT 4096';
+CREATE FUNCTION shop.account_listing_max_collections() RETURNS integer LANGUAGE sql IMMUTABLE PARALLEL SAFE AS 'SELECT 256';
+
+-- Each network's recompute state. A source transaction past the bounds
+-- raises `dirty` atomically with its writes, and its rows may be stale while
+-- `dirty > clean`: the reader reads the exact page. The recompute job
+-- (account_listing_pass_start .. _pass_finish) and a build move `clean` up.
+-- `stamp` moves when a build starts its enumeration and `pass` when a pass
+-- starts: a REPEATABLE READ commit phase whose snapshot is older fails to
+-- serialize (account_listing_commit), and a superseded pass is refused.
+CREATE TABLE shop.account_listing_network (
+    network text COLLATE "C" PRIMARY KEY CHECK (network IN ('ethereum', 'matic')),
+    dirty bigint NOT NULL DEFAULT 0,
+    clean bigint NOT NULL DEFAULT 0,
+    -- When the network last turned dirty from clean.
+    dirty_since timestamptz,
+    stamp bigint NOT NULL DEFAULT 0,
+    pass bigint NOT NULL DEFAULT 0,
+    -- Cumulative overflows, by reason.
+    overflow_captures bigint NOT NULL DEFAULT 0,
+    overflow_collections bigint NOT NULL DEFAULT 0,
+    CHECK (clean <= dirty)
+);
+INSERT INTO shop.account_listing_network (network) VALUES ('ethereum'), ('matic');
+
+-- The token keys a run still owes: scope `build` for a build, the network's
+-- name for a pass. Filled once per run (account_listing_enumerate), consumed
+-- in key order by its pages.
+CREATE TABLE shop.account_listing_todo (
+    scope text COLLATE "C" NOT NULL,
+    key text COLLATE "C" NOT NULL,
+    PRIMARY KEY (scope, key)
 );
 
 -- Identities, taken in (rank, key) order: 1 collection, 2 token, 3 sig. A
@@ -198,6 +238,10 @@ CREATE INDEX account_listing_offer_winner ON shop.account_listing_offer
 -- expiry: packed keys, the clauses in the tuple.
 CREATE INDEX account_listing_offer_probe ON shop.account_listing_offer (seller, chain_id, contract_key, token_id, expires_at DESC)
     INCLUDE (effective_since, verdict_block, excl_block, venue_bit, mirrored, mirrored_at);
+-- A key's offers of every seller: the commit phase's identity and tighten
+-- keys, a page's existing offers and the pruner. Without it each key scans the
+-- whole primary key, which leads with the seller.
+CREATE INDEX account_listing_offer_key ON shop.account_listing_offer (network, contract, token_id);
 CREATE INDEX account_listing_offer_trade ON shop.account_listing_offer (trade_id);
 CREATE INDEX account_listing_offer_sent ON shop.account_listing_offer (sent_id);
 CREATE INDEX account_listing_offer_recv ON shop.account_listing_offer (recv_id);
@@ -328,11 +372,69 @@ $$;
 
 -- ---------------------------------------------------------------- capture
 -- Row triggers record raw keys only; they read no other relation.
+--
+-- Two transaction-local settings bound what one source transaction captures
+-- (a savepoint rollback reverts them with its capture rows; a later
+-- transaction on the connection reads them as ''):
+--   shop.account_listing_nets  the networks its captures named (1 ethereum,
+--                              2 matic; a row of no or another network names
+--                              both), plus 8 once it has overflowed;
+--   shop.account_listing_n     the capture rows it wrote.
+-- Past account_listing_max_captures rows it writes one `overflow` row
+-- instead, and its commit phase marks the named networks dirty. Build and
+-- pass pages, prune and GC batches are bounded by construction: they set
+-- shop.account_listing_bounded and never overflow.
 
-CREATE FUNCTION shop.account_listing_capture_keys(kinds text[], keys text[], whos text[] DEFAULT NULL)
+-- The network bits of a source row's network hint.
+CREATE FUNCTION shop.account_listing_net_bits(p_net text) RETURNS integer LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE p_net WHEN 'ethereum' THEN 1 WHEN 'matic' THEN 2 ELSE 3 END
+$$;
+
+-- The hint of a row change: its network, or none when old and new differ.
+CREATE FUNCTION shop.account_listing_net_of(p_old text, p_new text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE WHEN p_old IS NULL THEN p_new WHEN p_new IS NULL OR p_new = p_old THEN p_old END
+$$;
+
+CREATE FUNCTION shop.account_listing_nets() RETURNS integer LANGUAGE sql STABLE AS $$
+    SELECT coalesce(nullif(current_setting('shop.account_listing_nets', true), ''), '0')::integer
+$$;
+
+-- Whether this transaction has overflowed with the hint's networks already
+-- named: a trigger then returns before computing a key.
+CREATE FUNCTION shop.account_listing_overflowed(p_net text) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT shop.account_listing_nets() & (8 | shop.account_listing_net_bits(p_net)) = 8 | shop.account_listing_net_bits(p_net)
+$$;
+
+CREATE FUNCTION shop.account_listing_capture_keys(kinds text[], keys text[], whos text[] DEFAULT NULL,
+                                                  p_net text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    nets integer;
+    n integer;
 BEGIN
-    IF coalesce(cardinality(kinds), 0) = 0 OR NOT shop.account_listing_capturing() THEN RETURN; END IF;
+    IF coalesce(cardinality(kinds), 0) = 0 OR shop.account_listing_overflowed(p_net)
+       OR NOT shop.account_listing_capturing() THEN
+        RETURN;
+    END IF;
+    nets := shop.account_listing_nets();
+    PERFORM set_config('shop.account_listing_nets', (nets | shop.account_listing_net_bits(p_net))::text, true);
+    IF nets & 8 <> 0 THEN
+        -- Overflowed, and this names a new network: the overflow runs again
+        -- at commit, for every network named by then.
+        INSERT INTO shop.account_listing_capture (txid, kind, key) VALUES (txid_current(), 'overflow', '');
+        INSERT INTO shop.account_listing_commit_marker VALUES (txid_current()) ON CONFLICT DO NOTHING;
+        RETURN;
+    END IF;
+    IF current_setting('shop.account_listing_bounded', true) IS DISTINCT FROM 'on' THEN
+        n := coalesce(nullif(current_setting('shop.account_listing_n', true), ''), '0')::integer + cardinality(kinds);
+        IF n > shop.account_listing_max_captures() THEN
+            PERFORM set_config('shop.account_listing_nets', (shop.account_listing_nets() | 8)::text, true);
+            INSERT INTO shop.account_listing_capture (txid, kind, key) VALUES (txid_current(), 'overflow', '');
+            INSERT INTO shop.account_listing_commit_marker VALUES (txid_current()) ON CONFLICT DO NOTHING;
+            RETURN;
+        END IF;
+        PERFORM set_config('shop.account_listing_n', n::text, true);
+    END IF;
     INSERT INTO shop.account_listing_capture (txid, kind, key, who)
     SELECT txid_current(), k, v, w
     FROM unnest(kinds, keys, coalesce(whos, array_fill(NULL::text, ARRAY[cardinality(kinds)]))) AS x(k, v, w)
@@ -343,12 +445,14 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_nft() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
+    net text := shop.account_listing_net_of(OLD.network, NEW.network);
     old_key text;
     new_key text;
     kinds text[] := '{}';
     keys text[] := '{}';
     whos text[] := '{}';
 BEGIN
+    IF shop.account_listing_overflowed(net) THEN RETURN NULL; END IF;
     IF TG_OP <> 'INSERT' THEN old_key := shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id); END IF;
     IF TG_OP <> 'DELETE' THEN new_key := shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id); END IF;
     IF old_key IS NOT NULL THEN
@@ -362,20 +466,20 @@ BEGIN
         IF old_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || old_key; whos := whos || NULL::text; END IF;
         IF new_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || new_key; whos := whos || NULL::text; END IF;
     END IF;
-    PERFORM shop.account_listing_capture_keys(kinds, keys, whos);
+    PERFORM shop.account_listing_capture_keys(kinds, keys, whos, net);
     RETURN NULL;
 END
 $$;
 
 CREATE FUNCTION shop.account_listing_capture_nft_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.kind = 'transfer' THEN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.kind = 'transfer' AND NOT shop.account_listing_overflowed(OLD.network) THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['token'],
-            ARRAY[shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id)]);
+            ARRAY[shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id)], NULL, OLD.network);
     END IF;
-    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.kind = 'transfer' THEN
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.kind = 'transfer' AND NOT shop.account_listing_overflowed(NEW.network) THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['token'],
-            ARRAY[shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id)]);
+            ARRAY[shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id)], NULL, NEW.network);
     END IF;
     RETURN NULL;
 END
@@ -383,12 +487,14 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_order() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
+    net text := shop.account_listing_net_of(OLD.network, NEW.network);
     old_key text;
     new_key text;
     kinds text[] := '{}';
     keys text[] := '{}';
     whos text[] := '{}';
 BEGIN
+    IF shop.account_listing_overflowed(net) THEN RETURN NULL; END IF;
     IF TG_OP <> 'INSERT' THEN old_key := shop.account_listing_key(OLD.network, OLD.contract_address, OLD.token_id); END IF;
     IF TG_OP <> 'DELETE' THEN new_key := shop.account_listing_key(NEW.network, NEW.contract_address, NEW.token_id); END IF;
     IF old_key IS NOT NULL THEN
@@ -397,18 +503,20 @@ BEGIN
     IF new_key IS NOT NULL AND (old_key IS DISTINCT FROM new_key OR OLD.seller IS DISTINCT FROM NEW.seller) THEN
         kinds := kinds || ARRAY['token', 'order']; keys := keys || ARRAY[new_key, new_key]; whos := whos || ARRAY[NEW.seller::text, NULL];
     END IF;
-    PERFORM shop.account_listing_capture_keys(kinds, keys, whos);
+    PERFORM shop.account_listing_capture_keys(kinds, keys, whos, net);
     RETURN NULL;
 END
 $$;
 
 CREATE FUNCTION shop.account_listing_capture_trade() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
-        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[OLD.id::text, OLD.hashed_signature]);
+    IF TG_OP IN ('UPDATE', 'DELETE') AND NOT shop.account_listing_overflowed(lower(OLD.network)) THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[OLD.id::text, OLD.hashed_signature],
+            NULL, lower(OLD.network));
     END IF;
-    IF TG_OP IN ('UPDATE', 'INSERT') THEN
-        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[NEW.id::text, NEW.hashed_signature]);
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NOT shop.account_listing_overflowed(lower(NEW.network)) THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[NEW.id::text, NEW.hashed_signature],
+            NULL, lower(NEW.network));
     END IF;
     RETURN NULL;
 END
@@ -416,6 +524,8 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_asset() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    -- No network on the row: it names both.
+    IF shop.account_listing_overflowed(NULL) THEN RETURN NULL; END IF;
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'asset'], ARRAY[OLD.trade_id::text, OLD.id::text]);
     END IF;
@@ -428,6 +538,7 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_asset_detail() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF shop.account_listing_overflowed(NULL) THEN RETURN NULL; END IF;
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['asset'], ARRAY[OLD.asset_id::text]);
     END IF;
@@ -440,11 +551,13 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_chain_state() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
-        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[OLD.trade_id::text, OLD.digest]);
+    IF TG_OP IN ('UPDATE', 'DELETE') AND NOT shop.account_listing_overflowed(OLD.network) THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[OLD.trade_id::text, OLD.digest],
+            NULL, OLD.network);
     END IF;
-    IF TG_OP IN ('UPDATE', 'INSERT') THEN
-        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[NEW.trade_id::text, NEW.digest]);
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NOT shop.account_listing_overflowed(NEW.network) THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['trade', 'sig'], ARRAY[NEW.trade_id::text, NEW.digest],
+            NULL, NEW.network);
     END IF;
     RETURN NULL;
 END
@@ -452,6 +565,7 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_cancellation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF shop.account_listing_overflowed(NULL) THEN RETURN NULL; END IF;
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[OLD.target_hashed_signature]);
     END IF;
@@ -464,11 +578,11 @@ $$;
 
 CREATE FUNCTION shop.account_listing_capture_trade_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.hashed_signature IS NOT NULL THEN
-        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[OLD.hashed_signature]);
+    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.hashed_signature IS NOT NULL AND NOT shop.account_listing_overflowed(OLD.network) THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[OLD.hashed_signature], NULL, OLD.network);
     END IF;
-    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.hashed_signature IS NOT NULL THEN
-        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[NEW.hashed_signature]);
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.hashed_signature IS NOT NULL AND NOT shop.account_listing_overflowed(NEW.network) THEN
+        PERFORM shop.account_listing_capture_keys(ARRAY['sig'], ARRAY[NEW.hashed_signature], NULL, NEW.network);
     END IF;
     RETURN NULL;
 END
@@ -482,6 +596,7 @@ DECLARE
     keys text[] := '{}';
     whos text[] := '{}';
 BEGIN
+    IF shop.account_listing_overflowed('ethereum') THEN RETURN NULL; END IF;
     IF TG_OP <> 'INSERT' THEN old_key := shop.account_listing_key('ethereum', OLD.token_address, OLD.token_id); END IF;
     IF TG_OP <> 'DELETE' THEN new_key := shop.account_listing_key('ethereum', NEW.token_address, NEW.token_id); END IF;
     IF old_key IS NOT NULL THEN
@@ -494,20 +609,21 @@ BEGIN
         IF old_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || old_key; whos := whos || NULL::text; END IF;
         IF new_key IS NOT NULL THEN kinds := kinds || 'identity'::text; keys := keys || new_key; whos := whos || NULL::text; END IF;
     END IF;
-    PERFORM shop.account_listing_capture_keys(kinds, keys, whos);
+    PERFORM shop.account_listing_capture_keys(kinds, keys, whos, 'ethereum');
     RETURN NULL;
 END
 $$;
 
 CREATE FUNCTION shop.account_listing_capture_authz_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+    IF shop.account_listing_overflowed('ethereum') THEN RETURN NULL; END IF;
     IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.kind = 'transfer' AND OLD.token_id IS NOT NULL THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['token'],
-            ARRAY[shop.account_listing_key('ethereum', OLD.token_address, OLD.token_id)]);
+            ARRAY[shop.account_listing_key('ethereum', OLD.token_address, OLD.token_id)], NULL, 'ethereum');
     END IF;
     IF TG_OP IN ('UPDATE', 'INSERT') AND NEW.kind = 'transfer' AND NEW.token_id IS NOT NULL THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['token'],
-            ARRAY[shop.account_listing_key('ethereum', NEW.token_address, NEW.token_id)]);
+            ARRAY[shop.account_listing_key('ethereum', NEW.token_address, NEW.token_id)], NULL, 'ethereum');
     END IF;
     RETURN NULL;
 END
@@ -520,13 +636,15 @@ BEGIN
                             IS NOT DISTINCT FROM (NEW.network, NEW.contract_address, NEW.item_id, NEW.urn) THEN
         RETURN NULL;
     END IF;
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND NOT shop.account_listing_overflowed(OLD.network) THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['item_raw'],
-            ARRAY[OLD.network || '|' || OLD.contract_address || '|' || OLD.item_id::text || '|' || coalesce(OLD.urn, '')]);
+            ARRAY[OLD.network || '|' || OLD.contract_address || '|' || OLD.item_id::text || '|' || coalesce(OLD.urn, '')],
+            NULL, OLD.network);
     END IF;
-    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NOT shop.account_listing_overflowed(NEW.network) THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['item_raw'],
-            ARRAY[NEW.network || '|' || NEW.contract_address || '|' || NEW.item_id::text || '|' || coalesce(NEW.urn, '')]);
+            ARRAY[NEW.network || '|' || NEW.contract_address || '|' || NEW.item_id::text || '|' || coalesce(NEW.urn, '')],
+            NULL, NEW.network);
     END IF;
     RETURN NULL;
 END
@@ -538,15 +656,15 @@ BEGIN
                             IS NOT DISTINCT FROM (NEW.network, NEW.contract_address, NEW.urn) THEN
         RETURN NULL;
     END IF;
-    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND NOT shop.account_listing_overflowed(OLD.network) THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['collection', 'collection_urn'],
             ARRAY[OLD.network || ':' || OLD.contract_address,
-                  OLD.network || '|' || OLD.contract_address || '|' || coalesce(OLD.urn, '')]);
+                  OLD.network || '|' || OLD.contract_address || '|' || coalesce(OLD.urn, '')], NULL, OLD.network);
     END IF;
-    IF TG_OP IN ('UPDATE', 'INSERT') THEN
+    IF TG_OP IN ('UPDATE', 'INSERT') AND NOT shop.account_listing_overflowed(NEW.network) THEN
         PERFORM shop.account_listing_capture_keys(ARRAY['collection', 'collection_urn'],
             ARRAY[NEW.network || ':' || NEW.contract_address,
-                  NEW.network || '|' || NEW.contract_address || '|' || coalesce(NEW.urn, '')]);
+                  NEW.network || '|' || NEW.contract_address || '|' || coalesce(NEW.urn, '')], NULL, NEW.network);
     END IF;
     RETURN NULL;
 END
@@ -800,7 +918,7 @@ BEGIN
          AND split_part(c.key, '|', 3) <> '' AND starts_with(i.urn, split_part(c.key, '|', 3) || ':')) x;
     IF candidates IS NULL THEN RETURN; END IF;
     IF p_rr THEN
-        INSERT INTO shop.account_listing_missing SELECT k FROM unnest(candidates) k ON CONFLICT DO NOTHING;
+        INSERT INTO shop.account_listing_missing SELECT k FROM unnest(candidates) k ORDER BY k ON CONFLICT DO NOTHING;
         DELETE FROM shop.account_listing_missing m
         WHERE m.item_key = ANY (candidates) AND NOT shop.account_listing_item_absent(m.item_key);
     ELSE
@@ -809,13 +927,40 @@ BEGIN
         SELECT k FROM unnest(candidates) k
         WHERE shop.account_listing_item_absent(k)
           AND EXISTS (SELECT FROM shop.account_listing_token t WHERE t.item_key = k AND t.kind = 'collection')
+        ORDER BY k
         ON CONFLICT DO NOTHING;
     END IF;
 END
 $$;
 
+-- A source transaction past the bounds: mark the networks it named dirty,
+-- atomically with its writes, and drop its capture. No identity is taken and
+-- nothing is recomputed; the recompute job brings the networks back.
+CREATE FUNCTION shop.account_listing_overflow(tx bigint, p_reason text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    nets integer := shop.account_listing_nets();
+    named text[];
+BEGIN
+    -- Defensive: a capture set with no network named names both.
+    IF nets & 3 = 0 THEN nets := nets | 3; END IF;
+    named := ARRAY(SELECT v.network FROM (VALUES (1, 'ethereum'), (2, 'matic')) v(bit, network)
+                   WHERE nets & v.bit <> 0);
+    PERFORM FROM shop.account_listing_network n WHERE n.network = ANY (named) ORDER BY n.network FOR UPDATE;
+    UPDATE shop.account_listing_network n SET
+        dirty = n.dirty + 1,
+        dirty_since = CASE WHEN n.dirty = n.clean THEN clock_timestamp() ELSE n.dirty_since END,
+        overflow_captures = n.overflow_captures + (p_reason = 'captures')::integer,
+        overflow_collections = n.overflow_collections + (p_reason = 'collections')::integer
+    WHERE n.network = ANY (named);
+    DELETE FROM shop.account_listing_capture WHERE txid = tx;
+    DELETE FROM shop.account_listing_commit_marker WHERE txid = tx;
+END
+$$;
+
 -- The commit phase of transaction `tx`: take its identities in order, then
--- recompute what they name.
+-- recompute what they name. A source transaction past the bounds (an
+-- `overflow` capture row, or more collection identities than
+-- account_listing_max_collections) overflows instead, before any lock.
 CREATE FUNCTION shop.account_listing_commit(tx bigint) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     st shop.account_listing_state;
@@ -824,6 +969,7 @@ DECLARE
     more shop.account_listing_ident[];
     top shop.account_listing_ident;
     rr boolean := current_setting('transaction_isolation') IN ('repeatable read', 'serializable');
+    bounded boolean := current_setting('shop.account_listing_bounded', true) IS NOT DISTINCT FROM 'on';
     trade_ids uuid[];
     touched shop.account_listing_rowkey[] := '{}';
 BEGIN
@@ -833,9 +979,24 @@ BEGIN
         DELETE FROM shop.account_listing_commit_marker WHERE txid = tx;
         RETURN;
     END IF;
+    IF NOT bounded AND EXISTS (SELECT FROM shop.account_listing_capture c WHERE c.txid = tx AND c.kind = 'overflow') THEN
+        PERFORM shop.account_listing_overflow(tx, 'captures');
+        RETURN;
+    END IF;
     SELECT p.before INTO before FROM shop.account_listing_pruned p WHERE p.singleton;
     SELECT array_agg(ROW(c.rank, c.key, c.shared)::shop.account_listing_ident ORDER BY c.rank, c.key) INTO held
     FROM shop.account_listing_closure(tx, st) c;
+    IF NOT bounded AND (SELECT count(*) FROM unnest(held) h WHERE h.rank = 1) > shop.account_listing_max_collections() THEN
+        PERFORM shop.account_listing_overflow(tx, 'collections');
+        RETURN;
+    END IF;
+    -- A snapshot older than an overflow, a build's stamp or a pass start fails
+    -- to serialize here, before any fence: its sources may predate a change
+    -- the recompute already read. READ COMMITTED commit phases read current
+    -- sources; the recompute's settle waits for those that ran before it.
+    IF rr THEN
+        PERFORM FROM shop.account_listing_network n ORDER BY n.network FOR SHARE;
+    END IF;
     IF held IS NOT NULL THEN
         PERFORM shop.account_listing_take(held);
         -- Under the fences: an identity sorting below the held ones, or a held
@@ -936,13 +1097,28 @@ BEGIN
           FROM shop.account_listing_capture c WHERE c.txid = tx AND c.kind = 'tighten') k;
     -- The missing set. Under the shared collections: an entry for every absent
     -- key the written rows reference, never a delete (another holder's
-    -- reference may be in flight). Under the exclusive ones: the recompute.
+    -- reference may be in flight), inserted in key order so that two holders
+    -- adding the same keys cannot deadlock. Under the exclusive ones: the
+    -- recompute.
     INSERT INTO shop.account_listing_missing
     SELECT DISTINCT t.item_key FROM (SELECT DISTINCT * FROM unnest(touched)) k
     JOIN shop.account_listing_token t
       ON (t.seller, t.network, t.contract, t.token_id) = (k.seller, k.network, k.contract, k.token_id)
     WHERE t.kind = 'collection' AND t.item_key IS NOT NULL AND shop.account_listing_item_absent(t.item_key)
+    ORDER BY 1
     ON CONFLICT DO NOTHING;
+    -- A recompute page (READ COMMITTED): the entries of present keys under its
+    -- shared collections go, locked in key order. A change that would make
+    -- such a key absent again takes its collection exclusively, and waits, or
+    -- overflows and marks the network dirty again.
+    IF bounded AND NOT rr THEN
+        DELETE FROM shop.account_listing_missing m WHERE m.item_key IN (
+            SELECT x.item_key FROM shop.account_listing_missing x
+            WHERE EXISTS (SELECT FROM unnest(held) h WHERE h.rank = 1 AND h.shared
+                            AND (x.item_key = h.key OR starts_with(x.item_key, h.key || ':')))
+              AND NOT shop.account_listing_item_absent(x.item_key)
+            ORDER BY x.item_key FOR UPDATE);
+    END IF;
     PERFORM shop.account_listing_recompute_missing(array_agg(h.key), tx, rr)
     FROM unnest(held) h WHERE h.rank = 1 AND NOT h.shared;
     DELETE FROM shop.account_listing_capture WHERE txid = tx;
@@ -959,16 +1135,17 @@ $$;
 CREATE CONSTRAINT TRIGGER account_listing_commit_phase AFTER INSERT ON shop.account_listing_commit_marker
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION shop.account_listing_commit_phase();
 
--- ---------------------------------------------------------------- build and pruning
+-- ---------------------------------------------------------------- build start
 
 -- Start a build: turn capture on, invalidate any earlier build and return
 -- its (build id, epoch). A writer that read capture off may still be
 -- running, uncaptured; once this transaction has committed,
--- account_listing_capture_mark takes the point no build page passes until
--- every such writer has ended (account_listing_build_page), so the pages
--- read its rows. A writer whose trigger runs after the commit captures; at
--- REPEATABLE READ with an older snapshot it fails to serialize
+-- account_listing_capture_mark takes the point no build enumeration passes
+-- until every such writer has ended (account_listing_build_enumerate), so it
+-- reads that writer's rows. A writer whose trigger runs after the commit
+-- captures; at REPEATABLE READ with an older snapshot it fails to serialize
 -- (account_listing_capturing). Rows left from before capture are cleared.
+-- The new epoch is not served until it is activated.
 CREATE FUNCTION shop.account_listing_begin(p_registrar text, p_land text, p_estate text, p_land_backed text[],
                                            p_eth_chain bigint, p_matic_chain bigint)
 RETURNS TABLE (build_id bigint, epoch bigint) LANGUAGE plpgsql AS $$
@@ -982,12 +1159,26 @@ BEGIN
         DELETE FROM shop.account_listing_missing;
         UPDATE shop.account_listing_state SET capture_started = txid_current(), capture_point = NULL WHERE singleton;
     END IF;
+    DELETE FROM shop.account_listing_todo t WHERE t.scope = 'build';
     RETURN QUERY
     UPDATE shop.account_listing_state s SET capturing = true, registrar = p_registrar, land_registry = p_land,
         estate_registry = p_estate, land_backed = p_land_backed, eth_chain = p_eth_chain, matic_chain = p_matic_chain,
         build_id = s.build_id + 1, epoch = s.epoch + 1,
-        built = false, cursor = ''
+        built = false, serving = false
     WHERE s.singleton RETURNING s.build_id, s.epoch;
+END
+$$;
+
+-- Stop capture: from this commit on the triggers and the commit phase do
+-- nothing, and the rows are not served. They stay until the next build start,
+-- which clears them (capture was off). A writer whose REPEATABLE READ snapshot
+-- predates the stop may still write rows; that start clears them, and its
+-- pages read every remaining row. Returns whether anything was on.
+CREATE FUNCTION shop.account_listing_stop() RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE shop.account_listing_state SET capturing = false, built = false, serving = false
+    WHERE singleton AND (capturing OR built OR serving);
+    RETURN FOUND;
 END
 $$;
 
@@ -1026,112 +1217,330 @@ CREATE FUNCTION shop.account_listing_capture_settled() RETURNS boolean LANGUAGE 
     FROM shop.account_listing_state s WHERE s.singleton
 $$;
 
--- One build page: up to `p_n` token keys after the cursor, from the open
--- orders and the NFT orders' sent legs, captured so that this transaction's
--- commit phase recomputes them under their identities. Moves the cursor of
--- this build only.
-CREATE FUNCTION shop.account_listing_build_page(p_build bigint, p_epoch bigint, p_cursor text, p_n integer)
-RETURNS text LANGUAGE plpgsql AS $$
+-- ---------------------------------------------------------------- recompute
+--
+-- A build and a pass (the recompute of one dirty network) run the same way:
+-- a settle, one enumeration of the keys into account_listing_todo, then
+-- pages that take the keys in order and recompute them in their commit
+-- phase, under the writers' identities.
+--
+-- The settle: a change C the run must see (an overflow, or the build's
+-- uncaptured start-window writers) has committed; a later transaction takes
+-- its own id as the point, and the run waits until every transaction at or
+-- below it has ended (account_listing_settled). A READ COMMITTED writer whose
+-- commit phase read the sources before C committed had its id by then, below
+-- the point, so its rows are committed before the enumeration reads them. A
+-- REPEATABLE READ writer whose snapshot predates C, or the build's stamp,
+-- fails to serialize in its commit phase (account_listing_commit).
+
+-- A build's stamp: moved on both networks, in network order. Returns each
+-- network's `dirty` as of the stamp: the build covers the overflows up to it
+-- (account_listing_build_finish); later ones stay for a pass.
+CREATE FUNCTION shop.account_listing_stamp() RETURNS TABLE (network text, dirty bigint) LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM shop.account_listing_network n ORDER BY n.network FOR UPDATE;
+    RETURN QUERY UPDATE shop.account_listing_network n SET stamp = n.stamp + 1 RETURNING n.network::text, n.dirty;
+END
+$$;
+
+-- Whether every transaction with an id at or below `p_point` has ended. The
+-- point is the id of a transaction that began after the change to settle
+-- committed (txid_current()).
+CREATE FUNCTION shop.account_listing_settled(p_point bigint) RETURNS boolean LANGUAGE sql VOLATILE AS $$
+    SELECT txid_snapshot_xmin(txid_current_snapshot()) > p_point
+$$;
+
+-- Fill a run's list once, after its settle: every token key of the networks
+-- with an open legacy order, an NFT order's sent leg, a row or an offer. A key
+-- that gains its first source, row or offer later got it from a commit phase
+-- that ran after the settle, and saw the change.
+CREATE FUNCTION shop.account_listing_enumerate(p_scope text, p_nets text[]) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+    n bigint;
+BEGIN
+    DELETE FROM shop.account_listing_todo t WHERE t.scope = p_scope;
+    INSERT INTO shop.account_listing_todo (scope, key)
+    SELECT DISTINCT p_scope, x.k FROM (
+        SELECT shop.account_listing_key(o.network, o.contract_address, o.token_id) AS k
+        FROM shop.nft_order o WHERE o.status = 'open' AND o.network = ANY (p_nets)
+        UNION ALL
+        SELECT shop.account_listing_key(lower(t.network), a.contract_address, e.token_id::numeric)
+        FROM shop.trades t
+        JOIN shop.trade_assets a ON a.trade_id = t.id AND a.direction = 'sent'
+        JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id
+        WHERE t.type = 'public_nft_order' AND lower(t.network) = ANY (p_nets)
+          AND e.token_id ~ '^(0|[1-9][0-9]{0,77})$'
+        UNION ALL
+        SELECT shop.account_listing_key(r.network, r.contract, r.token_id)
+        FROM shop.account_listing_token r WHERE r.network = ANY (p_nets)
+        UNION ALL
+        SELECT shop.account_listing_key(o.network, o.contract, o.token_id)
+        FROM shop.account_listing_offer o WHERE o.network = ANY (p_nets)) x;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END
+$$;
+
+-- The longest prefix of the ordered `p_keys` with at most `p_n` keys and at
+-- most account_listing_max_collections collections (`network:contract`).
+CREATE FUNCTION shop.account_listing_cut(p_keys text[], p_n integer) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+WITH k AS (SELECT u.key, u.rn FROM unnest(p_keys) WITH ORDINALITY u(key, rn) WHERE u.rn <= p_n),
+firsts AS (SELECT min(k.rn) AS rn FROM k GROUP BY split_part(k.key, ':', 1), split_part(k.key, ':', 2)),
+cut AS (SELECT f.rn FROM firsts f ORDER BY f.rn OFFSET shop.account_listing_max_collections() LIMIT 1)
+SELECT array_agg(k.key ORDER BY k.rn) FROM k WHERE k.rn < coalesce((SELECT c.rn FROM cut c), p_n + 1)
+$$;
+
+-- Take the next keys of a run's list (account_listing_cut), in key order.
+-- Without SKIP LOCKED: a key another open page holds is waited for, then
+-- skipped, so a finish that reads an empty list read it after every page.
+CREATE FUNCTION shop.account_listing_take_todo(p_scope text, p_n integer) RETURNS text[] LANGUAGE plpgsql AS $$
 DECLARE
     keys text[];
-    last_key text;
+    taken text[];
+BEGIN
+    LOOP
+        keys := shop.account_listing_cut(ARRAY(SELECT t.key FROM shop.account_listing_todo t
+                                               WHERE t.scope = p_scope ORDER BY t.key LIMIT p_n), p_n);
+        IF keys IS NULL THEN RETURN NULL; END IF;
+        WITH d AS (DELETE FROM shop.account_listing_todo t WHERE t.scope = p_scope AND t.key = ANY (keys) RETURNING t.key)
+        SELECT array_agg(d.key ORDER BY d.key) INTO taken FROM d;
+        IF taken IS NOT NULL THEN RETURN taken; END IF;
+    END LOOP;
+END
+$$;
+
+-- Capture a page's keys for the exact recompute of this transaction's commit
+-- phase, as bounded maintenance: every seller with a row, an offer or an
+-- open order on each key (tighten), and the trades selling each key, from
+-- the sources (a probe per key) and from the offers.
+CREATE FUNCTION shop.account_listing_capture_page(p_keys text[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    trade_ids text[];
+BEGIN
+    IF coalesce(cardinality(p_keys), 0) = 0 THEN RETURN; END IF;
+    PERFORM set_config('shop.account_listing_bounded', 'on', true);
+    PERFORM shop.account_listing_capture_keys(array_fill('tighten'::text, ARRAY[cardinality(p_keys)]), p_keys);
+    SELECT array_agg(DISTINCT x.id::text) INTO trade_ids FROM (
+        -- Token first, then each asset by its id: joined on the contract, a
+        -- large collection was planned as a scan of its every sent leg per key.
+        SELECT s.trade_id AS id FROM unnest(p_keys) k(key) CROSS JOIN LATERAL (
+            SELECT a.trade_id
+            FROM (SELECT e.asset_id FROM shop.trade_assets_erc721 e
+                  WHERE e.token_id = split_part(k.key, ':', 3) OFFSET 0) e
+            CROSS JOIN LATERAL (SELECT a.trade_id FROM shop.trade_assets a
+                                WHERE a.id = e.asset_id AND a.direction = 'sent'
+                                  AND a.contract_address = split_part(k.key, ':', 2) OFFSET 0) a
+            JOIN shop.trades t ON t.id = a.trade_id AND t.type = 'public_nft_order'
+            WHERE lower(t.network) = split_part(k.key, ':', 1)
+            OFFSET 0) s
+        UNION ALL
+        SELECT o.trade_id FROM unnest(p_keys) k(key)
+        JOIN shop.account_listing_offer o
+          ON (o.network, o.contract, o.token_id)
+           = (split_part(k.key, ':', 1), split_part(k.key, ':', 2), split_part(k.key, ':', 3)::numeric)) x;
+    IF trade_ids IS NOT NULL THEN
+        PERFORM shop.account_listing_capture_keys(array_fill('trade'::text, ARRAY[cardinality(trade_ids)]), trade_ids);
+    END IF;
+END
+$$;
+
+-- Refuse a superseded build (another start since, or capture stopped). The
+-- state row stays share-locked until commit: a new start waits for this page.
+CREATE FUNCTION shop.account_listing_build_current(p_build bigint, p_epoch bigint) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM FROM shop.account_listing_state
-    WHERE singleton AND build_id = p_build AND epoch = p_epoch AND cursor = p_cursor FOR UPDATE;
+    WHERE singleton AND build_id = p_build AND epoch = p_epoch AND capturing FOR SHARE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'superseded Account listing build page' USING ERRCODE = '40001';
+        RAISE EXCEPTION 'superseded Account listing build' USING ERRCODE = '40001';
     END IF;
     IF NOT shop.account_listing_capture_settled() THEN
         RAISE EXCEPTION 'a writer older than the capture start is still running' USING ERRCODE = '55000';
     END IF;
-    SELECT array_agg(k ORDER BY k) INTO keys FROM (
-        SELECT k FROM (
-            SELECT shop.account_listing_key(o.network, o.contract_address, o.token_id) AS k
-            FROM shop.nft_order o WHERE o.status = 'open'
-            UNION
-            SELECT shop.account_listing_key(lower(t.network), a.contract_address, e.token_id::numeric)
-            FROM shop.trades t
-            JOIN shop.trade_assets a ON a.trade_id = t.id AND a.direction = 'sent'
-            JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id
-            WHERE t.type = 'public_nft_order' AND e.token_id ~ '^(0|[1-9][0-9]{0,77})$') x
-        WHERE k > p_cursor ORDER BY k LIMIT p_n) y;
-    IF keys IS NULL THEN
-        UPDATE shop.account_listing_state SET cursor = NULL WHERE singleton AND build_id = p_build AND epoch = p_epoch;
-        RETURN NULL;
-    END IF;
-    PERFORM shop.account_listing_capture_keys(array_fill('token'::text, ARRAY[cardinality(keys)]), keys);
-    -- The keys' trades and legacy sellers.
-    PERFORM shop.account_listing_capture_keys(array_agg('trade'::text), array_agg(DISTINCT t.id::text))
-    FROM unnest(keys) k(key)
-    JOIN shop.trade_assets a ON a.direction = 'sent'
-    JOIN shop.trades t ON t.id = a.trade_id AND t.type = 'public_nft_order'
-    JOIN shop.trade_assets_erc721 e ON e.asset_id = a.id AND e.token_id ~ '^(0|[1-9][0-9]{0,77})$'
-    WHERE (lower(t.network), a.contract_address, e.token_id::numeric)
-        = (split_part(k.key, ':', 1), split_part(k.key, ':', 2), split_part(k.key, ':', 3)::numeric);
-    PERFORM shop.account_listing_capture_keys(array_agg(x.kind), array_agg(x.key), array_agg(x.who))
-    FROM (SELECT v.kind, k.key, CASE WHEN v.kind = 'token' THEN o.seller::text END AS who
-          FROM unnest(keys) k(key)
-          JOIN shop.nft_order o ON (o.network, o.contract_address, o.token_id)
-              = (split_part(k.key, ':', 1), split_part(k.key, ':', 2), split_part(k.key, ':', 3)::numeric)
-             AND o.status = 'open'
-          CROSS JOIN (VALUES ('token'), ('order')) v(kind)) x;
-    last_key := keys[cardinality(keys)];
-    UPDATE shop.account_listing_state SET cursor = last_key WHERE singleton AND build_id = p_build AND epoch = p_epoch;
-    RETURN last_key;
 END
 $$;
 
--- Finish a build: only this build's, only past its last page.
-CREATE FUNCTION shop.account_listing_build_finish(p_build bigint, p_epoch bigint) RETURNS boolean LANGUAGE plpgsql AS $$
+-- A build's enumeration of both networks, after its settles. Returns the keys.
+CREATE FUNCTION shop.account_listing_build_enumerate(p_build bigint, p_epoch bigint) RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.account_listing_build_current(p_build, p_epoch);
+    RETURN shop.account_listing_enumerate('build', ARRAY['ethereum', 'matic']);
+END
+$$;
+
+-- One build page (account_listing_take_todo, account_listing_capture_page).
+-- Returns the keys it took: 0 once the list is empty.
+CREATE FUNCTION shop.account_listing_build_page(p_build bigint, p_epoch bigint, p_n integer)
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    keys text[];
+BEGIN
+    PERFORM shop.account_listing_build_current(p_build, p_epoch);
+    keys := shop.account_listing_take_todo('build', p_n);
+    PERFORM shop.account_listing_capture_page(keys);
+    RETURN coalesce(cardinality(keys), 0);
+END
+$$;
+
+-- Move each network's `clean` up to `p_dirty` (never down), in network order.
+CREATE FUNCTION shop.account_listing_cover(p_nets text[], p_dirty bigint[]) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM shop.account_listing_network n WHERE n.network = ANY (p_nets) ORDER BY n.network FOR UPDATE;
+    UPDATE shop.account_listing_network n SET
+        clean = GREATEST(n.clean, d.dirty),
+        dirty_since = CASE WHEN n.dirty <= GREATEST(n.clean, d.dirty) THEN NULL ELSE n.dirty_since END
+    FROM unnest(p_nets, p_dirty) d(network, dirty) WHERE n.network = d.network;
+END
+$$;
+
+-- Finish a build: only this build's, only once its list is empty. It covers
+-- the overflows up to its stamp (`p_dirty` per network in `p_nets`, from
+-- account_listing_stamp).
+CREATE FUNCTION shop.account_listing_build_finish(p_build bigint, p_epoch bigint, p_nets text[], p_dirty bigint[])
+RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
     UPDATE shop.account_listing_state SET built = true
-    WHERE singleton AND build_id = p_build AND epoch = p_epoch AND cursor IS NULL AND capturing;
+    WHERE singleton AND build_id = p_build AND epoch = p_epoch AND capturing
+      AND NOT EXISTS (SELECT FROM shop.account_listing_todo t WHERE t.scope = 'build');
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    PERFORM shop.account_listing_cover(p_nets, p_dirty);
+    RETURN true;
+END
+$$;
+
+-- Start a pass over a network: a new pass id, which supersedes any running
+-- pass of the network, and its `dirty` now. After its settle the pass covers
+-- the overflows up to that value.
+CREATE FUNCTION shop.account_listing_pass_start(p_net text) RETURNS TABLE (pass bigint, dirty bigint)
+LANGUAGE sql AS $$
+    UPDATE shop.account_listing_network n SET pass = n.pass + 1 WHERE n.network = p_net RETURNING n.pass, n.dirty
+$$;
+
+-- Refuse a superseded pass (another pass of the network started since) and a
+-- pass after capture stopped. The network row stays share-locked until
+-- commit: a new pass start waits for this page.
+CREATE FUNCTION shop.account_listing_pass_current(p_net text, p_pass bigint) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM shop.account_listing_network n WHERE n.network = p_net AND n.pass = p_pass FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'superseded Account listing pass of %', p_net USING ERRCODE = '40001';
+    END IF;
+    IF NOT shop.account_listing_capturing() THEN
+        RAISE EXCEPTION 'Account listing capture stopped during a pass of %', p_net USING ERRCODE = '55000';
+    END IF;
+END
+$$;
+
+-- A pass's enumeration of its network, after its settle. Returns the keys.
+CREATE FUNCTION shop.account_listing_pass_enumerate(p_net text, p_pass bigint) RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM shop.account_listing_pass_current(p_net, p_pass);
+    RETURN shop.account_listing_enumerate(p_net, ARRAY[p_net]);
+END
+$$;
+
+-- One pass page. Returns the keys it took: 0 once the list is empty.
+CREATE FUNCTION shop.account_listing_pass_page(p_net text, p_pass bigint, p_n integer)
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+    keys text[];
+BEGIN
+    PERFORM shop.account_listing_pass_current(p_net, p_pass);
+    keys := shop.account_listing_take_todo(p_net, p_n);
+    PERFORM shop.account_listing_capture_page(keys);
+    RETURN coalesce(cardinality(keys), 0);
+END
+$$;
+
+-- Finish a pass: the network is clean only if this pass is still its latest,
+-- no overflow came in since its start, capture is on, and the list is empty
+-- on this statement's snapshot. Otherwise the next pass starts over.
+CREATE FUNCTION shop.account_listing_pass_finish(p_net text, p_pass bigint, p_dirty bigint)
+RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE shop.account_listing_network n SET clean = GREATEST(n.clean, p_dirty), dirty_since = NULL
+    WHERE n.network = p_net AND n.pass = p_pass AND n.dirty = p_dirty
+      AND EXISTS (SELECT FROM shop.account_listing_state s WHERE s.singleton AND s.capturing)
+      AND NOT EXISTS (SELECT FROM shop.account_listing_todo t WHERE t.scope = p_net);
     RETURN FOUND;
 END
 $$;
 
--- Prune: raise the watermark to `p_before`, then name up to `p_n` token keys
--- whose rows and offers are all expired by it. This transaction's commit
--- phase recomputes them under their identities without those rows.
-CREATE FUNCTION shop.account_listing_prune(p_before timestamp, p_n integer) RETURNS integer LANGUAGE plpgsql AS $$
+-- ---------------------------------------------------------------- pruning
+
+-- Prune: raise the watermark to `p_before`, then name the next token keys
+-- whose rows and offers are all expired by it, in key order (at most `p_n`
+-- keys and account_listing_max_collections collections). This transaction's
+-- commit phase, as bounded maintenance, recomputes them without those rows,
+-- so the next call moves past them. Returns the keys named and whether more
+-- remain. With capture off nothing is recomputed: (0, false).
+CREATE FUNCTION shop.account_listing_prune(p_before timestamp, p_n integer, OUT named integer, OUT more boolean)
+LANGUAGE plpgsql AS $$
 DECLARE
+    candidates text[];
     keys text[];
     before_ms bigint;
 BEGIN
+    named := 0;
+    more := false;
+    IF NOT shop.account_listing_capturing() THEN
+        RETURN;
+    END IF;
+    PERFORM set_config('shop.account_listing_bounded', 'on', true);
     INSERT INTO shop.account_listing_pruned AS p VALUES (true, p_before)
     ON CONFLICT (singleton) DO UPDATE SET before = GREATEST(p.before, EXCLUDED.before)
     RETURNING p.before INTO p_before;
     before_ms := (extract(epoch FROM p_before) * 1000)::bigint;
-    SELECT array_agg(DISTINCT k) INTO keys FROM (
-        SELECT shop.account_listing_key(o.network, o.contract, o.token_id) AS k
-        FROM shop.account_listing_offer o WHERE o.expires_at <= p_before
-        UNION
-        SELECT shop.account_listing_key(t.network, t.contract, t.token_id)
-        FROM shop.account_listing_token t
-        WHERE (t.legacy_expires_ms IS NULL OR t.legacy_expires_ms <= before_ms)
-          AND (t.v3_max_expires IS NULL OR t.v3_max_expires <= p_before)
-        LIMIT p_n) x;
-    IF keys IS NULL THEN RETURN 0; END IF;
+    candidates := ARRAY(
+        SELECT x.k FROM (
+            SELECT shop.account_listing_key(o.network, o.contract, o.token_id) COLLATE "C" AS k
+            FROM shop.account_listing_offer o WHERE o.expires_at <= p_before
+            UNION
+            SELECT shop.account_listing_key(t.network, t.contract, t.token_id) COLLATE "C"
+            FROM shop.account_listing_token t
+            WHERE (t.legacy_expires_ms IS NULL OR t.legacy_expires_ms <= before_ms)
+              AND (t.v3_max_expires IS NULL OR t.v3_max_expires <= p_before)) x
+        ORDER BY x.k LIMIT p_n + 1);
+    keys := shop.account_listing_cut(candidates, p_n);
+    IF keys IS NULL THEN
+        RETURN;
+    END IF;
     -- The commit phase deletes their expired offers under the token identities.
     PERFORM shop.account_listing_capture_keys(array_fill('tighten'::text, ARRAY[cardinality(keys)]), keys);
-    RETURN cardinality(keys);
+    named := cardinality(keys);
+    more := cardinality(candidates) > named;
 END
 $$;
 
 -- Recompute the missing entries no row references (left by a catalogue
--- writer at REPEATABLE READ or SERIALIZABLE): their collections are captured
--- as changed, so this transaction's commit phase takes them exclusively and,
--- at READ COMMITTED, recomputes them exactly. Returns the collections.
-CREATE FUNCTION shop.account_listing_gc_missing() RETURNS integer LANGUAGE plpgsql AS $$
+-- writer at REPEATABLE READ or SERIALIZABLE): the next
+-- account_listing_max_collections of their collections, in order, are
+-- captured as changed, so this transaction's commit phase takes them
+-- exclusively and, at READ COMMITTED, recomputes them exactly. Returns the
+-- collections named and whether more remain.
+CREATE FUNCTION shop.account_listing_gc_missing(OUT named integer, OUT more boolean) LANGUAGE plpgsql AS $$
 DECLARE
     collections text[];
 BEGIN
-    SELECT array_agg(DISTINCT split_part(m.item_key, ':', 1) || ':' || split_part(m.item_key, ':', 2)) INTO collections
-    FROM shop.account_listing_missing m
-    WHERE NOT EXISTS (SELECT FROM shop.account_listing_token t WHERE t.item_key = m.item_key AND t.kind = 'collection');
-    IF collections IS NULL THEN RETURN 0; END IF;
+    named := 0;
+    more := false;
+    IF NOT shop.account_listing_capturing() THEN
+        RETURN;
+    END IF;
+    collections := ARRAY(
+        SELECT DISTINCT (split_part(m.item_key, ':', 1) || ':' || split_part(m.item_key, ':', 2)) COLLATE "C"
+        FROM shop.account_listing_missing m
+        WHERE NOT EXISTS (SELECT FROM shop.account_listing_token t WHERE t.item_key = m.item_key AND t.kind = 'collection')
+        ORDER BY 1 LIMIT shop.account_listing_max_collections() + 1);
+    IF cardinality(collections) = 0 THEN
+        RETURN;
+    END IF;
+    more := cardinality(collections) > shop.account_listing_max_collections();
+    collections := collections[1:shop.account_listing_max_collections()];
+    PERFORM set_config('shop.account_listing_bounded', 'on', true);
     PERFORM shop.account_listing_capture_keys(array_fill('collection'::text, ARRAY[cardinality(collections)]), collections);
-    RETURN cardinality(collections);
+    named := cardinality(collections);
 END
 $$;
 
@@ -1209,19 +1618,26 @@ LANGUAGE sql IMMUTABLE AS $$
     ('shop.account_listing_token', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_token FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
     ('shop.account_listing_offer', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_offer FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
     ('shop.account_listing_missing', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_missing FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_network', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_network FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
+    ('shop.account_listing_todo', 'account_listing_online_reset', 'CREATE TRIGGER account_listing_online_reset BEFORE TRUNCATE ON shop.account_listing_todo FOR EACH STATEMENT EXECUTE FUNCTION shop.account_listing_guard_reset()'),
     ('shop.nft_contract', 'nft_contract_refold_owed_idx', 'CREATE INDEX IF NOT EXISTS nft_contract_refold_owed_idx ON shop.nft_contract (network) WHERE refold_owed AND backfill_from_block IS NULL')
     ) i(relation, object, ddl)
 $$;
 
 -- Online TRUNCATE would lose an open reader's rows and skip capture. An
--- offline reset drains readers and writers, stops capture in its own
--- transaction (account_listing_state.capturing), then truncates with
--- shop.account_listing_offline_reset on; a new build follows.
+-- offline reset stops capture in its own transaction (account_listing_stop),
+-- drains readers and writers, then truncates with
+-- shop.account_listing_offline_reset on, together with the table's own reset
+-- setting if it has one; a new build follows. This guard sorts before every
+-- other TRUNCATE trigger of the table, so its message comes first.
 CREATE FUNCTION shop.account_listing_guard_reset() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF current_setting('shop.account_listing_offline_reset', true) IS DISTINCT FROM 'on'
-       OR shop.account_listing_capturing() THEN
-        RAISE EXCEPTION '% is not truncated online: a physical reset requires drained Account readers and writers, capture off and an offline reset',
+    IF shop.account_listing_capturing() THEN
+        RAISE EXCEPTION '% is not truncated while Account listing capture is on: stop it first (catalyst shop account-listings-stop, and ACCOUNT_LISTINGS=off on the index role), then truncate offline with shop.account_listing_offline_reset = on and the table''s own reset setting; a build follows',
+            TG_RELID::regclass USING ERRCODE = '55000';
+    END IF;
+    IF current_setting('shop.account_listing_offline_reset', true) IS DISTINCT FROM 'on' THEN
+        RAISE EXCEPTION '% is not truncated online: with Account readers and writers drained, set shop.account_listing_offline_reset = on, and the table''s own reset setting; a build follows',
             TG_RELID::regclass USING ERRCODE = '55000';
     END IF;
     RETURN NULL;

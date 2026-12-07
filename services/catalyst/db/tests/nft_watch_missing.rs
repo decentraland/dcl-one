@@ -272,21 +272,14 @@ async fn truncation_is_refused_online() {
         return;
     };
     for table in ["shop.collections", "shop.nft_contract"] {
-        // Exercise the watch guard even when Account permits a drained reset.
-        let mut tx = db.pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL shop.account_listing_offline_reset = on")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
         let err = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("TRUNCATE {table} CASCADE")))
-            .execute(&mut *tx)
+            .execute(&db.pool)
             .await
             .unwrap_err();
         assert!(
             format!("{err}").contains("not truncated online"),
             "{table}: {err}"
         );
-        tx.rollback().await.unwrap();
     }
     db.close().await;
 }

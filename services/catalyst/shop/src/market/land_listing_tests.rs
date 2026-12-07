@@ -1260,8 +1260,7 @@ async fn a_land_rights_reset_is_offline_and_rebuilds_the_offers() {
         ("land_authz.estate_land", "memberships rebuilt"),
     ] {
         fx.sql(&format!(
-            "BEGIN; SET LOCAL land_authz.offline_reset = on; \
-             SET LOCAL shop.account_listing_offline_reset = on; TRUNCATE {table}; COMMIT;"
+            "BEGIN; SET LOCAL land_authz.offline_reset = on; TRUNCATE {table}; COMMIT;"
         ))
         .await;
         assert_eq!(
@@ -1559,13 +1558,10 @@ async fn truncating_a_source_is_an_offline_reset() {
     assert_eq!(json_rows(&mut reader, &sql, args).await.len(), 1);
     drop(reader);
     let mut reset = fx.pool.begin().await.unwrap();
-    sqlx::raw_sql(
-        "SET LOCAL shop.trade_listing_offline_reset = 'on'; \
-         SET LOCAL shop.account_listing_offline_reset = 'on'",
-    )
-    .execute(&mut *reset)
-    .await
-    .unwrap();
+    sqlx::query("SET LOCAL shop.trade_listing_offline_reset = 'on'")
+        .execute(&mut *reset)
+        .await
+        .unwrap();
     sqlx::query("TRUNCATE shop.nft_order")
         .execute(&mut *reset)
         .await

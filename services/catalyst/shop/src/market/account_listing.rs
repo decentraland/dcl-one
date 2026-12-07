@@ -14,10 +14,18 @@ use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
 
 /// The public total's cap; the reader counts one past it.
 const TOTAL_CAP: i64 = 100_000;
-/// Token keys per build page.
-const BUILD_PAGE: i32 = 1024;
+/// Token keys per build or pass page (also cut at the schema's collection
+/// bound, `account_listing_max_collections`).
+const PAGE_KEYS: i32 = 1024;
 /// Token keys per prune batch.
 const PRUNE_BATCH: i32 = 512;
+/// Batches one prune or missing-set sweep runs before it leaves the rest to
+/// the next run.
+const MAX_BATCHES: usize = 10_000;
+/// How often the recompute job looks for dirty networks.
+const RECOMPUTE_INTERVAL: Duration = Duration::from_secs(30);
+/// The networks, in the order their rows are locked.
+const NETWORKS: [&str; 2] = ["ethereum", "matic"];
 /// How often the pruner runs, and how far behind now its watermark stays: a
 /// page read at a clock older than the watermark reads the exact page.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(600);
@@ -72,7 +80,7 @@ fn constants() -> Constants {
 }
 
 /// The exact reader remains available before the first build, during a
-/// rebuild and after a rollback.
+/// rebuild, before an activation and after a rollback.
 pub(super) enum Mode {
     /// Serving the build of this epoch.
     Serving(i64),
@@ -82,11 +90,12 @@ pub(super) enum Mode {
 /// Whether the rows serve a page read at `instant` on this snapshot.
 pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sqlx::Result<Mode> {
     let row = sqlx::query(
-        "SELECT s.built, s.serving, s.epoch, s.registrar, s.land_registry, s.estate_registry, s.land_backed,
+        "SELECT s.built, s.serving, s.held, s.epoch, s.registrar, s.land_registry, s.estate_registry, s.land_backed,
                 s.eth_chain, s.matic_chain,
                 (SELECT coalesce(array_agg(format('%s|%s|%s|%s|%s', v.network, v.chain_id, v.address, v.requires_digest::text, v.bit)
                                  ORDER BY v.bit), '{}') FROM shop.account_listing_venue v) AS venues,
-                (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before
+                (SELECT p.before FROM shop.account_listing_pruned p WHERE p.singleton) AS pruned_before,
+                (SELECT coalesce(bool_or(n.dirty > n.clean), false) FROM shop.account_listing_network n) AS dirty
          FROM shop.account_listing_state s WHERE s.singleton",
     )
     .fetch_optional(&mut *conn)
@@ -101,7 +110,17 @@ pub(super) async fn mode(conn: &mut PgConnection, instant: DateTime<Utc>) -> sql
         return Ok(Mode::Exact("configuration_cutover"));
     }
     if !row.get::<bool, _>("serving") {
-        return Ok(Mode::Exact("rollback"));
+        return Ok(Mode::Exact(if row.get::<bool, _>("held") {
+            "rollback"
+        } else {
+            "not_activated"
+        }));
+    }
+    // A source transaction past the commit phase's bounds left a network's
+    // rows stale until the recompute job's pass ends. The page merges both
+    // networks, so either one sends it to the exact reader.
+    if row.get::<bool, _>("dirty") {
+        return Ok(Mode::Exact("network_recompute"));
     }
     // Rows expired by the watermark may be gone: an older page clock reads
     // the exact page. The detail instant is never older than the page clock.
@@ -138,10 +157,15 @@ fn constants_current(row: &sqlx::postgres::PgRow) -> bool {
             == (ChainNet::Ethereum.chain_id(), ChainNet::Matic.chain_id())
 }
 
+/// An Account on-sale page the exact reader answered: counted by reason
+/// (`catalyst_account_listing_exact_reads_total`), logged at debug only, since
+/// every default page takes it while the rows are not served.
 pub(super) struct Fallback(pub &'static str, pub Instant);
 impl Drop for Fallback {
     fn drop(&mut self) {
-        tracing::info!(
+        dcl_metrics::counter!("catalyst_account_listing_exact_reads_total", "reason" => self.0)
+            .increment(1);
+        tracing::debug!(
             reason = self.0,
             latency_ms = self.1.elapsed().as_secs_f64() * 1000.0,
             "Account on-sale page used the exact reader"
@@ -595,7 +619,7 @@ pub(super) async fn trade_orders(
 /// What the index role does with the rows (`ACCOUNT_LISTINGS`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Switch {
-    /// Build nothing new; stop serving from the rows.
+    /// Stop capture and serving ([`stop`]); turning it on again rebuilds.
     Off,
     /// Install and build; keep the exact reader.
     Build,
@@ -762,52 +786,251 @@ pub async fn build(pool: &PgPool) -> Result<i64> {
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let mut cursor = String::new();
-    loop {
-        let mut tx = pool.begin().await?;
-        let next: Option<String> =
-            sqlx::query_scalar("SELECT shop.account_listing_build_page($1, $2, $3, $4)")
-                .bind(build_id)
-                .bind(epoch)
-                .bind(&cursor)
-                .bind(BUILD_PAGE)
-                .fetch_one(&mut *tx)
-                .await
-                .context("an Account listing build page")?;
-        // The commit phase recomputes the page's keys.
-        match tx.commit().await {
-            Ok(()) => {}
-            Err(e) if sql_code(&e).as_deref() == Some("40001") => continue,
-            Err(e) => return Err(e).context("committing an Account listing build page"),
-        }
-        match next {
-            Some(key) => cursor = key,
-            None => break,
-        }
-    }
-    let finished: bool = sqlx::query_scalar("SELECT shop.account_listing_build_finish($1, $2)")
+    // The stamp, then a settle: a captured writer whose commit phase read the
+    // sources before a start-window writer committed has ended before the
+    // enumeration; a REPEATABLE READ one with an older snapshot fails to
+    // serialize. The build covers the overflows up to the stamp.
+    let stamped: Vec<(String, i64)> =
+        sqlx::query_as("SELECT network, dirty FROM shop.account_listing_stamp()")
+            .fetch_all(pool)
+            .await?;
+    settle(pool, "build").await?;
+    let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_build_enumerate($1, $2)")
         .bind(build_id)
         .bind(epoch)
         .fetch_one(pool)
-        .await?;
+        .await
+        .context("enumerating the Account listing build")?;
+    tracing::info!(epoch, keys, "Account listings: build enumerated");
+    let pages = run_pages(pool, |conn| {
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT shop.account_listing_build_page($1, $2, $3)")
+                .bind(build_id)
+                .bind(epoch)
+                .bind(PAGE_KEYS)
+                .fetch_one(conn)
+                .await
+        })
+    })
+    .await
+    .context("an Account listing build page")?;
+    let (nets, dirty): (Vec<String>, Vec<i64>) = stamped.into_iter().unzip();
+    let finished: bool =
+        sqlx::query_scalar("SELECT shop.account_listing_build_finish($1, $2, $3, $4)")
+            .bind(build_id)
+            .bind(epoch)
+            .bind(&nets)
+            .bind(&dirty)
+            .fetch_one(pool)
+            .await?;
     if !finished {
         bail!("the Account listing build {build_id} was superseded");
     }
+    tracing::info!(epoch, keys, pages, "Account listings: build pages done");
     Ok(epoch)
 }
 
-/// One pass of the index role's job: under `switch`, install what is
-/// missing, build when nothing is built (or the built rows' constants are
-/// not this binary's, or an install was missing while capturing), and serve
-/// or stop serving. Rows not yet served are served only once [`parity`]
-/// finds no difference; a rebuild stops serving first. Safe to interrupt
-/// anywhere: the next pass starts over.
+/// Wait until every transaction that began before now has ended: the point
+/// is the id of a transaction that begins after the change to settle
+/// committed (`shop.account_listing_settled`). Errors after
+/// [`SETTLE_DEADLINE`]; the next run retries.
+async fn settle(pool: &PgPool, what: &str) -> Result<()> {
+    let point: i64 = sqlx::query_scalar("SELECT txid_current()")
+        .fetch_one(pool)
+        .await?;
+    let started = Instant::now();
+    let mut logged = false;
+    while !sqlx::query_scalar::<_, bool>("SELECT shop.account_listing_settled($1)")
+        .bind(point)
+        .fetch_one(pool)
+        .await?
+    {
+        ensure!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "the Account listing {what} settle still waits for older transactions; a later run retries"
+        );
+        if !logged && started.elapsed() > Duration::from_secs(5) {
+            tracing::info!(
+                what,
+                "Account listings: settle waits for older transactions"
+            );
+            logged = true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(())
+}
+
+/// Run recompute pages until one takes no key. Each page is a READ
+/// COMMITTED transaction whose statement takes the next keys of a list and
+/// whose commit phase recomputes them. A page whose commit fails to serialize
+/// (an identity that appeared below the held ones) runs again; its keys
+/// went back to the list with its rollback. Returns the pages committed.
+async fn run_pages<F>(pool: &PgPool, page: F) -> Result<u64>
+where
+    F: for<'c> Fn(
+        &'c mut PgConnection,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = sqlx::Result<i32>> + Send + 'c>,
+    >,
+{
+    let mut pages = 0u64;
+    loop {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        let taken = page(&mut tx).await?;
+        if taken == 0 {
+            tx.rollback().await?;
+            return Ok(pages);
+        }
+        match tx.commit().await {
+            Ok(()) => pages += 1,
+            Err(e) if sql_code(&e).as_deref() == Some("40001") => {}
+            Err(e) => return Err(e).context("committing an Account listing page"),
+        }
+    }
+}
+
+/// The recompute job's pass over every dirty network: a settle after its
+/// `dirty`, one enumeration, the pages, then `clean` moves to that `dirty`
+/// unless another pass or overflow came in (the next run starts over).
+/// Nothing runs while capture is off or nothing is built. Exports the
+/// networks' gauges either way.
+pub async fn recompute(pool: &PgPool) -> Result<()> {
+    let (capturing, built): (bool, bool) =
+        sqlx::query_as("SELECT capturing, built FROM shop.account_listing_state WHERE singleton")
+            .fetch_one(pool)
+            .await?;
+    if capturing && built {
+        for net in NETWORKS {
+            let dirty: bool = sqlx::query_scalar(
+                "SELECT dirty > clean FROM shop.account_listing_network WHERE network = $1",
+            )
+            .bind(net)
+            .fetch_one(pool)
+            .await?;
+            if dirty {
+                pass(pool, net).await?;
+            }
+        }
+    }
+    export_network_gauges(pool).await
+}
+
+/// One pass over `net` (see [`recompute`]). Returns whether it is clean.
+pub async fn pass(pool: &PgPool, net: &str) -> Result<bool> {
+    let started = Instant::now();
+    let (pass_id, dirty): (i64, i64) =
+        sqlx::query_as("SELECT pass, dirty FROM shop.account_listing_pass_start($1)")
+            .bind(net)
+            .fetch_one(pool)
+            .await?;
+    tracing::info!(
+        network = net,
+        pass = pass_id,
+        dirty,
+        "Account listings: recompute pass started"
+    );
+    settle(pool, "recompute").await?;
+    let settled_s = started.elapsed().as_secs_f64();
+    let keys: i64 = sqlx::query_scalar("SELECT shop.account_listing_pass_enumerate($1, $2)")
+        .bind(net)
+        .bind(pass_id)
+        .fetch_one(pool)
+        .await
+        .context("enumerating an Account listing pass")?;
+    let enumerated_s = started.elapsed().as_secs_f64();
+    let net_owned = net.to_owned();
+    let pages = run_pages(pool, move |conn| {
+        let net = net_owned.clone();
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT shop.account_listing_pass_page($1, $2, $3)")
+                .bind(net)
+                .bind(pass_id)
+                .bind(PAGE_KEYS)
+                .fetch_one(conn)
+                .await
+        })
+    })
+    .await
+    .context("an Account listing pass page")?;
+    let clean: bool = sqlx::query_scalar("SELECT shop.account_listing_pass_finish($1, $2, $3)")
+        .bind(net)
+        .bind(pass_id)
+        .bind(dirty)
+        .fetch_one(pool)
+        .await?;
+    let elapsed_s = started.elapsed().as_secs_f64();
+    if clean {
+        tracing::info!(
+            network = net,
+            pass = pass_id,
+            keys,
+            pages,
+            settle_s = settled_s,
+            enumerate_s = enumerated_s - settled_s,
+            elapsed_s,
+            "Account listings: recompute pass done; the network is clean"
+        );
+    } else {
+        tracing::info!(
+            network = net,
+            pass = pass_id,
+            keys,
+            pages,
+            elapsed_s,
+            "Account listings: recompute pass superseded, or another overflow came in; the next pass starts over"
+        );
+    }
+    Ok(clean)
+}
+
+/// The networks' gauges: how long each has been dirty (0 when clean), and
+/// its cumulative overflows by reason. Gauges, not counters: the values are
+/// the cluster's, read from the database by whichever replica holds the
+/// recompute job's lease.
+async fn export_network_gauges(pool: &PgPool) -> Result<()> {
+    let rows: Vec<(String, f64, f64, f64)> = sqlx::query_as(
+        "SELECT network::text,
+                CASE WHEN dirty > clean THEN coalesce(extract(epoch FROM clock_timestamp() - dirty_since), 0)::float8
+                     ELSE 0 END,
+                overflow_captures::float8, overflow_collections::float8
+         FROM shop.account_listing_network ORDER BY network",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (network, age, captures, collections) in rows {
+        dcl_metrics::gauge!("catalyst_account_listing_dirty_age_seconds", "network" => network.clone())
+            .set(age);
+        dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network.clone(), "reason" => "captures")
+            .set(captures);
+        dcl_metrics::gauge!("catalyst_account_listing_overflows", "network" => network, "reason" => "collections")
+            .set(collections);
+    }
+    Ok(())
+}
+
+/// One pass of the index role's job. Under [`Switch::Off`], stop capture and
+/// serving ([`stop`]). Otherwise install what is missing, build when nothing
+/// is built (or the built rows' constants are not this binary's, or an
+/// install was missing while capturing), and under [`Switch::Serve`] serve
+/// the rows once [`parity`] finds no difference, unless an operator's
+/// rollback holds them ([`rollback`]). A rebuild stops serving first. Safe to
+/// interrupt anywhere: the next pass starts over.
 pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<()> {
     let pool = &state.pool;
-    let (capturing, built, serving, current): (bool, bool, bool, bool) = {
+    if switch == Switch::Off {
+        if stop(pool).await? {
+            tracing::info!("Account listings: capture and serving stopped (ACCOUNT_LISTINGS=off)");
+        }
+        return Ok(());
+    }
+    let (capturing, built, serving, held, current): (bool, bool, bool, bool, bool) = {
         let mut conn = pool.acquire().await?;
         let row = sqlx::query(
-            "SELECT capturing, built, serving FROM shop.account_listing_state WHERE singleton",
+            "SELECT capturing, built, serving, held FROM shop.account_listing_state WHERE singleton",
         )
         .fetch_one(&mut *conn)
         .await?;
@@ -819,16 +1042,14 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
             row.get("capturing"),
             row.get("built"),
             row.get("serving"),
+            row.get("held"),
             current,
         )
     };
-    if switch == Switch::Off {
-        if serving {
-            deactivate(pool).await?;
-        }
-        return Ok(());
-    }
     let (created, missing) = install(pool).await?;
+    if created > 0 {
+        tracing::info!(created, missing, "Account listings: installed");
+    }
     let rebuild = !built || !current || (capturing && created > 0);
     let epoch = if rebuild {
         if missing > 0 {
@@ -840,25 +1061,73 @@ pub async fn ensure(state: &super::MarketplaceState, switch: Switch) -> Result<(
         if serving {
             deactivate(pool).await?;
         }
-        build(pool).await?
+        tracing::info!(
+            built,
+            current,
+            capturing,
+            created,
+            "Account listings: build started"
+        );
+        let started = Instant::now();
+        let epoch = build(pool).await?;
+        tracing::info!(
+            epoch,
+            elapsed_s = started.elapsed().as_secs(),
+            "Account listings: build finished"
+        );
+        epoch
     } else {
         sqlx::query_scalar("SELECT epoch FROM shop.account_listing_state WHERE singleton")
             .fetch_one(pool)
             .await?
     };
+    // While a network is dirty the reader falls back anyway, and the rows may
+    // differ from the exact reader until the recompute job's pass ends.
+    let dirty: bool = sqlx::query_scalar(
+        "SELECT coalesce(bool_or(dirty > clean), false) FROM shop.account_listing_network",
+    )
+    .fetch_one(pool)
+    .await?;
     match switch {
-        Switch::Serve => {
-            if (rebuild || !serving)
-                && let Some(difference) = parity(state, epoch).await?
-            {
+        Switch::Serve if held => {
+            tracing::info!(
+                epoch,
+                "Account listings: built, not served: an operator's rollback holds them"
+            );
+        }
+        Switch::Serve if (rebuild || !serving) && dirty => {
+            tracing::info!(
+                epoch,
+                "Account listings: built, not served yet: a network is being recomputed"
+            );
+        }
+        Switch::Serve if rebuild || !serving => {
+            if let Some(difference) = parity(state, epoch).await? {
                 tracing::warn!(epoch, %difference, "the Account listing rows differ from the exact reader; not serving them");
                 bail!(
                     "the Account listing rows of epoch {epoch} differ from the exact reader: {difference}"
                 );
             }
-            activate(pool, epoch).await?
+            tracing::info!(epoch, "Account listings: parity check passed");
+            if serve(pool, epoch).await? {
+                tracing::info!(epoch, "Account listings: serving");
+            } else {
+                tracing::info!(
+                    epoch,
+                    "Account listings: not served: held by a rollback, or superseded"
+                );
+            }
         }
-        Switch::Build | Switch::Off => deactivate(pool).await?,
+        Switch::Serve => {}
+        Switch::Build | Switch::Off => {
+            if serving {
+                deactivate(pool).await?;
+                tracing::info!(
+                    epoch,
+                    "Account listings: serving stopped (ACCOUNT_LISTINGS=build)"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -1014,8 +1283,9 @@ async fn seller_parity(
         .map(|i| format!("the pages differ at row {i}")))
 }
 
-/// The index role's job: [`ensure`] every [`BUILD_INTERVAL`] on a mainnet
-/// catalogue (the Account page reads the rows there only).
+/// The index role's jobs on a mainnet catalogue (the Account page reads the
+/// rows there only): [`ensure`] every [`BUILD_INTERVAL`], and [`recompute`]
+/// every [`RECOMPUTE_INTERVAL`].
 pub(super) fn spawn_build(
     state: &std::sync::Arc<super::MarketplaceState>,
     jobs: &crate::jobs::Jobs,
@@ -1024,6 +1294,7 @@ pub(super) fn spawn_build(
         return;
     }
     let switch = state.settings.market.indexes.account_listings;
+    let pool = state.pool.clone();
     let state = state.clone();
     jobs.spawn_periodic_leased(
         "account-listings-build",
@@ -1035,12 +1306,22 @@ pub(super) fn spawn_build(
             async move { ensure(&state, switch).await }
         },
     );
+    jobs.spawn_periodic_leased(
+        "account-listings-recompute",
+        crate::jobs::PeriodicCfg::every(RECOMPUTE_INTERVAL)
+            .with_error_backoff(Duration::from_secs(60)),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move { recompute(&pool).await }
+        },
+    );
 }
 
-/// Serve the built rows of `epoch`.
+/// An operator's activation: serve the built rows of `epoch`, and lift a
+/// rollback's hold.
 pub async fn activate(pool: &PgPool, epoch: i64) -> Result<()> {
     let updated = sqlx::query(
-        "UPDATE shop.account_listing_state SET serving = true WHERE singleton AND built AND epoch = $1",
+        "UPDATE shop.account_listing_state SET serving = true, held = false WHERE singleton AND built AND epoch = $1",
     )
     .bind(epoch)
     .execute(pool)
@@ -1053,12 +1334,47 @@ pub async fn activate(pool: &PgPool, epoch: i64) -> Result<()> {
     Ok(())
 }
 
+/// The job's activation: serve the built rows of `epoch` unless a rollback
+/// holds them (checked in the same statement). Returns whether they are
+/// served.
+async fn serve(pool: &PgPool, epoch: i64) -> Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE shop.account_listing_state SET serving = true WHERE singleton AND built AND epoch = $1 AND NOT held",
+    )
+    .bind(epoch)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 /// Stop serving: the exact reader answers; capture continues.
 pub async fn deactivate(pool: &PgPool) -> Result<()> {
     sqlx::query("UPDATE shop.account_listing_state SET serving = false WHERE singleton")
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// An operator's rollback: stop serving and hold it, so the job builds but
+/// does not serve again until [`activate`]. Capture continues.
+pub async fn rollback(pool: &PgPool) -> Result<()> {
+    sqlx::query(
+        "UPDATE shop.account_listing_state SET serving = false, held = true WHERE singleton",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Stop capture and serving (`shop.account_listing_stop`): the capture
+/// triggers and the commit phase do nothing from the next commit on.
+/// Turning it on again takes a build, which clears the rows. Returns whether
+/// anything was on.
+pub async fn stop(pool: &PgPool) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT shop.account_listing_stop()")
+        .fetch_one(pool)
+        .await?)
 }
 
 /// The periodic pruner: once capture is on, rows and offers expired
@@ -1105,26 +1421,34 @@ pub(super) fn spawn_prune(
 /// it, batch by batch, each batch's keys recomputed under their identities.
 /// Also recomputes the catalogue keys of unreferenced missing entries.
 pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
-    let mut pruned = 0u64;
+    let (mut pruned, mut batches) = (0u64, 0usize);
     loop {
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
-        let n: i32 = sqlx::query_scalar("SELECT shop.account_listing_prune($1, $2)")
-            .bind(before)
-            .bind(PRUNE_BATCH)
-            .fetch_one(&mut *tx)
-            .await?;
+        let (n, more): (i32, bool) =
+            sqlx::query_as("SELECT named, more FROM shop.account_listing_prune($1, $2)")
+                .bind(before)
+                .bind(PRUNE_BATCH)
+                .fetch_one(&mut *tx)
+                .await?;
         match tx.commit().await {
             Ok(()) => {}
-            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("40001") => {
-                continue;
-            }
+            Err(e) if sql_code(&e).as_deref() == Some("40001") => continue,
             Err(e) => return Err(e.into()),
         }
         pruned += u64::try_from(n)?;
-        if n < PRUNE_BATCH {
+        batches += 1;
+        if !more {
+            break;
+        }
+        if batches >= MAX_BATCHES {
+            tracing::warn!(
+                pruned,
+                batches,
+                "Account listings: prune stopped at its batch cap; the next run continues"
+            );
             break;
         }
     }
@@ -1133,24 +1457,39 @@ pub async fn prune(pool: &PgPool, before: NaiveDateTime) -> Result<u64> {
 }
 
 /// Recompute the missing entries no row references, under their collections'
-/// exclusive identities, at READ COMMITTED (exactly). Nothing to do is one
-/// read of the (normally empty) missing set.
+/// exclusive identities, at READ COMMITTED (exactly), a bounded batch of
+/// collections at a time. Nothing to do is one read of the (normally empty)
+/// missing set.
 pub async fn recompute_missing(pool: &PgPool) -> Result<()> {
-    for attempt in 1.. {
+    let (mut batches, mut retries) = (0usize, 0usize);
+    loop {
         let mut tx = pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SELECT shop.account_listing_gc_missing()")
-            .execute(&mut *tx)
-            .await?;
+        let (named, more): (i32, bool) =
+            sqlx::query_as("SELECT named, more FROM shop.account_listing_gc_missing()")
+                .fetch_one(&mut *tx)
+                .await?;
         match tx.commit().await {
-            Ok(()) => break,
-            Err(e)
-                if attempt < 3
-                    && e.as_database_error().and_then(|d| d.code()).as_deref() == Some("40001") => {
+            Ok(()) => {}
+            Err(e) if retries < 3 && sql_code(&e).as_deref() == Some("40001") => {
+                retries += 1;
+                continue;
             }
             Err(e) => return Err(e.into()),
+        }
+        batches += 1;
+        if !more {
+            break;
+        }
+        if batches >= MAX_BATCHES {
+            tracing::warn!(
+                named,
+                batches,
+                "Account listings: missing-set sweep stopped at its batch cap; the next run continues"
+            );
+            break;
         }
     }
     Ok(())

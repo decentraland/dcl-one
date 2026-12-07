@@ -295,8 +295,7 @@ async fn a_rights_reset_between_fold_and_publication_waits_for_the_rebuild() {
     let (out, ()) = tokio::join!(indexer::run_pass(&state, &ctx), async {
         chain.block_number_held.notified().await;
         sqlx::raw_sql(
-            "BEGIN; SET LOCAL land_authz.offline_reset = on; SET LOCAL shop.account_listing_offline_reset = on; \
-             TRUNCATE land_authz.token_right; COMMIT;",
+            "BEGIN; SET LOCAL land_authz.offline_reset = on; TRUNCATE land_authz.token_right; COMMIT;",
         )
         .execute(&db.pool)
         .await
@@ -1238,7 +1237,7 @@ async fn folding_twice_is_idempotent_and_the_incremental_fold_matches_the_rebuil
     // Offline, the reset unpublishes the cursor and raises its rewrites; the
     // rebuild fold restores the same rights.
     sqlx::raw_sql(
-        "BEGIN; SET LOCAL land_authz.offline_reset = on; SET LOCAL shop.account_listing_offline_reset = on; \
+        "BEGIN; SET LOCAL land_authz.offline_reset = on; \
          TRUNCATE land_authz.token_right, land_authz.account_right, land_authz.estate_land; COMMIT;",
     )
     .execute(&db.pool)
