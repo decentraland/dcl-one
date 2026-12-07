@@ -93,6 +93,9 @@ pub struct SegmentEventCommonExplorerFields {
     pub renderer_version: String,
     // `prod` or `dev` (`segment_system::environment`); the data stack filters on it.
     pub environment: String,
+    // Eligibility is captured from the engine's launch host. Each event also checks its scene.
+    #[serde(skip)]
+    pub(crate) dcl_dev_deployment: bool,
     // The landing page's Segment anonymous id, handed over by the host so the warehouse joins
     // this session to the web visit that led to it (as the launcher does for the desktop client).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +123,7 @@ impl SegmentEventCommonExplorerFields {
             session_id,
             renderer_version: version,
             environment: crate::segment_system::environment().to_owned(),
+            dcl_dev_deployment: false,
             campaign_anon_user_id,
             is_local_scene: false,
             auth_chain: None,
@@ -130,6 +134,11 @@ impl SegmentEventCommonExplorerFields {
         self.dcl_eth_address = UNAUTHENTICATED.into();
         self.dcl_is_guest = false;
         self.auth_chain = None;
+    }
+
+    pub(crate) fn deployment(&self) -> Option<&'static str> {
+        (self.dcl_dev_deployment && !self.is_local_scene && self.environment == "dev")
+            .then_some("dcl_dev")
     }
 }
 
@@ -588,6 +597,7 @@ pub fn build_segment_event_batch_item(
     message_id: String,
 ) -> Result<SegmentMetricEventBody, serde_json::Error> {
     let mut timestamp = queued_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let deployment = common.deployment();
     let override_position = match event_data {
         SegmentEvent::ExplorerMoveToParcel(current_position, _) => Some(current_position.clone()),
         _ => None,
@@ -630,6 +640,9 @@ pub fn build_segment_event_batch_item(
             ("environment".into(), common.environment.clone().into()),
             ("is_local_scene".into(), common.is_local_scene.into()),
         ]);
+        if let Some(deployment) = deployment {
+            properties.insert("deployment".into(), deployment.into());
+        }
         if !receipt.omit_platform {
             properties.insert("platform".into(), "explorer".into());
         }
@@ -657,9 +670,18 @@ pub fn build_segment_event_batch_item(
     }
 
     let mut properties = serde_json::to_value(common)?;
-    // merge specific event properties with common properties
-    for (k, v) in event_properties.as_object().unwrap().iter() {
-        properties[k] = v.clone();
+    // Warehouse routing comes from the engine even when the HUD supplies event properties.
+    let routing_fields = ["deployment", "environment", "is_local_scene"];
+    for (key, value) in event_properties.as_object().unwrap() {
+        if !routing_fields
+            .iter()
+            .any(|field| field.eq_ignore_ascii_case(key))
+        {
+            properties[key] = value.clone();
+        }
+    }
+    if let Some(deployment) = deployment {
+        properties["deployment"] = deployment.into();
     }
 
     if let Some(position) = override_position {
@@ -843,6 +865,60 @@ mod tests {
     }
 
     #[test]
+    fn page_events_cannot_claim_a_deployment() {
+        let mut common = signed_in();
+        common.environment = "prod".into();
+        let event = SegmentEvent::Page {
+            name: "places_section_opened".into(),
+            properties: serde_json::Map::from_iter([
+                ("deployment".into(), "dcl_dev".into()),
+                ("DEPLOYMENT".into(), "dcl_dev".into()),
+                ("environment".into(), "dev".into()),
+                ("is_local_scene".into(), true.into()),
+            ]),
+            timestamp: "2026-07-02T13:38:08.243Z".into(),
+        };
+        let wire = item(&common, event);
+        assert!(wire["properties"].get("deployment").is_none());
+        assert!(wire["properties"].get("DEPLOYMENT").is_none());
+        assert_eq!(wire["properties"]["environment"], "prod");
+        assert_eq!(wire["properties"]["is_local_scene"], false);
+    }
+
+    #[test]
+    fn dcl_dev_deployment_is_engine_owned_on_engine_and_page_events() {
+        let mut common = SegmentEventCommonExplorerFields::new("s".into(), "build".into(), None);
+        common.environment = "dev".into();
+        common.dcl_dev_deployment = true;
+        let engine = item(
+            &common,
+            SegmentEvent::InitialLoading {
+                state: "started",
+                result: None,
+            },
+        );
+        assert_eq!(engine["properties"]["deployment"], "dcl_dev");
+        assert_eq!(engine["properties"]["environment"], "dev");
+        assert_eq!(engine["properties"]["dcl_eth_address"], UNAUTHENTICATED);
+
+        let page = item(
+            &common,
+            SegmentEvent::Page {
+                name: "places_section_opened".into(),
+                properties: serde_json::Map::from_iter([
+                    ("deployment".into(), "other".into()),
+                    ("environment".into(), "prod".into()),
+                    ("is_local_scene".into(), true.into()),
+                ]),
+                timestamp: "2026-07-02T13:38:08.243Z".into(),
+            },
+        );
+        assert_eq!(page["properties"]["deployment"], "dcl_dev");
+        assert_eq!(page["properties"]["environment"], "dev");
+        assert_eq!(page["properties"]["is_local_scene"], false);
+    }
+
+    #[test]
     fn system_info_only_serializes_observed_platform_fields() {
         let report = SegmentEvent::SystemInfoReport(SegmentEventSystemInfoReport {
             platform: "web",
@@ -860,20 +936,27 @@ mod tests {
 
     #[test]
     fn payment_receipts_have_only_aggregate_fields_and_event_scoped_identity() {
+        let mut common = signed_in();
+        common.environment = "dev".into();
+        common.dcl_dev_deployment = true;
         let event = SegmentEvent::Page {
             name: "Shop Completed Purchase".into(),
             properties: serde_json::json!({
                 "items_count": 2, "partial": false, "item_id": "private",
-                "transaction_hash": "private", "session_id": "private", "payment_type": {"private": true}
+                "transaction_hash": "private", "session_id": "private", "payment_type": {"private": true},
+                "deployment": "other", "environment": "prod", "is_local_scene": true
             }).as_object().unwrap().clone(),
             timestamp: "2026-07-02T13:38:08.243Z".into(),
         };
-        let wire = item(&signed_in(), event);
+        let wire = item(&common, event);
         assert!(wire.get("userId").is_none());
         assert!(wire.get("context").is_none());
         assert_eq!(wire["anonymousId"], wire["messageId"]);
         assert_eq!(wire["properties"]["items_count"], 2);
         assert_eq!(wire["properties"]["partial"], false);
+        assert_eq!(wire["properties"]["deployment"], "dcl_dev");
+        assert_eq!(wire["properties"]["environment"], "dev");
+        assert_eq!(wire["properties"]["is_local_scene"], false);
         for key in [
             "item_id",
             "transaction_hash",

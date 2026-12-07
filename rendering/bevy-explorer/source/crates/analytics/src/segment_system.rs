@@ -33,6 +33,8 @@ impl Plugin for SegmentMetricPlugin {
             query: "/debug_analytics",
             fields: &[
                 ("Service", "service"),
+                ("Environment", "environment"),
+                ("Deployment", "deployment"),
                 ("Terms accepted", "consent"),
                 ("Events queued", "queued"),
                 ("Pointer summaries pending", "pointerSummaries"),
@@ -81,6 +83,7 @@ fn analytics_debug(
     mut cmd: ConsoleCommand<AnalyticsDebug>,
     events: Res<SegmentMetricsEvents>,
     config: Res<AppConfig>,
+    segment: Res<SegmentConfig>,
     mut timer: ResMut<SegmentMetricTimer>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
@@ -95,6 +98,8 @@ fn analytics_debug(
     } else {
         cmd.reply_ok(serde_json::json!({
             "service": "Segment", "consent": config.terms_accepted(), "queued": events.events.len(),
+            "environment": segment.common().environment, "deployment": segment.common().deployment(),
+            "unavailable": {"deployment": "Only hosted dcl.dev sessions outside local scenes have a deployment label."},
             "pointerSummaries": events.pointer_requests.iter().flatten().count(),
             "inFlight": events.in_flight.is_some(), "rejections": events.rejections
         }).to_string());
@@ -266,6 +271,11 @@ fn resolved_environment(dev_build: Option<&str>, production: bool) -> &'static s
 /// and PR preview, among them) are not where players play.
 fn is_production_site(host: &str) -> bool {
     host == "decentraland.org"
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn is_dcl_dev_launch(host: Option<&str>, dev_build: Option<&str>, boot_local: bool) -> bool {
+    host == Some("dcl.dev") && dev_build != Some("1") && !boot_local
 }
 
 /// The host of the page running the engine, from the engine worker's own location.
@@ -536,6 +546,11 @@ impl SegmentConfig {
         let mut common =
             SegmentEventCommonExplorerFields::new(session_id, version, campaign_anon_user_id);
         common.is_local_scene = boot_local;
+        #[cfg(target_arch = "wasm32")]
+        {
+            common.dcl_dev_deployment =
+                is_dcl_dev_launch(page_host().as_deref(), DEV_BUILD, boot_local);
+        }
         Self {
             user_id,
             common,
@@ -895,6 +910,23 @@ pub(crate) mod tests {
         assert!(metrics.next_batch("user", Utc::now()).is_empty());
     }
 
+    #[test]
+    fn dcl_dev_does_not_label_local_events_flushed_after_leaving_the_scene() {
+        let mut common = common();
+        common.environment = "dev".into();
+        common.dcl_dev_deployment = true;
+        common.is_local_scene = true;
+        let mut metrics = SegmentMetricsEvents::default();
+        first_move(&mut metrics, &common);
+        common.is_local_scene = false;
+        first_move(&mut metrics, &common);
+
+        let batch = batch_items(&mut metrics, Utc::now());
+        assert_eq!(batch[0]["properties"]["is_local_scene"], true);
+        assert!(batch[0]["properties"].get("deployment").is_none());
+        assert_eq!(batch[1]["properties"]["deployment"], "dcl_dev");
+    }
+
     // After a sign-out the events are nobody's again, as before the sign-in.
     #[test]
     fn the_signed_out_wallet_is_not_on_later_events() {
@@ -1015,6 +1047,26 @@ pub(crate) mod tests {
         assert_eq!(resolved_environment(Some("0"), true), "prod");
         assert_eq!(resolved_environment(None, true), "prod");
         assert_eq!(resolved_environment(None, false), "dev");
+    }
+
+    #[test]
+    fn dcl_dev_launch_requires_the_exact_host_and_a_regular_web_launch() {
+        assert!(is_dcl_dev_launch(Some("dcl.dev"), None, false));
+        assert!(is_dcl_dev_launch(Some("dcl.dev"), Some("0"), false));
+        assert!(is_dcl_dev_launch(Some("dcl.dev"), Some(""), false));
+        assert!(!is_dcl_dev_launch(Some("dcl.dev"), Some("1"), false));
+        assert!(!is_dcl_dev_launch(Some("dcl.dev"), None, true));
+        for host in [
+            None,
+            Some("localhost"),
+            Some("127.0.0.1"),
+            Some("decentraland.org"),
+            Some("preview.dcl.dev"),
+            Some("dcl.dev.example.org"),
+            Some("abgen-cdn.decentraland.org"),
+        ] {
+            assert!(!is_dcl_dev_launch(host, None, false));
+        }
     }
 
     // Only Decentraland's production site is prod: the page's host on the web, the resolved base

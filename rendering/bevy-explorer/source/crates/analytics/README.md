@@ -28,6 +28,14 @@ the host page hands over at launch as host-only web params:
   reports the link's own campaign as `Install Attribution` (`react-web/review.md`, "Boot"), for
   a visit that lands on the explorer without a landing page before it.
 
+The hosted web engine on the exact `dcl.dev` hostname adds `deployment: "dcl_dev"` to
+eligible ordinary events and aggregate commerce receipts. Their environment remains `dev`.
+Native runs, forced development builds, and launches in the editor, in preview, or toward a
+local realm have no deployment label. A hosted session also omits the label on events queued
+in a local scene and on page events restored from a different session. The Analytics debug
+section shows the current environment and deployment. The label uses the existing consent,
+queue and Segment delivery path.
+
 Nothing leaves before the user has accepted the terms (`AppConfig::terms_accepted()`, set on the
 welcome page). Events queue meanwhile (2000, the oldest dropped) and go out on the first tick
 after, a batch at a time; each carries the time it was queued, so a held event keeps its place. A

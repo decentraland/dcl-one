@@ -127,6 +127,8 @@ fn old_session(item: &TrackItem, common: &SegmentEventCommonExplorerFields) -> b
 fn attribute_page_event(item: &TrackItem, common: &mut SegmentEventCommonExplorerFields) {
     if old_session(item, common) {
         common.reset_identity();
+        // A restored page event can have come from a preview on the same origin.
+        common.dcl_dev_deployment = false;
         common.campaign_anon_user_id = None;
         common.realm = "no-realm".into();
         common.realm_name = None;
@@ -214,6 +216,8 @@ mod tests {
         );
         common.dcl_eth_address = "signed-in-later".into();
         common.auth_chain = Some("later-delegation".into());
+        common.environment = "dev".into();
+        common.dcl_dev_deployment = true;
         let mut item = TrackItem {
             event: "otp_verification_success".into(),
             properties: Default::default(),
@@ -226,6 +230,7 @@ mod tests {
         assert_eq!(otp.dcl_eth_address, crate::data_definition::UNAUTHENTICATED);
         assert!(otp.auth_chain.is_none());
         assert_eq!(otp.session_id, "engine");
+        assert_eq!(otp.deployment(), Some("dcl_dev"));
         item.event = "profile_opened".into();
         item.pre_auth = false;
         item.properties
@@ -237,6 +242,7 @@ mod tests {
         assert_eq!(common.position, "no-position");
         assert!(common.auth_chain.is_none());
         assert!(common.campaign_anon_user_id.is_none());
+        assert_eq!(common.deployment(), None);
     }
 
     #[test]
