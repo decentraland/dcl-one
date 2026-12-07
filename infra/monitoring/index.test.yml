@@ -209,3 +209,63 @@ tests:
       - expr: 'ALERTS{alertname="CatalystIndexUnpublished"}'
         eval_time: 38m
         exp_samples: []
+
+  - name: the item offers' revisit thresholds
+    interval: 1m
+    input_series:
+      - series: 'catalyst_shop_item_offer_heap_pages{job="catalyst-index",instance="worker"}'
+        values: '1000x20 1001x30'
+      - series: 'catalyst_shop_item_offer_nft_offers{job="catalyst-index",instance="worker"}'
+        values: '16x20 17x20 3x10'
+      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",instance="worker",worker="item-offer-refresh"}'
+        values: '0+60x50'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~"CatalystItemOffer.+"}'
+        eval_time: 20m
+        exp_samples: []
+      - expr: 'sum by (alertname, team) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 37m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge",team="operators"}', value: 1}
+          - {labels: '{alertname="CatalystItemOfferNftOffersHigh",team="operators"}', value: 1}
+      - expr: 'sum by (alertname) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 45m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge"}', value: 1}
+
+  - name: the item offers' alerts follow the refresh's lease
+    interval: 1m
+    input_series:
+      # worker-a holds the refresh's lease until 30m, then worker-b does; both
+      # keep exporting the gauges, a's frozen at its last publication.
+      - series: 'catalyst_shop_item_offer_heap_pages{job="catalyst-index",instance="worker-a"}'
+        values: '1001x60'
+      - series: 'catalyst_shop_item_offer_nft_offers{job="catalyst-index",instance="worker-a"}'
+        values: '17x60'
+      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",instance="worker-a",worker="item-offer-refresh"}'
+        values: '0+60x30 1800x29'
+      - series: 'catalyst_shop_item_offer_heap_pages{job="catalyst-index",instance="worker-b"}'
+        values: '1001x60'
+      - series: 'catalyst_shop_item_offer_nft_offers{job="catalyst-index",instance="worker-b"}'
+        values: '17x60'
+      - series: 'dcl_job_last_success_timestamp_seconds{job="catalyst-index",instance="worker-b",worker="item-offer-refresh"}'
+        values: '_x29 1800+60x30'
+    promql_expr_test:
+      - expr: 'sum by (alertname, instance) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 20m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge",instance="worker-a"}', value: 1}
+          - {labels: '{alertname="CatalystItemOfferNftOffersHigh",instance="worker-a"}', value: 1}
+      - expr: 'sum by (alertname, instance) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 31m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge",instance="worker-a"}', value: 1}
+          - {labels: '{alertname="CatalystItemOfferNftOffersHigh",instance="worker-a"}', value: 1}
+      - expr: 'ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"}'
+        eval_time: 32m
+        exp_samples: []
+      - expr: 'sum by (alertname, instance) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 46m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge",instance="worker-b"}', value: 1}
+          - {labels: '{alertname="CatalystItemOfferNftOffersHigh",instance="worker-b"}', value: 1}

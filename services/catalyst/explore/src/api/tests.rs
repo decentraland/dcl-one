@@ -3531,12 +3531,13 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     let second = node.state.map.last_updated_at();
     assert!(second > first);
 
-    // A LAND transfer the index has published: a pass.
+    // A LAND transfer the index walks, folds and publishes past the block
+    // the last pass read at (100): a pass, which reads that token again.
     let new_owner = format!("0x{}", "c".repeat(40));
     let token = map::meta::encode_land_token_id(10, 14);
     sqlx::query(
         "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
-         VALUES (99, 0, 1700000500, $1, 'transfer', $2::numeric, $3)",
+         VALUES (101, 0, 1700000500, $1, 'transfer', $2::numeric, $3)",
     )
     .bind(&settings.land_registry)
     .bind(&token)
@@ -3544,10 +3545,15 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     .execute(&db.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE land_authz.token_right SET owner = $3, updated_block = 99 WHERE token_address = $1 AND token_id = $2::numeric")
+    sqlx::query("UPDATE land_authz.token_right SET owner = $3, updated_block = 101, updated_log = 0 WHERE token_address = $1 AND token_id = $2::numeric")
         .bind(&settings.land_registry)
         .bind(&token)
         .bind(&new_owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
         .execute(&db.pool)
         .await
         .unwrap();
@@ -3707,6 +3713,407 @@ async fn a_land_rewrite_to_the_same_positions_moves_the_marks() {
         (&b[..1], &b[2..]),
         (&a[..1], &a[2..]),
         "only the rewrite count tells: the newest positions are the same"
+    );
+    db.teardown().await;
+}
+
+/// A small deterministic generator for the history the delta tests replay.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// The land rows in a fixed order, to compare two reads.
+fn land_rows_sorted(rows: &map::build::LandSnapshot) -> map::build::LandSnapshot {
+    let mut rows = rows.clone();
+    rows.lands.sort_by(|a, b| a.token_id.cmp(&b.token_id));
+    rows
+}
+
+/// The land rows a pass continues from the last pass's
+/// (`build::read_land_since`) are the rows a whole read gives, over random
+/// LAND and estate history folded by the land-authz fold: transfers and
+/// mints, approvals and operator grants, estates gaining and losing LAND
+/// (an emptied estate drops out), estate transfers and documents, folds that
+/// run ahead of the published block, and rewinds, after which the read is
+/// whole. The grids composed from both are byte for byte equal, at the
+/// clock and past an order's expiry.
+#[tokio::test]
+async fn a_continued_map_land_read_is_a_whole_read() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let settings = crate::land_authz::Settings::for_tests();
+    let (land, estate) = (
+        settings.land_registry.to_ascii_lowercase(),
+        settings.estate_registry.to_ascii_lowercase(),
+    );
+    sqlx::query(
+        "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
+         VALUES ($1, $2, $3, 0, 0, timezone('UTC', now()), true)",
+    )
+    .bind(&settings.network)
+    .bind(&settings.land_registry)
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let owners: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|c| format!("0x{}", c.repeat(40)))
+        .collect();
+    let tokens: Vec<String> = (0..5)
+        .flat_map(|x| (0..4).map(move |y| map::meta::encode_land_token_id(10 + x, 20 + y)))
+        .collect();
+    let event = |block: i64,
+                 log: i32,
+                 address: &str,
+                 kind: &str,
+                 token: &str,
+                 estate_id: Option<i64>,
+                 account: Option<&str>,
+                 operator: Option<&str>| {
+        let (pool, address, kind, token) = (
+            db.pool.clone(),
+            address.to_string(),
+            kind.to_string(),
+            token.to_string(),
+        );
+        let (account, operator) = (account.map(str::to_string), operator.map(str::to_string));
+        async move {
+            sqlx::query(
+                "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id, account, operator) \
+                 VALUES ($1, $2, 1700000000 + $1, $3, $4, $5::numeric, $6::numeric, $7, $8)",
+            )
+            .bind(block)
+            .bind(log)
+            .bind(address)
+            .bind(kind)
+            .bind(token)
+            .bind(estate_id)
+            .bind(account)
+            .bind(operator)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    const NOW_MS: i64 = 1_800_000_000_000;
+    let market = map::LandMarketSnapshot {
+        orders: vec![map::build::LandOrder {
+            contract_address: land.clone(),
+            token_id: tokens[0].clone(),
+            open: true,
+            seller: owners[0].clone(),
+            price: "5000000000000000000000".into(),
+            expires_at_ms: NOW_MS + 60_000,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        }],
+        ..Default::default()
+    };
+    let mut rng = Xorshift(0x9e37_79b9_7f4a_7c15);
+    let (mut block, mut published) = (0_i64, 0_i64);
+    let mut held: Option<(map::build::LandGeneration, map::build::LandSnapshot)> = None;
+    let (mut continued, mut whole_reads) = (0, 0);
+    for step in 0..120 {
+        let rewind = step % 40 == 39;
+        if rewind {
+            // A reorg: the log past `to` goes and the rights are folded again
+            // from what remains, the rewrite counted.
+            let to = (published - 3).max(0);
+            for sql in [
+                "DELETE FROM land_authz.authz_event WHERE block_number > $1",
+                "DELETE FROM land_authz.estate_data_event WHERE block_number > $1",
+            ] {
+                sqlx::query(sql).bind(to).execute(&db.pool).await.unwrap();
+            }
+            for sql in [
+                "DELETE FROM land_authz.token_right",
+                "DELETE FROM land_authz.estate_land",
+                "DELETE FROM land_authz.account_right",
+            ] {
+                sqlx::query(sql).execute(&db.pool).await.unwrap();
+            }
+            crate::land_authz::indexer::fold(&db.pool, &settings, None)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE land_authz.index_cursor SET rewrites = rewrites + 1, last_block = $2, folded_block = $2 WHERE network = $1")
+                .bind(&settings.network)
+                .bind(to)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            (block, published) = (to, to);
+        } else {
+            for _ in 0..1 + rng.below(4) {
+                block += 1 + i64::try_from(rng.below(3)).unwrap();
+                let token = &tokens[usize::try_from(rng.below(20)).unwrap()];
+                let owner = &owners[usize::try_from(rng.below(4)).unwrap()];
+                let estate_id = 1 + i64::try_from(rng.below(3)).unwrap();
+                match rng.below(10) {
+                    0..=3 => {
+                        event(block, 0, &land, "transfer", token, None, Some(owner), None).await
+                    }
+                    4 => event(block, 0, &land, "approval", token, None, None, Some(owner)).await,
+                    5 => {
+                        event(
+                            block,
+                            0,
+                            &land,
+                            "update_operator",
+                            token,
+                            None,
+                            None,
+                            Some(owner),
+                        )
+                        .await
+                    }
+                    6 => {
+                        event(
+                            block,
+                            0,
+                            &estate,
+                            "transfer",
+                            &estate_id.to_string(),
+                            None,
+                            Some(owner),
+                            None,
+                        )
+                        .await
+                    }
+                    7 => {
+                        event(
+                            block,
+                            0,
+                            &land,
+                            "transfer",
+                            token,
+                            None,
+                            Some(&estate),
+                            None,
+                        )
+                        .await;
+                        event(
+                            block,
+                            1,
+                            &estate,
+                            "add_land",
+                            token,
+                            Some(estate_id),
+                            None,
+                            None,
+                        )
+                        .await;
+                    }
+                    8 => {
+                        event(
+                            block,
+                            0,
+                            &estate,
+                            "remove_land",
+                            token,
+                            Some(estate_id),
+                            None,
+                            None,
+                        )
+                        .await;
+                        event(block, 1, &land, "transfer", token, None, Some(owner), None).await;
+                    }
+                    _ => {
+                        sqlx::query(
+                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
+                             VALUES ($1, 0, $2, $3, $4)",
+                        )
+                        .bind(block)
+                        .bind(&estate)
+                        .bind(estate_id)
+                        .bind(format!("Estate {estate_id} at {block}"))
+                        .execute(&db.pool)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+            // The fold applies every event past the published block; the
+            // publication of the walk's block sometimes waits for the next
+            // pass (the head moved), leaving the rights ahead of it.
+            crate::land_authz::indexer::fold(&db.pool, &settings, Some(published))
+                .await
+                .unwrap();
+            if rng.below(4) != 0 {
+                published = block;
+            }
+            sqlx::query("UPDATE land_authz.index_cursor SET last_block = $2, folded_block = $3, folded_at = timezone('UTC', now()) WHERE network = $1")
+                .bind(&settings.network)
+                .bind(block)
+                .bind(published)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let generation =
+            map::build::LandGeneration::read(&mut tx, &settings.network, &land, &estate, published)
+                .await
+                .unwrap();
+        let whole = map::build::read_land(&mut tx, &land, &estate, published)
+            .await
+            .unwrap();
+        let next = match &held {
+            Some((g, rows)) => {
+                assert_eq!(
+                    generation.continues(g),
+                    !rewind,
+                    "step {step}: only a rewrite of the log breaks the continuation"
+                );
+                if rewind {
+                    whole_reads += 1;
+                    whole.clone()
+                } else {
+                    continued += 1;
+                    map::build::read_land_since(
+                        &mut tx,
+                        &land,
+                        &estate,
+                        published,
+                        rows,
+                        g.folded_block,
+                    )
+                    .await
+                    .unwrap()
+                }
+            }
+            None => whole.clone(),
+        };
+        drop(tx);
+        assert_eq!(
+            land_rows_sorted(&next),
+            land_rows_sorted(&whole),
+            "step {step}: the continued rows are the whole read's"
+        );
+        for now_ms in [NOW_MS, NOW_MS + 120_000] {
+            assert_eq!(
+                map::build::canonical_body(&map::build::compose(
+                    &land, &estate, &next, &market, now_ms
+                )),
+                map::build::canonical_body(&map::build::compose(
+                    &land, &estate, &whole, &market, now_ms
+                )),
+                "step {step} at {now_ms}: the same grid"
+            );
+        }
+        held = Some((generation, next));
+    }
+    assert_eq!((continued, whole_reads), (116, 3));
+    let (lands, estates) = held
+        .map(|(_, rows)| (rows.lands.len(), rows.estates.len()))
+        .unwrap();
+    assert!(
+        lands > 10 && estates > 0,
+        "the history reached LAND and estates: {lands}, {estates}"
+    );
+    db.teardown().await;
+}
+
+/// A process's passes continue from its last pass's inputs and publish the
+/// body a process with none builds from a whole read: after a LAND transfer
+/// and an estate document folded and published past the last pass's block,
+/// a fresh process finds the stored revision current.
+#[tokio::test]
+async fn continued_map_passes_publish_what_a_fresh_process_builds() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    publish_land(&db.pool, &settings).await;
+    let mut unfloored = Settings::for_tests(Sources::defaults());
+    unfloored.map_min_publish_interval = Duration::ZERO;
+    let market = || {
+        Arc::new(FixedLandMarket(Mutex::new(Ok(map::LandMarketSnapshot {
+            orders: vec![estate_order(&settings, 1200)],
+            ..Default::default()
+        }))))
+    };
+    let a = node_with_db(unfloored.clone(), db.pool.clone()).await;
+    a.state.attach_land_authz(land_authz_on(&db.pool));
+    a.state.attach_land_market(market());
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    let first = a.state.map.last_updated_at();
+
+    let token = map::meta::encode_land_token_id(10, 14);
+    sqlx::query(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+         VALUES (101, 0, 1700000700, $1, 'transfer', $2::numeric, $3)",
+    )
+    .bind(&settings.land_registry)
+    .bind(&token)
+    .bind(format!("0x{}", "e".repeat(40)))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
+         VALUES (101, 1, $1, 7, 'Seven, renamed')",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    crate::land_authz::indexer::fold(&db.pool, &settings, Some(100))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    assert_eq!(
+        a.state
+            .map
+            .continued_land_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the second pass continued the first's rows"
+    );
+    let second = a.state.map.last_updated_at();
+    assert!(second > first, "the change is published");
+    let tiles = &a.state.map.snapshot().unwrap().tiles;
+    assert_eq!(
+        tiles["10,14"].owner.as_deref(),
+        Some(format!("0x{}", "e".repeat(40)).as_str())
+    );
+    assert_eq!(tiles["10,13"].name.as_deref(), Some("Seven, renamed"));
+
+    let b = node_with_db(unfloored, db.pool.clone()).await;
+    b.state.attach_land_authz(land_authz_on(&db.pool));
+    b.state.attach_land_market(market());
+    map::run_pass(&b.state, &ctx).await.unwrap();
+    assert_eq!(
+        b.state
+            .map
+            .continued_land_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a fresh process reads everything"
+    );
+    assert_eq!(
+        stored_grid(&db.pool).await.map(|(stamp, _, _)| stamp),
+        Some(second),
+        "its whole read builds the stored body byte for byte: no new revision"
     );
     db.teardown().await;
 }

@@ -73,7 +73,10 @@ use scene_runner::{
     permissions::Permission,
     realm_base_url_and_name,
     renderer_context::RendererSceneContext,
-    update_world::gltf_container::{GltfDefinition, GltfProcessed},
+    update_world::{
+        gltf_container::{GltfDefinition, GltfProcessed},
+        material::texture_image_settings,
+    },
     ContainingScene, OutOfWorld, SceneEntity,
 };
 use serde::Serialize;
@@ -2243,7 +2246,10 @@ pub fn handle_texture_size(
             response.send(Err("Scene not found".to_owned()));
             continue;
         };
-        let h_image = ipfas.load_content_file::<Image>(src, scene_hash).unwrap();
+        // as a material with the default texture settings loads it, to share that image
+        let h_image = ipfas
+            .load_image_variant(src, scene_hash, texture_image_settings(None, None, true))
+            .unwrap();
         pending.push((h_image, response.clone()));
     }
 

@@ -511,6 +511,274 @@ fn price_credits_expr(rate_p: &str) -> String {
     )
 }
 
+/// Item IDs on the wire concatenate the stored contract, a dash and the
+/// numeric column's canonical text. A dash may belong to the contract or
+/// to a signed numeric value. Only those two final separators can match.
+fn requested_items_cte(b: &mut Builder, ids: &[String], served: &ServedItems) -> String {
+    let mut contracts = Vec::new();
+    let mut numbers = Vec::new();
+    for id in ids {
+        for (split, _) in id.rmatch_indices('-').take(2) {
+            let number = &id[split + 1..];
+            let digits = number.strip_prefix('-').unwrap_or(number);
+            if number == "NaN"
+                || number == "0"
+                || (!digits.starts_with('0')
+                    && (1..=78).contains(&digits.len())
+                    && digits.bytes().all(|c| c.is_ascii_digit()))
+            {
+                contracts.push(id[..split].to_owned());
+                numbers.push(number.to_owned());
+            }
+        }
+    }
+    let contracts = b.bind_strings(&contracts);
+    let numbers = b.bind_strings(&numbers);
+    let networks = b.bind_strings(
+        &served
+            .nets
+            .iter()
+            .map(|n| n.db_name().to_owned())
+            .collect::<Vec<_>>(),
+    );
+    format!(
+        "requested_items AS MATERIALIZED (
+        SELECT DISTINCT n.network, k.contract_address, k.number::numeric AS item_id
+        FROM unnest({contracts}::text[], {numbers}::text[]) k(contract_address, number)
+        CROSS JOIN unnest({networks}::text[]) n(network))"
+    )
+}
+
+/// Primary orders must carry an item leg for the creator check. Find those
+/// legs by the page item's key, then apply the live listing predicates.
+fn keyed_item_offers(now: &str, since: &str) -> String {
+    let offers = super::catalog::unified_trades_live_sql(
+        super::catalog::TradeTime::Live { now, since },
+        None,
+        Some(super::shop::ShopListingType::Primary),
+        "matching_assets k CROSS JOIN shop.trades t",
+        "sent.id = k.asset_id",
+        None,
+    );
+    format!(
+        "WITH matching_assets AS MATERIALIZED (
+        SELECT a.asset_id FROM shop.trade_assets_item a
+        WHERE a.contract_address = items.contract_address AND a.item_id = items.item_id::text
+          AND a.item_id ~ '^(0|[1-9][0-9]{{0,77}})$')
+        SELECT * FROM ({offers}) u"
+    )
+}
+
+/// The credit feed's order of an item's open item orders `u`: the cheapest
+/// by the value its credit price comes from (`price_credits_expr`), then the
+/// newest, then the trade, so that only identical rows tie. Equal-price
+/// payments of one trade can name different beneficiaries.
+fn catalog_offer_order(rate_p: &str) -> String {
+    format!(
+        "CASE WHEN u.received_asset_type = {usd} THEN u.amount_received \
+              ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC, u.received_asset_type ASC, \
+              u.amount_received ASC, u.beneficiary COLLATE \"C\" ASC NULLS LAST",
+        usd = ASSET_TYPE_USD_PEGGED_MANA,
+    )
+}
+
+/// The columns of an item's open item order `ut` that the items statements
+/// read, its key first, each with the type `unified_trades` gives it.
+const ITEM_TRADE_COLUMNS: [(&str, &str); 10] = [
+    ("network", "text"),
+    ("contract_address_sent", "text"),
+    ("item_id", "numeric"),
+    ("id", "uuid"),
+    ("received_asset_type", "int4"),
+    ("amount_received", "numeric"),
+    ("created_at", "timestamp"),
+    ("beneficiary", "text"),
+    ("expires_at", "timestamp"),
+    ("trade_contract", "text"),
+];
+
+/// `item_trades` joined as `ut` on the item's key, as the lateral matches it.
+const ITEM_TRADES_JOIN: &str = "LEFT JOIN item_trades ut ON ut.contract_address_sent = items.contract_address \
+     AND ut.item_id = items.item_id AND lower(ut.network) = items.network";
+
+/// Every item's winning open item order, read once per request
+/// ([`read_item_winners`]): the columns of [`ITEM_TRADE_COLUMNS`] as text,
+/// one entry per item key.
+#[derive(Debug)]
+pub(crate) struct ItemWinners([Vec<Option<String>>; ITEM_TRADE_COLUMNS.len()]);
+
+impl ItemWinners {
+    /// `item_trades`: the winners bound as arrays and cast back to their
+    /// types. A bound array is estimated by its length, so the planner
+    /// hashes it; a CTE over the trades is estimated at one row and would be
+    /// rescanned for each item.
+    fn cte_sql(&self, b: &mut Builder) -> String {
+        let arrays = self
+            .0
+            .iter()
+            .zip(ITEM_TRADE_COLUMNS)
+            .map(|(values, (_, ty))| format!("{}::{ty}[]", b.bind_opt_strings(values)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = ITEM_TRADE_COLUMNS.map(|(name, _)| name).join(", ");
+        format!("item_trades AS (SELECT * FROM unnest({arrays}) AS winners({names}))")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0[0].len()
+    }
+}
+
+/// The winners' statement: for every item key, the open item order that the
+/// per-item lateral of [`build_items_query`] picks, at the same clock, trades
+/// floor and rate. `unified_trades`' `Primary` scope holds exactly the full
+/// composition's item orders, and `DISTINCT ON` keeps each key's first row in
+/// the lateral's order. Nothing about the item is read, so a sold-out,
+/// unapproved or unserved item keeps its winner as the lateral finds it.
+fn build_item_winners_query(
+    rate: &str,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> (String, sqlx::postgres::PgArguments) {
+    let mut b = Builder::new();
+    let now_p = b.bind_time(now);
+    let since_p = b.bind_opt_time(since);
+    let rate_p = b.bind_string(rate.to_owned());
+    let trades = super::catalog::unified_trades_cte_for_listing(
+        &now_p,
+        &since_p,
+        None,
+        Some(super::shop::ShopListingType::Primary),
+        None,
+    );
+    let columns = ITEM_TRADE_COLUMNS
+        .map(|(name, _)| format!("u.{name}::text"))
+        .join(", ");
+    b.push(&format!(
+        "WITH {trades} SELECT DISTINCT ON (lower(u.network), u.contract_address_sent, u.item_id) {columns} \
+         FROM unified_trades u WHERE u.type = 'public_item_order' \
+         ORDER BY lower(u.network), u.contract_address_sent, u.item_id, {order}",
+        order = catalog_offer_order(&rate_p),
+    ));
+    (b.sql, b.args)
+}
+
+/// Reads [`build_item_winners_query`] on `conn`, the read the page and its
+/// total then run on.
+pub(crate) async fn read_item_winners(
+    conn: &mut sqlx::PgConnection,
+    rate: &str,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> Result<ItemWinners, sqlx::Error> {
+    let (sql, args) = build_item_winners_query(rate, now, since);
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+        .fetch_all(conn)
+        .await?;
+    let mut columns: [Vec<Option<String>>; ITEM_TRADE_COLUMNS.len()] =
+        std::array::from_fn(|_| Vec::with_capacity(rows.len()));
+    for row in &rows {
+        for (i, column) in columns.iter_mut().enumerate() {
+            column.push(row.try_get(i)?);
+        }
+    }
+    Ok(ItemWinners(columns))
+}
+
+/// Where an items statement takes each item's open item order from.
+#[derive(Clone, Copy)]
+pub(crate) enum ItemOffers<'a> {
+    /// A lateral over the live `unified_trades` for each item it reaches.
+    PerItem,
+    /// The request's winners, joined on the item's key. Never for `ids=`,
+    /// whose lateral already reads only the requested items.
+    Winners(&'a ItemWinners),
+}
+
+impl ItemOffers<'_> {
+    /// Whether the statement may be prepared once and reused. The winners'
+    /// arrays are estimated by their length only in a plan made for their
+    /// values; a cached generic plan takes them for 10 rows. Unnamed, the
+    /// statement is planned for its own arrays on every request.
+    fn prepared(self) -> bool {
+        matches!(self, Self::PerItem)
+    }
+}
+
+/// How a statement that joins the winners is planned: without nested
+/// loops, for the transaction (`SET LOCAL`) until [`fetch_items`] sets it
+/// back. A page that walks an index to its LIMIT expects to stop early, so
+/// the planner puts the winners on a Nested Loop's inner side, custom plan
+/// or generic, and scans every winner again for each item it walks: under a
+/// price range few items meet, every item times every winner (2.8 s on a
+/// 12,000-item catalogue with 684 winners). Hashed, a walked item costs one
+/// probe and each table is read once (44 ms).
+const NESTED_LOOPS_OFF: &str = "SET LOCAL enable_nestloop = off";
+
+/// Fetches an items statement on `conn`. One that joins the winners runs
+/// with [`NESTED_LOOPS_OFF`], set back to the default after it: the reads
+/// never set it for the session, so the read's other statements plan as
+/// before.
+async fn fetch_items(
+    conn: &mut sqlx::PgConnection,
+    (sql, args): (String, sqlx::postgres::PgArguments),
+    offers: ItemOffers<'_>,
+) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+    let hashed = matches!(offers, ItemOffers::Winners(_));
+    if hashed {
+        sqlx::query(NESTED_LOOPS_OFF).execute(&mut *conn).await?;
+    }
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+        .persistent(offers.prepared())
+        .fetch_all(&mut *conn)
+        .await?;
+    if hashed {
+        sqlx::query("SET LOCAL enable_nestloop TO DEFAULT")
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(rows)
+}
+
+/// Whether an item's open item order decides which items pass `f`.
+fn reads_trade(f: &ItemFilters, catalog: Option<&CatalogItemsParams>) -> bool {
+    f.is_on_sale.is_some()
+        || f.min_price.is_some()
+        || f.max_price.is_some()
+        || catalog.is_some_and(|c| c.min_price_credits.is_some() || c.max_price_credits.is_some())
+}
+
+/// Whether `/v3/catalog/items`' statement for `f` reads the open item
+/// orders of more items than its page: where the order decides membership
+/// (and the total), the price sorts, or the search relevance, which no index
+/// gives. Each filtered item's order is then read before the LIMIT, and
+/// [`ItemOffers::Winners`] reads them all once. The other pages stop at their
+/// LIMIT on an index after one lateral per row, and keep it. So does a
+/// key-fixed filter, which reaches at most [`key_fixed_rows`] items.
+pub(crate) fn reads_winners(
+    f: &ItemFilters,
+    rate: Option<&str>,
+    catalog: Option<&CatalogItemsParams>,
+    count_only: bool,
+) -> bool {
+    let Some(catalog) = catalog.filter(|_| rate.is_some()) else {
+        return false;
+    };
+    let decides_order = || {
+        matches!(
+            catalog.sort_by,
+            Some(ShopSortBy::Cheapest | ShopSortBy::MostExpensive)
+        ) || ranks_by_relevance(
+            catalog.sort_by.map(|s| s == ShopSortBy::Relevance),
+            f.search.as_deref(),
+        )
+    };
+    f.ids.is_empty()
+        && key_fixed_rows(f).is_none()
+        && (reads_trade(f, Some(catalog)) || (!count_only && decides_order()))
+}
+
 /// The page query over the `served` items, one open item trade per item;
 /// `rate` and `catalog` turn it into the `/v3/catalog/items` credit feed.
 pub fn build_items_query(
@@ -522,11 +790,66 @@ pub fn build_items_query(
     since: Option<chrono::NaiveDateTime>,
     count_only: bool,
 ) -> (String, sqlx::postgres::PgArguments) {
+    build_items_query_over(
+        f,
+        served,
+        rate,
+        catalog,
+        now,
+        since,
+        count_only,
+        ItemOffers::PerItem,
+    )
+}
+
+/// [`build_items_query`] with each item's open item order from `offers`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "build_items_query's arguments and where the offers come from"
+)]
+pub(crate) fn build_items_query_over(
+    f: &ItemFilters,
+    served: &ServedItems,
+    rate: Option<&str>,
+    catalog: Option<&CatalogItemsParams>,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+    count_only: bool,
+    offers: ItemOffers<'_>,
+) -> (String, sqlx::postgres::PgArguments) {
     let mut b = Builder::new();
-    let now_p = b.bind_time(now);
-    let since_p = b.bind_opt_time(since);
     b.push("WITH ");
-    b.push(&unified_trades_cte(&now_p, &since_p));
+    let keyed = catalog.is_some() && rate.is_some() && !f.ids.is_empty();
+    let offers = if keyed { ItemOffers::PerItem } else { offers };
+    // The lateral's rows: the requested items' live orders, or every open
+    // trade's; none for the winners, which the statement carries.
+    let (item_source, lateral_offers) = match offers {
+        ItemOffers::Winners(winners) => {
+            let cte = winners.cte_sql(&mut b);
+            b.push(&cte);
+            ("shop.items items", None)
+        }
+        ItemOffers::PerItem => {
+            let now_p = b.bind_time(now);
+            let since_p = b.bind_opt_time(since);
+            if keyed {
+                b.push(&super::catalog::trade_cursors_cte_sql(&now_p));
+                b.push(", ");
+                let keys = requested_items_cte(&mut b, &f.ids, served);
+                b.push(&keys);
+                (
+                    "requested_items k JOIN shop.items items USING (network, contract_address, item_id)",
+                    Some(keyed_item_offers(&now_p, &since_p)),
+                )
+            } else {
+                b.push(&unified_trades_cte(&now_p, &since_p));
+                (
+                    "shop.items items",
+                    Some("SELECT * FROM unified_trades u".to_owned()),
+                )
+            }
+        }
+    };
     let mut wheres: Vec<String> = vec![served.sql("items")];
     if catalog.is_some() {
         wheres.push("items.search_is_collection_approved = true".to_string());
@@ -637,7 +960,7 @@ pub fn build_items_query(
         let p = b.bind_string(it.clone());
         wheres.push(format!("items.item_id::text = {p}"));
     }
-    if !f.ids.is_empty() {
+    if !keyed && !f.ids.is_empty() {
         let p = b.bind_strings(&f.ids);
         wheres.push(format!(
             "(items.contract_address || '-' || items.item_id::text) = ANY({p})"
@@ -674,14 +997,8 @@ pub fn build_items_query(
     let (credits_column, credits_expr, offer_order) = match rate {
         Some(rate) => {
             let rate_p = b.bind_string(rate.to_string());
-            // The credit feed carries an item's cheapest open item order at the
-            // value its credit price is computed from (`price_credits_expr`).
             let offer_order = if catalog.is_some() {
-                format!(
-                    "CASE WHEN u.received_asset_type = {usd} THEN u.amount_received \
-                          ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC",
-                    usd = ASSET_TYPE_USD_PEGGED_MANA,
-                )
+                catalog_offer_order(&rate_p)
             } else {
                 NEWEST_OFFER_ORDER.to_string()
             };
@@ -738,9 +1055,12 @@ pub fn build_items_query(
     let where_clause = super::wire::where_from(&wheres);
     // An item's open listing is on the item's own network: the two networks'
     // contracts can share an address.
-    let trade_lateral = format!(
-        "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY {offer_order} LIMIT 1) ut ON TRUE"
-    );
+    let trade_lateral = match lateral_offers {
+        Some(offers) => format!(
+            "LEFT JOIN LATERAL ({offers} WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY {offer_order} LIMIT 1) ut ON TRUE"
+        ),
+        None => ITEM_TRADES_JOIN.to_owned(),
+    };
     // An item's collection, for its name (the search) and its minters (the
     // open trade's price): the served one, on the item's chain and, on a
     // testnet, proven there. The two chains of a network share its label.
@@ -749,10 +1069,7 @@ pub fn build_items_query(
          AND c.chain_id = items.chain_id AND {served}",
         served = served.sql("c"),
     );
-    let reads_trade = f.is_on_sale.is_some()
-        || f.min_price.is_some()
-        || f.max_price.is_some()
-        || catalog.is_some_and(|c| c.min_price_credits.is_some() || c.max_price_credits.is_some());
+    let reads_trade = reads_trade(f, catalog);
     if count_only {
         // The count carries no window and joins the open trade only when a
         // predicate reads it: the approved default page is then one
@@ -769,32 +1086,59 @@ pub fn build_items_query(
         } else {
             ""
         };
-        b.push(&format!(" SELECT COUNT(*)::int8 AS count FROM shop.items items {collection} {lateral} {where_clause}"));
+        b.push(&format!(" SELECT COUNT(*)::int8 AS count FROM {item_source} {collection} {lateral} {where_clause}"));
         return (b.sql, b.args);
     }
     let limit_p = b.bind_i64(clamp_first(f.first, DEFAULT_LIMIT));
     let offset_p = b.bind_i64(clamp_skip(f.skip));
-    let (from, tail) = if catalog.is_none()
-        && rate.is_none()
-        && !reads_trade
-        && f.search.is_none()
-        && f.sort_by != Some(ItemSortBy::RecentlyListed)
+    let (from, tail, hydrate_offer) = if keyed
+        || (catalog.is_none()
+            && rate.is_none()
+            && !reads_trade
+            && f.search.is_none()
+            && f.sort_by != Some(ItemSortBy::RecentlyListed))
     {
-        // Membership and ordering depend only on items. Resolve the trade
-        // and collection for the page, including its network in tied keys.
+        // Run only the joins that determine membership or order before LIMIT.
+        // The network breaks ties between otherwise identical catalogue keys.
+        let price_sort = catalog.is_some_and(|c| {
+            matches!(
+                c.sort_by,
+                Some(ShopSortBy::Cheapest | ShopSortBy::MostExpensive)
+            )
+        });
+        let needs_offer = reads_trade || price_sort;
+        let collection = if needs_offer || f.search.is_some() {
+            collection_join.as_str()
+        } else {
+            ""
+        };
+        // Carry the winning offer through the page when it already decided
+        // membership or order. The outer projection reads those same columns.
+        let (trade, offer_columns, page_alias, hydrate_offer) = if needs_offer {
+            (
+                trade_lateral.as_str(),
+                ", ut.id, ut.received_asset_type, ut.amount_received, ut.created_at, ut.beneficiary, ut.expires_at, ut.trade_contract",
+                "ut",
+                "",
+            )
+        } else {
+            ("", "", "page", trade_lateral.as_str())
+        };
         let order = format!("{order_by}, items.network ASC");
         (
             format!(
-                "FROM (SELECT items.network, items.contract_address, items.item_id FROM shop.items items \
-                 {where_clause} {order} LIMIT {limit_p} OFFSET {offset_p}) page \
+                "FROM (SELECT items.network, items.contract_address, items.item_id{offer_columns} FROM {item_source} {collection} {trade} \
+                 {where_clause} {order} LIMIT {limit_p} OFFSET {offset_p}) {page_alias} \
                  JOIN shop.items items USING (network, contract_address, item_id)"
             ),
             order,
+            hydrate_offer,
         )
     } else {
         (
             "FROM shop.items items".to_string(),
             format!("{where_clause} {order_by} LIMIT {limit_p} OFFSET {offset_p}"),
+            trade_lateral.as_str(),
         )
     };
     // No `COUNT(*) OVER()`: the window made the planner materialize every
@@ -809,7 +1153,7 @@ pub fn build_items_query(
                  COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) AS first_listed_at, \
                  ut.beneficiary AS trade_beneficiary, ut.expires_at AS trade_expires_at, ut.trade_contract AS trade_contract, \
                  ut.amount_received::text AS trade_price{credits_column} \
-          {from} {collection_join} {trade_lateral} {tail}",
+          {from} {collection_join} {hydrate_offer} {tail}",
         v3 = v3_minter_expr()
     ));
     (b.sql, b.args)
@@ -945,24 +1289,54 @@ async fn run_items(
     let now = read.now.naive_utc();
     let since = super::trades::mirrored_since(&state.settings, now);
     let served = ServedItems::of(state, read);
-    let conn = &mut *read.tx;
+    items_rows(&mut read.tx, f, &served, rate, catalog, now, since).await
+}
+
+/// [`run_items`] on `conn`. Where the open item orders decide the work
+/// ([`reads_winners`]), the winners are read first, once, on the same
+/// snapshot, clock and trades floor as the page and its total.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the read's connection, clock and trades floor, and the request"
+)]
+pub(crate) async fn items_rows(
+    conn: &mut sqlx::PgConnection,
+    f: &ItemFilters,
+    served: &ServedItems,
+    rate: Option<&str>,
+    catalog: Option<&CatalogItemsParams>,
+    now: chrono::NaiveDateTime,
+    since: Option<chrono::NaiveDateTime>,
+) -> Result<(Vec<sqlx::postgres::PgRow>, i64), ApiError> {
     let whole = key_fixed_rows(f).map(|rows| ItemFilters {
         first: Some(rows),
         skip: None,
         ..f.clone()
     });
-    let (sql, args) = build_items_query(
-        whole.as_ref().unwrap_or(f),
-        &served,
+    let page = whole.as_ref().unwrap_or(f);
+    let winners = match rate {
+        Some(rate) if reads_winners(page, Some(rate), catalog, false) => {
+            Some(read_item_winners(&mut *conn, rate, now, since).await?)
+        }
+        _ => None,
+    };
+    let offers = |count_only: bool| match &winners {
+        Some(winners) if reads_winners(f, rate, catalog, count_only) => {
+            ItemOffers::Winners(winners)
+        }
+        _ => ItemOffers::PerItem,
+    };
+    let statement = build_items_query_over(
+        page,
+        served,
         rate,
         catalog,
         now,
         since,
         false,
+        offers(false),
     );
-    let mut rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-        .fetch_all(&mut *conn)
-        .await?;
+    let mut rows = fetch_items(&mut *conn, statement, offers(false)).await?;
     let (limit, offset) = (clamp_first(f.first, DEFAULT_LIMIT), clamp_skip(f.skip));
     let total = if whole.is_some() {
         let total = crate::market::casts::len_i64(rows.len());
@@ -975,10 +1349,12 @@ async fn run_items(
     } else if offset == 0 && crate::market::casts::len_i64(rows.len()) < limit {
         crate::market::casts::len_i64(rows.len())
     } else {
-        let (sql, args) = build_items_query(f, &served, rate, catalog, now, since, true);
-        sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
-            .fetch_one(&mut *conn)
+        let statement =
+            build_items_query_over(f, served, rate, catalog, now, since, true, offers(true));
+        fetch_items(&mut *conn, statement, offers(true))
             .await?
+            .first()
+            .ok_or(sqlx::Error::RowNotFound)?
             .get("count")
     };
     Ok((rows, total))
@@ -1998,6 +2374,204 @@ mod tests {
             credits(format!("{:.18}", 0.1_f64)).await,
             "2",
             "what the float bind charged"
+        );
+    }
+
+    /// Every node of `plan`, and whether it runs again for each row of a
+    /// loop around it: on a Nested Loop's inner side, or in a SubPlan.
+    fn looped_nodes(
+        plan: &serde_json::Value,
+        looped: bool,
+        out: &mut Vec<(serde_json::Value, bool)>,
+    ) {
+        out.push((plan.clone(), looped));
+        let nested = plan["Node Type"] == "Nested Loop";
+        for child in plan["Plans"].as_array().into_iter().flatten() {
+            let relationship = &child["Parent Relationship"];
+            let inner = (nested && relationship == "Inner") || relationship == "SubPlan";
+            looped_nodes(child, looped || inner, out);
+        }
+    }
+
+    /// [`fetch_items`] runs a statement that joins the winners, and only
+    /// that statement, with nested loops off: the setting is back to the
+    /// default after it, for the read's next statement.
+    #[tokio::test]
+    async fn only_the_winners_statements_run_without_nested_loops() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let winners = ItemWinners(std::array::from_fn(|_| Vec::new()));
+        let setting = "SELECT current_setting('enable_nestloop') AS setting";
+        for (offers, during) in [
+            (ItemOffers::PerItem, "on"),
+            (ItemOffers::Winners(&winners), "off"),
+            (ItemOffers::PerItem, "on"),
+        ] {
+            let rows = fetch_items(&mut tx, (setting.to_owned(), Default::default()), offers)
+                .await
+                .unwrap();
+            assert_eq!(rows[0].get::<String, _>("setting"), during);
+            let after: String = sqlx::query_scalar(setting)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(after, "on");
+        }
+    }
+
+    /// With [`NESTED_LOOPS_OFF`], the winners join the grid's page and total
+    /// by hash, in the plan made for their values (the one they get,
+    /// [`ItemOffers::prepared`]) and in a generic plan, which takes them for
+    /// 10 rows: no plan reads a trade, and the winners' scan is never on a
+    /// Nested Loop's inner side, where each item would scan them again.
+    /// Without it, a generic plan does put them there on a page that walks
+    /// an index to its LIMIT. 6,000 items over 60 collections and 700
+    /// winners, analyzed, as a catalogue's shape.
+    #[tokio::test]
+    async fn the_items_grid_joins_its_winners_by_hash() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let address = "'0x' || lpad(to_hex(c), 40, '0')";
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, \
+                 is_approved, is_editable, minters, created_at, updated_at, reviewed_at, mirrored_at) \
+             SELECT 'matic', {address}, 137, 'Collection ' || c, {address}, {address}, \
+                 'urn:decentraland:matic:collections-v2:' || {address}, true, true, false, ARRAY['{minter}'], 0, 0, 0, now() \
+             FROM generate_series(1, 60) c;
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
+                 total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, \
+                 mirrored_at, search_is_collection_approved, search_is_store_minter) \
+             SELECT 'matic', {address}, i, 137, CASE WHEN i % 7 = 0 THEN 'emote_v1' ELSE 'wearable_v2' END, \
+                 'urn:decentraland:matic:collections-v2:' || {address} || ':' || i, {address}, 'common', 0, 10, \
+                 CASE WHEN i % 5 = 0 THEN 0 ELSE 10 END, i * 1000000000000000::numeric, '', \
+                 CASE WHEN i % 3 = 0 THEN 'Red Hat ' ELSE 'Shirt ' END || c || '-' || i, \
+                 CASE WHEN i % 7 = 0 THEN 'dance' ELSE 'hat' END, c * 1000 + i, 0, 0, now(), true, i % 4 = 0 \
+             FROM generate_series(1, 60) c, generate_series(0, 99) i;
+             ANALYZE shop.items; ANALYZE shop.collections;",
+            minter = super::super::listings::offchain_marketplace_v3(137).unwrap().address,
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let value = |column: usize, n: usize| match ITEM_TRADE_COLUMNS[column].0 {
+            "network" => "matic".to_owned(),
+            "contract_address_sent" => format!("0x{:040x}", n % 60 + 1),
+            "item_id" => (n / 60).to_string(),
+            "id" => format!("00000000-0000-4000-8000-{n:012x}"),
+            "received_asset_type" => "2".to_owned(),
+            "amount_received" => format!("{}", 1_000_000_000_000_000_000_u128 + n as u128),
+            "created_at" => "2026-01-01 00:00:00".to_owned(),
+            "expires_at" => "2027-01-01 00:00:00".to_owned(),
+            other => format!("0x{:040x}", other.len()),
+        };
+        let winners = ItemWinners(std::array::from_fn(|column| {
+            (0..700).map(|n| Some(value(column, n))).collect()
+        }));
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 6, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let mut nested_without = Vec::new();
+        for query in [
+            "first=48&sortBy=cheapest",
+            "first=48&category=wearable&sortBy=most_expensive",
+            "first=48&sortBy=newest&isOnSale=false",
+            "first=48&sortBy=name&isOnSale=true",
+            "first=48&sortBy=newest&minPriceCredits=1&maxPriceCredits=500",
+            "first=48&sortBy=newest&maxPrice=5000000000000000000",
+            "first=48&sortBy=newest&minPriceCredits=100000",
+            "first=48&search=hat",
+            "first=48&creator=0x0000000000000000000000000000000000000001&sortBy=cheapest",
+        ] {
+            let raw: Vec<(String, String)> = query
+                .split('&')
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    (k.to_owned(), v.to_owned())
+                })
+                .collect();
+            let f = parse_filters(&raw).unwrap();
+            let catalog = parse_catalog_items_params(&raw);
+            assert!(
+                reads_winners(&f, Some("0.5"), Some(&catalog), false),
+                "{query}"
+            );
+            let counts: &[bool] = if reads_winners(&f, Some("0.5"), Some(&catalog), true) {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for &count_only in counts {
+                for off in [true, false] {
+                    let setting = if off {
+                        NESTED_LOOPS_OFF
+                    } else {
+                        "SET LOCAL enable_nestloop TO DEFAULT"
+                    };
+                    sqlx::query(setting).execute(&mut *tx).await.unwrap();
+                    let (sql, args) = build_items_query_over(
+                        &f,
+                        &ServedItems::mainnets(),
+                        Some("0.5"),
+                        Some(&catalog),
+                        now,
+                        None,
+                        count_only,
+                        ItemOffers::Winners(&winners),
+                    );
+                    // Bound, the values are the plan's: a custom plan, as an
+                    // unnamed statement gets on every request.
+                    let custom: serde_json::Value = sqlx::query_scalar_with(
+                        sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {sql}")),
+                        args,
+                    )
+                    .persistent(false)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                    let generic: serde_json::Value = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                        "EXPLAIN (FORMAT JSON, GENERIC_PLAN) {sql}"
+                    )))
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap()
+                    .get(0);
+                    for (mode, plan) in [("custom", custom), ("generic", generic)] {
+                        let mut nodes = Vec::new();
+                        looped_nodes(&plan[0]["Plan"], false, &mut nodes);
+                        let scans: Vec<_> = nodes
+                            .iter()
+                            .filter(|(node, _)| {
+                                node["Node Type"] == "Function Scan" && node["Alias"] == "winners"
+                            })
+                            .collect();
+                        let what = format!("{mode} plan, count {count_only}: {query}");
+                        assert_eq!(scans.len(), 1, "{what}: {plan:#}");
+                        assert!(
+                            !nodes.iter().any(|(node, _)| node["Relation Name"]
+                                .as_str()
+                                .is_some_and(|r| r.starts_with("trade"))),
+                            "{what}: {plan:#}"
+                        );
+                        if off {
+                            assert!(
+                                !scans[0].1,
+                                "the winners rescanned per item; {what}: {plan:#}"
+                            );
+                        } else if scans[0].1 {
+                            nested_without.push(what);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            !nested_without.is_empty(),
+            "no plan nests the winners with nested loops on: the fixture no longer shows what the setting rules out"
         );
     }
 }
