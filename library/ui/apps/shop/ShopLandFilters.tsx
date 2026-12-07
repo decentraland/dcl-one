@@ -224,8 +224,14 @@ function PriceRange({
   const lowPos = drag.low ?? committedLow
   const highPos = drag.high ?? committedHigh
   // A bound nobody moved shows its own amount, which may sit between two steps of the ladder.
-  const low = drag.low !== undefined ? landSliderPosToPrice(drag.low) : (amount(min) ?? 0)
-  const high = drag.high !== undefined ? landSliderPosToPrice(drag.high) : (amount(max) ?? LAND_PRICE_SLIDER_MAX)
+  let low = drag.low !== undefined ? landSliderPosToPrice(drag.low) : (amount(min) ?? 0)
+  let high = drag.high !== undefined ? landSliderPosToPrice(drag.high) : (amount(max) ?? LAND_PRICE_SLIDER_MAX)
+  // Handles that meet share one step, which stands for both amounts: the one that moved takes the other's exact
+  // amount, so a typed 2,400 maximum and a minimum dragged onto it never send 2,500 to 2,400.
+  if (lowPos >= highPos) {
+    if (drag.high !== undefined && drag.low === undefined) high = low
+    else if (drag.low !== undefined) low = high
+  }
   const commit = () => {
     if (drag.low === undefined && drag.high === undefined) return
     const patch: { minPrice?: string; maxPrice?: string } = {}

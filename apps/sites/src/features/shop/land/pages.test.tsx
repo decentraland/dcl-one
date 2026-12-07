@@ -208,6 +208,22 @@ describe("/shop/lands", () => {
   });
 
   it.each([
+    ["the minimum onto a typed 2,400 maximum", "/shop/lands?maxPrice=2400", "Minimum price", "Maximum price", ["2400", "2400"]],
+    ["the maximum onto a typed 2,600 minimum", "/shop/lands?minPrice=2600", "Maximum price", "Minimum price", ["2600", "2600"]],
+  ])("sends the other bound's exact amount when dragging %s, never an empty range", async (_case, path, moved, still, expected) => {
+    const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
+    await screen.findByText("No LAND matches these filters");
+    const handle = screen.getByRole("slider", { name: moved }) as HTMLInputElement;
+    const other = screen.getByRole("slider", { name: still }) as HTMLInputElement;
+    const reads = nftReads(client).length;
+    fireEvent.change(handle, { target: { value: other.value } });
+    fireEvent.pointerUp(handle);
+    await waitFor(() => expect(nftReads(client).length).toBeGreaterThan(reads));
+    const q = nftReads(client).at(-1)!;
+    expect([q.get("minPrice"), q.get("maxPrice")]).toEqual(expected);
+  });
+
+  it.each([
     ["on Enter", (el: HTMLElement) => fireEvent.keyDown(el, { key: "Enter" })],
     ["on leaving the field", (el: HTMLElement) => fireEvent.blur(el)],
   ])("refuses a negative minimum price %s and shows the committed one again", async (_how, leave) => {
