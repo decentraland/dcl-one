@@ -41,7 +41,7 @@ import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDia
 import { PopupHost, ToastHost, showDialog } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
-import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams } from '@hud-host'
+import { bootMode, hostEntryParams, isNativeHud, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm } from '@hud-host'
 import { FpsMeter } from './features/debug/FpsMeter'
 import { UnderEngineWindow } from './features/engine/UnderEngineWindow'
 import { DebugPanelHost } from './features/debug/DebugPanel'
@@ -127,6 +127,25 @@ const SAMPLE_INTEGRATED_GPU: GpuAdapterInfo = { vendor: 'intel', architecture: '
 // front-end doesn't recognise get an interstitial before anything boots — captured at module
 // scope, from the ENTRY url, so a later history.replaceState can't retire the warning.
 const UNTRUSTED_PARAMS = untrustedLaunchParams({ native: MODE === 'native' })
+// The start-up realm is gated the same way, after one lookup when nothing vouches for it outright
+// (lib/trustedRealm.ts): the catalyst server list, asked once, here, for the entry url's realm.
+const UNTRUSTED_REALM = untrustedLaunchRealm({ native: MODE === 'native' })
+
+/** Whether the entry url's realm may be entered without asking: at once for most, else when the
+ *  server list has answered. */
+function useLaunchRealmTrust(): 'checking' | 'trusted' | 'untrusted' {
+  const [trust, setTrust] = useState<'checking' | 'trusted' | 'untrusted'>(UNTRUSTED_REALM == null ? 'trusted' : 'checking')
+  useEffect(() => {
+    let mounted = true
+    void UNTRUSTED_REALM?.trusted.then((trusted) => {
+      if (mounted) setTrust(trusted ? 'trusted' : 'untrusted')
+    })
+    return () => {
+      mounted = false
+    }
+  }, [])
+  return trust
+}
 const EDITOR = EDITOR_BUILD && MODE === 'engine' && editorOffered(location.hostname, location.search)
 // the ENTRY url: the engine's url sync rewrites it
 const ENTRY_SEARCH = location.search
@@ -184,8 +203,12 @@ export function HudApp(host: HudAppHost): React.JSX.Element {
   // Ahead of every other gate: returning here is what keeps EngineHost unmounted, and EngineHost is
   // what injects boot.js and starts the scene.
   const [trustUntrusted, setTrustUntrusted] = useState(false)
-  if (UNTRUSTED_PARAMS.length > 0 && !trustUntrusted) {
-    return <UntrustedLaunchGate params={UNTRUSTED_PARAMS} onProceed={() => setTrustUntrusted(true)} />
+  const realmTrust = useLaunchRealmTrust()
+  // nothing boots while the realm is looked up: the gate lists every untrusted param at once
+  if (realmTrust === 'checking') return <GateChecking />
+  const untrusted = realmTrust === 'untrusted' && UNTRUSTED_REALM != null ? [...UNTRUSTED_PARAMS, UNTRUSTED_REALM.param] : UNTRUSTED_PARAMS
+  if (untrusted.length > 0 && !trustUntrusted) {
+    return <UntrustedLaunchGate params={untrusted} onProceed={() => setTrustUntrusted(true)} />
   }
   if (GATE_REASON) return <MobileGate reason={GATE_REASON} />
   if (gpu.state === 'checking') return <GateChecking />

@@ -8,6 +8,7 @@ const { exitApplication, setNativeQuit } = await import('../features/gate/exitAp
 afterEach(() => {
   native = false
   setNativeQuit(null)
+  delete (window as { cef?: unknown }).cef
   vi.restoreAllMocks()
 })
 
@@ -22,7 +23,19 @@ describe('exitApplication', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
-  it('does nothing on the desktop before the session wired the engine in', () => {
+  it('asks the engine itself on the desktop before the session wired it in, as the launch gate does', () => {
+    native = true
+    const emit = vi.fn()
+    ;(window as { cef?: unknown }).cef = { emit, listen: vi.fn() }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const close = vi.spyOn(window, 'close').mockImplementation(() => undefined)
+    exitApplication()
+    expect(emit.mock.calls).toEqual([[{ to: 'engine', kind: 'quit' }]])
+    expect(warn).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it('does nothing on the desktop with no session and no engine transport', () => {
     native = true
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const close = vi.spyOn(window, 'close').mockImplementation(() => undefined)

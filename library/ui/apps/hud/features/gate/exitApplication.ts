@@ -1,7 +1,9 @@
-// Leave the Explorer. On the desktop the engine quits. A tab the user opened themselves can't be
+// Leave the Explorer. On the desktop the engine quits: through the session when there is one, else
+// asked directly, since the launch gate is up before any session. A tab the user opened themselves can't be
 // closed by script, so send them somewhere safe instead: the host's fixed exit, never an address a
 // link chose. Inside the shell, the shell does it: from here it would only navigate the app's
 // iframe.
+import { cefQuit } from '@explorer-core/lib/cefNativeBridge'
 import { inShell, postToShell } from '@explorer-core/lib/shell'
 import { exitUrl, isNativeHud } from '@hud-host'
 
@@ -14,7 +16,7 @@ export function setNativeQuit(quit: (() => void) | null): void {
 export function exitApplication(): void {
   if (isNativeHud()) {
     if (nativeQuit != null) nativeQuit()
-    else console.warn('[exit] no engine to quit yet')
+    else if (!cefQuit()) console.warn('[exit] no engine to quit yet')
     return
   }
   if (inShell) return postToShell({ type: 'bevy-shell:exit' })

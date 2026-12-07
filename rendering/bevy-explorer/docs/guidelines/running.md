@@ -26,6 +26,16 @@ to `~/.local/share/cef` at runtime; on Linux the loader needs `LD_LIBRARY_PATH` 
 `source/readme.md`), and on Windows the desktop workflow's staging shows what CEF needs; there
 `CEF_PATH` takes a Windows path, and `just` runs from Git Bash (see [Platforms](platforms.md#native)).
 
+A `--realm` (or a `--deep-link`'s realm) that is not Decentraland's or the deployment's own asks
+first: the client holds the world on the home realm and the HUD shows its launch gate, where
+Continue travels to the realm and Exit quits. Trusted without asking: a world name, loopback, the
+three named `decentraland.org` hosts and any https host under `decentraland.zone`, a host under a
+custom `--base-domain`, and the realm provider, worlds server and catalyst the client resolved
+(`common::trusted_realm`); the HUD also looks the realm up in the catalyst server list before it
+asks. `--preview` and `--editor` never ask, and neither does a run with nobody to answer
+(`--autopilot`, `--testing`, `--system-scene`). The web page applies the same rule to `?realm=`
+before the engine loads, with no exemption a link could set.
+
 For an isolated native session, set `DCL_PROFILE_DIR` to an absolute directory before launching.
 Config, logs and content cache use that directory instead of the OS profile. Temporary
 embedded-browser data continues to use the process's temporary directory. Relative or empty
@@ -594,7 +604,9 @@ State, in every build:
   owner's, or absent) lands in `lastError`. The E2E capture scenario restores with it.
 - `/open_deep_link <url>` (standalone): applies a `decentraland://` place link (realm, position)
   as `--deep-link` does at launch, and answers once the realm or the teleport is set. Sign-in links
-  are not handled.
+  are not handled. A realm the launch would have asked about is refused, with the reason: a
+  running client has nothing to ask a link with. That covers every catalyst but the client's own,
+  since the command does not read the server list.
 
 - `/tree_wind [true|false]`: whether the landscape's trees, bushes, grass, flowers and reeds sway
   in the wind. Still, they stand in their rest pose, so two frames of them agree whenever they
@@ -842,7 +854,8 @@ of the contract.
 
 - **Out-of-bounds culling can't be tested against localhost.** A loopback realm forces
   show-out-of-bounds on regardless of `--preview`. Point the client at the same preview server
-  by LAN address, `--realm http://$(ipconfig getifaddr en0):<port>`. Colliders follow the same
+  by LAN address, `--realm http://$(ipconfig getifaddr en0):<port>`, and continue past the launch
+  gate, which asks about a LAN address. Colliders follow the same
   switch: a run that shows out-of-bounds geometry keeps its colliders on, and any other run turns
   off a collider that leaves the bounds and counts it in the debug panel's Scene Content section,
   and cuts collider queries to the space each scene is drawn in.

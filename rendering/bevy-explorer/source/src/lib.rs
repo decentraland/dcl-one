@@ -208,6 +208,28 @@ impl DecentralandAppConfig {
             .unwrap_or_else(|| self.app_config.home_realm())
     }
 
+    /// Whether the launch's realm waits for the player's word: the HUD's launch gate asks before
+    /// the engine enters a realm that is not Decentraland's or this deployment's own
+    /// ([`DecentralandArguments::realm_awaits_consent`]). Only where the react HUD runs: it is
+    /// what asks.
+    pub fn realm_awaits_consent(&self) -> bool {
+        cfg!(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))
+            && self
+                .arguments
+                .realm_awaits_consent(common::trusted_realm::is_trusted_for_session)
+    }
+
+    /// The realm the engine starts on: [`Self::boot_server`], unless that one waits for consent.
+    /// Then it is the home realm, with the world held, and nothing is asked of the launch's realm
+    /// until the HUD travels there.
+    pub fn starting_realm(&self) -> String {
+        if self.realm_awaits_consent() {
+            self.app_config.home_realm()
+        } else {
+            self.boot_server()
+        }
+    }
+
     /// The parcel the player spawns at: an explicit --position, else the home parcel.
     /// Same contract as [`Self::boot_server`].
     pub fn boot_location(&self) -> IVec2 {
@@ -359,6 +381,26 @@ impl DecentralandArguments {
         self.testing || self.test_scenes.is_some()
     }
 
+    /// Whether this launch's realm must be confirmed by the player before the engine enters it:
+    /// an explicit realm (`--realm`, or a
+    /// `--deep-link`'s, which is how a link reaches a launch) that `trusted` does not vouch for.
+    /// The home realm is the player's own pin and is never asked about. Exempt, as local scene
+    /// development is there: `--preview` and `--editor`. Exempt because nobody could answer and
+    /// the realm comes from the same command line as the flag: `--autopilot`, test mode and a
+    /// launch without the react HUD (`--system-scene`). No link can set any of these
+    /// (`platform::deeplink::parse_place_link`).
+    pub fn realm_awaits_consent(&self, trusted: impl Fn(&str) -> bool) -> bool {
+        let Some(realm) = self.launch.realm.as_deref() else {
+            return false;
+        };
+        self.hud
+            && !self.test_mode()
+            && !self.launch.preview
+            && !self.client.editor
+            && !self.client.autopilot
+            && !trusted(realm)
+    }
+
     /// The super-user ui scene: `--system-scene` / `?systemScene=`, less the `none` opt-out.
     pub fn ui_scene(&self) -> Option<&str> {
         self.client
@@ -444,11 +486,15 @@ impl DecentralandApp {
             let welcome = !decentraland_app_config.app_config.terms_accepted()
                 && !decentraland_app_config.arguments.guest
                 && !autopilot;
-            if (server.is_none() || welcome) && !launch.preview {
+            // a realm that waits for the player's consent holds the world too, on the home realm
+            // (`starting_realm`): the page's launch gate asks, then travels to it or quits
+            let realm_held = decentraland_app_config.realm_awaits_consent();
+            if (server.is_none() || welcome || realm_held) && !launch.preview {
                 app.insert_resource(common::structs::WorldHold);
             }
             app.add_plugins(react_hud_cef::ReactHudCefPlugin {
                 server,
+                realm_held,
                 position: launch.position.clone(),
                 guest: decentraland_app_config.arguments.guest,
                 debug_panel: decentraland_app_config.arguments.debug_panel,
@@ -461,7 +507,7 @@ impl DecentralandApp {
 
         info!("Bevy-Explorer version {}", version);
 
-        let boot_server = map_realm_name(&decentraland_app_config.boot_server());
+        let boot_server = map_realm_name(&decentraland_app_config.starting_realm());
         let boot_location = BootLocation {
             parcel: decentraland_app_config.boot_location(),
             explicit: decentraland_app_config.arguments.location().is_some(),
@@ -1073,7 +1119,7 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
         .build()
         .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
-            starting_realm: Some(map_realm_name(&decentraland_app_config.boot_server())),
+            starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),
             content_server_override: decentraland_app_config
                 .arguments
                 .launch
@@ -1137,7 +1183,7 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         .disable::<bevy::app::PanicHandlerPlugin>()
         .add_before::<AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
-            starting_realm: Some(map_realm_name(&decentraland_app_config.boot_server())),
+            starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),
             content_server_override: decentraland_app_config
                 .arguments
                 .launch
@@ -1179,6 +1225,43 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    /// A launch with the react HUD, as main.rs marks one without `--system-scene`.
+    fn hud_launch(flags: &[&str]) -> DecentralandArguments {
+        let mut arguments = DecentralandArguments::try_parse_from(
+            ["decentra-bevy"].into_iter().chain(flags.iter().copied()),
+        )
+        .unwrap();
+        arguments.hud = true;
+        arguments
+    }
+
+    #[test]
+    fn a_launch_realm_nothing_vouches_for_waits_for_the_player() {
+        let trusted = |realm: &str| realm != "https://realm.example";
+        assert!(hud_launch(&["--realm", "https://realm.example"]).realm_awaits_consent(trusted));
+        assert!(
+            hud_launch(&["--realm", "https://realm.example", "--position", "1,2"])
+                .realm_awaits_consent(trusted)
+        );
+        // a realm the rule trusts, and a launch that names none (the home realm is never asked about)
+        assert!(!hud_launch(&["--realm", "boedo.dcl.eth"]).realm_awaits_consent(trusted));
+        assert!(!hud_launch(&[]).realm_awaits_consent(|_| false));
+        assert!(!hud_launch(&["--position", "1,2"]).realm_awaits_consent(|_| false));
+    }
+
+    #[test]
+    fn local_development_and_runs_with_nobody_to_ask_are_not_held() {
+        let never = |_: &str| false;
+        for flag in ["--preview", "--editor", "--autopilot", "--testing"] {
+            let arguments = hud_launch(&["--realm", "https://realm.example", flag]);
+            assert!(!arguments.realm_awaits_consent(never), "{flag}");
+        }
+        // no react HUD (an explicit --system-scene): nothing could show the question
+        let mut no_hud = hud_launch(&["--realm", "https://realm.example"]);
+        no_hud.hud = false;
+        assert!(!no_hud.realm_awaits_consent(never));
+    }
 
     #[test]
     fn the_settings_flags_hold_for_the_run_and_are_never_saved() {

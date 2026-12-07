@@ -4,12 +4,15 @@
 // scene, this app trusts its bundled bridge scene and Decentraland's own deployments.
 
 import { SERVICES, type ServiceDef } from '@explorer-core/engine/generated'
-import { BASE_DOMAIN, GATEWAY, hostBaseDomain, isTrustedBaseDomain, normaliseServiceUrl } from './baseDomain'
+import { BASE_DOMAIN, GATEWAY, hostBaseDomain, isTrustedBaseDomain, normaliseServiceUrl, serviceUrl } from './baseDomain'
 import { bootMode } from './bootMode'
 import { isTrustedSystemScene } from './systemScene'
 import { webParam } from '@explorer-core/lib/webParams'
 import { gatewayLaunchValue, gatewayLaunchWarning, isTrustedGatewayLaunchValue } from '@explorer-core/lib/gateway'
 import type { UntrustedParam } from '@explorer-core/hostContract'
+import { launchRealmTrust, REALM_HELD_PARAM, type PendingRealmTrust } from '@explorer-core/lib/trustedRealm'
+import { entryRealm } from './entryParams'
+import { PAGE_DIR } from './publicUrl'
 
 export type { UntrustedParam }
 
@@ -123,4 +126,24 @@ export function untrustedLaunchParams({ native }: { native: boolean }): Untruste
     out.push({ name, value, warning: gate.warning })
   }
   return out
+}
+
+// The start-up realm (`realm`, or `world` as a name): the one gate that may need a lookup, so it is
+// apart from the table above. The rule is in lib/trustedRealm.ts: world names,
+// loopback, Decentraland's named hosts, the session's own base domain and services pass at once;
+// anything else is asked of the catalyst server list, and the gate shows it when the list does not
+// name it. `preview` and `editor` do not exempt a realm here: a link can set them. The scene
+// editor's own preview realm needs no exemption: the service worker serves it under this page
+// (deploy/web/PREVIEW_REALM.md), out of what the editor stored in this browser. On native the
+// engine decides whether there is a question at all (its `--preview` and `--editor` are the user's
+// own flags): it holds the world and says so with `realmHeld`.
+const REALM_SERVICES = ['realmProvider', 'worldsServer', 'catalyst']
+export function untrustedLaunchRealm({ native }: { native: boolean }): PendingRealmTrust | null {
+  const q = new URLSearchParams(location.search)
+  if (native && q.get(REALM_HELD_PARAM) !== '1') return null
+  return launchRealmTrust(
+    entryRealm(q),
+    { baseDomain: BASE_DOMAIN, customBaseDomain: hostBaseDomain(BASE_DOMAIN) == null, services: [...REALM_SERVICES.map(serviceUrl), `${PAGE_DIR}preview`] },
+    `${serviceUrl('catalyst')}/lambdas/contracts/servers`
+  )
 }
