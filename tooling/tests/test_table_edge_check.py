@@ -22,6 +22,9 @@ social = ["content.deployments"]
 '''
 CARGO = '[package]\nname = "x"\n'
 LAYERS = '[layers]\ncontent = 6\nworlds = 9\nsocial = 10\n'
+NO_REASON = ('docs/table-edges.toml: {} reaches tables, or runs in its writes the functions, of a module that is not '
+             'below it in docs/module-layers.toml; invert it through a trait the lower module owns, or give its reason '
+             'under [upward]')
 
 
 def write(root, rel, text):
@@ -42,8 +45,8 @@ def tree(root, manifest=MANIFEST):
           'fn f() { q("SELECT id FROM content.deployments WHERE id = $1"); q("SELECT 1 FROM social.communities"); }\n')
 
 
-def messages(root, layers=False):
-    """The check's messages; those of the layer rule only when `layers` is set."""
+def messages(root, layers=True):
+    """The check's messages; without those of the layer rule when `layers` is unset."""
     return [line for line in check.problems(root)[0]
             if layers or ('[upward]' not in line and 'module-layers.toml' not in line)]
 
@@ -63,7 +66,7 @@ class TableEdgeTest(unittest.TestCase):
                   'fn f() {\n    q(r#"\n        UPDATE social.notifications SET id = $1"#);\n}\n')
             write(root, 'services/catalyst/content/src/queries/counts.sql',
                   '-- social.communities in a comment\nSELECT * FROM worlds.scene_counts\n')
-            self.assertEqual(messages(root), [
+            self.assertEqual(messages(root, layers=False), [
                 'services/catalyst/content/src/queries/counts.sql:2: content reaches worlds.scene_counts, owned by worlds; '
                 "use its owner's interface or list the edge in docs/table-edges.toml",
                 'services/catalyst/worlds/src/policy.rs:3: worlds reaches social.notifications, owned by social; '
@@ -115,7 +118,7 @@ mod tests {
 }
 fn f<'a>(x: &'a str) -> (char, &'static str) { ('"', "SELECT 1 FROM social.communities") }
 ''')
-            self.assertEqual([m.split(': ')[0] for m in messages(root)], ['services/catalyst/worlds/src/lib.rs:5'])
+            self.assertEqual([m.split(': ')[0] for m in messages(root, layers=False)], ['services/catalyst/worlds/src/lib.rs:5'])
 
     def test_a_spanning_file_is_left_out_and_must_exist(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,7 +151,7 @@ fn f<'a>(x: &'a str) -> (char, &'static str) { ('"', "SELECT 1 FROM social.commu
             tree(root)
             for name, text in spellings.items():
                 write(root, f'services/catalyst/worlds/src/{name}', text)
-                found = [m.split(': ')[0] for m in messages(root)]
+                found = [m.split(': ')[0] for m in messages(root, layers=False)]
                 self.assertEqual(found, [f'services/catalyst/worlds/src/{name}:1'], name)
                 (root / f'services/catalyst/worlds/src/{name}').unlink()
 
@@ -176,7 +179,7 @@ mod db_cases {
             tree(root)
             write(root, 'services/catalyst/worlds/src/fixture_loader.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
             write(root, 'services/catalyst/worlds/src/fixtures/seed.rs', 'fn f() { q("DELETE FROM social.notifications"); }\n')
-            self.assertEqual([m.split(': ')[0] for m in messages(root)], ['services/catalyst/worlds/src/fixture_loader.rs:1'])
+            self.assertEqual([m.split(': ')[0] for m in messages(root, layers=False)], ['services/catalyst/worlds/src/fixture_loader.rs:1'])
 
     def test_a_table_only_a_release_creates_is_a_table(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,7 +187,7 @@ mod db_cases {
             tree(root)
             write(root, 'schemas/releases/voice.sql', 'CREATE TABLE IF NOT EXISTS social.voice_notices (id uuid);\n')
             write(root, 'services/catalyst/worlds/src/voice.rs', 'fn f() { q("SELECT 1 FROM social.voice_notices"); }\n')
-            self.assertEqual([m.split(': ')[1].split(',')[0] for m in messages(root)], ['worlds reaches social.voice_notices'])
+            self.assertEqual([m.split(': ')[1].split(',')[0] for m in messages(root, layers=False)], ['worlds reaches social.voice_notices'])
 
     def test_a_schema_statement_reaches_for_the_module_that_owns_its_subject(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -200,7 +203,7 @@ END $$ LANGUAGE plpgsql;
 CREATE INDEX scenes_id ON worlds.scenes (id) WHERE id <> 'content.deployments;';
 CREATE VIEW social.deployed AS SELECT id FROM content.deployments;
 """)
-            self.assertEqual(messages(root), [
+            self.assertEqual(messages(root, layers=False), [
                 'schemas/10_worlds.sql:8: worlds reaches content.deployments, owned by content; '
                 "use its owner's interface or list the edge in docs/table-edges.toml",
                 'schemas/10_worlds.sql:5: worlds reaches social.notifications, owned by social; '
@@ -228,7 +231,7 @@ CREATE FUNCTION social.installs() RETURNS text LANGUAGE sql AS $$
     SELECT 'CREATE TRIGGER late BEFORE TRUNCATE ON worlds.scene_counts FOR EACH STATEMENT EXECUTE FUNCTION social.guard()'
 $$;
 """)
-            self.assertEqual(messages(root), [
+            self.assertEqual(messages(root, layers=False), [
                 # The DDL a function installs a trigger from is also that function's SQL.
                 'schemas/40_social.sql:6: social reaches worlds.scene_counts, owned by worlds; '
                 "use its owner's interface or list the edge in docs/table-edges.toml",
@@ -246,10 +249,8 @@ $$;
             tree(root, manifest + '[upward]\n"worlds -> social" = "reads: membership"\n"social -> worlds" = "gone"\n')
             for crate in ('worlds', 'content'):
                 write(root, f'services/catalyst/{crate}/src/policy.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
-            self.assertEqual(messages(root, layers=True), [
-                'docs/table-edges.toml: content -> social reaches tables of a module that is not below it in '
-                'docs/module-layers.toml; invert it through a trait the lower module owns, or give its reason '
-                'under [upward]',
+            self.assertEqual(messages(root), [
+                NO_REASON.format('content -> social'),
                 'docs/table-edges.toml: [upward] social -> worlds is no edge against the layers any more; remove it'])
 
     def test_the_root_crate_is_above_every_module_and_a_module_needs_a_layer(self):
@@ -259,7 +260,52 @@ $$;
             write(root, 'services/catalyst/src/serve.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
             write(root, 'services/catalyst/builder/Cargo.toml', CARGO)
             write(root, 'services/catalyst/builder/src/lib.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
-            self.assertEqual(messages(root, layers=True), ['docs/module-layers.toml: builder has no layer'])
+            self.assertEqual(messages(root), ['docs/module-layers.toml: builder has no layer'])
+
+    def test_a_schema_without_an_owner_is_reported_beside_the_layer_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            write(root, 'schemas/50_newarea.sql', 'CREATE TABLE newarea.things (id bigint);\n')
+            write(root, 'services/catalyst/worlds/src/things.rs', 'fn f() { q("SELECT 1 FROM newarea.things"); }\n')
+            self.assertEqual(messages(root), ['docs/table-edges.toml: schema newarea has no owner in [schemas]'])
+
+    def test_a_reason_is_text_and_its_key_is_a_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = MANIFEST + 'worlds = ["social.communities"]\ncontent = ["social.communities"]\n'
+            tree(root, manifest + '[upward]\n"worlds -> social" = " "\n"content  -> social" = "reads"\n')
+            for crate in ('worlds', 'content'):
+                write(root, f'services/catalyst/{crate}/src/policy.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
+            self.assertEqual(messages(root), [
+                'docs/table-edges.toml: [upward] "content  -> social" is not written `module -> owner`',
+                NO_REASON.format('content -> social'),
+                'docs/table-edges.toml: [upward] worlds -> social has no reason'])
+
+    def test_a_schema_function_and_a_trigger_go_against_the_layers_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = MANIFEST + 'content = ["social.communities"]\n[triggers]\n"worlds.scene_counts" = ["social.note"]\n'
+            tree(root, manifest)
+            write(root, 'schemas/40_social.sql', """CREATE FUNCTION content.members() RETURNS bigint LANGUAGE sql AS
+    'SELECT count(*) FROM social.communities';
+CREATE TRIGGER note AFTER INSERT ON worlds.scene_counts FOR EACH ROW EXECUTE FUNCTION social.note();
+CREATE TRIGGER down AFTER INSERT ON social.communities FOR EACH ROW EXECUTE FUNCTION content.members();
+""")
+            self.assertEqual(messages(root), [
+                'schemas/40_social.sql:4: a trigger on social.communities, owned by social, runs content.members, '
+                'owned by content; list it under [triggers] in docs/table-edges.toml',
+                NO_REASON.format('content -> social'),
+                NO_REASON.format('worlds -> social')])
+
+    def test_a_layer_named_with_a_hyphen_places_its_crate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root, MANIFEST + 'land_authz = ["content.deployments"]\n')
+            write(root, 'docs/module-layers.toml', LAYERS + 'land-authz = 7\n')
+            write(root, 'services/catalyst/land-authz/Cargo.toml', CARGO)
+            write(root, 'services/catalyst/land-authz/src/lib.rs', 'fn f() { q("SELECT 1 FROM content.deployments"); }\n')
+            self.assertEqual(messages(root), [])
 
 
 if __name__ == '__main__':

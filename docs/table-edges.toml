@@ -252,12 +252,14 @@ worlds = [
   "social.world_access_rechecks",
 ]
 
-# module -> owner pairs of [edges] that go against docs/module-layers.toml: the owner is
-# not on a lower layer than the module, so the module cannot call it and reaches its
-# tables instead. Each needs its reason here. Three kinds recur: the table lives in the
-# owner's schema but only this module keeps it ("keeps"), the module is the shared write
-# or read path every area uses ("shared path"), or it reads a fact the owner publishes
-# ("reads"). A pair of the first kind is a table in the wrong schema, not a dependency.
+# module -> owner pairs that go against docs/module-layers.toml: the owner is not on a
+# lower layer than the module, so the module cannot call it. The module reaches the
+# owner's tables ([edges]), or its writes run the owner's functions ([triggers], table
+# owner -> function owner). Each pair needs its reason here, naming both when both hold.
+# Three kinds recur for tables: the table lives in the owner's schema but only this module
+# keeps it ("keeps"), the module is the shared write or read path every area uses ("shared
+# path"), or it reads a fact the owner publishes ("reads"). A pair of the first kind is a
+# table in the wrong schema, not a dependency.
 [upward]
 "builder -> shop" = "reads: the Polygon catalogue and its mirror state, for a collection's chain state (AGENTS.md, builder)"
 "chain_index -> shop" = "keeps: the chain indexes write the catalogue, committee, third-party and curation repair tables that shop and builder read"
@@ -266,10 +268,10 @@ worlds = [
 "content -> worlds" = "reads: a legacy thumbnail hash's blob, to serve it from /contents"
 "explore -> root" = "reads: the presence archive's snapshots, for live counts and place visits"
 "explore -> shop" = "reads: a collection item's name and image, for the OpenSea metadata resolver"
-"explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (AGENTS.md, explore)"
+"explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (AGENTS.md, explore); triggers: each write of a local event runs Social's community ranking functions"
 "explore -> worlds" = "reads: world scenes and their identities for place identities, and whether this node hosts a world"
 "jobs -> root" = "keeps: the job lease fence row a fenced transaction checks"
-"land_authz -> shop" = "reads: LAND data names, to rank tokens by name"
+"land_authz -> shop" = "reads: LAND data names, to rank tokens by name; triggers: writes to its right and event tables run Shop's account listing capture, and a truncate of its right, event, estate or cursor table runs Shop's reset guard"
 "message_router -> social" = "reads: a community's members and state, for a packet's audience (AGENTS.md, comms)"
 "price -> shop" = "keeps: the price snapshots, overrides and their audit in the economy schema"
 "shared -> explore" = "shared path: sign-in request relays and the feature-flag reader every area uses"
@@ -279,7 +281,7 @@ worlds = [
 "social -> shop" = "reads: the badge processor's sales, items and index cursors (AGENTS.md, social)"
 "storage -> camera_reel" = "reads: withheld photo hashes, so the blob store refuses to serve them"
 "storage -> content" = "reads: the content deny list, so the blob store refuses to serve it"
-"worlds -> social" = "reads: community members, scene admins and bans for world policy, and the access recheck revision in its scene host"
+"worlds -> social" = "reads and writes: community members, scene admins and bans for world policy, and the access recheck revision its scene host reads and queues"
 
 # table -> the functions of another module that its triggers run. The function's work is
 # part of every write the trigger fires on, in the writer's transaction: its cost and its

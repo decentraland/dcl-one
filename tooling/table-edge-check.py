@@ -6,8 +6,9 @@ crate under services/catalyst outside its tests, or in a statement of the fresh 
 (schemas/NN_*.sql) about one of its own schemas, such as the body of a function it owns.
 A trigger edge is a trigger on a module's table that runs a function another module
 owns. The check fails on an edge the file does not list and on a listed edge the code no
-longer has. It also fails when a module reaches the tables of a module that
-docs/module-layers.toml does not put below it and the file gives that pair no reason.
+longer has. It also fails when a module reaches the tables, or runs in its writes the
+trigger functions, of a module that docs/module-layers.toml does not put below it and the
+file gives that pair no reason.
 
   tooling/table-edge-check.py            check
   tooling/table-edge-check.py --edges    print every edge with the first place that names it
@@ -54,6 +55,8 @@ BRACE = re.compile(r'[{}]')
 NOT_NEWLINE = re.compile(r'[^\n]')
 # Stands for a literal's quotes in the text of a file's string literals.
 EDGE = '\x00'
+# A key of [upward].
+UPWARD_KEY = re.compile(rf'{IDENT} -> {IDENT}')
 # The rest of a dotted name that is the whole of its literal, as an audit action is
 # (`"builder.items.status"`): no SQL, though its first two parts may spell a table.
 DOTTED_TO_EDGE = re.compile(rf'(?:\.{IDENT})+{EDGE}')
@@ -236,13 +239,17 @@ def edges(root, owners, spanning=()):
     return found, triggers, {name.split('.')[0] for name in names}
 
 
-def upward(root, found, owners):
-    """The `module -> owner` pairs of `found` that go against the layers: the owner is not
-    on a lower layer than the module. The root crate links every module, so it is above
-    them all. Also the modules of `found` the layer file does not place."""
+def upward(root, found, triggers, owners):
+    """The `module -> owner` pairs that go against the layers: the second module is not on
+    a lower layer than the first, which reaches its tables (`found`) or whose writes run
+    its functions (`triggers`). The root crate links every module, so it is above them
+    all. Also the modules of those pairs the layer file does not place."""
     layers = tomllib.loads((root / LAYERS).read_text(encoding='utf-8')).get('layers', {})
-    layers = {**layers, ROOT_MODULE: max(layers.values(), default=0) + 1}
-    pairs = {(module, owners[table.split('.')[0]]) for module, table in found}
+    layers = {name.replace('-', '_'): layer for name, layer in layers.items()}
+    layers[ROOT_MODULE] = max(layers.values(), default=0) + 1
+    schema = lambda name: name.split('.')[0]
+    pairs = {(module, owners[schema(table)]) for module, table in found if schema(table) in owners}
+    pairs |= {(owners[schema(table)], owners[schema(function)]) for table, function in triggers}
     unplaced = sorted({module for pair in pairs for module in pair} - set(layers))
     return {f'{module} -> {owner}' for module, owner in pairs
             if module in layers and owner in layers and layers[module] <= layers[owner]}, unplaced
@@ -273,14 +280,18 @@ def problems(root):
                        f'owned by {owners[function.split(".")[0]]}; list it under [triggers] in {MANIFEST}')
     for table, function in sorted(listed_triggers - set(triggers)):
         out.append(f'{MANIFEST}: no trigger on {table} runs {function} any more; remove it from [triggers]')
-    against, unplaced = upward(root, found, owners)
+    against, unplaced = upward(root, found, triggers, owners)
     reasons = manifest.get('upward', {})
+    malformed = {pair for pair in reasons if not UPWARD_KEY.fullmatch(pair)}
     out += [f'{LAYERS}: {module} has no layer' for module in unplaced]
-    out += [f'{MANIFEST}: {pair} reaches tables of a module that is not below it in {LAYERS}; '
-            f'invert it through a trait the lower module owns, or give its reason under [upward]'
-            for pair in sorted(against - set(reasons))]
+    out += [f'{MANIFEST}: [upward] "{pair}" is not written `module -> owner`' for pair in sorted(malformed)]
+    out += [f'{MANIFEST}: {pair} reaches tables, or runs in its writes the functions, of a module that is '
+            f'not below it in {LAYERS}; invert it through a trait the lower module owns, or give its '
+            f'reason under [upward]' for pair in sorted(against - set(reasons))]
+    out += [f'{MANIFEST}: [upward] {pair} has no reason' for pair, reason in sorted(reasons.items())
+            if pair in against and not (isinstance(reason, str) and reason.strip())]
     out += [f'{MANIFEST}: [upward] {pair} is no edge against the layers any more; remove it'
-            for pair in sorted(set(reasons) - against)]
+            for pair in sorted(set(reasons) - against - malformed)]
     return out, found, triggers
 
 
