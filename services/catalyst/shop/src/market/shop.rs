@@ -36,7 +36,10 @@ pub use queries::{
     build_related_items_sql, build_shop_listings_sql, build_unified_items_offers_sql,
     build_unified_items_sql, build_unified_listings_sql,
 };
-pub(crate) use queries::{TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, store_items_predicate};
+pub(crate) use queries::{
+    TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, item_offer_cursor_cte_sql, store_items_predicate,
+    stored_trade_served_sql,
+};
 #[cfg(test)]
 use queries::{
     id_contracts, named_contracts, related_rarity_sort_key, unified_branch, unified_selection,

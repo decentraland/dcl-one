@@ -1,5 +1,43 @@
 # Measured query workloads
 
+## Read route statement bound (2026-12-07)
+
+Every statement a market read route runs is bounded at min(10 s, the time the request has left), on every connection the route takes (DATABASE.md, "Read request statement bound").
+
+**Series.**
+
+- `dcl_read_statements_cancelled_total{route, statement, reason}` counts **read requests with at least one cancelled statement** (SQLSTATE 57014).
+  - A request cut twice counts once, under its first cancelled statement. That keeps it comparable with the requests counted below.
+  - `route` is the matched template, as in `dcl_http_requests_total`.
+  - `statement` is a fixed name, or `unnamed`. The names: `profiles.tokens_v2`, `profiles.tokens_v1`, `names.owned`, `names.owned_many`, `names.owned_for_profiles`, `names.holders`, `nfts.total`, `nfts.page`, `catalogue.gate`, `publications.current`, `indexes.status` (the reads of `/v1/indexes`).
+  - `reason` is `statement_bound`.
+- `dcl_read_requests_total{route}` counts the requests served inside a read scope: the denominator of the cut ratio. It holds the same population as the counter above. `dcl_http_requests_total` also counts write POSTs on templates a GET shares.
+- One warn line per counted request: `read statement cancelled`, with `route`, `statement`, `reason`, `elapsed_ms` (since the request started), `bound_ms` (the session bound the request's last acquire set) and `request_id`. No SQL and no parameters.
+- Read responses echo `x-request-id`: the client's when it is 1 to 64 letters, digits and dashes, else `cf-ray`, else a generated id.
+
+**Before,** on the dev deployment's `pg_stat_statements` (reset 2026-10-19, read 2026-12-07 14:27Z, role `catalyst`). These are the statements read routes ran past about 5 s:
+
+| Statement | Read routes | Calls | Mean | Max (since) | Bound before |
+| --- | --- | ---: | ---: | ---: | --- |
+| Profile ownership, v2 items | profiles, outfits, explorer and owner wearables and emotes | 26,008 | 235 ms | 45.8 s (11-24) | 60 s (pool) |
+| Profile ownership, v1 items | same | 18,860 | 109 ms | 24.5 s (11-24) | 60 s (pool) |
+| Owned NAMEs | the NAME routes, the profiles' names | 26,079 | 42 ms | 8.8 s (11-24) | 60 s (pool) |
+| Weighted neighbours | `/v3/catalog/suggested` | 298 | 180 ms | 8.9 s (12-03) | 10 s (transaction) |
+| Unified trades listings | `/v3/catalog/{shop,legacy,unified}`, items by keys | 322–8,794 | 184–508 ms | 5.2–7.1 s | 10 s (transaction) |
+
+- **The three 11-24 maxima belong to SQL shapes since replaced.** The profile ownership reads now start from an owner-first index (#3628, 12-06), and owners' NAMEs come through the owner items index (#3663, 12-07). On 12-07 the replacements read:
+  - v2 ownership: 148 calls, mean 19 ms, max 511 ms;
+  - owned NAMEs: 1,300 calls, mean 19 ms, max 856 ms.
+
+  The v1 replacement had no calls yet. The old shapes had none all day.
+- **pgss gives no distribution,** so how many calls passed 10 s before is unknown.
+- **One unified items page completed in 23.2 s** although both of its route callers bound it at 10 s. The only caller with a longer bound is the 5-minute fixture measurement tool. `application_name` tells them apart from now on.
+
+**To measure after the deploy:**
+- `sum by (route) (rate(dcl_read_statements_cancelled_total[1h])) / sum by (route) (rate(dcl_read_requests_total[1h]))`, per route;
+- the warn lines' `statement` and `elapsed_ms`;
+- the calls of the hook's two utility statements in `pg_stat_statements`, one per acquire.
+
 ## Community ranking event reads (2026-12-06)
 
 The `community-ranking-events` job, every minute.
@@ -2886,3 +2924,33 @@ drain.
   scan on `content.deployments`, and the chain read's mean is under 0.8 s.
 - The slow first calls after a deploy no longer line up with a whole-table
   pass.
+
+## Items grid winners from the stored offers (2026-12-07)
+
+`/v3/catalog/items`' winners read from `shop.item_offer` (W′) instead of the live item orders (W), on the development deployment (PostgreSQL 18.6), read-only and warm, rate 0.1, one `REPEATABLE READ` snapshot. Listing-legs reads were off, as the deployment runs: W's rendered text equals the deployment's own statement in `pg_stat_statements`, whose mean over 295 calls was 60.7 ms with the same 24,446 buffers. The store held 4,831 offers (293 pages), 685 of them item orders over 685 items; 2,324 of 12,594 items were sold out, and 8 of them had an open item order.
+
+**Same winners.** W′ returned 685 rows; W returned 693. W less the 8 sold-out items' winners is W′, row for row.
+
+| Statement | Time | Shared buffers |
+| --- | ---: | ---: |
+| W (live item orders), custom and generic plans | 59 ms | 24,446 |
+| W′ (stored offers), custom plan | 7.3 ms | 3,028 |
+| W′, generic plan | 7.6 ms | 3,028 |
+| The live winners of a page's 100 sold-out keys, custom plan | 6.2 ms | 715 |
+| The same, generic plan | 2.7 ms | 872 |
+| The live winners of 1,000 sold-out keys, custom plan | 13.5 ms | 3,553 |
+| The same, generic plan | 10.1 ms | 4,813 |
+| The rows read again: the 8 sold-out keys with a live winner | 0.8 ms | 62 |
+| For comparison, reading all 100 / 1,000 sold-out rows again | 18 / 161 ms | 700 / 7,000 |
+
+The live winners of the sold-out keys plan in 7–9 ms. Their first run read 300 blocks from disk at 1,000 keys and took 188 ms.
+
+**Cold.** The shared database can't be emptied, so these are bounds: distinct heap pages counted by `ctid`, index leaves bounded by the probes and the index's size, at the random-read cost measured for W (about 0.33 ms a page).
+- **W′:** a scan of the 298-page store, plus one primary-key probe per item order into `shop.trade_assets` for its beneficiary: 160 distinct heap pages and at most 685 leaves of the 806-page index. That's about 0.3 s.
+- **The live winners of the sold-out keys:** a scan of `shop.trade_assets_item` (46 pages), then the matching orders' trades, assets and collections:
+  - 100 keys: at most about 340 pages, 0.11 s;
+  - 1,000 keys: at most about 1,460 pages under the custom plan (0.48 s) and 1,070 under the generic plan (0.35 s).
+- **The rows read again:** at most 62 pages here. Reading all 1,000 sold-out rows again would have added 644 + 466 heap pages and their leaves.
+- **A request sent live** (`mana_price`, a gate clause) pays W. W reads the same tables as the cold bound in "Items grid winners (2026-12-07)", less `trade_chain_state`, which only the listing-legs reads use: about 1.5–1.75 s cold once the grouped reads no longer keep its pages cached.
+
+**After the flip:** `catalyst_shop_item_winners_reads_total{path}` gives the share of winners' reads served by the offers. Its denominator is only the requests that read winners. Bracket the grid's price sorts and not-for-sale pages, and report the latency of the requests that fell back.

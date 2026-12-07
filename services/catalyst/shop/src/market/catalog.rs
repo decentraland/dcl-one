@@ -2906,7 +2906,7 @@ fn row_to_item(r: &sqlx::postgres::PgRow) -> CatalogItem {
 
 fn catalog_page_error(e: sqlx::Error) -> Response {
     tracing::error!(error = ?e, "catalog query failed");
-    if super::nft_reads::cancelled(&e) {
+    if crate::db::read_scope::observe(&e) {
         super::nft_reads::timed_out()
     } else {
         ApiError::bad_request("Couldn't fetch the catalog with the filters provided")

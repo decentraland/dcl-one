@@ -1649,6 +1649,66 @@ neither; the presence collector owns them.
   `POST /api/places` reaches that order, over at most 100 ids, so no index
   serves it.
 
+## Read request statement bound
+
+Every pool `connect_pool` builds runs one statement on each acquire, in place
+of sqlx's liveness ping (`catalyst_db::read_scope`). A connection that fails
+it is closed and replaced, as one that failed the ping was.
+
+- **Inside a read scope:** the market's GET and HEAD routes and its POST
+  routes that only read (the lambdas profiles, the signature check, the
+  historical holdings reads, the profile faces). The connection gets two
+  session settings:
+  - `statement_timeout` = min(10 s, the time the request has left before the
+    node's request timeout), never under 100 ms;
+  - `application_name` = `read <route template>`. The longest template fits
+    whole in Postgres's 63 bytes.
+
+  A connection the pool opens inside a scope gets the same settings when it
+  connects.
+- **Outside a scope:** `RESET statement_timeout; RESET application_name`.
+  These go back to the values the pool connected with (60 s, or 5 s on the
+  message router's pool), so jobs and writers run as before.
+- **Transaction-local bounds still win,** shorter or longer: `SET LOCAL`, and
+  `set_config(…, true)`. `nft_reads::set_read_timeout` takes min(10 s, time
+  left), so it never lengthens the request's bound. `limit_statement_to`,
+  the 2.5 s picks bound and the 5 s top-owners bound stay shorter.
+- **A dropped request's statement runs until its bound.** On release, sqlx
+  drains the statement and, on the cancel error, closes the connection. The
+  next acquire opens a new one.
+- **The bound is set per acquire.** A connection held across several
+  statements keeps the bound it was acquired with. A statement it starts
+  later can run past the request's deadline by up to that bound.
+- **`application_name` marks the request scope, not read-only work.** A read
+  route can write through a read-through component. Never use `read …` to
+  leave backends out of a writer horizon, such as the content pointer-changes
+  read horizon's.
+- **Cuts:** a statement cancelled under a scope (SQLSTATE 57014) answers the
+  statement bound's 503, and the request counts once in
+  `dcl_read_statements_cancelled_total` (METRICS.md). A route that degrades a
+  failed read keeps its answer, and the cut still counts: a `/v1/indexes`
+  field read as null, an index read as not ready, the lambdas profile's 404.
+- **`pg_stat_statements` gains two utility statements with top call counts:**
+  the hook's `set_config` pair, and the `RESET`.
+
+What keeps it sound, each rule guarded:
+
+- **A session-level `SET` of `statement_timeout` or `application_name` only
+  on a connection taken out of the pool (`detach`).** Today these are the job
+  lease and `build_concurrently`. Elsewhere the next acquire would reset it,
+  or a request's value would outlive the request. The census test
+  `only_detached_connections_set_a_session_bound_or_name` lists them.
+- **Never `Pool::try_acquire`.** It skips `before_acquire`, so the connection
+  would keep the last scope's bound, or miss its own. `clippy.toml` refuses
+  it.
+- **A connection detached inside a scope keeps that scope's bound for life.**
+- **A task spawned on a read path goes through `read_scope::spawn`,** or it
+  runs at the pool's own bound.
+- **Every point that turns a `sqlx::Error` into an answer, or drops it, calls
+  `read_scope::observe`** (or reads through `read_scope::named`), or the cut
+  is not counted and a 500 is not turned into the 503. No market code matches
+  `57014` itself outside the job-side retries; a test holds that list.
+
 ## Measurement and acceptance
 
 Use read-only PostgreSQL catalogue and statistics queries through psql for a
@@ -8718,6 +8778,48 @@ builder (`market::items::build_items_query`).
     statement starts `WITH unified_trade_cursors` and selects
     `DISTINCT ON (lower(u.network)`.
   - **Measurements:** [Items grid winners (2026-12-07)](METRICS.md#items-grid-winners-2026-12-07).
+- **The winners from the stored item offers:** while `ITEM_OFFER_READS`
+  serves, the winners come from `shop.item_offer`, on the read's snapshot,
+  when the grouped reads' gate (`item_offer::gate`) passes on it
+  (`items::winners_from_offers`).
+  - **What W′ reads:** the stored item orders through the stored branch's
+    read-time clauses (`shop::stored_trade_served_sql`, one spelling for
+    both readers). Each takes its beneficiary from its received asset
+    (`shop.trade_assets` by key, since the store doesn't keep it). The keys
+    the gate takes live are read as the live winners read them, restricted
+    to those keys. Then the same `DISTINCT ON` and order.
+  - **Sold-out items:** the store holds an item order only while its item
+    has supply (`TRADE_ITEM_AVAILABLE`), so W′ has no winner for a sold-out
+    item. No predicate or order the stored winners serve depends on one:
+    each requires `items.available > 0`. The live winners of the page's
+    sold-out keys are read by those keys, and the rows that have one are
+    read again, by their exact keys, over them. A sold-out row without a
+    live winner has none under either read, so it stays as the page read
+    it.
+  - **Read live:** a request with a MANA `minPrice` or `maxPrice` takes the
+    live winners. Those filters keep an item by its open order whatever its
+    supply.
+  - **Metrics:** `catalyst_shop_item_winners_reads_total{path}` counts each
+    winners' read: `offers`, the gate's clause that sent it live, `off`, or
+    `mana_price`. Its denominator is the requests that read winners.
+  - **Known limit:** W′ reads `shop.item_offer` whole, since no index leads
+    with its type. One key probe per stored item order goes to
+    `shop.trade_assets`.
+    - **Warm:** on the development deployment (2026-12-07), 4,831 offers in
+      293 pages, 685 of them item orders: 3,028 buffers, 7 ms, custom and
+      generic plans alike. The probe's rows span 160 heap pages.
+    - **Cold:** at most the 298-page scan plus about 845 random pages (the
+      probe's 160 heap pages and its index leaves), about 0.3 s.
+    - **The sold-out rows' second read:** the live winners of the page's
+      sold-out keys, proportional to them: 3–6 ms for 100 keys and
+      10–14 ms for 1,000 (generic and custom plans, listing-legs reads
+      off), at most about 340 and 1,460 pages cold (0.11 s and 0.48 s).
+      Only the rows with a live winner are read again: 8 of 2,324 sold-out
+      items had one, 0.8 ms.
+    - **A read sent live** (`mana_price`, or a gate clause) pays the live
+      winners (24,446 buffers, 59 ms warm). Cold, with the grouped reads
+      serving from the offers too, nothing keeps those pages cached: about
+      1.5–1.75 s.
 
 Workload of `items_served_idx (search_is_collection_approved, network,
 chain_id, testnet_verified)`:

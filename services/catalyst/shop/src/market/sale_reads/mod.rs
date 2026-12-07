@@ -56,8 +56,7 @@ fn db_error(error: impl Into<anyhow::Error>) -> Response {
     }
     if error
         .downcast_ref::<sqlx::Error>()
-        .and_then(sqlx::Error::as_database_error)
-        .is_some_and(|e| e.code().as_deref() == Some("57014"))
+        .is_some_and(crate::db::read_scope::observe)
     {
         tracing::warn!("published marketplace sales query exceeded its statement timeout");
         return super::nft_reads::timed_out();
