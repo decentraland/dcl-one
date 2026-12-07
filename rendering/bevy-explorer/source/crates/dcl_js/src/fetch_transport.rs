@@ -7,8 +7,6 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use bevy::prelude::debug;
-
-use crate::http::{HttpRequest, HttpResponse};
 use http::{
     header::{ACCEPT_ENCODING, CONTENT_LENGTH, HOST, RANGE},
     HeaderName, HeaderValue, Method,
@@ -67,20 +65,19 @@ pub fn scene_request(
     Ok((request, range_request))
 }
 
-/// A response's whole body, within the server's caps. Its errors name `url`, if given.
+/// A response's whole body, within the server's caps.
 pub async fn read_body(
     mut res: reqwest::Response,
     is_server: bool,
     range_request: bool,
-    url: Option<&str>,
+    url: &str,
 ) -> Result<bytes::Bytes, anyhow::Error> {
-    let url = url.map(|url| format!(" ({url})")).unwrap_or_default();
     let content_length = res.content_length();
     let body_cap = server_body_cap(is_server, range_request);
 
     if let (Some(cap), Some(declared)) = (body_cap, content_length) {
         if declared > cap {
-            anyhow::bail!("response body exceeds {cap} bytes (declared {declared}){url}");
+            anyhow::bail!("response body exceeds {cap} bytes (declared {declared}) ({url})");
         }
     }
 
@@ -92,12 +89,12 @@ pub async fn read_body(
                 Ok(Some(c)) => {
                     total += c.len() as u64;
                     if total > cap {
-                        anyhow::bail!("response body exceeds {cap} bytes{url}");
+                        anyhow::bail!("response body exceeds {cap} bytes ({url})");
                     }
                     collected.extend_from_slice(&c);
                 }
                 Ok(None) => break,
-                Err(err) => return Err(anyhow!("{}{url}", err.without_url())),
+                Err(err) => return Err(anyhow!(err.to_string())),
             }
         }
         collected.freeze()
@@ -105,61 +102,6 @@ pub async fn read_body(
         res.bytes().await?
     };
     Ok(chunk)
-}
-
-/// Sends a permitted request of a scene in a guest, its body already bytes, and buffers the
-/// response whole within the server's caps: what `op_fetch` and `op_fetch_send` do for a
-/// JavaScript scene. `check` is the address check of the request's URL before anything is sent.
-/// Errors name the URL when `names_url`, else none: the caller names the request. The redirect
-/// mode is not the scene's to choose, as it is not for `op_fetch`: the client's policy decides.
-pub async fn send_buffered<Check>(
-    client: &reqwest::Client,
-    request: HttpRequest,
-    is_server: bool,
-    check: impl FnOnce(String) -> Check,
-    names_url: bool,
-) -> Result<HttpResponse, anyhow::Error>
-where
-    Check: std::future::Future<Output = Result<(), anyhow::Error>>,
-{
-    let (builder, range_request) = scene_request(
-        client,
-        &request.method,
-        &request.url,
-        request.headers,
-        request.body.is_some(),
-        None,
-    )?;
-    check(request.url.clone()).await?;
-    let builder = match request.body {
-        Some(body) => builder.body(body),
-        None => builder,
-    };
-    let res = builder.send().await.map_err(|err| match names_url {
-        true => anyhow!(err.to_string()),
-        false => anyhow!(err.without_url().to_string()),
-    })?;
-
-    let status = res.status();
-    // header values are bytes; a JavaScript scene gets them a byte to a character
-    let headers = res
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            let value = value.as_bytes().iter().map(|&byte| byte as char).collect();
-            (name.as_str().to_owned(), value)
-        })
-        .collect();
-    let url = res.url().to_string();
-    let shown = names_url.then_some(request.url.as_str());
-    let body = read_body(res, is_server, range_request, shown).await?;
-    Ok(HttpResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or("").to_owned(),
-        headers,
-        url,
-        body: body.to_vec(),
-    })
 }
 
 /// DNS resolver that only ever hands back public addresses.
@@ -196,16 +138,12 @@ impl reqwest::dns::Resolve for PublicOnlyResolver {
 /// scene) widens this to the local network but never to link-local / metadata. Automatic proxy
 /// settings are ignored because a proxy would resolve and dial outside that resolver.
 pub fn scene_client_builder(allow_private: bool) -> reqwest::ClientBuilder {
-    scene_client_base().dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
-}
-
-/// The settings every scene client shares, before its resolver and redirect policy.
-pub(crate) fn scene_client_base() -> reqwest::ClientBuilder {
     platform::http_client_builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
         .use_native_tls()
         .user_agent(common::util::USER_AGENT)
+        .dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
 }
 
 /// The default client for a scene's own requests. On the authoritative server redirects are
