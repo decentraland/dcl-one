@@ -108,8 +108,8 @@ pub struct SceneUpdates {
     pub sender: TaggedSceneResponseSender,
     // on wasm this is std's mpsc Receiver, which is !Sync; SyncCell only hands it out through &mut
     receiver: SyncCell<SceneResponseReceiver>,
-    /// The reply the scene loop's wait took off the channel (`loop_pacing`, native). A wait
-    /// follows a pass, which received every reply, so there is never a second.
+    /// The reply the scene loop's wait took off the channel (`loop_pacing`, native). Every pass
+    /// takes it before it reads the channel, and a wait follows a pass, so there is never a second.
     pub(crate) stashed: Option<(SceneId, SceneResponse)>,
     pub jobs_in_flight: HashSet<Entity>,
     pub update_deadline: SystemTime,

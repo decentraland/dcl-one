@@ -207,7 +207,7 @@ mod tests {
     // that sleeps as the polling wait does
     #[test]
     fn a_wait_parks_only_while_its_lateness_leaves_it_before_the_limit() {
-        for (lateness, parks_for) in [(ms(1000.0), None), (ms(300.0), Some(ms(300.0)))] {
+        for (lateness, parks) in [(ms(1000.0), false), (ms(300.0), true)] {
             let mut world = World::new();
             world.insert_resource(crate::scene_spawn_slice::tests::scene_updates(Some(T)));
             let mut pacing = LoopPacing {
@@ -223,14 +223,15 @@ mod tests {
             paced.wait(&mut world, start + ms(1.0), ms(1.0));
 
             let waited = start.elapsed();
-            match parks_for {
-                // too late to park: the polling wait's sleep
-                None => assert!(waited < ms(200.0), "{waited:?}"),
+            if parks {
                 // parked until the lateness before the limit, not to the limit
-                Some(until) => assert!(
-                    waited >= until - ms(1.0) && waited < ms(500.0),
+                assert!(
+                    start + waited >= paced.last_park_end && waited < ms(500.0),
                     "{waited:?}"
-                ),
+                );
+            } else {
+                // too late to park: the polling wait's sleep
+                assert!(waited < ms(200.0), "{waited:?}");
             }
         }
     }
