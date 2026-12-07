@@ -100,7 +100,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark' | 'semiTransparent'
+  variant?: 'light' | 'dark' | 'secondary'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -537,10 +537,10 @@ export const formEntries: GalleryEntry[] = [
         render: () => <SingleDropdownDemo initial="ethereum" variant="dark" />
       },
       {
-        id: 'semi-transparent',
-        title: 'Semi-transparent (the Shop results bar)',
-        note: "Figma's dropdown-trigger, theme Semi-transparent: 48px, as wide as its value.",
-        render: () => <SingleDropdownDemo initial="ethereum" variant="semiTransparent" />
+        id: 'secondary',
+        title: 'Secondary (the Shop results bar)',
+        note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
       },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {

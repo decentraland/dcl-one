@@ -16,9 +16,8 @@ export { ShopIndexNotice } from './ShopIndexNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
   ShopCategoryFilter,
-  ShopCategoryActions,
   ShopCategoryButton,
-  ShopCategoryLink,
+  ShopCategoryLandsIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter

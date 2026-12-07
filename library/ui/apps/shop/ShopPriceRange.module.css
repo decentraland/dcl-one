@@ -2,6 +2,12 @@
    side of a body/sm "to" in Neutrals/Gray; then, 12px below, slider-range-bar and 4px under it the range's two ends,
    body/sm in white beside the currency's 16px mark. */
 @layer dcl.components {
+  /* The inputs and the slider, space/2 apart. */
+  .range {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
   .inputs {
     display: flex;
     align-items: flex-end;
@@ -48,6 +54,6 @@
     color: var(--dcl-neutrals-white);
     font-weight: 400;
     font-size: var(--dcl-font-size-body-sm);
-    line-height: 1.5;
+    line-height: 1;
   }
 }

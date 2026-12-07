@@ -6,12 +6,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 
-import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery } from "@dcl/one-ui";
+import { Button, Pager, ShopSkeletonCards, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, type ShopFilterChip as FilterChip, ShopLoadMore as LoadMore, ShopIndexNotice as IndexNotice, useInfiniteShopQuery, useShopQuery, ShopCatalogueFilters as Filters, ChromeLink } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import AssetCard from "../components/AssetCard";
-import Filters from "../components/Filters";
 import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
-import { useCollectionName, useCreatorNames } from "../components/PickerFilters";
+import { useCollectionName, useCreatorNames } from "../components/filterNames";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
@@ -148,11 +147,14 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
       <BrowseLayout
         open={filtersOpen}
         onClose={() => setFiltersOpen(false)}
+        sidebarWidth={291}
         sidebar={
           <Filters
             category={category}
             subCategory={subCategory}
             onCategory={pickCategory}
+            landsHref={`${SHOP_BASE}/lands`}
+            linkComponent={ChromeLink}
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}
             priceMax={priceMax}
@@ -171,12 +173,6 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             hideNames={hideNames}
             smart={smart}
             onSmart={(v) => setFilters({ smart: v })}
-            creators={creators}
-            onCreators={contracts ? undefined : (v) => setFilters({ creators: v })}
-            collection={collection}
-            onCollection={contracts ? undefined : (v) => setFilters({ collection: v ?? "" })}
-            // The collections route's on-sale flag means "the creator still sells it"; resales in the grid need every collection.
-            collectionOnSale={isUnified && (!marketplace || listingType === "primary")}
             {...emoteFilters.props}
             deals={deals}
             onDeals={flags.creatorSales ? (v) => setFilters({ deals: v, sort: defaultSortFor(!!q, v) }) : undefined}
