@@ -1077,6 +1077,12 @@ pub(crate) fn scene_thread(start: SceneStart, outside: Outside) {
     let network = network.unwrap_or_else(|| fetch::guest::network(&*state.borrow()));
     let http = dcl_js::request_policy::client(Rc::downgrade(&state), network);
     state.borrow_mut().put(http);
+    // a server's requests to its in-cluster storage service go through their own client
+    let storage_network = dcl_js::in_cluster::network(&*state.borrow());
+    if let Some(network) = storage_network {
+        let network = dcl_js::request_policy::StorageNetwork(network);
+        state.borrow_mut().put(network);
+    }
     let web_socket = websocket::guest::client(&state, sockets);
     state.borrow_mut().put(web_socket);
     state.borrow_mut().put(intl_from_icu(intl_defaults));

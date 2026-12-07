@@ -371,3 +371,28 @@ fn a_rerouting_server_refuses_sockets_to_the_hardcoded_hosts() {
     )
     .is_ok());
 }
+
+#[test]
+fn a_rewrite_to_an_in_cluster_service_without_its_transport_is_refused() {
+    let internal = "http://gateway-storage.catalyst.svc.cluster.local:8081";
+    let scene = scene(true, Some(internal));
+    let error = scene
+        .fetch("https://storage.decentraland.org/values/k")
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "storage request refused: the storage service is unreachable"
+    );
+    // the public network never carries it
+    assert!(scene.sent().is_empty());
+    let counters = scene.counters();
+    assert_eq!(
+        (
+            counters.fetch_started,
+            counters.fetch_failed,
+            counters.storage_requests,
+            counters.storage_failed,
+        ),
+        (1, 1, 1, 1)
+    );
+}

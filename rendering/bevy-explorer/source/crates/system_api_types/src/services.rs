@@ -387,8 +387,8 @@ impl ServiceOverrides {
 /// [`ServiceOverrides`]: flags of the headless binary alone, so the rendering clients refuse them.
 #[derive(clap::Args, Default, Debug)]
 pub struct HeadlessServiceOverrides {
-    /// World storage; absent = `https://storage.<base>`. https only: an http instance is never
-    /// signed for (the delegation claim must not go out in cleartext)
+    /// World storage; absent = `https://storage.<base>`. https, or an in-cluster service over
+    /// http (`http://<name>.<namespace>.svc.cluster.local[:port]`) on a native server
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub storage: Option<String>,
 

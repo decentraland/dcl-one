@@ -43,9 +43,46 @@ fn non_origin(storage: &str) -> Option<&'static str> {
     }
 }
 
+/// One RFC 1123 DNS label: lowercase letters, digits and `-`, 1-63 long, no `-` at either end.
+fn dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// `http://<name>.<namespace>.svc.cluster.local[:port][/]`, read from the raw value: a cluster
+/// service name, an optional port 1-65535 without a leading zero and nothing else. Keep in step
+/// with `in_cluster_http_origin` in `services/catalyst/multiplayer/src/config.rs`, which checks
+/// the value the multiplayer controller hands the engine.
+fn is_in_cluster_service(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let port_ok = port.is_none_or(|p| {
+        !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|p| p > 0)
+    });
+    let host_ok = match host.split('.').collect::<Vec<_>>()[..] {
+        [name, namespace, "svc", "cluster", "local"] => dns_label(name) && dns_label(namespace),
+        _ => false,
+    };
+    port_ok
+        && host_ok
+        && Url::parse(raw).is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some(host))
+}
+
 /// The storage service as the route reads it: `Ok(None)` when its host is a hardcoded host
-/// (nothing is rewritten), `Ok(Some(origin))` for an https origin, else why the hardcoded hosts'
-/// requests cannot go to it.
+/// (nothing is rewritten), `Ok(Some(origin))` for an https origin or an in-cluster http service
+/// (`is_in_cluster_service`), else why the hardcoded hosts' requests cannot go to it.
 pub fn parse(storage: &str) -> Result<Option<Url>, &'static str> {
     let url = Url::parse(storage).map_err(|_| "the storage service is not a url")?;
     if url.host_str().is_some_and(is_hardcoded) {
@@ -54,24 +91,28 @@ pub fn parse(storage: &str) -> Result<Option<Url>, &'static str> {
     if let Some(why) = non_origin(storage) {
         return Err(why);
     }
-    if url.scheme() != "https" {
-        return Err("the storage service is not https");
+    match url.scheme() {
+        "https" => Ok(Some(url)),
+        "http" if is_in_cluster_service(storage) => Ok(Some(url)),
+        "http" => Err("an http storage service must be an in-cluster service"),
+        _ => Err("the storage service is not https"),
     }
-    Ok(Some(url))
 }
 
 /// Why a server must not start with the storage service `storage`, if so: a storage service that
-/// is not a hardcoded host must be an origin. A hardcoded host is taken as it is, since nothing is
-/// rerouted to it, and an http origin starts with the hardcoded hosts refused.
+/// is not a hardcoded host must be an origin, and over http an in-cluster service. A hardcoded host
+/// is taken as it is, since nothing is rerouted to it.
 pub fn refuses_to_start(storage: &str) -> Option<&'static str> {
-    parse(storage).err().and(non_origin(storage))
+    let why = parse(storage).err()?;
+    let http = Url::parse(storage).is_ok_and(|url| url.scheme() == "http");
+    (http || non_origin(storage).is_some()).then_some(why)
 }
 
 /// How a server's storage service routes the hardcoded hosts.
 enum Reroute {
     /// Nothing is rewritten: a client, or a storage service that is a hardcoded host.
     Off,
-    /// To this https origin.
+    /// To this https origin or in-cluster http service.
     To(Url),
     /// The hardcoded hosts are refused, and why.
     Refused(&'static str),
@@ -109,9 +150,13 @@ impl Reroute {
         if !url.username().is_empty() || url.password().is_some() {
             return Route::Refused("storage requests must not carry credentials");
         }
-        // path and query are kept byte for byte
+        // path and query are kept byte for byte; the scheme goes first so the port is read
+        // against the storage service's scheme
         let mut target = url.clone();
-        if target.set_host(origin.host_str()).is_err() || target.set_port(origin.port()).is_err() {
+        if target.set_scheme(origin.scheme()).is_err()
+            || target.set_host(origin.host_str()).is_err()
+            || target.set_port(origin.port()).is_err()
+        {
             return Route::Refused("the storage service is unusable");
         }
         target.set_fragment(None);
@@ -121,22 +166,22 @@ impl Reroute {
     /// Whether a request to `url` may carry the storage delegation, `storage` being the storage
     /// service this reroute was read from.
     fn delegated(&self, storage: Option<&str>, url: &Url) -> bool {
-        if url.scheme() != "https" {
-            return false;
-        }
         let at = |service: &Url| {
-            service.scheme() == "https"
+            service.scheme() == url.scheme()
                 && service.host_str() == url.host_str()
                 && service.port_or_known_default() == url.port_or_known_default()
         };
         match self {
             Self::Off => {
-                url.host_str()
-                    .is_some_and(|host| STORAGE_HOSTS.contains(&host))
-                    || storage
-                        .and_then(|storage| Url::parse(storage).ok())
-                        .is_some_and(|service| at(&service))
+                url.scheme() == "https"
+                    && (url
+                        .host_str()
+                        .is_some_and(|host| STORAGE_HOSTS.contains(&host))
+                        || storage
+                            .and_then(|storage| Url::parse(storage).ok())
+                            .is_some_and(|service| service.scheme() == "https" && at(&service)))
             }
+            // `parse` gives an https origin or an in-cluster http service
             Self::To(origin) => at(origin),
             Self::Refused(_) => false,
         }
@@ -150,8 +195,9 @@ pub fn route_with(storage: Option<&str>, server: bool, url: &Url) -> Route {
 }
 
 /// Whether a request to `url` may carry the storage delegation, for a server (`server`) whose
-/// storage service is `storage`: https at exactly the storage service's host and port. Without an
-/// active reroute (a client, or a hardcoded storage service) the hardcoded hosts match too.
+/// storage service is `storage`: exactly the storage service's scheme, host and port, which is
+/// https or, while a server reroutes, an in-cluster http service. Without an active reroute (a
+/// client, or a hardcoded storage service) only https matches, and the hardcoded hosts too.
 pub fn is_storage_request_with(storage: &str, server: bool, url: &Url) -> bool {
     Reroute::of(Some(storage), server).delegated(Some(storage), url)
 }
@@ -161,6 +207,8 @@ pub fn is_storage_request_with(storage: &str, server: bool, url: &Url) -> bool {
 pub struct SceneRequest {
     /// The URL sent in place of the requested one.
     pub rewritten: Option<Url>,
+    /// The route rewrote it to an in-cluster http storage service, whose host this is.
+    pub in_cluster: Option<String>,
     /// It counts as a storage request.
     pub storage: bool,
 }
@@ -181,6 +229,10 @@ pub fn route_scene_request(
         Route::Rewritten(target) => Some(target),
         Route::Refused(why) => return Err(why),
     };
+    let in_cluster = rewritten
+        .as_ref()
+        .filter(|target| target.scheme() == "http")
+        .and_then(|target| target.host_str().map(str::to_owned));
     let storage = match reroute {
         Reroute::Off => url.host_str().is_some_and(|host| {
             host.strip_prefix("storage.decentraland.")
@@ -188,7 +240,11 @@ pub fn route_scene_request(
         }),
         _ => reroute.delegated(storage, rewritten.as_ref().unwrap_or(url)),
     };
-    Ok(SceneRequest { rewritten, storage })
+    Ok(SceneRequest {
+        rewritten,
+        in_cluster,
+        storage,
+    })
 }
 
 /// Whether this engine is a native scene server, whose scenes' requests the route applies to.
@@ -209,6 +265,7 @@ mod tests {
     use super::*;
 
     const STORAGE: &str = "https://storage.example";
+    const INTERNAL: &str = "http://gateway-storage.catalyst.svc.cluster.local:8081";
 
     fn url(raw: &str) -> Url {
         Url::parse(raw).unwrap()
@@ -454,15 +511,14 @@ mod tests {
             assert_eq!(refuses_to_start(storage), None, "{storage}");
             assert_eq!(parse(storage), Ok(None), "{storage}");
         }
-        // an origin starts; over http its hardcoded-host requests are refused
-        for storage in [
-            STORAGE,
-            "https://storage.example:8443",
-            "http://storage.example",
-        ] {
+        // an https origin or an in-cluster http service starts
+        for storage in [STORAGE, "https://storage.example:8443", INTERNAL] {
             assert_eq!(refuses_to_start(storage), None, "{storage}");
         }
         for storage in [
+            "http://storage.example",
+            "http://gateway-storage.catalyst.svc",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081/world-storage",
             "https://storage.other.example/world-storage",
             "https://user@storage.example",
             "https://storage.example?x=1",
@@ -494,5 +550,211 @@ mod tests {
         ] {
             assert!(non_origin(storage).is_some(), "{storage}");
         }
+    }
+
+    #[test]
+    fn http_storage_service_must_be_an_in_cluster_service() {
+        for (storage, origin) in [
+            (INTERNAL, INTERNAL),
+            (
+                "http://gateway-storage.catalyst.svc.cluster.local:8081/",
+                INTERNAL,
+            ),
+            (
+                "http://gateway-storage.catalyst.svc.cluster.local",
+                "http://gateway-storage.catalyst.svc.cluster.local",
+            ),
+            (
+                "http://a.b.svc.cluster.local:65535",
+                "http://a.b.svc.cluster.local:65535",
+            ),
+            (
+                "http://s3.ns-1.svc.cluster.local:1",
+                "http://s3.ns-1.svc.cluster.local:1",
+            ),
+            // `Url` drops the default port
+            (
+                "http://gateway-storage.catalyst.svc.cluster.local:80",
+                "http://gateway-storage.catalyst.svc.cluster.local",
+            ),
+        ] {
+            assert!(is_in_cluster_service(storage), "{storage}");
+            assert_eq!(parse(storage), Ok(Some(url(origin))), "{storage}");
+            assert_eq!(refuses_to_start(storage), None, "{storage}");
+        }
+        let long = format!("http://{}.catalyst.svc.cluster.local", "a".repeat(64));
+        for storage in [
+            // short forms
+            "http://gateway-storage.catalyst",
+            "http://gateway-storage.catalyst.svc",
+            "http://gateway-storage.catalyst.svc.cluster",
+            "http://catalyst.svc.cluster.local",
+            "http://x.gateway-storage.catalyst.svc.cluster.local",
+            // trailing dot, case, labels
+            "http://gateway-storage.catalyst.svc.cluster.local.",
+            "http://gateway-storage.catalyst.svc.cluster.local.:8081",
+            "http://Gateway-Storage.catalyst.svc.cluster.local:8081",
+            "http://gateway-storage.catalyst.SVC.cluster.local",
+            "HTTP://gateway-storage.catalyst.svc.cluster.local",
+            "http://-gw.catalyst.svc.cluster.local",
+            "http://gw-.catalyst.svc.cluster.local",
+            "http://gw_storage.catalyst.svc.cluster.local",
+            "http://.catalyst.svc.cluster.local",
+            &long,
+            // IP literals
+            "http://10.0.0.1:8081",
+            "http://[fd00::1]:8081",
+            // ports
+            "http://gateway-storage.catalyst.svc.cluster.local:0",
+            "http://gateway-storage.catalyst.svc.cluster.local:08081",
+            "http://gateway-storage.catalyst.svc.cluster.local:00",
+            "http://gateway-storage.catalyst.svc.cluster.local:65536",
+            "http://gateway-storage.catalyst.svc.cluster.local:",
+            "http://gateway-storage.catalyst.svc.cluster.local:+8081",
+            // path, credentials, query, fragment
+            "http://gateway-storage.catalyst.svc.cluster.local:8081/world-storage",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081//",
+            "http://user:pw@gateway-storage.catalyst.svc.cluster.local:8081",
+            "http://user@gateway-storage.catalyst.svc.cluster.local:8081",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081?x=1",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081/?x=1",
+            "http://gateway-storage.catalyst.svc.cluster.local:8081#x",
+            // http to any other host
+            "http://storage.example.com",
+            "http://storage.example.com:8081",
+            "http://localhost:8081",
+        ] {
+            assert!(!is_in_cluster_service(storage), "{storage}");
+            assert!(parse(storage).is_err(), "{storage}");
+            assert!(refuses_to_start(storage).is_some(), "{storage}");
+        }
+        // the in-cluster form is http only; https is any origin, as before
+        assert!(!is_in_cluster_service(
+            "https://gateway-storage.catalyst.svc.cluster.local"
+        ));
+        assert!(parse("https://gateway-storage.catalyst.svc.cluster.local").is_ok());
+    }
+
+    #[test]
+    fn server_reroutes_to_an_in_cluster_service_over_http() {
+        for (raw, target) in [
+            (
+                "https://storage.decentraland.org/values/k?x=1",
+                "http://gateway-storage.catalyst.svc.cluster.local:8081/values/k?x=1",
+            ),
+            (
+                "https://storage.decentraland.zone/players/0xabc/values/a%2Fb#f",
+                "http://gateway-storage.catalyst.svc.cluster.local:8081/players/0xabc/values/a%2Fb",
+            ),
+        ] {
+            assert_eq!(
+                route_with(Some(INTERNAL), true, &url(raw)),
+                Route::Rewritten(url(target)),
+                "{raw}"
+            );
+        }
+        // without a port, the default http port
+        assert_eq!(
+            route_with(
+                Some("http://gateway-storage.catalyst.svc.cluster.local"),
+                true,
+                &url("https://storage.decentraland.org/env/k")
+            ),
+            Route::Rewritten(url(
+                "http://gateway-storage.catalyst.svc.cluster.local/env/k"
+            ))
+        );
+        for raw in [
+            "http://storage.decentraland.org/values/k",
+            "https://storage.decentraland.org:8443/values/k",
+            "https://user@storage.decentraland.org/values/k",
+        ] {
+            assert!(refused(Some(INTERNAL), raw), "{raw}");
+        }
+        // the internal service itself is not a hardcoded host
+        assert_eq!(
+            route_with(
+                Some(INTERNAL),
+                true,
+                &url("http://gateway-storage.catalyst.svc.cluster.local:8081/values/k")
+            ),
+            Route::Unchanged
+        );
+    }
+
+    #[test]
+    fn http_is_delegated_only_to_the_in_cluster_service_while_rerouting() {
+        let internal = "http://gateway-storage.catalyst.svc.cluster.local:8081/values/k";
+        assert!(is_storage_request_with(INTERNAL, true, &url(internal)));
+        for raw in [
+            "https://gateway-storage.catalyst.svc.cluster.local:8081/values/k",
+            "http://gateway-storage.catalyst.svc.cluster.local/values/k",
+            "http://gateway-storage.catalyst.svc.cluster.local:8082/values/k",
+            "http://other.catalyst.svc.cluster.local:8081/values/k",
+            "http://storage.decentraland.org/values/k",
+            "https://storage.decentraland.org/values/k",
+        ] {
+            assert!(!is_storage_request_with(INTERNAL, true, &url(raw)), "{raw}");
+        }
+        // a client never delegates over http, whatever its storage service
+        assert!(!is_storage_request_with(INTERNAL, false, &url(internal)));
+        assert!(is_storage_request_with(
+            INTERNAL,
+            false,
+            &url("https://storage.decentraland.org/values/k")
+        ));
+        // a hardcoded storage service keeps https only
+        for storage in [
+            "https://storage.decentraland.org",
+            "http://storage.decentraland.org",
+        ] {
+            assert!(!is_storage_request_with(
+                storage,
+                true,
+                &url("http://storage.decentraland.org/values/k")
+            ));
+        }
+        // the rewritten request carries it
+        let Route::Rewritten(target) = route_with(
+            Some(INTERNAL),
+            true,
+            &url("https://storage.decentraland.org/values/k"),
+        ) else {
+            panic!("not rewritten");
+        };
+        assert!(is_storage_request_with(INTERNAL, true, &target));
+    }
+
+    #[test]
+    fn scene_request_records_an_in_cluster_rewrite() {
+        let routed = route_scene_request(
+            Some(INTERNAL),
+            true,
+            &url("https://storage.decentraland.org/values/k"),
+        )
+        .unwrap();
+        assert_eq!(
+            routed.in_cluster.as_deref(),
+            Some("gateway-storage.catalyst.svc.cluster.local")
+        );
+        assert!(routed.storage);
+        // asked for directly, the internal service is not a rewrite
+        let direct = route_scene_request(
+            Some(INTERNAL),
+            true,
+            &url("http://gateway-storage.catalyst.svc.cluster.local:8081/values/k"),
+        )
+        .unwrap();
+        assert_eq!(direct.rewritten, None);
+        assert_eq!(direct.in_cluster, None);
+        // an https rewrite is not in-cluster
+        let https = route_scene_request(
+            Some(STORAGE),
+            true,
+            &url("https://storage.decentraland.org/values/k"),
+        )
+        .unwrap();
+        assert!(https.rewritten.is_some());
+        assert_eq!(https.in_cluster, None);
     }
 }

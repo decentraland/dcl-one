@@ -94,7 +94,7 @@ pub async fn read_body(
                     collected.extend_from_slice(&c);
                 }
                 Ok(None) => break,
-                Err(err) => return Err(anyhow!(err.to_string())),
+                Err(err) => return Err(anyhow!("{} ({url})", err.without_url())),
             }
         }
         collected.freeze()
@@ -138,12 +138,16 @@ impl reqwest::dns::Resolve for PublicOnlyResolver {
 /// scene) widens this to the local network but never to link-local / metadata. Automatic proxy
 /// settings are ignored because a proxy would resolve and dial outside that resolver.
 pub fn scene_client_builder(allow_private: bool) -> reqwest::ClientBuilder {
+    scene_client_base().dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
+}
+
+/// The settings every scene client shares, before its resolver and redirect policy.
+pub(crate) fn scene_client_base() -> reqwest::ClientBuilder {
     platform::http_client_builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
         .use_native_tls()
         .user_agent(common::util::USER_AGENT)
-        .dns_resolver(std::sync::Arc::new(PublicOnlyResolver { allow_private }))
 }
 
 /// The default client for a scene's own requests. On the authoritative server redirects are

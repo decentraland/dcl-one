@@ -102,6 +102,9 @@ pub struct RoutedRequest {
     pub url: String,
     /// The route rewrote it.
     pub rewritten: bool,
+    /// The route rewrote it to an in-cluster http storage service, whose host this is: it goes
+    /// through that service's own transport ([`StorageNetwork`]).
+    pub in_cluster: Option<String>,
     /// It counts as a storage request.
     pub is_storage: bool,
 }
@@ -128,6 +131,7 @@ pub fn route_request(state: &impl State, url: &str) -> Result<RoutedRequest, Str
         return Ok(RoutedRequest {
             url: url.to_owned(),
             rewritten: false,
+            in_cluster: None,
             is_storage: false,
         });
     };
@@ -135,11 +139,24 @@ pub fn route_request(state: &impl State, url: &str) -> Result<RoutedRequest, Str
         .map_err(|why| format!("storage request refused: {why}"))?;
     Ok(RoutedRequest {
         rewritten: routed.rewritten.is_some(),
+        in_cluster: routed.in_cluster,
         url: routed
             .rewritten
             .map_or_else(|| url.to_owned(), String::from),
         is_storage: routed.storage,
     })
+}
+
+/// What sends a scene's requests the route rewrote to an in-cluster storage service, for a
+/// scene in a guest: put in its state by a native host whose server has one
+/// (`in_cluster::network`). Only those requests go through it, and without it they are refused.
+#[derive(Clone)]
+pub struct StorageNetwork(pub HttpClient);
+
+fn storage_network(state: &impl State) -> Option<HttpClient> {
+    state
+        .try_borrow::<StorageNetwork>()
+        .map(|storage| storage.0.clone())
 }
 
 /// Counts a request the route refused, after [`count_started`] counted it as a storage request.
@@ -271,6 +288,21 @@ pub fn client<S: State + 'static>(state: Weak<RefCell<S>>, network: HttpClient) 
                     return Err(refused);
                 }
             };
+            // decided by the rewrite alone, never by the final URL
+            let storage = storage_network(&*state.borrow());
+            let network = match &routed.in_cluster {
+                None => network,
+                Some(_) => match storage {
+                    Some(storage) => storage,
+                    None => {
+                        count_refused(state.borrow_mut().borrow_mut::<SceneResourceCounters>());
+                        return Err(
+                            "storage request refused: the storage service is unreachable"
+                                .to_owned(),
+                        );
+                    }
+                },
+            };
             // the permission, the address check and the request see only the final URL
             let requested_url = std::mem::replace(&mut request.url, routed.url);
             let started = Instant::now();
@@ -295,11 +327,15 @@ pub fn client<S: State + 'static>(state: Weak<RefCell<S>>, network: HttpClient) 
             result
                 .map(|mut response| {
                     if routed.rewritten {
-                        response.url = requested_url;
+                        response.url = requested_url.clone();
                     }
                     response
                 })
-                .map_err(|error| error.to_string())
+                .map_err(|error| match routed.in_cluster {
+                    // its transport names no URL: this one is the scene's
+                    Some(_) => format!("{error} for url ({requested_url})"),
+                    None => error.to_string(),
+                })
         }
     })
 }
