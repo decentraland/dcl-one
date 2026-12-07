@@ -43,6 +43,8 @@ class Upstream(BaseHTTPRequestHandler):
         if self.headers.get("Upgrade", "").lower() == "websocket":
             key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
             self.send_response(101)
+            # Which replica took the socket.
+            self.send_header("X-Fixture-Replica", socket.gethostname())
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")
             self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
@@ -109,9 +111,10 @@ def request(host, path, *, vhost="example.test", headers=None, method="GET", bod
     return result
 
 
-def websocket(host, path):
+def websocket(host, path, vhost="example.test"):
+    """Opens a socket, checks its echo and answers the fixture replica that took it."""
     with socket.create_connection((host, 8080), timeout=10) as conn:
-        conn.sendall((f"GET {path} HTTP/1.1\r\nHost: example.test\r\nUpgrade: websocket\r\n"
+        conn.sendall((f"GET {path} HTTP/1.1\r\nHost: {vhost}\r\nUpgrade: websocket\r\n"
                       "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
         received = b""
@@ -124,6 +127,8 @@ def websocket(host, path):
         stream = conn.makefile("rb")
         assert stream.read(2) == bytes([0x81, len(message)])
         assert stream.read(len(message)) == message
+    replica = re.search(rb"(?im)^x-fixture-replica:\s*(\S+)", received)
+    return replica.group(1).decode() if replica else None
 
 
 def check_socket_affinity(host):
@@ -134,6 +139,15 @@ def check_socket_affinity(host):
     for _ in range(3):
         assert request(host, path + "polling" + session) == (200, b"6")
     websocket(host, path + "websocket" + session)
+    # The Social sockets of one client address reach one replica, on both hosts. Round
+    # robin over the two fixture replicas would alternate.
+    replicas = {websocket(host, path, vhost)
+                for path, vhost in [("/social-rpc", "example.test"),
+                                    ("/social-rpc/v1/stream", "example.test"),
+                                    ("/", "rpc-social-service-ea.example.test"),
+                                    ("/v1/stream", "rpc-social-service-ea.example.test")]
+                for _ in range(4)}
+    assert len(replicas) == 1 and None not in replicas, replicas
 
 
 def wait_ready(host, path="/_gateway/healthz"):
