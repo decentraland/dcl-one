@@ -274,7 +274,26 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
         )
             .into_response()
     }
+    /// The satellite map's KTX2 tiles: a real Basis tile, a 404 for `missing`, and bytes that are no tile for `broken`.
+    async fn satellite_object(
+        AxState(m): AxState<Arc<Mock>>,
+        axum::extract::Path(path): axum::extract::Path<String>,
+    ) -> Response {
+        m.hit(&format!("satellite:{path}"));
+        if path.contains("missing") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if path.contains("broken") {
+            return (StatusCode::OK, b"not a tile".to_vec()).into_response();
+        }
+        (
+            StatusCode::OK,
+            include_bytes!("../../testdata/uastc_6.ktx2").to_vec(),
+        )
+            .into_response()
+    }
     let app = Router::new()
+        .route("/sections/{*path}", get(satellite_object))
         .route("/v49/{*path}", get(ab_object))
         .route("/LOD/{*path}", get(ab_object))
         .route("/pois", post(pois))
@@ -301,7 +320,8 @@ fn sources_at(addr: SocketAddr) -> Sources {
         denylist: format!("{base}/denylist.json"),
         feature_flags: format!("{base}/explorer.json"),
         registry: base.clone(),
-        ab_cdn: base,
+        ab_cdn: base.clone(),
+        satellite_maps: base,
     }
 }
 
@@ -352,6 +372,8 @@ async fn node_without_db(settings: Settings) -> Node {
 /// keep their own rows (the auth-api relay) on a scratch database.
 async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
     let (content, tmp) = content_state(pool.clone()).await;
+    let ab_cdn = ab_cdn::Cache::new(tmp.0.join("ab-cdn"), u64::MAX).unwrap();
+    let satellite_maps = satellite_maps::Tiles::new(ab_cdn.store.clone());
     let state = Arc::new(State {
         settings,
         pool: pool.clone(),
@@ -363,7 +385,8 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
             false,
         )),
         map: map::MapState::new(),
-        ab_cdn: ab_cdn::Cache::new(tmp.0.join("ab-cdn"), u64::MAX).unwrap(),
+        ab_cdn,
+        satellite_maps,
         satellite: satellite::SatelliteState::new(1 << 20, 64),
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
@@ -799,8 +822,91 @@ fn sources_must_be_public_and_not_this_node() {
 #[test]
 fn sources_from_env_strip_trailing_slashes() {
     let d = Sources::defaults();
-    assert_eq!(d.all().len(), 5);
+    assert_eq!(d.all().len(), 6);
     assert!(d.all().iter().all(|(_, u)| !u.ends_with('/')));
+}
+
+/// The satellite map tiles: one upstream read and transcode per tile, then the cached JPEG; a 404 remembered; a body
+/// that is no tile answers 502 uncached; a path outside the tile layout never reaches the upstream; off with the
+/// asset-bundle CDN.
+#[tokio::test]
+async fn satellite_map_tiles_transcode_once_and_serve_the_cached_jpeg_after() {
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_without_db(Settings::for_tests(sources_at(addr))).await;
+    let app = router(node.state.clone());
+    let path = "/satellite-maps/sections/3%2C3/2026-11-09-143044/5/12%2C12.jpg";
+    let (status, headers, body) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(headers["x-satellite-source"], "upstream");
+    assert!(body.starts_with(&[0xFF, 0xD8, 0xFF]), "a JPEG");
+    let (status, headers, again) = call(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-satellite-source"], "store");
+    assert_eq!(again, body);
+    assert_eq!(mock.hits("satellite:3,3/2026-11-09-143044/5/12,12.ktx2"), 1);
+    assert!(
+        node.state
+            .ab_cdn
+            .store
+            .path("satellite-maps/3_3/2026-11-09-143044/5/12_12.jpg")
+            .unwrap()
+            .exists()
+    );
+
+    let missing = "/satellite-maps/sections/3%2C3/missing/5/12%2C12.jpg";
+    assert_eq!(
+        call(&app, "GET", missing, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "GET", missing, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mock.hits("satellite:3,3/missing/5/12,12.ktx2"),
+        1,
+        "an upstream 404 is remembered"
+    );
+
+    let broken = "/satellite-maps/sections/3%2C3/broken/5/12%2C12.jpg";
+    assert_eq!(
+        call(&app, "GET", broken, None).await.0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert_eq!(
+        call(&app, "GET", broken, None).await.0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert_eq!(
+        mock.hits("satellite:3,3/broken/5/12,12.ktx2"),
+        2,
+        "a failed transcode is not cached"
+    );
+
+    for outside in [
+        "/satellite-maps/sections/3%2C3/v/5/40%2C40.jpg",
+        "/satellite-maps/sections/9%2C0/v/5/12%2C12.jpg",
+        "/satellite-maps/other/x.jpg",
+    ] {
+        assert_eq!(
+            call(&app, "GET", outside, None).await.0,
+            StatusCode::NOT_FOUND,
+            "{outside}"
+        );
+    }
+    assert_eq!(mock.hits("satellite:3,3/v/5/40,40.ktx2"), 0);
+
+    let mut off = Settings::for_tests(sources_at(addr));
+    off.ab_cdn_enabled = false;
+    let node_off = node_without_db(off).await;
+    let (status, _, _) = call(&router(node_off.state.clone()), "GET", path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 /// The read-through: one upstream call per object, then the file; the

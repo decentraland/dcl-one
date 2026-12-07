@@ -395,6 +395,15 @@ pub struct AbCdnConfig {
     #[arg(long, env = "AB_CDN_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub ab_cdn_enabled: bool,
 
+    /// The satellite map's KTX2 tiles, which `/satellite-maps` serves as JPEG from the /ab-cdn file cache (off with
+    /// it); empty serves none.
+    #[arg(
+        long,
+        env = "SATELLITE_MAPS_UPSTREAM_URL",
+        default_value = "https://abgen-cdn.decentraland.org/SatelliteMaps"
+    )]
+    pub satellite_maps_upstream_url: String,
+
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
     #[arg(long, env = "MAP_IMAGE_BASE_URL")]
     pub map_image_base_url: Option<String>,

@@ -52,6 +52,9 @@ rand.workspace = true
 alloy-signer.workspace = true
 alloy-signer-local.workspace = true
 zip.workspace = true
+image.workspace = true
+# The engine's vendored, pure-Rust Basis Universal transcoder, for the satellite map tiles (`api::satellite_maps`).
+basisu = { path = "../../../rendering/bevy-explorer/source/vendor/basisu", version = "=0.1.0" }
 ts-rs = { workspace = true, optional = true }
 
 [features]
