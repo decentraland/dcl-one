@@ -541,6 +541,8 @@ Limits that spend here, by scope (the key in parentheses):
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
 | `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
 | `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type; refunded when the node failed to store it |
+| `content.deploy.<entity type>` (pointer) | one per the type's window (`DEPLOYMENT_RATE_LIMIT_TTL_<TYPE>`: 3 s for a profile, a store or outfits, 20 s for a scene, a wearable or an emote) | a local deployment that passed validation, every pointer of its entity in one statement; released when nothing was stored |
+| `content.deploy.profile.unchanged` (pointer) | one per 300 s | the same deployment, in the same statement, when the profile's metadata equals the stored one |
 
 A key-package claim spends up to three buckets and a refused or empty claim
 refunds two, each its own statement. The claim's immediate refusal, before it
@@ -548,6 +550,25 @@ takes a connection, reads only the process's own buckets. The owner and pair
 spends and their refunds run on the connection the claim checked out, before its
 transaction opens and after it ends, so a claim waits for no second connection;
 a claim whose statement failed releases the connection and refunds in a task.
+
+A deployment holds its pointers with `fleet_limit::hold`, after the process's own
+windows admitted them. One statement reads which of the entity's rows are still
+inside their window and, when none is, upserts all of them in key order with
+`full_at` one window ahead; a conflict clause skips a row a concurrent hold took
+after the statement's snapshot. Fewer rows written than asked means that hold
+won: the statement's caller deletes the rows it wrote and refuses. So a hold
+takes every pointer or none, and two holds that share pointers wait for each
+other in one direction. A release (the write failed or stored nothing) deletes
+the rows that still carry this hold's `full_at`, in a task. A refusal names each
+held pointer and the time it has left; the process records them in memory, so
+the next attempt and its `Retry-After` reach no statement. The statement costs
+about 17 µs a pointer on the machine below (one client, 200,000 other rows in
+the table): 0.14 ms for one pointer, 1.8 ms for 100, 17 ms for 1,000 and 160 ms
+for 10,000. A hold therefore takes at most 1,000 keys (`MAX_HOLD_KEYS`); an
+entity that names more keeps the limit of the process that receives it, as does
+one whose pointer is longer than 512 bytes. The cap on distinct pointers inside
+a type's window (`DEPLOYMENT_RATE_LIMIT_MAX_<TYPE>`) sheds one process's load
+and counts that process's pointers only.
 
 A group create, commit or message spends its blob budget before it opens its
 transaction. Its refund returns the process's own bucket at once and updates the
@@ -12024,6 +12045,14 @@ The procedure:
 4. Reopen reads once the cursor is published again (`folded_block` not NULL).
 
 Where the Account listing guards are installed, the reset also needs Account capture stopped first (`catalyst shop account-listings-stop`, with `ACCOUNT_LISTINGS=off` on the index role) and `shop.account_listing_offline_reset = on` in the same session; the Account rows are rebuilt afterwards (see the Account on-sale rows under [Wearable and emote ownership workload](#wearable-and-emote-ownership-workload)).
+
+### LAND fold statistics and plans
+
+The fold analyzes `land_authz.authz_event` only when it rebuilds, with `folded_block` NULL: the first fold, a replay, a reorg rewind or a rights reset. A rebuild follows a bulk insert, and without statistics its legs nest loops over a mis-sized key set.
+
+An incremental fold reads its keys by index at any statistics age, so it leaves the statistics to autovacuum. Incremental folds no longer refresh them, and autoanalyze seldom reaches its threshold on this slowly growing log, so if a sample turns out bad for a reader, the remedy is a manual `ANALYZE land_authz.authz_event`.
+
+Every statement in the fold's transaction is planned for its own bound (`plan_cache_mode = force_custom_plan`). A generic plan cannot see `since` and scans the log. See [LAND fold statistics](METRICS.md#land-fold-statistics-2026-12-07).
 
 ### The LAND on-sale offers: the LAND page's recently listed, cheapest and newest reads
 

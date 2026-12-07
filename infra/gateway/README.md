@@ -81,6 +81,7 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_HOST_ALIASES` | empty | Extra apex hosts |
 | `GATEWAY_APIS_UPSTREAMS` | `apis:5210` | API destinations. Requests are spread over them, except `/auth-api/socket.io` and `/social-rpc`, which reach one of them by client address |
 | `GATEWAY_SITES_UPSTREAMS` | `sites:5212` | Sites destinations |
+| `GATEWAY_PRIMARY_UPSTREAMS` | empty | The one API process that runs with `FLEET_JOBS_ENABLED=true`. It takes `/ws`, `/archipelago-ea-ws-connector/ws`, `/archipelago-ea-stats/ws` and `/cast-presenter-service`, whose state that process holds for the node. Empty, they take `GATEWAY_APIS_UPSTREAMS`: set it as soon as the node runs more than one API process |
 | `GATEWAY_SCENE_INSIGHTS_UPSTREAMS` | empty | Scene insights API destinations (its port 5000); empty leaves `/multiplayer-scenes-insights-service/` and its host unrouted |
 | `GATEWAY_ADMIN_CIDRS` | empty | Operator networks; empty denies all |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | empty | Proxies trusted for client IP and scheme |
