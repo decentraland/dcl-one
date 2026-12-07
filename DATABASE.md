@@ -126,6 +126,30 @@ node that accepted it. A new deployment or a replay of that manifest fails
 validation. The `content_sync_manifest_rejections_total` counter reports peer
 rejections with the reason `declaration_limit` or `invalid_cid`.
 
+## Triggers across areas
+
+A trigger on one area's table that runs another area's function puts that
+function's work inside every write it fires on: the writer's transaction pays
+its time, holds its locks and fails with its errors. `docs/table-edges.toml`
+`[triggers]` lists each one, and `tooling/table-edge-check.py` fails on a
+trigger the list lacks. The same check reads the body of every schema function
+as SQL of the area that owns the function, so a table it names in another
+area's schema is an edge in `[edges]` like any other.
+
+| Write to | Runs | Fires |
+| --- | --- | --- |
+| `worlds.world_scenes` | `explore.clear_world_removal_admin_keys` | each inserted row |
+| `explore.event` | `social.note_ranking_event` | each inserted, updated or deleted row of a local event (an insert only with a community) |
+| `explore.event` | `social.note_ranking_rebuild` | a truncate |
+| `shop.land_data` | `land_authz.lock_name_rank_writer`, `land_authz.order_long_names` | each statement |
+| `shop.land_data` | `land_authz.rank_land_name` | each row, and a truncate |
+| `land_authz.token_right`, `land_authz.authz_event` | `shop.account_listing_capture_token_right`, `shop.account_listing_capture_authz_event` | each row |
+| `land_authz.token_right`, `authz_event`, `estate_land`, `index_cursor` | `shop.account_listing_guard_reset` | a truncate |
+| `content.denylist`, `explore.satellite_region`, `explore_api.feature_flags`, `feature_flags_local`, `denylist_users`, `denylist_users_local` | `meta.advance_projection_revision` | each statement |
+
+The time these functions add to their writes is not measured. Measure the
+write with and without the trigger before changing one.
+
 ## Fleet job leases
 
 Workload: one dedicated session per process that runs fleet jobs (`serve`,
