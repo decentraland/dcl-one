@@ -120,7 +120,8 @@ pub enum PulseDisconnect {
     InvalidTeleportField,
     /// A handshake with the same (wallet, timestamp) was replayed inside the anti-replay window.
     HandshakeReplayRejected,
-    /// `HandshakeRequest` carried a malformed `PlayerInitialState`.
+    /// A handshake carried an invalid field: a `HandshakeRequest`'s malformed `PlayerInitialState`,
+    /// or a `SceneListenerHandshakeRequest`'s AoI (malformed, or over the server's parcel budget).
     InvalidHandshakeField,
     /// Sustained corrupt/oversized packets (buggy client, fuzzer, or amplification probe).
     PacketCorrupted,
@@ -133,6 +134,9 @@ pub enum PulseDisconnect {
     /// `SceneListenerUpdate` carried an invalid AoI (no rects, inverted/out-of-range rect, or over
     /// the server's parcel budget). The AoI in force when it arrived is untouched.
     InvalidSceneListenerField,
+    /// The scene-listener grant was refused (missing, expired, wrongly signed or bound, or the
+    /// AoI outside it). Never retried with the same grant.
+    SceneListenerGrantRejected,
     /// A code this client build doesn't recognise. Treated as terminal to be safe.
     Unknown(u32),
 }
@@ -166,6 +170,7 @@ impl PulseDisconnect {
             17 => Self::IpConnectionLimitExceeded,
             18 => Self::SceneListenerIpLimitExceeded,
             19 => Self::InvalidSceneListenerField,
+            20 => Self::SceneListenerGrantRejected,
             other => Self::Unknown(other),
         }
     }
@@ -304,6 +309,9 @@ impl PulseDriverHandle {
     }
 }
 
+// R14 exception: the join is short and ordered on purpose. `PulseSession` drops the link before
+// this handle, which ends the driver's loop; the driver then sends its graceful disconnect and
+// exits, so the old peer is gone before the next dial.
 impl Drop for PulseDriverHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

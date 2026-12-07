@@ -15,18 +15,28 @@ import {
   CodeInput,
   ColorPicker,
   DateField,
+  FieldError,
   FieldLabel,
   SubmitField,
+  RangeSlider,
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
 import layout from './layout.module.css'
 
-function SearchBarDemo({ initial }: { initial: string }) {
+function SearchBarDemo({
+  initial,
+  semiTransparent = false
+}: {
+  initial: string
+  semiTransparent?: boolean
+}) {
   const [value, setValue] = useState(initial)
   return (
     <div className={layout.field}>
       <SearchBar
+        appearance={semiTransparent ? 'semiTransparent' : undefined}
+        leading={semiTransparent ? <GeneralSearch size={30} aria-hidden="true" /> : undefined}
         label="Search places"
         placeholder="Search places"
         value={value}
@@ -90,7 +100,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'secondary'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -465,6 +475,46 @@ export const formEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'FieldError',
+    group: 'Forms',
+    summary: 'The shared fields’ error line, for a control without a shared field around it.',
+    components: ['FieldError'],
+    examples: [
+      {
+        id: 'surfaces',
+        title: 'Web and Explorer, on one line and wrapping',
+        render: () => (
+          <div className={`${layout.stack} ${layout.narrow}`}>
+            <FieldError>Please upload the evidence of your issue</FieldError>
+            <FieldError>
+              You must confirm this information is accurate before you submit the report
+            </FieldError>
+            <FieldError surface="explorer">Name taken</FieldError>
+            <FieldError surface="explorer">
+              This name is already claimed by another player in this world
+            </FieldError>
+          </div>
+        )
+      },
+      {
+        id: 'checkbox',
+        title: 'Under a checkbox that it describes',
+        render: () => (
+          <div className={`${layout.stack} ${layout.narrow}`}>
+            <CheckboxLabel
+              label="I confirm this report is accurate."
+              aria-invalid
+              aria-describedby="gallery-confirm-error"
+            />
+            <FieldError id="gallery-confirm-error">
+              You must confirm this information is accurate
+            </FieldError>
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'Dropdown',
     group: 'Forms',
     summary: 'A single or multiple choice list with its label and optional help.',
@@ -485,6 +535,12 @@ export const formEntries: GalleryEntry[] = [
         id: 'dark',
         title: 'Dark, chosen (the Places filters)',
         render: () => <SingleDropdownDemo initial="ethereum" variant="dark" />
+      },
+      {
+        id: 'secondary',
+        title: 'Secondary (the Shop results bar)',
+        note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
       },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
@@ -540,6 +596,11 @@ export const formEntries: GalleryEntry[] = [
         id: 'value',
         title: 'With a value and the clear button',
         render: () => <SearchBarDemo initial="Genesis" />
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the Shop results bar)',
+        render: () => <SearchBarDemo initial="" semiTransparent />
       },
       {
         id: 'hud',
@@ -662,6 +723,20 @@ export const formEntries: GalleryEntry[] = [
         id: 'variants',
         title: 'Thin, thick with steppers, pin with steppers, rail, and disabled',
         render: () => <SliderExample />
+      }
+    ]
+  },
+  {
+    name: 'RangeSlider',
+    group: 'Forms',
+    summary:
+      "Figma's slider-range-bar: two handles over one track, the range between them in action/primary.",
+    components: ['RangeSlider'],
+    examples: [
+      {
+        id: 'range',
+        title: 'A range, and disabled',
+        render: () => <RangeSliderExample />
       }
     ]
   },
@@ -804,6 +879,31 @@ function DateFieldExample({
         disabled={disabled}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
+    </div>
+  )
+}
+
+function RangeSliderExample() {
+  const [range, setRange] = useState({ low: 20, high: 70 })
+  return (
+    <div className={layout.narrow}>
+      <div className={layout.stack}>
+        <RangeSlider
+          low={range.low}
+          high={range.high}
+          lowLabel="Minimum"
+          highLabel="Maximum"
+          onChange={(handle, value) => setRange((current) => ({ ...current, [handle]: value }))}
+        />
+        <RangeSlider
+          low={20}
+          high={70}
+          disabled
+          lowLabel="Minimum, disabled"
+          highLabel="Maximum, disabled"
+          onChange={() => {}}
+        />
+      </div>
     </div>
   )
 }

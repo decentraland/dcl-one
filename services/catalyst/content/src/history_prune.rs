@@ -235,9 +235,13 @@ async fn prune_batch(
 
 /// Unlinks `key`, answering the bytes it held (0 when the size could not be
 /// read; a missing file is not an error).
-async fn unlink(storage: &Storage, key: &str) -> Result<u64, crate::storage::StorageError> {
+async fn unlink(
+    storage: &Storage,
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+) -> Result<u64, crate::storage::StorageError> {
     let size = storage
-        .file_info(key)
+        .file_info_on(conn, key)
         .await?
         .map(|info| info.size)
         .unwrap_or(0);
@@ -271,7 +275,8 @@ async fn unlink_unreferenced(
             report.blobs_kept += 1;
             continue;
         }
-        match unlink(storage, key).await {
+        match unlink(storage, &mut lock, key).await {
+            Err(crate::storage::StorageError::Authority(error)) => return Err(error.into()),
             Ok(bytes) => {
                 report.blobs += 1;
                 report.bytes += bytes;
@@ -837,8 +842,9 @@ mod tests {
             let bytes = Bytes::from(serde_json::to_vec(&entity).unwrap());
             let id = crate::auth::hash::hash_bytes_v1(&bytes);
             let chain = serde_json::to_value(signed_chain(ENTITY_KEY, &id).await).unwrap();
-            // A fresh deployer per deploy: the profile rate limit is per instance.
+            // A fresh deployer per deploy, each with its rate limit to itself.
             WriteDeployer::with_partial_validation_for_tests(pool.clone(), storage.clone(), None)
+                .with_own_rate_limits_only()
                 .deploy_entity(vec![bytes], &id, chain, "LOCAL")
                 .await
                 .unwrap();

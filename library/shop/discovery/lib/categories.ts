@@ -2,6 +2,7 @@
 // Sidebar sub-category keys -> the on-chain categories the `wearableCategory` server filter takes, and
 // the category tree CategoryFilter renders. Keys are filter state (and URL values): never rename one.
 
+import { t } from "../intl";
 import type { IconName } from "./iconName";
 
 export const SUBCAT_MAP: Record<string, string[]> = {
@@ -86,7 +87,8 @@ export const CATEGORIES: Top[] = [
       {
         key: "Accessories",
         labelKey: "categories.accessories",
-        icon: "cat-accessories",
+        // The design's filter-wearables draws Accessories with the two stars of Earring.
+        icon: "cat-earring",
         expandable: true,
         subs: [
           { key: "Earring", labelKey: "categories.earring", icon: "cat-earring" },
@@ -118,3 +120,13 @@ export const CATEGORIES: Top[] = [
   },
   { key: "names", labelKey: "categories.names" },
 ];
+
+export function subCategoryLabel(key: string): string {
+  for (const top of CATEGORIES)
+    for (const sub of top.subs ?? []) {
+      if (sub.key === key) return t(sub.labelKey);
+      const leaf = sub.subs?.find((l) => l.key === key);
+      if (leaf) return t(leaf.labelKey);
+    }
+  return key;
+}

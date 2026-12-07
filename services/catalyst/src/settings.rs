@@ -4,25 +4,49 @@ use anyhow::Context;
 use shop::types::{ChainId, EvmAddress};
 use std::time::Duration;
 
+/// Logs when the node's API processes can ask PostgreSQL for more connections
+/// than it admits. A failed read of the limit says nothing: startup goes on.
+pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, own: u32) {
+    match crate::db::connection_limit(pool).await {
+        Ok(admitted) => {
+            tracing::info!(
+                own,
+                admitted,
+                fleet_api_processes = config.node.fleet_api_processes,
+                "PostgreSQL connections this process can open, and what the server admits"
+            );
+            if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
+                tracing::warn!("{warning}");
+            }
+        }
+        Err(error) => tracing::debug!(%error, "reading the PostgreSQL connection limit"),
+    }
+}
+
 /// The job runner `serve` and `index` both build: leased in
 /// `JOB_LEASE_NAMESPACE` unless `JOB_LEASES_ENABLED=false`, standing fleet
 /// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`). One builder
 /// keeps the two processes, which contend for the same leases, on the same
 /// lease settings.
-pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> jobs::Jobs {
+pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<jobs::Jobs> {
     let jobs = if config.node.job_leases_enabled {
-        jobs::Jobs::with_leases(
-            pool.clone(),
-            jobs::LeaseSettings {
-                namespace: config.node.job_lease_namespace.clone(),
-                ..jobs::LeaseSettings::default()
-            },
-        )
+        jobs::Jobs::with_leases(pool.clone(), lease_settings(config)?)
     } else {
         jobs::Jobs::new()
     };
-    jobs.with_fleet_jobs(config.node.fleet_jobs_enabled)
-        .with_first_pass_now(config.node.jobs_first_pass_now)
+    Ok(jobs
+        .with_fleet_jobs(config.node.fleet_jobs_enabled)
+        .with_first_pass_now(config.node.jobs_first_pass_now))
+}
+
+/// `JOB_LEASE_NAMESPACE`, `JOB_LEASE_KEEPALIVE_MS` and `JOB_LEASE_POLL_MS`.
+pub(crate) fn lease_settings(config: &Config) -> anyhow::Result<jobs::LeaseSettings> {
+    jobs::LeaseSettings::from_millis(
+        config.node.job_lease_namespace.clone(),
+        config.node.job_lease_keepalive_ms,
+        config.node.job_lease_poll_ms,
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn market_settings(
@@ -45,9 +69,14 @@ pub(crate) fn market_settings(
             trades_sync_interval_secs: config.market_upstreams.trades_sync_interval_secs,
             trades_sync_pages_per_run: config.market_upstreams.trades_sync_pages_per_run,
             trades_serve_partial: config.market_upstreams.trades_serve_partial,
+            coupons_sync_upstream_url: config.market_upstreams.coupons_sync_upstream_url.clone(),
+            coupons_sync_interval_secs: config.market_upstreams.coupons_sync_interval_secs,
+            coupons_sync_pages_per_run: config.market_upstreams.coupons_sync_pages_per_run,
+            coupons_sync_validations_per_run: config
+                .market_upstreams
+                .coupons_sync_validations_per_run,
             profile_cdn_base_url: config.market_upstreams.profile_cdn_base_url.clone(),
             nft_worker_base_url: config.market_upstreams.nft_worker_base_url.clone(),
-            explorer_escrow_grants_enabled: config.market_upstreams.explorer_escrow_grants_enabled,
             lambdas_catalog_extensions_enabled: config
                 .market_upstreams
                 .lambdas_catalog_extensions_enabled,
@@ -86,9 +115,12 @@ pub(crate) fn market_settings(
                         })
                         .transpose()?
                         .map(|address| (ChainId(config.economy.collections_chain_id), address));
-                    let publication_manager =
-                        EvmAddress::parse(catalyst_builder::publication::COLLECTION_MANAGER)
-                            .context("Builder's Polygon CollectionManager")?;
+                    let publication_manager = EvmAddress::parse(
+                        catalyst_builder::network::for_eth_network(&config.node.eth_network)
+                            .unwrap_or_default()
+                            .collection_manager,
+                    )
+                    .context("Builder's Polygon CollectionManager")?;
                     shop::market::wert::WertPolicy::new(
                         credits_manager,
                         publication_manager,
@@ -145,8 +177,9 @@ pub(crate) fn market_settings(
             coupon_refresh_interval: Duration::from_secs(
                 config.marketplace.marketplace_coupon_refresh_interval_secs,
             ),
-            chain_id_ethereum: config.marketplace.marketplace_index_chain_id_ethereum,
-            chain_id_matic: config.marketplace.marketplace_index_chain_id_matic,
+            chain_id_ethereum: config.index_chain_ids().0,
+            chain_id_matic: config.index_chain_ids().1,
+            account_listings: config.marketplace.account_listings.parse()?,
         })?)
         .with_portal(shop::market::chain_jobs::PortalSettings::parse(
             &config.marketplace.chain_logs_source,
@@ -206,7 +239,7 @@ pub(crate) fn land_settings(config: &Config) -> anyhow::Result<land_authz::Setti
             })?;
     land_settings.index_enabled = config.land_authz.land_authz_index_enabled;
     let configured_interval = config.land_authz.land_authz_index_interval_secs;
-    let interval = configured_interval.clamp(30, 240);
+    let interval = land_authz::index_interval(configured_interval).as_secs();
     if land_settings.index_enabled && configured_interval > interval {
         tracing::warn!(
             configured_interval_secs = configured_interval,
@@ -317,7 +350,14 @@ mod tests {
                 .collect();
             let expected: &[&str] = match net {
                 ChainNet::Ethereum => &["nft", "sales", "trade_events"],
-                ChainNet::Matic => &["nft", "sales", "trade_events"],
+                ChainNet::Matic => &[
+                    "nft",
+                    "sales",
+                    "trade_events",
+                    "committee",
+                    "collections",
+                    "third_party_registry",
+                ],
             };
             assert_eq!(names, expected);
         }
@@ -354,10 +394,43 @@ mod tests {
     }
 
     #[test]
+    fn unset_index_chains_follow_eth_network_and_an_explicit_one_wins() {
+        use shop::market::chain_walk::ChainNet;
+        let chains = |vars: &[(&str, &str)]| {
+            let mut env = vec![("DATABASE_URL", "postgres:///catalyst")];
+            env.extend_from_slice(vars);
+            let config = Config::parse_env_for_tests(env).unwrap();
+            let settings = market_settings(&config, &[]).unwrap();
+            let indexes = settings.market.indexes;
+            (
+                indexes.chain_id(ChainNet::Ethereum),
+                indexes.chain_id(ChainNet::Matic),
+            )
+        };
+        assert_eq!(chains(&[]), (1, 137));
+        assert_eq!(chains(&[("ETH_NETWORK", "mainnet")]), (1, 137));
+        assert_eq!(chains(&[("ETH_NETWORK", "sepolia")]), (11_155_111, 80_002));
+        assert_eq!(
+            chains(&[
+                ("ETH_NETWORK", "sepolia"),
+                ("MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", "1"),
+                ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137"),
+            ]),
+            (1, 137),
+            "an explicit chain wins over the pair ETH_NETWORK names"
+        );
+        assert_eq!(
+            chains(&[("ETH_NETWORK", "unsupported")]),
+            (1, 137),
+            "a network naming no pair keeps the mainnet chains"
+        );
+    }
+
+    #[test]
     fn shared_market_settings_reject_unsupported_chain_ids() {
         let mut config =
             Config::parse_env_for_tests([("DATABASE_URL", "postgres:///catalyst")]).unwrap();
-        config.marketplace.marketplace_index_chain_id_ethereum = 999;
+        config.marketplace.marketplace_index_chain_id_ethereum = Some(999);
         let error = market_settings(&config, &[]).expect_err("unsupported chain");
         assert!(
             error

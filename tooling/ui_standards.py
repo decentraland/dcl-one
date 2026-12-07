@@ -14,8 +14,8 @@ comments, then prints the totals. It measures how far a surface has moved onto
 the shared foundations (docs/ui-standards.md, "Verification").
 
 `--token-floor` is a check: for every stylesheet under FLOOR_PATHS it fails when
-the `var(--dcl-` uses drop below, or the `var()` uses of an apps/ui3
-atoms/primitives.css property rise above, what tooling/ui-token-floor.json
+the `var(--dcl-` uses drop below, or the `var()` reads of a legacy property
+from the Scene CLI primitives stylesheet rise above, what tooling/ui-token-floor.json
 records (a stylesheet it does not list may use no primitives property), and
 when the file records a stylesheet that is not there, so a move or a removal
 is a reviewed change of the floor. `--write-token-floor` records the current
@@ -25,12 +25,13 @@ either kind, which is the floor of an unlisted one.
 `--shared-imports` is a check over the whole tree: a script under apps/, library/
 (outside library/ui itself) or tooling/ that names a `@dcl/one-ui/<path>` module
 fails, because shared UI comes only from the `@dcl/one-ui` entry
-(docs/ui-standards.md, "Shared UI: library/ui"). Stylesheets (`.css`) keep their
-paths. In-world Shop and HUD modules that require host aliases can use their
-app subpaths. Web Shop views use the public entry.
+(docs/ui-standards.md, "Shared UI: library/ui"). Public stylesheets keep their paths. In-world Shop
+and HUD modules that require host aliases can use their app subpaths. Only the
+listed Shop adapters and AvatarStage test import the public web preview entry.
+Its internal modules and stylesheets are private, including for HUD consumers.
 A script under apps/ that imports a library/ui module by a relative path
 (`import`, `export ... from`, `import()`, `require()`, `vi.mock()`) fails the same
-way; stylesheets and the Node-only Figma review tooling listed in
+way; stylesheets and the Node-only build and Figma review tooling listed in
 SHARED_RELATIVE_TOOLING keep their paths.
 
 `--kit-ceiling` is a check: for every component kit under KIT_PATHS (app-owned
@@ -381,21 +382,27 @@ def check(base='HEAD', staged=False):
 
 SHARED_IMPORT_ROOTS = ('apps/', 'library/', 'tooling/')
 SHARED_IMPORT_EXTENSIONS = SCRIPT_EXTENSIONS + ('.mts', '.cts')
+SHOP_PREVIEW_ENTRY = '@dcl/one-ui/apps/shop/preview'
 SHARED_UI_DEEP = re.compile(r'^@dcl/one-ui/(?!apps/(?:shop|hud)/)(?!\S*\.css(?:\?\S*)?$)[\w.-]\S*$')
 # Preserve the isolated lazy chunk and mock the exact module that LivePromo loads.
 LAZY_ANIMATED_BACKGROUND = '@dcl/one-ui/components/AnimatedBackground/AnimatedBackground'
 SHARED_IMPORT_KEPT = frozenset(
-    (f'apps/ui3/src/shop/discovery/components/{name}', LAZY_ANIMATED_BACKGROUND)
+    (f'apps/sites/src/features/shop/discovery/components/{name}', LAZY_ANIMATED_BACKGROUND)
     for name in ('LivePromo.tsx', 'LivePromo.test.tsx')
 ) | {
+    ('apps/sites/src/features/shop/detail/components/ItemPreview.tsx', SHOP_PREVIEW_ENTRY),
+    ('apps/sites/src/features/shop/detail/components/AvatarStage.tsx', SHOP_PREVIEW_ENTRY),
+    ('apps/sites/src/features/shop/detail/components/AvatarStage.test.tsx', SHOP_PREVIEW_ENTRY),
+    ('apps/sites/src/features/shop/discovery/components/LivePromo.tsx', SHOP_PREVIEW_ENTRY),
     ('apps/creator-hub/packages/inspector/src/components/ui/Tooltip.ts',
      '@dcl/one-ui/components/Tooltip/Tooltip'),
 }
 
 
-# library/ui files apps/ may import by relative path: Node-only Figma review tooling, not UI, which the entry does
-# not export (library/ui/package.json, "Node-only Figma tooling in figma/").
+# library/ui files apps/ may import by relative path: Node-only build and Figma review tooling, not UI, which the entry
+# does not export (library/ui/package.json, "Node-only Figma tooling in figma/").
 SHARED_RELATIVE_TOOLING = frozenset({
+    'library/ui/vite-assets.ts',  # build-time asset pruning for hosts of the shared entry
     'library/ui/figma/review/scripts/capture-browser.mjs',  # the headless browser launcher of the capture tests
 })
 STYLESHEET_SPECIFIER = re.compile(r'\.css(?:\?\S*)?$')
@@ -434,7 +441,8 @@ def relative_shared_imports(name, text):
 
 def deep_shared_imports(text):
     """The @dcl/one-ui/<path> specifiers in source text that name shared code, comments excluded."""
-    return [value for kind, value in tokens(text) if kind == 'string' and SHARED_UI_DEEP.match(value)]
+    return [value for kind, value in tokens(text) if kind == 'string' and
+            (value == SHOP_PREVIEW_ENTRY or value.startswith(SHOP_PREVIEW_ENTRY + '/') or SHARED_UI_DEEP.match(value))]
 
 
 def shared_import_issues(paths, read):
@@ -453,7 +461,12 @@ def shared_import_issues(paths, read):
         for specifier in deep_shared_imports(text):
             if (name, specifier) in SHARED_IMPORT_KEPT:
                 continue
-            issues.append(f"{name}: import {specifier!r} from '@dcl/one-ui' instead")
+            if specifier.startswith(SHOP_PREVIEW_ENTRY + '/'):
+                issues.append(f'{name}: {specifier!r} is private to the Shop web preview')
+            elif specifier == SHOP_PREVIEW_ENTRY:
+                issues.append(f'{name}: {specifier!r} is restricted to the listed Shop web preview adapters')
+            else:
+                issues.append(f"{name}: import {specifier!r} from '@dcl/one-ui' instead")
     return issues
 
 
@@ -553,18 +566,17 @@ def tokens_report(paths, lengths=None):
 
 
 FLOOR_FILE = ROOT / 'tooling' / 'ui-token-floor.json'
-PRIMITIVES_CSS = ROOT / 'apps' / 'ui3' / 'src' / 'atoms' / 'primitives.css'
+PRIMITIVES_CSS = ROOT / 'library' / 'ui' / 'apps' / 'sites' / 'primitives.css'
 # The parity pages, their chrome and the shared components: surfaces that have moved onto library/ui.
-FLOOR_PATHS = ('apps/sites/src/features', 'apps/sites/src/pages', 'apps/ui3/src/web', 'apps/ui3/src/explorer/pages',
-               'apps/ui3/src/landings', 'library/ui/components', 'library/ui/apps/sites/profile',
+FLOOR_PATHS = ('apps/sites/src/features', 'apps/sites/src/pages', 'library/ui/components', 'library/ui/apps/sites/profile',
                'library/ui/apps/sites/CopyAddress.module.css', 'library/ui/apps/sites/cast',
-               'library/ui/apps/sites/social', 'library/ui/apps/sites/invite')
+               'library/ui/apps/sites/social', 'library/ui/apps/sites/invite', 'library/ui/apps/sites/create')
 PROPERTY_DEFINITION = re.compile(r'(?<![\w-])(--[\w-]+)\s*:')
 VAR_USE = re.compile(r'var\(\s*(--[\w-]+)')
 
 
 def primitive_names(css=None):
-    """The custom properties apps/ui3 atoms/primitives.css defines."""
+    """The custom properties library/ui/apps/sites/primitives.css defines."""
     text = PRIMITIVES_CSS.read_text(encoding='utf-8') if css is None else css
     return set(PROPERTY_DEFINITION.findall(CSS_COMMENT.sub(' ', text)))
 
@@ -597,16 +609,16 @@ def floor_issues(floor, current):
         if counts['tokens'] < recorded['tokens']:
             issues.append(f"{name}: {counts['tokens']} var(--dcl- uses, the floor is {recorded['tokens']}")
         if counts['primitives'] > recorded['primitives']:
-            issues.append(f"{name}: {counts['primitives']} uses of atoms/primitives.css properties, "
+            issues.append(f"{name}: {counts['primitives']} uses of primitives.css properties, "
                           f"the ceiling is {recorded['primitives']}")
     return issues
 
 
 KIT_FILE = 'tooling/ui-kit-ceiling.json'
 # App-owned component kits that library/ui/components replaces, and whose consumers can already import
-# @dcl/one-ui. The apps/ui3 atoms, the Explorer HUD's kit and the inspector's join when the surfaces that
+# @dcl/one-ui. The Creator Hub atoms, the Explorer HUD's kit and the inspector's join when the surfaces that
 # build from them can (docs/adr/2026-11-24-library-ui-single-source.md).
-KIT_PATHS = ('apps/ui3/src/components', 'library/ui/apps/sites/shared')
+KIT_PATHS = ('library/ui/apps/sites/shared',)
 KIT_TEST = re.compile(r'\.(?:test|spec|stories)\.[jt]sx$')
 
 

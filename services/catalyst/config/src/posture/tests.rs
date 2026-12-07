@@ -35,8 +35,15 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
     Config::parse_env_with_flags_for_tests(all, flags).unwrap()
 }
 
+/// The posture expands from the environment before the arguments are
+/// parsed. A command-line override that hands a network back to the mirror
+/// after the posture took it as owned (its mirror left off; on mainnet its
+/// source stays set for the catalogue's fallback) would leave that catalogue with
+/// no writer: refused, naming the way out. The same hand-back in the
+/// environment keeps the mirror, as does passing the mirror switch with it,
+/// the effective source being set already.
 #[test]
-fn cli_ownership_overrides_keep_a_catalogue_writer() {
+fn a_cli_hand_back_without_its_mirror_is_refused() {
     let env_pairs = [(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
     for (flag, ownership, index_enabled) in [
         ("--marketplace-collections-index-owns=matic", "matic", true),
@@ -57,22 +64,64 @@ fn cli_ownership_overrides_keep_a_catalogue_writer() {
             market.marketplace_collections_index_enabled, index_enabled,
             "{flag}"
         );
-        assert!(market.marketplace_mirrors_enabled, "{flag}");
+        assert!(!market.marketplace_mirrors_enabled, "{flag}");
+        let error = check(&config, &lookup(&env(&env_pairs)))
+            .unwrap_err()
+            .to_string();
         assert!(
-            Config::non_empty(&config.market_upstreams.eth_collections_subgraph_url).is_some(),
-            "{flag}"
+            error.contains("nothing would fill its catalogue"),
+            "{flag}: {error}"
         );
         assert!(
-            Config::non_empty(&config.market_upstreams.matic_collections_subgraph_url).is_some(),
-            "{flag}"
+            error.contains("ETH_COLLECTIONS_SUBGRAPH_URL"),
+            "{flag}: {error}"
+        );
+        let config = parsed_with_flags(
+            &env_pairs,
+            &[
+                flag,
+                "--marketplace-mirrors-enabled=true",
+                "--eth-collections-subgraph-url=https://subgraph.decentraland.org/collections-ethereum-mainnet",
+                "--matic-collections-subgraph-url=https://subgraph.decentraland.org/collections-matic-mainnet",
+            ],
         );
         check(&config, &lookup(&env(&env_pairs))).unwrap();
+        // The mirror switch alone is enough: the effective sources are set.
+        let config = parsed_with_flags(&env_pairs, &[flag, "--marketplace-mirrors-enabled=true"]);
+        check(&config, &lookup(&env(&env_pairs))).unwrap();
+    }
+    for owns in ["matic", ""] {
+        let pairs = [
+            (ENV, "mirror"),
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", owns),
+        ];
+        let config = parsed(&pairs);
+        assert!(config.marketplace.marketplace_mirrors_enabled, "{owns:?}");
+        assert!(
+            Config::non_empty(&config.market_upstreams.eth_collections_subgraph_url).is_some(),
+            "{owns:?}"
+        );
+        check(&config, &lookup(&env(&pairs))).unwrap();
     }
 }
 
 #[test]
 fn a_bounded_mainnet_walk_retains_its_mirror() {
-    for (chain, owned) in [("MATIC", "ethereum"), ("ETHEREUM", "matic")] {
+    for (chain, owned, mirrored_url, owned_url) in [
+        (
+            "MATIC",
+            "ethereum",
+            "MATIC_COLLECTIONS_SUBGRAPH_URL",
+            "ETH_COLLECTIONS_SUBGRAPH_URL",
+        ),
+        (
+            "ETHEREUM",
+            "matic",
+            "ETH_COLLECTIONS_SUBGRAPH_URL",
+            "MATIC_COLLECTIONS_SUBGRAPH_URL",
+        ),
+    ] {
         for bound in ["START", "STOP"] {
             let key = format!("MARKETPLACE_INDEX_{bound}_BLOCK_{chain}");
             let values = [
@@ -83,9 +132,31 @@ fn a_bounded_mainnet_walk_retains_its_mirror() {
             let vars = expanded(Posture::Mirror, &values);
             assert_eq!(vars["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], owned, "{key}");
             assert_eq!(vars["MARKETPLACE_MIRRORS_ENABLED"], "true", "{key}");
-            assert!(vars.contains_key("ETH_COLLECTIONS_SUBGRAPH_URL"), "{key}");
-            assert!(vars.contains_key("MATIC_COLLECTIONS_SUBGRAPH_URL"), "{key}");
+            assert!(
+                vars.contains_key(mirrored_url),
+                "the bounded network keeps its mirror's source ({key})"
+            );
+            assert!(
+                vars.contains_key(owned_url),
+                "the owned one keeps its own for the catalogue's fallback ({key})"
+            );
             check(&parsed(&values), &lookup(&env(&values))).unwrap();
+            // Both networks listed explicitly: the bounded one still keeps its
+            // mirror and source, so the posture's own defaults start.
+            let explicit = [
+                (ENV, "mirror"),
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic,ethereum"),
+                (key.as_str(), "26000000"),
+            ];
+            let vars = expanded(Posture::Mirror, &explicit);
+            assert_eq!(
+                vars["MARKETPLACE_MIRRORS_ENABLED"], "true",
+                "explicit {key}"
+            );
+            assert!(vars.contains_key(mirrored_url), "explicit {key}");
+            assert!(vars.contains_key(owned_url), "explicit {key}");
+            check(&parsed(&explicit), &lookup(&env(&explicit))).unwrap();
         }
     }
 }
@@ -114,51 +185,57 @@ fn a_parsed_replay_bound_with_ownership_and_no_mirror_is_refused() {
     );
 }
 
+/// On mainnet the collections index owns both networks by default, so the
+/// mirror posture runs no mirror, but it keeps both collections subgraphs
+/// for the lambdas catalogue's fallback. A network handed back to
+/// the mirror (in the environment) gets the mirror too, as does a disabled
+/// projection. A testnet chain pair reads its own subgraphs and mirrors them.
 #[test]
 fn the_mirror_sources_follow_the_catalogue_chain_pair() {
+    const ETH_MAIN: &str = "https://subgraph.decentraland.org/collections-ethereum-mainnet";
+    const MATIC_MAIN: &str = "https://subgraph.decentraland.org/collections-matic-mainnet";
     let main = expanded(Posture::Mirror, &[]);
     assert_eq!(main["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "matic,ethereum");
-    assert_eq!(main["MARKETPLACE_MIRRORS_ENABLED"], "true");
+    assert_eq!(main["MARKETPLACE_MIRRORS_ENABLED"], "false");
+    assert_eq!(main["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(main["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
+    let pairs = [(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
+    check(&parsed(&pairs), &lookup(&env(&pairs))).unwrap();
+
     let hand_back = expanded(
         Posture::Mirror,
         &[("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "")],
     );
     assert_eq!(hand_back["MARKETPLACE_MIRRORS_ENABLED"], "true");
-    assert_eq!(
-        hand_back["ETH_COLLECTIONS_SUBGRAPH_URL"],
-        "https://subgraph.decentraland.org/collections-ethereum-mainnet"
-    );
-    assert_eq!(
-        hand_back["MATIC_COLLECTIONS_SUBGRAPH_URL"],
-        "https://subgraph.decentraland.org/collections-matic-mainnet"
-    );
+    assert_eq!(hand_back["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(hand_back["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
     let partial = expanded(
         Posture::Mirror,
         &[("MARKETPLACE_COLLECTIONS_INDEX_OWNS", " polygon ")],
     );
     assert_eq!(partial["MARKETPLACE_MIRRORS_ENABLED"], "true");
-    assert_eq!(
-        partial["ETH_COLLECTIONS_SUBGRAPH_URL"],
-        hand_back["ETH_COLLECTIONS_SUBGRAPH_URL"]
-    );
-    assert_eq!(
-        main["ETH_COLLECTIONS_SUBGRAPH_URL"],
-        hand_back["ETH_COLLECTIONS_SUBGRAPH_URL"]
-    );
-    assert_eq!(
-        main["MATIC_COLLECTIONS_SUBGRAPH_URL"],
-        hand_back["MATIC_COLLECTIONS_SUBGRAPH_URL"]
-    );
-    assert_eq!(
-        partial["MATIC_COLLECTIONS_SUBGRAPH_URL"],
-        hand_back["MATIC_COLLECTIONS_SUBGRAPH_URL"]
-    );
+    assert_eq!(partial["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(partial["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
     let disabled = expanded(
         Posture::Mirror,
         &[("MARKETPLACE_COLLECTIONS_INDEX_ENABLED", "false")],
     );
     assert_eq!(disabled["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "");
     assert_eq!(disabled["MARKETPLACE_MIRRORS_ENABLED"], "true");
+    assert_eq!(disabled["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(disabled["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
+
+    // An explicit value wins: the fallback turned back on.
+    let fallback = expanded(
+        Posture::Mirror,
+        &[
+            ("MATIC_COLLECTIONS_SUBGRAPH_URL", MATIC_MAIN),
+            ("MARKETPLACE_MIRRORS_ENABLED", "true"),
+        ],
+    );
+    assert!(!fallback.contains_key("MATIC_COLLECTIONS_SUBGRAPH_URL"));
+    assert!(!fallback.contains_key("MARKETPLACE_MIRRORS_ENABLED"));
+
     for posture in [Posture::Island, Posture::Journey] {
         let local = expanded(posture, &[]);
         assert_eq!(local["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "");
@@ -181,6 +258,161 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
         cfg["MATIC_COLLECTIONS_SUBGRAPH_URL"],
         "https://subgraph.decentraland.org/collections-matic-amoy"
     );
+    let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
+    assert_eq!(
+        unknown["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "matic,ethereum",
+        "only sepolia takes the testnet pair: an unknown ETH_NETWORK walks the mainnet chains \
+         index_chain_ids resolves it to"
+    );
+    assert_eq!(unknown["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(unknown["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
+}
+
+/// The startup line names each mainnet subgraph fallback still on and why:
+/// both collections subgraphs for the catalogue's fallback by default,
+/// the mirror's for a network handed back, and "set explicitly" for anything
+/// the posture would leave off. Off mainnet there is no such line.
+#[test]
+fn the_startup_line_names_each_subgraph_fallback_and_why() {
+    let line = |pairs: &[(&str, &str)]| {
+        let mut all = vec![(ENV, "mirror"), ("DATABASE_URL", "postgres:///catalyst")];
+        all.extend_from_slice(pairs);
+        subgraph_fallbacks_line(&parsed(&all))
+    };
+    let default = line(&[]).unwrap();
+    for key in [
+        "ETH_COLLECTIONS_SUBGRAPH_URL",
+        "MATIC_COLLECTIONS_SUBGRAPH_URL",
+    ] {
+        assert!(
+            default.contains(&format!("{key} ({CATALOGUE_FALLBACK_READS})")),
+            "{default}"
+        );
+    }
+    assert!(!default.contains("MARKETPLACE_SUBGRAPH_URL"), "{default}");
+    assert!(
+        !default.contains("MARKETPLACE_MIRRORS_ENABLED"),
+        "{default}"
+    );
+    let handed = line(&[("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic")]).unwrap();
+    assert!(
+        handed.contains(
+            "ETH_COLLECTIONS_SUBGRAPH_URL (the collections mirror fills the ethereum catalogue)"
+        ),
+        "{handed}"
+    );
+    assert!(
+        handed.contains(&format!(
+            "MATIC_COLLECTIONS_SUBGRAPH_URL ({CATALOGUE_FALLBACK_READS})"
+        )),
+        "{handed}"
+    );
+    let inherited = line(&[
+        (
+            "MARKETPLACE_SUBGRAPH_URL",
+            "https://subgraph.decentraland.org/marketplace",
+        ),
+        ("MARKETPLACE_MIRRORS_ENABLED", "true"),
+        (
+            "MATIC_COLLECTIONS_SUBGRAPH_URL",
+            "https://subgraph.decentraland.org/collections-matic-mainnet",
+        ),
+    ])
+    .unwrap();
+    for named in [
+        "MARKETPLACE_SUBGRAPH_URL (set explicitly (environment or arguments))",
+        "MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments)",
+    ] {
+        assert!(inherited.contains(named), "{inherited}");
+    }
+    // A read-only node: Ethereum handed back, its mirror off here.
+    let reader = line(&[
+        ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic"),
+        ("MARKETPLACE_MIRRORS_ENABLED", "false"),
+    ])
+    .unwrap();
+    assert!(
+        reader.contains(
+            "ETH_COLLECTIONS_SUBGRAPH_URL (the collections index leaves the ethereum catalogue to a \
+             mirror, which is off on this node (MARKETPLACE_MIRRORS_ENABLED=false))"
+        ),
+        "{reader}"
+    );
+    assert!(!reader.contains("the collections mirror fills"), "{reader}");
+    let registry = line(&[(
+        "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
+        "https://subgraph.decentraland.org/tpr-matic-mainnet",
+    )])
+    .unwrap();
+    assert!(
+        registry.contains(
+            "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL (set explicitly (environment or arguments))"
+        ),
+        "{registry}"
+    );
+    // An explicitly owned network with a replay bound keeps its mirror.
+    let bounded = line(&[
+        ("MARKETPLACE_COLLECTIONS_INDEX_OWNS", "matic,ethereum"),
+        ("MARKETPLACE_INDEX_START_BLOCK_ETHEREUM", "26000000"),
+    ])
+    .unwrap();
+    assert!(
+        bounded.contains(
+            "ETH_COLLECTIONS_SUBGRAPH_URL (the collections mirror fills the ethereum catalogue)"
+        ),
+        "{bounded}"
+    );
+    // A mainnet node that projects no catalogue doesn't claim it reads its
+    // own indexes.
+    let island = subgraph_fallbacks_line(&parsed(&[
+        (ENV, "island"),
+        ("DATABASE_URL", "postgres:///catalyst"),
+    ]))
+    .unwrap();
+    assert!(
+        island.starts_with("mainnet subgraph fallbacks: none set;"),
+        "{island}"
+    );
+    assert!(!island.contains("reads its own indexes"), "{island}");
+    assert!(line(&[("ETH_NETWORK", "sepolia")]).is_none());
+}
+
+/// An explicit `MARKETPLACE_MIRRORS_ENABLED=true` on a mainnet node whose
+/// index owns both networks wins over the posture and starts: the mirrors
+/// skip the owned networks, and the startup line names the switch.
+#[test]
+fn explicit_mirrors_on_both_networks_owned_still_start() {
+    let pairs = [
+        (ENV, "mirror"),
+        ("DATABASE_URL", "postgres:///catalyst"),
+        ("MARKETPLACE_MIRRORS_ENABLED", "true"),
+    ];
+    let config = parsed(&pairs);
+    assert!(config.marketplace.marketplace_mirrors_enabled);
+    assert_eq!(
+        config.marketplace.marketplace_collections_index_owns,
+        "matic,ethereum"
+    );
+    check(&config, &lookup(&env(&pairs))).unwrap();
+    let line = subgraph_fallbacks_line(&config).unwrap();
+    assert!(
+        line.contains("MARKETPLACE_MIRRORS_ENABLED (set explicitly (environment or arguments)"),
+        "{line}"
+    );
+}
+
+/// Island and journey refuse the mirrors switched on, although the mirror
+/// posture now computes it.
+#[test]
+fn the_computed_mirrors_switch_is_still_a_follower() {
+    assert!(followers().any(|key| key == "MARKETPLACE_MIRRORS_ENABLED"));
+    for posture in ["island", "journey"] {
+        let map = env(&[(ENV, posture), ("MARKETPLACE_MIRRORS_ENABLED", "true")]);
+        let error = refuse_followers(Posture::parse(posture).unwrap(), &lookup(&map))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("MARKETPLACE_MIRRORS_ENABLED"), "{error}");
+    }
 }
 
 #[test]
@@ -218,13 +450,17 @@ fn an_explicit_variable_or_its_file_wins_even_empty() {
     assert_eq!(got["EXPLORER_MIRRORS_ENABLED"], "true");
 }
 
+/// A testnet mirror reads the marketplace subgraph lamb2 defaults to; a
+/// mainnet one reads LAND and DCL NAMEs from its own indexes, the subgraph a
+/// settable fallback.
 #[test]
 fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
-    let mirror = expanded(Posture::Mirror, &[]);
+    let testnet = expanded(Posture::Mirror, &[("ETH_NETWORK", "sepolia")]);
     assert_eq!(
-        mirror["MARKETPLACE_SUBGRAPH_URL"].as_str(),
+        testnet["MARKETPLACE_SUBGRAPH_URL"].as_str(),
         "https://subgraph.decentraland.org/marketplace"
     );
+    assert!(!expanded(Posture::Mirror, &[]).contains_key("MARKETPLACE_SUBGRAPH_URL"));
     // LAND rights read the land-authz index alone: no posture names the
     // land-manager subgraph (a value left in an environment is no Config
     // variable, so the process never reads it).
@@ -474,6 +710,59 @@ fn a_mirror_reads_third_party_holdings_from_the_nft_worker() {
     );
 }
 
+/// A mirror weighs place likes by the voter's Snapshot voting power; island
+/// and journey ask no third party, so every local vote there scores 0.
+#[test]
+fn a_mirror_weighs_place_likes_with_snapshot_scores() {
+    assert_eq!(
+        expanded(Posture::Mirror, &[])["SNAPSHOT_SCORE_URL"],
+        "https://score.snapshot.org/"
+    );
+    for posture in [Posture::Island, Posture::Journey] {
+        assert_eq!(
+            expanded(posture, &[])["SNAPSHOT_SCORE_URL"],
+            "",
+            "{posture:?}"
+        );
+    }
+    let mirror = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "mirror")]);
+    assert_eq!(
+        mirror.explore.snapshot_score_url,
+        "https://score.snapshot.org/"
+    );
+    let bare = Config::parse_env_for_tests([("DATABASE_URL", "postgres:///catalyst")]).unwrap();
+    assert_eq!(bare.explore.snapshot_score_url, "");
+}
+
+/// A node that takes user writes without a score API is warned about at
+/// startup; a stock mirror (writes off) and a node with the URL set are not.
+#[test]
+fn user_writes_without_a_score_api_are_warned_about() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let writes = ("DATA_WRITES_ENABLED", "true");
+    let mirror = (ENV, "mirror");
+    let run = |pairs: &[(&str, &str)]| unscored_votes(&parsed(pairs));
+
+    for pairs in [
+        &[db, writes][..],
+        &[db, writes, ("SNAPSHOT_SCORE_URL", " ")][..],
+        &[db, writes, mirror, ("SNAPSHOT_SCORE_URL", "")][..],
+        &[db, (ENV, "journey")][..],
+    ] {
+        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
+        assert!(warning.contains("SNAPSHOT_SCORE_URL"), "{warning}");
+    }
+    for pairs in [
+        &[db][..],
+        &[db, mirror][..],
+        &[db, (ENV, "island")][..],
+        &[db, writes, mirror][..],
+        &[db, writes, ("SNAPSHOT_SCORE_URL", "https://score.example/")][..],
+    ] {
+        assert_eq!(run(pairs), None, "{pairs:?}");
+    }
+}
+
 /// LI-9: a mirror's third-party routes are public, so it may not fall back
 /// to the chain path; island and journey keep it without a worker.
 #[test]
@@ -557,7 +846,7 @@ fn a_mirror_indexes_the_third_party_registry_without_a_subgraph() {
 }
 
 #[test]
-fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() {
+fn a_sepolia_mirror_keeps_its_amoy_registry_subgraph_during_index_catch_up() {
     const URL: &str = "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL";
     let pairs = [
         ("DATABASE_URL", "postgres:///catalyst"),
@@ -575,7 +864,7 @@ fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() 
             .validator
             .third_party_registry_l2_subgraph_url
             .as_deref(),
-        Some("https://subgraph.decentraland.org/tpr-matic-mainnet")
+        Some("https://subgraph.decentraland.org/tpr-matic-amoy")
     );
     let custom = parsed(&[
         pairs[0],
@@ -592,45 +881,36 @@ fn a_sepolia_mirror_keeps_its_polygon_registry_subgraph_during_index_catch_up() 
     );
 }
 
-/// Escrow leases are a dcl-one extension: the explorer backpack lists them
-/// and a local deploy counts them as item ownership only when the operator
-/// opts in, under every posture and without one.
+/// The escrow lease overlay, the server cart and the escrow broker are gone:
+/// no posture sets their variables, the binary reads none of them, and an
+/// environment that still sets them passes every posture's check, which looks
+/// only at keys the binary reads.
 #[test]
-fn escrow_leases_count_only_on_an_operator_opt_in() {
-    for posture in Posture::ALL {
-        for key in [
-            "EXPLORER_ESCROW_GRANTS_ENABLED",
-            "CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED",
-        ] {
-            assert_eq!(expanded(posture, &[])[key], "false", "{key}");
-        }
+fn the_retired_escrow_and_cart_variables_are_ignored_at_startup() {
+    let leftover = [
+        ("EXPLORER_ESCROW_GRANTS_ENABLED", "true"),
+        ("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED", "true"),
+        (
+            "LANDILER_ESCROW_ADDRESS",
+            "0x000000000000000000000000000000000000dead",
+        ),
+        ("ESCROW_LOCK_DAYS", "15"),
+        ("CHECKOUT_MAX_ATTEMPTS", "5"),
+        ("CREDITS_MOCK_FULFILLMENT", "true"),
+        ("CREDITS_REQUIRE_PURCHASE_INTENT", "true"),
+    ];
+    let read = Config::env_names_for_tests();
+    for (key, _) in leftover {
+        assert!(!read.contains(key), "{key} is read by the binary");
+        assert!(keys().all(|k| k != key), "{key} is in the posture table");
     }
-    let db = ("DATABASE_URL", "postgres:///catalyst");
     for posture in [None, Some("mirror"), Some("island"), Some("journey")] {
-        let mut pairs = vec![db];
+        let mut pairs = vec![("DATABASE_URL", "postgres:///catalyst")];
         pairs.extend(posture.map(|p| (ENV, p)));
-        let c = parsed(&pairs);
-        assert!(
-            !c.market_upstreams.explorer_escrow_grants_enabled,
-            "{posture:?}"
-        );
-        assert!(
-            !c.validator.content_escrow_lease_ownership_enabled,
-            "{posture:?}"
-        );
-        pairs.extend([
-            ("EXPLORER_ESCROW_GRANTS_ENABLED", "true"),
-            ("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED", "true"),
-        ]);
-        let c = parsed(&pairs);
-        assert!(
-            c.market_upstreams.explorer_escrow_grants_enabled,
-            "{posture:?}"
-        );
-        assert!(
-            c.validator.content_escrow_lease_ownership_enabled,
-            "{posture:?}"
-        );
+        let config = parsed(&pairs);
+        let mut environment = env(&pairs);
+        environment.extend(env(&leftover));
+        check(&config, &lookup(&environment)).unwrap_or_else(|e| panic!("{posture:?}: {e}"));
     }
 }
 
@@ -767,7 +1047,6 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "OPENSEA_IPFS_GATEWAYS",
         "OPENSEA_CRYPTOKITTIES_API",
         "LEASE_AUTHORIZATIONS_URL",
-        "BUILDER_FOUNDATION_URL",
         "WORLDS_CONTENT_MIRROR_SOURCE",
         "COMMUNITIES_MIRROR_THUMBNAIL_URL",
         "MAP_SATELLITE_BASE_URL",
@@ -778,6 +1057,34 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         !got.contains_key("MAP_PARCEL_VIEW_URL"),
         "island leaves the parcel view to the node's own"
     );
+}
+
+/// The asset-bundle function is invoked only where an operator names it, under every posture.
+#[test]
+fn the_asset_bundle_function_is_off_under_every_posture() {
+    for posture in Posture::ALL {
+        assert_eq!(
+            expanded(posture, &[])["ABGEN_LAMBDA_FUNCTION"],
+            "",
+            "{}",
+            posture.name()
+        );
+        assert_eq!(
+            expanded(posture, &[])["ABGEN_RESULT_CDN"],
+            "",
+            "{}",
+            posture.name()
+        );
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+        ]);
+        assert!(
+            Config::non_empty(&c.admin.abgen_lambda_function).is_none(),
+            "{}",
+            posture.name()
+        );
+    }
 }
 
 /// Only a mirror fetches the disposable email list or names SendGrid; an island's empty
@@ -812,7 +1119,6 @@ fn only_the_mirror_row_names_decentraland() {
         assert!(c.explore.world_manifest_upstream_url.is_empty());
         assert!(c.social.communities_upstream_url.is_empty());
         assert!(c.social.lease_authorizations_url.is_empty());
-        assert!(c.create.builder_foundation_url.is_empty());
         assert!(c.price.price_fallback_sources.is_empty());
         assert!(!c.social.media_convert_remote_sources);
     }
@@ -1010,14 +1316,7 @@ fn ethereum_network_aliases_derive_the_rpc_defaults_for_their_catalogue_pair() {
             Some(l2.as_str()),
             "{alias}"
         );
-        assert_eq!(
-            (
-                config.marketplace.marketplace_index_chain_id_ethereum,
-                config.marketplace.marketplace_index_chain_id_matic
-            ),
-            expected_ids,
-            "{alias}"
-        );
+        assert_eq!(config.index_chain_ids(), expected_ids, "{alias}");
         assert!(walks_catalogue(&config), "{alias}");
         assert_eq!(
             config.marketplace.trade_rpc_urls,
@@ -1644,10 +1943,11 @@ fn a_collections_subgraph_without_the_nft_walk_is_warned_about() {
     let sepolia = ("ETH_NETWORK", "sepolia");
     let run = |pairs: &[(&str, &str)]| unchecked_profile_items(&parsed(pairs));
 
+    let mainnet_chain = ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137");
     for pairs in [
         &[db, eth][..],
         &[db, matic][..],
-        &[db, eth, matic, index, sepolia][..],
+        &[db, eth, matic, index, sepolia, mainnet_chain][..],
     ] {
         let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
         assert!(warning.contains("served as deployed"), "{warning}");
@@ -1657,6 +1957,7 @@ fn a_collections_subgraph_without_the_nft_walk_is_warned_about() {
         &[db][..],
         &[db, index][..],
         &[db, eth, matic, index][..],
+        &[db, eth, matic, index, sepolia][..],
         &[db, ("ETH_COLLECTIONS_SUBGRAPH_URL", " ")][..],
     ] {
         assert_eq!(run(pairs), None, "{pairs:?}");
@@ -1676,18 +1977,25 @@ fn world_writes_need_the_names_reader_unless_chain_checks_are_skipped() {
     let sepolia = ("ETH_NETWORK", "sepolia");
     let run = |pairs: &[(&str, &str)]| worlds_names_reader(&parsed(pairs));
 
-    // A node that walks the nft index reads the holders there; the indexer
-    // process publishes, `serve` reads the same database.
     for pairs in [
         &[db, writes, walks][..],
         &[db, writes, walks, ("MARKETPLACE_SUBGRAPH_URL", " ")][..],
         &[db, writes, walks, ("ETH_NETWORK", " mainnet ")][..],
+        &[db, writes, walks, sepolia][..],
     ] {
         assert_eq!(run(pairs).unwrap(), None, "{pairs:?}");
     }
 
-    // One that does not (the index off, or off mainnet) needs the subgraph.
-    for pairs in [&[db, writes][..], &[db, writes, walks, sepolia][..]] {
+    for pairs in [
+        &[db, writes][..],
+        &[
+            db,
+            writes,
+            walks,
+            sepolia,
+            ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137"),
+        ][..],
+    ] {
         let err = run(pairs).unwrap_err().to_string();
         assert!(err.contains("MARKETPLACE_SUBGRAPH_URL"), "{pairs:?}: {err}");
     }

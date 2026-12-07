@@ -1,0 +1,173 @@
+/* The Buy Credits panel over the app (shell/credits/overlay). Sizes are reference px: the overlay applies the
+   HUD's scale. */
+.title {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+}
+.status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 32px 24px;
+  text-align: center;
+}
+.note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+/* A message with the panel's actions right under it. */
+.message {
+  margin: 0 0 16px;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+.link {
+  color: var(--lavender);
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+}
+.balance {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+.coin {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.balanceValue {
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+/* The packs' modal: its width is its content's, whatever box the host's page gives elements, so four cards fill it edge
+   to edge whatever padding and border the modal draws around them. */
+.packsModal {
+  box-sizing: content-box;
+}
+.packs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px 16px;
+  /* Room above the cards for a Recommended tag, half over a card's top edge. */
+  margin: 28px 0 0;
+  padding: 0;
+  list-style: none;
+}
+/* A pack (Figma credits-card, explorer, md): 176 wide, the amount and the picture on top and the price's button at
+   the bottom, on a 20% black that turns 10% white under the pointer (state=hover). The whole card buys it. */
+.pack {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 176px;
+  height: 281px;
+  padding: 16px 12px 12px;
+  border-radius: var(--r-lg);
+  /* Transparencies/Black 20, which has no HUD alias. */
+  background: var(--dcl-transparencies-black-20);
+  backdrop-filter: blur(12.5px);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease;
+}
+.pack:hover {
+  background: var(--white-10);
+}
+/* Selected (the design's state=selected): Brand/Purple inside a 4px rim of Gradients/Button Primary. A pack's button
+   buys it at once, so the pack is selected while its button has the keyboard's focus or is being pressed. */
+.pack:has(:focus-visible),
+.pack:active {
+  background: var(--brand-purple);
+}
+.pack:has(:focus-visible)::after,
+.pack:active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 4px;
+  border-radius: inherit;
+  background: var(--shop-option-ring);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.recommended {
+  position: absolute;
+  z-index: 1;
+  top: -13px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.amount {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.credits {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  color: var(--text);
+}
+.unit {
+  font-size: var(--type-12);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  color: var(--text);
+}
+/* The picture fills the card's width less 16px a side, square. */
+.art {
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+}
+/* The selected pack's rim shows where the keyboard is, in place of the button's own focus ring. Forced colours drop the
+   rim's gradient and the purple fill, so there the button draws a system-coloured ring again. */
+.buy:focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  .buy:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+.buy {
+  box-sizing: border-box;
+  width: 100%;
+  height: 40px;
+  font-size: var(--type-14);
+}
+.granted {
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+}
+.grantedCredits {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}

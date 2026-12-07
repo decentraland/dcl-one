@@ -235,9 +235,11 @@
     transform: rotate(180deg);
   }
 
+  /* At least the field's width; a label longer than a narrow field widens the list instead of breaking mid-word. */
   .root[data-variant='dark'] .list {
     top: 100%;
-    width: 100%;
+    width: max-content;
+    min-width: 100%;
     max-height: min(560px, 70vh);
     padding: var(--dcl-space-8) 0;
     border-radius: var(--dcl-radius-xs);
@@ -292,6 +294,121 @@
     .root[data-variant='dark'] .check {
       display: block;
     }
+  }
+
+  /* Figma's dropdown-secondary (a secondary filter, such as the Shop's "Sort by Newest"): no container at rest and
+     bg/hover on hover and while open, 40px, space/8 by space/12 at radius/full; its label in text/secondary, then the
+     value and a 16px chevron, space/4 apart, all in body/md. It hugs its content. Its dropdown-panel opens space/8
+     under it from its left edge: bg/surface-overlay behind a 12.5px blur, a 1px border/subtle border, radius/md, the
+     elevation/overlay shadow and space/8 around its 40px dropdown-entry rows (space/2 apart, radius/sm), the chosen
+     one with a 24px check. */
+  .root[data-variant='secondary'] {
+    width: auto;
+  }
+
+  .root[data-variant='secondary'] .control {
+    justify-content: flex-start;
+    gap: var(--dcl-space-8);
+    height: 40px;
+    min-height: 40px;
+    padding: 0 var(--dcl-space-12);
+    border-radius: var(--dcl-radius-full);
+    background: transparent;
+    color: var(--dcl-text-primary);
+    font-weight: 400;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
+  }
+
+  .root[data-variant='secondary'] .control[aria-expanded='true'] {
+    background: var(--dcl-bg-hover);
+  }
+
+  @media (hover: hover) {
+    .root[data-variant='secondary'] .control:hover:not(:disabled) {
+      background: var(--dcl-bg-hover);
+    }
+  }
+
+  .prefix {
+    flex: none;
+    color: var(--dcl-text-secondary);
+    white-space: nowrap;
+  }
+
+  .root[data-variant='secondary'] .value[data-placeholder] {
+    color: var(--dcl-text-primary);
+  }
+
+  .root[data-variant='secondary'] .value {
+    white-space: nowrap;
+  }
+
+  .secondaryChevron {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-inline-start: calc(var(--dcl-space-4) - var(--dcl-space-8));
+    fill: currentColor;
+  }
+
+  .root[data-variant='secondary'] .list {
+    top: calc(100% + var(--dcl-space-8));
+    gap: 2px;
+    width: 320px;
+    min-width: 100%;
+    max-height: min(560px, 70vh);
+    padding: var(--dcl-space-8);
+    border: 1px solid var(--dcl-border-subtle);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-bg-surface-overlay);
+    color: var(--dcl-text-primary);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(12.5px);
+    scrollbar-color: var(--dcl-transparencies-white-20) transparent;
+  }
+
+  .root[data-variant='secondary'] .list[data-side='top'] {
+    top: auto;
+    bottom: calc(100% + var(--dcl-space-8));
+  }
+
+  .root[data-variant='secondary'] .option {
+    gap: var(--dcl-space-8);
+    height: 40px;
+    min-height: 40px;
+    padding: var(--dcl-space-8) var(--dcl-space-12);
+    border-radius: var(--dcl-radius-sm);
+    font-weight: 400;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
+  }
+
+  .root[data-variant='secondary'] .option[data-active] {
+    background: var(--dcl-bg-hover);
+  }
+
+  .root[data-variant='secondary'] .option[aria-disabled='true'] {
+    color: var(--dcl-text-disabled);
+    opacity: 1;
+  }
+
+  .root[data-variant='secondary'] .optionLabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .secondaryCheck {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+    visibility: hidden;
+  }
+
+  .option[aria-selected='true'] .secondaryCheck {
+    visibility: visible;
   }
 
   /* Not in the design: the open help text, on the raised surface. */
@@ -408,7 +525,7 @@
     top: calc(100% + 6px);
     right: 0;
     left: 0;
-    z-index: var(--z-overlay);
+    z-index: var(--z-overlay, 60);
     max-height: 260px;
     margin: 0;
     padding: 6px;
@@ -498,7 +615,7 @@
     top: calc(100% + 6px);
     right: 0;
     left: 0;
-    z-index: var(--z-overlay);
+    z-index: var(--z-overlay, 60);
     max-height: 240px;
     margin: 0;
     padding: 6px;

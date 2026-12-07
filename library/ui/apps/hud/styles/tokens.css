@@ -32,7 +32,6 @@
   --white-3: rgba(255, 255, 255, 0.03); /* the sign-in screens' Back */
   --white-30: rgba(255, 255, 255, 0.3); /* the name screen's focused field ring and its hint */
   --black-60: var(--dcl-transparencies-black-60); /* the sign-in screens' method buttons */
-  --black-70: rgba(0, 0, 0, 0.7);
   --signin-error-ring: #e00000; /* the name screen's field ring on a refused name */
   --signin-error-text: #ffcdcd; /* the name screen's error text */
   --signin-incorrect: #ff5757; /* "Incorrect code"'s icon */
@@ -63,7 +62,6 @@
   --black-50: rgba(0, 0, 0, 0.5);
   --black-90: rgba(0, 0, 0, 0.9); /* the Shop's dialog scrim */
   --black-60: var(--dcl-transparencies-black-60); /* the camera-reel options button */
-  --black-70: rgba(0, 0, 0, 0.7); /* ...pressed */
   --black-10: var(--dcl-transparencies-black-10); /* the Shop toast's shadow */
   --black-55: rgba(0, 0, 0, 0.55); /* the minimap's compass badges */
   --cart-badge-ring: #2b0044; /* the Shop cart badge's ring */
@@ -81,8 +79,6 @@
   --shop-chip-bg: var(--dcl-transparencies-black-20); /* Transparencies/Black 20: a category chip (what an item hides) */
   --brand-purple: var(--dcl-brand-purple); /* Brand/Purple: a card's thumbnail base, the skeleton's band */
   --brand-purple-dark: var(--dcl-brand-purple-dark); /* Brand/Purple Dark: the skeleton's base */
-  --name-card-base: #604cb0; /* the Shop's NAME card art, under its glows */
-  --name-card-shine: #d3d3d3; /* the Shop's NAME card art's shine border */
 
   /* status */
   --online: #57df41;
@@ -137,6 +133,10 @@
   --connection-modal-radius: 48px;
   /* The NAME upsell panel at the foot of the name editor. */
   --promo-bg: linear-gradient(105deg, #7b2ea8 0%, #a92e93 100%);
+  /* The toast of a gift that arrived: the pill, and its picture's round frame and rim. */
+  --gift-toast-bg: linear-gradient(180deg, #c63bd4 0%, #7a2bc6 100%);
+  --gift-toast-frame: radial-gradient(circle, #a23ad6 0%, #5c1f9e 100%);
+  --gift-toast-ring: var(--dcl-primary-alt-primary-alt);
 
   /* ---- radii ---- */
   --r-control: 10px;
@@ -193,6 +193,7 @@
   --dur-capture: 500ms; /* photo mode: the flash and the fly-to-gallery of a taken photo */
   --dur-capture-pause: 100ms; /* photo mode: between the flash and the fly */
   --dur-photo-hud: 200ms; /* photo mode: its HUD fades in and out */
+  --dur-lobby-preview: 150ms; /* Settings, Lobby: the preview fades to another background */
   --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
 
   /* ---- photo detail (the camera reel's viewer) ---- */
@@ -260,19 +261,13 @@
   --rail-bg: rgba(0, 0, 0, 0.7); /* a navigation button's circle */
   --rail-divider: var(--dcl-transparencies-white-20);
   --rail-tag: #727272; /* the #tag after the player's name in the Me panel */
-  --rail-rule: #7e7e7e; /* the hairline between the Me panel's groups; the shared MenuDivider copies this value */
+  --rail-rule: #7e7e7e; /* the minimap divider above the time row */
   --rail-panel-left: 66px; /* where a panel beside the navigation column starts */
-  --shadow-rail-panel: 0 6px 4px rgba(0, 0, 0, 0.25); /* the Nearby Voice and Volume popovers */
   --shadow-rail-panel-wide: 0 6px 8px rgba(0, 0, 0, 0.25); /* the Notifications panel */
   --notification-card: #222124; /* a notification that was read */
-  /* the navigation bar's SHOP panel */
-  --shop-panel-balance-line: rgba(255, 255, 255, 0.24); /* the balance bar's border: white 24% */
-  --shop-panel-cta: linear-gradient(180.67deg, #ff7439 2.82%, #ff2d55 97.47%); /* a banner's button */
-  --shadow-shop-panel-coin: 1.077px 1.077px 1.347px rgba(0, 0, 0, 0.25);
   /* compact switches / thick sliders / nearby voice (sRGB equivalents of linear blends) */
   --control-track: rgba(255, 255, 255, 0.42); /* a settings switch or slider while off or unfilled */
   --switch-off-rail: var(--dcl-neutrals-pale-black); /* a switch in a rail popover, off */
-  --voice-divider: rgba(255, 255, 255, 0.14);
   --voice-fill: rgba(255, 255, 255, 0.19);
   --voice-fill-hover: #696473;
   --voice-green: var(--dcl-system-green);
@@ -286,17 +281,14 @@
   --loading-glow: rgba(168, 0, 190, 0.5);
   --loading-track: #242424;
   --loading-lava: linear-gradient(90deg, #edb602 0%, #edb602 45%, #f68002 75%, #fe6f00 100%);
-  --loading-key: #ffbe47; /* key names in tip actions, the current tip dot */
+  --loading-key: #ffbe47; /* key names in tip actions */
   --loading-pill-edge: #ba67f1;
 
-  --r-minimap: 5px; /* the minimap's square */
+  --r-minimap: 18px; /* the minimap's map, as unity-explorer rounds it */
   --r-xs: var(--dcl-radius-xs);
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
   --r-shop-cart-action: 5.429px; /* the Shop cart card's favourite and remove */
   --r-shop-cart-price: 6.221px; /* the Shop cart card's price */
-  --r-shop-panel-buy: 6.491px; /* the SHOP panel's BUY CREDITS */
-  --r-shop-panel-cta: 8.454px; /* a SHOP panel banner's button */
-  --r-shop-panel-banner: 14.384px; /* a SHOP panel banner */
   --r-sm: var(--dcl-radius-sm);
   --r-button: 9.6px;
   --r-md: var(--dcl-radius-md); /* light buttons and popups */
@@ -316,7 +308,6 @@
   --type-18: 18px;
   --type-shop-cart-price: 18.664px; /* the Shop cart card's price */
   --type-20: 20px;
-  --type-shop-panel-title: 20.865px; /* a SHOP panel banner's title */
   --type-22: 22px;
   --type-24: 24px;
   --type-26: 26px;
@@ -326,7 +317,6 @@
   --type-46: 46px; /* the sign-in screens' title */
   --type-48: 48px; /* the sign-in method and code screens' title */
   --type-60: 60px;
-  --type-shop-nametag: 32.44px; /* the Shop's NAMEs nametag over the avatar: the 18px nametag at 1.802× */
   --type-name-card-label: 24.36px; /* the NAME card art's "Name" */
   --type-name-card-domain: 16.24px; /* the NAME card art's "DCL.ETH" */
   --h2-tracking: -0.5px; /* the design's typography/h2 (Inter Semi Bold 60) */
@@ -508,11 +498,9 @@
   /* ---- events ---- the Events page: its calendar, cards and detail.
      Alphas are the sRGB equivalents of overlays designed for linear-space blending, each worked
      out over the surface it sits on. */
-  --events-dot: rgba(255, 255, 255, 0.32); /* a carousel dot that is not the current one */
   --tint-shade: rgba(0, 0, 0, 0.54);
   --tint-veil: rgba(255, 255, 255, 0.15); /* the detail's buttons, over its picture's shade */
   --tint-veil-hover: rgba(255, 255, 255, 0.25);
-  --events-detail-handle: rgba(0, 0, 0, 0.13);
   --tint-dark-hover: rgba(255, 255, 255, 0.128); /* a dark button under the pointer */
   --tint-dark-press: rgba(255, 255, 255, 0.067);
   --tint-glass: rgba(255, 255, 255, 0.095); /* the header's Today */

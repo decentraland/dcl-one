@@ -19,16 +19,11 @@ VENDOR_CHECK = "cargo check --locked --manifest-path library/vendor/rusty_enet/C
 BEVY = "cargo test --all --profile ci-test --locked -- --test-threads=1"
 EXTERNAL_COMMAND = "python3 tooling/dev-regressions.py --archipelago-external"
 RUNTIME = 'make -C "$FOUNDATION_DEV_ROOT" catalyst-test || broad=$?'
-# The provisioned tests run beside the broad runtime; the step waits for both and fails if either does.
-CONCURRENT = [
-    EXTERNAL_COMMAND + " > >(sed -u 's/^/[provisioned] /') 2>&1 &",
-    'provisioned=$!',
-    'trap \'kill -- -"$provisioned" 2>/dev/null || kill "$provisioned" 2>/dev/null; foundation-dev down\' EXIT',
+SEQUENCE = [
     'broad=0',
     RUNTIME,
     'external=0',
-    'wait "$provisioned" || external=$?',
-    "trap 'foundation-dev down' EXIT",
+    EXTERNAL_COMMAND + " || external=$?",
     '[ "$external" -eq 0 ] || echo "dev-test: the provisioned Archipelago tests failed with status $external"',
     '[ "$external" -eq 0 ] || [ "${GITHUB_ACTIONS:-}" != true ] || echo "::error title=Provisioned Archipelago tests failed::status $external"',
     '[ "$broad" -eq 0 ] || exit "$broad"',
@@ -354,14 +349,22 @@ TEST_SCRIPT = [
     'if [ -n "$inventory" ]; then exit 0; fi',
     'grep -E \'/sockets_[^/]*$\' "$logs/shard" > "$logs/sockets" || [ $? -eq 1 ]',
     'grep -v -E \'/sockets_[^/]*$\' "$logs/shard" > "$logs/others" || [ $? -eq 1 ]',
-    'xargs -P "$1" -I{} sh -c \'',
-    '"$1" > "$log" 2>&1 || status=$?',
-    'cat "$log"',
-    'echo "$line" >> "$2/failures"; exit 1',
+    'xargs -P "$1" -I{} "$root/tooling/catalyst-test-binary.sh" {} "$logs" "$group_threads" "$socket_threads"',
     'run "$jobs" < "$logs/others"',
     'run "$socket_jobs" < "$logs/sockets"',
     'if [ "$doc" -eq "$index" ]; then',
     'cargo test --locked "$@" --doc',
+]
+BINARY_SCRIPT = [
+    'deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"',
+    "*[!0-9]*) echo \"catalyst-test: CATALYST_TEST_BINARY_TIMEOUT must be whole seconds, not '$deadline'\" >&2; exit 1 ;;",
+    '"$binary" > "$log" 2>&1 &',
+    """(nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &""",
+    """trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM""",
+    'wait "$running" || status=$?',
+    'sed -n "s|^test result|$name|p" "$log"',
+    'cat "$log"',
+    'echo "$line" >> "$logs/failures"',
 ]
 
 
@@ -418,8 +421,8 @@ def validate_runtime_script(script):
     require(logical.count(sequence) == 1, "vendor compile gate must run unconditionally before the default runtime")
     lines = [line.strip() for line in logical.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     start = lines.index(VENDOR) + 1
-    require(lines[start:start + len(CONCURRENT)] == CONCURRENT and logical.count(EXTERNAL_COMMAND) == 1,
-            "provisioned Archipelago tests must run exactly once after vendor tests, beside the broad runtime, and fail the step")
+    require(lines[start:start + len(SEQUENCE)] == SEQUENCE and logical.count(EXTERNAL_COMMAND) == 1,
+            "provisioned Archipelago tests must run exactly once after the broad runtime, which they must not overlap, and fail the step")
     fixture_commands = [
         "python3 -m unittest discover -s tooling/tests -p 'test_archipelago_fixtures.py'",
         "python3 tooling/archipelago-fixtures.py check",
@@ -457,11 +460,18 @@ def validate_auth_stress_workflow(workflow):
             "auth stress must follow ordinary backend tests")
 
 
-def validate_test_script(script):
+def validate_test_script(script, runner=None):
     # Pins the lines that keep the run complete: bash under set -e, the selected targets compiled,
     # every listed binary of the shard (all of them without CATALYST_TEST_SHARD) run
-    # without arguments in both phases, the doc-tests in one shard (every shard without
-    # CATALYST_TEST_DOC_SHARD), and an early return for inventory builds. Comment lines are inert.
+    # without arguments in both phases under the per-binary deadline, the doc-tests in one shard
+    # (every shard without CATALYST_TEST_DOC_SHARD), and an early return for inventory builds.
+    # Comment lines are inert.
+    if runner is None:
+        runner = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
+    runner_lines = [line.strip() for line in runner.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    found = [[index for index, line in enumerate(runner_lines) if line == pinned] for pinned in BINARY_SCRIPT]
+    require(all(len(places) == 1 for places in found) and found == sorted(found),
+            "catalyst-test-binary.sh must run its binary under the deadline, kill it when it passes one and report its log; update the guard's pinned lines with the script")
     require(script.splitlines()[:1] == ["#!/usr/bin/env bash"], "catalyst-test.sh must run under bash")
     lines = [line.strip() for line in script.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     require(lines[:1] == ["set -euo pipefail"], "catalyst-test.sh must stop at the first failing step")
@@ -489,8 +499,17 @@ def validate_bevy_workflow(workflow):
     require("        working-directory: rendering/bevy-explorer/source\n" in job, "native Bevy workspace default changed")
 
 
+def catalyst_env(cwd):
+    """The environment for a command in `cwd`: in catalyst's workspace it links the nix shell's V8 (flake.nix)."""
+    archive = os.environ.get("CATALYST_RUSTY_V8_ARCHIVE")
+    catalyst = ROOT / "services/catalyst"
+    if not archive or not Path(cwd).resolve().is_relative_to(catalyst):
+        return None
+    return {**os.environ, "RUSTY_V8_ARCHIVE": archive}
+
+
 def run(command, cwd=ROOT):
-    result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, check=True)
+    result = subprocess.run(command, cwd=cwd, env=catalyst_env(cwd), text=True, stdout=subprocess.PIPE, check=True)
     return result.stdout
 
 
@@ -679,11 +698,6 @@ def main():
         check_auth_stress()
         return
     if args.archipelago_external:
-        # Lead a process group so tooling/dev-test.sh can stop the test binaries and their brokers with it.
-        try:
-            os.setpgid(0, 0)
-        except OSError:
-            pass
         check_external()
         return
     manifest = json.loads((ROOT / "tooling/dev-regressions.json").read_text())

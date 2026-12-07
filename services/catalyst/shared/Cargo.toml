@@ -29,7 +29,7 @@ parking_lot.workspace = true
 ipnet.workspace = true
 hex.workspace = true
 base64.workspace = true
-alloy-primitives.workspace = true
+alloy-primitives = { workspace = true, features = ["k256"] }
 sha1.workspace = true
 sha2.workspace = true
 reqwest.workspace = true
@@ -46,6 +46,7 @@ ts = ["dep:ts-rs"]
 test-support = ["dep:alloy", "dep:tower"]
 
 [dev-dependencies]
+catalyst-db = { path = "../db", features = ["test-support"] }
 alloy.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

@@ -4,7 +4,7 @@ bevy-explorer builds bevy from upstream bevy 0.16.1 plus our changes. The reposi
 upstream commit and one patch file per change in `rendering/bevy-explorer/patches/bevy`, and
 Cargo takes the patched source as a commit of this repository (ADRs:
 [patches](../../../../docs/adr/2026-11-14-explorer-sources-as-patches.md),
-[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Eighteen
+[commits](../../../../docs/adr/2026-11-15-explorer-patched-sources-as-git-commits.md)). Sixteen
 other sources are tracked the same way; this page is only about bevy, because that is where
 behaviour differs from stock and where a reader who knows bevy will otherwise be wrong.
 
@@ -130,6 +130,13 @@ across workers:
 
 - `GltfLoader::uri_resolver` (`GltfPlugin::with_uri_resolver`): the host resolves every URI a
   glTF references. This is how content paths are contained; see the security page.
+- `GltfLoader::image_path` (`GltfPlugin::with_image_path`): after the resolver, the host names
+  the asset path of each image a glTF references by uri, from the settings the glTF loads it
+  with (`GltfImageSettings`: colour space, sampler, asset usage). An asset path holds one asset
+  with the settings of its first load, so the explorer gives each set of settings a path of its
+  own (`ipfs::ipfs_path::gltf_image_path`): two glTFs that use one image file with different
+  samplers draw each with its own. Loading the image and naming it for a material take the path
+  from one function (`GltfUris::image`). Without the hook the resolved path is used.
 - `KHR_texture_basisu`, `EXT_texture_webp` and `MSFT_texture_dds` are supported: `gltf`'s
   `allow_empty_texture` feature lets a file that requires basisu or dds (and textures with no
   `source`) through, and the loader tolerates a required webp, the one validation error `gltf`
@@ -289,6 +296,10 @@ across workers:
 - `CameraCursorPosition` on a camera gives UI picking a per-camera cursor, for render-to-texture
   UI; cursor positions are in physical coordinates.
 - `Interaction::Pressed` is dropped when the pointer leaves the node.
+- Layout runs on taffy 0.7.7 plus the series in `rendering/bevy-explorer/patches/taffy`, a
+  backport of upstream DioxusLabs/taffy#1152: a flex container sized by its content counts a
+  non-shrinking child's negative main-axis margin as a negative length, so its width is the sum
+  of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
 
@@ -377,6 +388,8 @@ repository root.
   dependency after every checkout, since a checkout makes every file new.
   `tooling/bevy-mtimes.py` records the engine, in-tree crate and protocol files' blob ids and
   times with the cache and gives unchanged files, and directories that hold the same names, their
-  times back; every job that caches the explorer's target runs it.
+  times back; every job that caches the explorer's target runs it. A job that builds several
+  targets restores them in one call, or an older manifest can give a changed input a time older
+  than the other target's build.
 - The lockfile is edited by hand, never with `cargo update`: see the dependencies section of
   [contributing](contributing.md).

@@ -160,15 +160,37 @@ impl CatalogFilters {
             || self.max_price.is_some()
     }
 
-    // Concrete contract and item lookups use the scoped book query, so
-    // they avoid reading a price prefix across unrelated orders.
-    fn uses_price_prefix(&self) -> bool {
-        self.sort_by == Some(CatalogSortBy::Cheapest)
-            && !self.has_listing_filters()
-            && self.contract_addresses.is_empty()
+    // Concrete lookups use the existing scoped query.
+    fn can_rank_page(&self) -> bool {
+        self.contract_addresses.is_empty()
             && self.ids.is_empty()
             && self.item_id.is_none()
             && clamp_skip(self.skip) <= MAX_PAGE_LIMIT - clamp_first(self.first, MAX_PAGE_LIMIT)
+    }
+
+    fn uses_price_prefix(&self) -> bool {
+        self.sort_by == Some(CatalogSortBy::Cheapest)
+            && !self.has_listing_filters()
+            && self.can_rank_page()
+    }
+
+    fn listing_rank_sort(&self) -> Option<CatalogSortBy> {
+        if !self.can_rank_page()
+            || self.first.is_none_or(|first| first <= 0)
+            || self.only_listing
+            || self.only_minting
+            || self.min_price.is_some()
+            || self.max_price.is_some()
+        {
+            return None;
+        }
+        match (self.sort_by?, self.is_on_sale) {
+            (sort @ CatalogSortBy::RecentlyListed, None | Some(true))
+            | (sort @ (CatalogSortBy::Cheapest | CatalogSortBy::RecentlySold), Some(true)) => {
+                Some(sort)
+            }
+            _ => None,
+        }
     }
 
     fn needs_resales(&self) -> bool {
@@ -415,7 +437,8 @@ type CatalogPageKey = (CatalogFilters, String, Option<BookCopy>);
 pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
-    picks: TtlMap<Vec<String>, Arc<Vec<PickStats>>>,
+    picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
+    picks_revision: std::sync::atomic::AtomicI64,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -431,6 +454,7 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            picks_revision: std::sync::atomic::AtomicI64::new(0),
         }
     }
 
@@ -475,8 +499,73 @@ impl Cache {
         if !self.enabled {
             return fetch().await;
         }
-        self.picks.get_or_fetch(ids, fetch).await
+        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
+            && revision
+                == self
+                    .picks_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(hit);
+        }
+        let refreshed = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.picks.get_or_fetch_if(
+                ids.clone(),
+                |(revision, _)| {
+                    *revision
+                        == self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire)
+                },
+                || async {
+                    let revision = self
+                        .picks_revision
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    fetch().await.map(|value| (revision, value))
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
+        .map(|(_, value)| value);
+        match refreshed {
+            Ok(value) => Ok(value),
+            Err(error) => self
+                .picks
+                .get_stale(&ids)
+                .map(|(_, value)| value)
+                .ok_or(error),
+        }
     }
+
+    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let revision: i64 = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar(
+                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+            )
+            .fetch_one(pool),
+        )
+        .await??;
+        self.picks_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
+    let state = state.clone();
+    jobs.spawn_periodic(
+        "catalogue-picks-reload",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
+        move |_ctx| {
+            let state = state.clone();
+            async move { state.catalog_cache.reload_picks(&state.pool).await }
+        },
+    );
 }
 
 pub struct Builder {
@@ -508,6 +597,16 @@ impl Builder {
         self.placeholder()
     }
     pub fn bind_strings(&mut self, v: &[String]) -> String {
+        self.bind_text_array(v)
+    }
+    /// A `text[]` whose elements may be NULL.
+    pub fn bind_opt_strings(&mut self, v: &[Option<String>]) -> String {
+        self.bind_text_array(v)
+    }
+    fn bind_text_array<T: Clone>(&mut self, v: &[T]) -> String
+    where
+        Vec<T>: for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+    {
         self.args.add(v.to_vec()).expect("add string[] arg");
         self.placeholder()
     }
@@ -545,6 +644,11 @@ pub fn install_served_chains(indexes: &super::chain_walk::IndexSettings) {
         indexes.chain_id(ChainNet::Ethereum),
         indexes.chain_id(ChainNet::Matic),
     ));
+}
+
+/// Whether this process installed its served chains ([`install_served_chains`]).
+pub fn served_chains_installed() -> bool {
+    SERVED.get().is_some()
 }
 
 /// `(ethereum, matic)`.
@@ -593,7 +697,30 @@ pub(super) fn nft_owner_at_fold_sql(nft: &str, cursor: &str) -> String {
 const POLYGON_TRANSFER_TAIL_LIMIT: i32 = 1_024;
 
 fn nft_owner_at_fold_with_tail_sql(nft: &str, cursor: &str, polygon_tail: bool) -> String {
-    let no_transfer = format!(
+    let tail = if polygon_tail {
+        TransferTail::Polygon
+    } else {
+        TransferTail::PerToken
+    };
+    nft_owner_at_fold_tail_sql(nft, cursor, tail)
+}
+
+/// How a read proves no transfer of a token past the published fold.
+#[derive(Clone, Copy)]
+enum TransferTail {
+    /// A probe of the token's events (`nft_event_token_idx`).
+    PerToken,
+    /// The Polygon tail read once (`polygon_transfer_tail`), per token over
+    /// its limit.
+    Polygon,
+    /// Each network's tail read once (`trade_listing_nft_tail`, with the
+    /// networks over the limit in `trade_listing_nft_tail_full`), per token
+    /// on a network over its limit.
+    Listing,
+}
+
+fn nft_owner_at_fold_tail_sql(nft: &str, cursor: &str, tail: TransferTail) -> String {
+    let per_token = format!(
         "NOT EXISTS (
             SELECT FROM shop.nft_event e
             WHERE e.network = {nft}.network AND e.contract_address = {nft}.contract_address
@@ -603,16 +730,22 @@ fn nft_owner_at_fold_with_tail_sql(nft: &str, cursor: &str, polygon_tail: bool) 
     );
     // If the probe hit its limit, use the complete per-token proof. A
     // partial tail can miss an earlier transfer above the published fold.
-    let no_transfer = if polygon_tail {
-        format!(
+    let no_transfer = match tail {
+        TransferTail::PerToken => per_token,
+        TransferTail::Polygon => format!(
             "CASE WHEN EXISTS (SELECT FROM polygon_transfer_tail OFFSET {POLYGON_TRANSFER_TAIL_LIMIT})
-             THEN {no_transfer}
+             THEN {per_token}
              ELSE ({nft}.contract_address, {nft}.token_id) NOT IN (
                  SELECT e.contract_address, e.token_id FROM polygon_transfer_tail e WHERE e.kind = 'transfer'
              ) END"
-        )
-    } else {
-        no_transfer
+        ),
+        TransferTail::Listing => format!(
+            "CASE WHEN {nft}.network IN (SELECT network FROM trade_listing_nft_tail_full)
+             THEN {per_token}
+             ELSE ({nft}.network, {nft}.contract_address, {nft}.token_id) NOT IN (
+                 SELECT e.network, e.contract_address, e.token_id FROM trade_listing_nft_tail e WHERE e.kind = 'transfer'
+             ) END"
+        ),
     };
     format!(
         "({nft}.transferred_block <= {cursor}.folded_block
@@ -650,8 +783,30 @@ pub(super) fn land_owner_at_fold_sql(right: &str, folded_block: &str) -> String 
     )
 }
 
-/// Ownership of the sent ERC-721 in the same snapshot as the trade verdict.
-fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> String {
+/// The LAND and Estate registries of both Ethereum chains, as a SQL list.
+pub(super) fn land_registries_sql() -> String {
+    use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
+    format!(
+        "('{}', '{}', '{}', '{}')",
+        LAND_MAINNET.land_registry,
+        LAND_MAINNET.estate_registry,
+        LAND_SEPOLIA.land_registry,
+        LAND_SEPOLIA.estate_registry
+    )
+}
+
+/// The sent ERC-721 (`sent_contract`, token `token_num`) is proven by the
+/// LAND/Estate fold: its signer (`t.signer`) owns it at the published fold.
+/// With `fresh`, that fold was published within the readiness window of
+/// `now_p`; without, the reader applies the window (the LAND listing
+/// projection's decision, `land_listing`).
+fn land_backed_sql(
+    now_p: &str,
+    sent_contract: &str,
+    token_num: &str,
+    eth: i64,
+    fresh: bool,
+) -> String {
     use super::chain_walk::{MAX_CLOCK_SKEW, READY_WINDOW};
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
     let land = if eth == 11_155_111 {
@@ -659,6 +814,38 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
     } else {
         LAND_MAINNET
     };
+    format!(
+        "EXISTS (
+              SELECT FROM land_authz.index_cursor c
+              JOIN land_authz.token_right n ON n.token_address = {sent_contract}
+                   AND n.token_id = {token_num}
+              WHERE c.network = '{land_network}'
+                AND c.land_registry = '{land_registry}' AND c.estate_registry = '{estate_registry}'
+                AND {sent_contract} IN (c.land_registry, c.estate_registry)
+                AND c.full_replay_started AND c.folded_block IS NOT NULL{fresh}
+                AND n.owner = lower(t.signer) AND {land_owner_at_fold}
+          )",
+        land_owner_at_fold = land_owner_at_fold_sql("n", "c.folded_block"),
+        fresh = if fresh {
+            format!(
+                "
+                AND c.folded_at BETWEEN {now_p} - interval '{window} seconds'
+                                    AND {now_p} + interval '{skew} seconds'",
+                window = READY_WINDOW.num_seconds(),
+                skew = MAX_CLOCK_SKEW.num_seconds(),
+            )
+        } else {
+            String::new()
+        },
+        land_network = land.network,
+        land_registry = land.land_registry,
+        estate_registry = land.estate_registry,
+    )
+}
+
+/// Ownership of the sent ERC-721 in the same snapshot as the trade verdict;
+/// `fresh` as in [`land_backed_sql`].
+fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64, fresh: bool) -> String {
     let nft_ready = crate::chain_index::catalogue::published_sql_on("c", now_p, eth, matic);
     format!(
         "(sent.asset_type = 3 AND {token_num} IS NOT NULL
@@ -666,37 +853,62 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
               SELECT FROM shop.trade_assets other
               WHERE other.trade_id = t.id AND other.direction = 'sent' AND other.id <> sent.id
           )
-          AND CASE WHEN lower(t.network) = 'ethereum' AND sent.contract_address IN
-              ('{main_land}', '{main_estate}', '{test_land}', '{test_estate}')
-          THEN EXISTS (
-              SELECT FROM land_authz.index_cursor c
-              JOIN land_authz.token_right n ON n.token_address = sent.contract_address
-                   AND n.token_id = {token_num}
-              WHERE c.network = '{land_network}'
-                AND c.land_registry = '{land_registry}' AND c.estate_registry = '{estate_registry}'
-                AND sent.contract_address IN (c.land_registry, c.estate_registry)
-                AND c.full_replay_started AND c.folded_block IS NOT NULL
-                AND c.folded_at BETWEEN {now_p} - interval '{window} seconds'
-                                    AND {now_p} + interval '{skew} seconds'
-                AND n.owner = lower(t.signer) AND {land_owner_at_fold}
-          ) ELSE EXISTS (
+          AND CASE WHEN lower(t.network) = 'ethereum' AND sent.contract_address IN {land_registries}
+          THEN {land_backed} ELSE EXISTS (
               SELECT FROM shop.chain_cursor c
               JOIN shop.nft n ON n.network = c.network AND n.contract_address = sent.contract_address
                    AND n.token_id = {token_num}
               WHERE c.indexer = 'nft' AND c.network = lower(t.network) AND {nft_ready}
                 AND n.owner = lower(t.signer) AND {nft_owner_at_fold}
           ) END)",
+        land_registries = land_registries_sql(),
+        land_backed = land_backed_sql(now_p, "sent.contract_address", token_num, eth, fresh),
         nft_owner_at_fold = nft_owner_at_fold_sql("n", "c"),
-        land_owner_at_fold = land_owner_at_fold_sql("n", "c.folded_block"),
-        window = READY_WINDOW.num_seconds(),
-        skew = MAX_CLOCK_SKEW.num_seconds(),
-        main_land = LAND_MAINNET.land_registry,
-        main_estate = LAND_MAINNET.estate_registry,
-        test_land = LAND_SEPOLIA.land_registry,
-        test_estate = LAND_SEPOLIA.estate_registry,
-        land_network = land.network,
-        land_registry = land.land_registry,
-        estate_registry = land.estate_registry,
+    )
+}
+
+/// [`nft_trade_backed_sql`] over a listing-legs row `t`
+/// (`shop.trade_listing_legs`): the static clauses held when the row was
+/// built, and the NFT row is the leg's copy of `shop.nft` (present, owner,
+/// transferred block), read against the published fold on this snapshot with
+/// each network's tail read once; `fresh` as in [`land_backed_sql`].
+pub(super) fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64, fresh: bool) -> String {
+    let nft_ready = crate::chain_index::catalogue::published_sql_on("c", now_p, eth, matic);
+    format!(
+        "(CASE WHEN t.land_branch
+          THEN {land_backed} ELSE EXISTS (
+              SELECT FROM shop.chain_cursor c
+              CROSS JOIN LATERAL (SELECT t.network_key AS network, t.contract_address_sent AS contract_address,
+                                         t.token_num AS token_id, t.nft_transferred_block AS transferred_block) n
+              WHERE c.indexer = 'nft' AND c.network = t.network_key AND {nft_ready}
+                AND t.nft_present AND t.nft_owner = lower(t.signer) AND {nft_owner_at_fold}
+          ) END)",
+        land_backed = land_backed_sql(now_p, "t.contract_address_sent", "t.token_num", eth, fresh),
+        nft_owner_at_fold = nft_owner_at_fold_tail_sql("n", "c", TransferTail::Listing),
+    )
+}
+
+/// An item order of `t` (sending `sent_contract`'s item `item_num`) is
+/// signed by the item's creator and sold through one of the collection's
+/// minters, on the trade's chain (testnets: verified collections only).
+fn item_order_checks_sql(sent_contract: &str, item_num: &str) -> String {
+    use super::chain_walk::ChainNet;
+    let mainnet = format!(
+        "t.chain_id IN ({}, {})",
+        ChainNet::Ethereum.chain_id(),
+        ChainNet::Matic.chain_id()
+    );
+    format!(
+        "(t.type <> 'public_item_order' OR EXISTS ( \
+               SELECT 1 FROM shop.items ci \
+               WHERE ci.network = lower(t.network) AND ci.contract_address = lower({sent_contract}) \
+                 AND ci.chain_id = t.chain_id AND ({mainnet} OR ci.testnet_verified) \
+                 AND ci.item_id = {item_num} AND lower(ci.creator) = lower(t.signer))) \
+         AND (t.type <> 'public_item_order' OR EXISTS ( \
+               SELECT 1 FROM shop.collections mc \
+               WHERE mc.network = lower(t.network) AND mc.contract_address = lower({sent_contract}) \
+                 AND mc.chain_id = t.chain_id AND ({mainnet} OR mc.testnet_verified) \
+                 AND lower(t.contract) = ANY(mc.minters)))"
     )
 }
 
@@ -704,7 +916,8 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
 /// one row per trade with its sent asset resolved to `(contract, item_id,
 /// token_id)` and its received amount, asset type and token contract. Open = effective, not expired at
 /// `now_p` (a bound timestamp, never `now()`), not in `trade_cancellations`,
-/// and listable on chain (`trade_events::listable_on_chain_sql`: its
+/// and listable on chain (`trade_events::listable_on_cursors_sql` over the
+/// statement's `unified_trade_cursors`: its
 /// network's trade-events index is current and no verdict sold, cancelled
 /// or left it unverifiable; a trade of a network whose index is behind is
 /// left out, never listed on a stale verdict); and counted at
@@ -720,53 +933,587 @@ pub fn unified_trades_cte(now_p: &str, since_p: &str) -> String {
 /// trades that sell from those contracts, as a semi-join that stays hashed
 /// whatever the array's length.
 pub fn unified_trades_cte_of(now_p: &str, since_p: &str, contracts_p: Option<&str>) -> String {
-    unified_trades_cte_for_listing(now_p, since_p, contracts_p, None)
+    unified_trades_cte_for_listing(now_p, since_p, contracts_p, None, None)
 }
 
+/// The trade kinds a listing type reads.
+fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'static str {
+    use super::shop::ShopListingType;
+    match listing_type {
+        Some(ShopListingType::Primary) => "t.type = 'public_item_order'",
+        Some(ShopListingType::Secondary) => "t.type = 'public_nft_order'",
+        None => "t.type IN ('public_item_order', 'public_nft_order')",
+    }
+}
+
+/// What a read takes of `unified_trades` from the trades of one kind
+/// (`Primary`: item orders, `Secondary`: NFT orders): a predicate over the
+/// trade `t` and its received asset `recv`.
+pub(super) type TradeReads<'a> = &'a dyn Fn(super::shop::ShopListingType) -> String;
+
+/// Item keys a read is restricted to, as three bound `text[]` parameters of
+/// one length: each key's network (`shop.items.network`), contract and
+/// canonical item ID (`0` or `[1-9][0-9]{0,77}`, as `numeric::text` spells
+/// it). `unified_trades` then holds no item order and no listing leg of
+/// another item. Its rows remain a superset of the keys' rows: a read that
+/// keeps only the keys' items answers the same.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ItemKeysSql<'a> {
+    pub networks: &'a str,
+    pub contracts: &'a str,
+    pub items: &'a str,
+}
+
+impl ItemKeysSql<'_> {
+    /// The sent assets of the keys' item orders, on any network (a
+    /// superset), through `trade_assets_item_contract_item_idx`, whose
+    /// partial predicate the regex repeats so that the planner can use it.
+    fn sent_item_assets(&self) -> String {
+        format!(
+            "SELECT ai.asset_id FROM unnest({c}::text[], {i}::text[]) k(contract_address, item_id) \
+             JOIN shop.trade_assets_item ai ON ai.contract_address = k.contract_address AND ai.item_id = k.item_id \
+             AND ai.item_id ~ '^(0|[1-9][0-9]{{0,77}})$'",
+            c = self.contracts,
+            i = self.items,
+        )
+    }
+
+    /// A listing leg (`l`) of one of the keys, through
+    /// `trade_listing_legs_read_item`.
+    fn legs_predicate(&self) -> String {
+        format!(
+            "(lower(l.network), l.contract_address_sent, l.item_id) IN (\
+             SELECT k.network, k.contract_address, k.item_id::numeric \
+             FROM unnest({n}::text[], {c}::text[], {i}::text[]) k(network, contract_address, item_id))",
+            n = self.networks,
+            c = self.contracts,
+            i = self.items,
+        )
+    }
+}
+
+/// The CTE of `unified_trades` holding the `trade_events` cursors its
+/// listable check reads (`trade_events::trade_cursors_sql`), read once per
+/// statement rather than once per trade.
+const TRADE_CURSORS: &str = "unified_trade_cursors";
+
+pub(super) fn trade_cursors_cte_sql(now_p: &str) -> String {
+    format!(
+        "{TRADE_CURSORS} AS MATERIALIZED ({})",
+        super::trade_events::trade_cursors_sql(now_p)
+    )
+}
+
+/// When `unified_trades` is decided.
+#[derive(Clone, Copy)]
+pub(super) enum TradeTime<'a> {
+    /// At the bound clock `now` (a timestamp) with the trades floor `since`
+    /// (`trades::mirrored_since`): every clause, as every read applies it.
+    Live { now: &'a str, since: &'a str },
+    /// The LAND listing projection's decision (`land_listing`): expiry at
+    /// `cutoff`, and neither `effective_since`, the trades floor nor the
+    /// LAND fold's freshness, which its reader applies. The listable check
+    /// runs on the build cursor ([`build_cursors_cte_sql`]). Each row also
+    /// carries its legs' ids, those inputs and its verdict's height.
+    Decision { cutoff: &'a str },
+    /// The item offers' decision (`item_offer`): a [`Self::Decision`] whose
+    /// NFT orders keep only their static clauses (one ERC-721 sent, a
+    /// parseable token, off the LAND branch), and carry the token's
+    /// `shop.nft` facts (`token_num`, `nft_present`, `nft_owner`,
+    /// `nft_transferred_block`) for the reader to verify: no ownership,
+    /// NFT cursor, fold, tail or `land_authz` is read.
+    ItemDecision { cutoff: &'a str },
+}
+
+impl TradeTime<'_> {
+    /// The clock the fragments that keep one read: `now`, or `cutoff`
+    /// (where only the non-LAND branch reads it, which a decision's LAND
+    /// scope never reaches).
+    fn clock(&self) -> &str {
+        match self {
+            Self::Live { now, .. } => now,
+            Self::Decision { cutoff } | Self::ItemDecision { cutoff } => cutoff,
+        }
+    }
+
+    fn live(&self) -> bool {
+        matches!(self, Self::Live { .. })
+    }
+
+    fn item_decision(&self) -> bool {
+        matches!(self, Self::ItemDecision { .. })
+    }
+
+    /// The trade `t` is open: not expired and effective (live), or not
+    /// expired at the cutoff (a decision).
+    fn open_sql(&self) -> String {
+        match self {
+            Self::Live { now, .. } => {
+                format!("t.expires_at > {now} AND t.effective_since <= {now}")
+            }
+            Self::Decision { cutoff } | Self::ItemDecision { cutoff } => {
+                format!("t.expires_at > {cutoff}")
+            }
+        }
+    }
+
+    /// The trades floor on `t`, or TRUE for a decision.
+    fn counted_sql(&self) -> String {
+        match self {
+            Self::Live { since, .. } => super::trades::counted_sql("t.", since),
+            Self::Decision { .. } | Self::ItemDecision { .. } => "TRUE".to_string(),
+        }
+    }
+
+    /// A decision's extra columns, after the live row's: the sent and
+    /// received legs' ids (`sent`, `recv`), the clock inputs and the
+    /// verdict's height; for the item offers' decision, then `nft`, the
+    /// token columns of the arm ([`Self::ItemDecision`]).
+    fn decision_columns(&self, sent: &str, recv: &str, nft: &str) -> String {
+        if self.live() {
+            return String::new();
+        }
+        let nft = if self.item_decision() {
+            format!(", {nft}")
+        } else {
+            String::new()
+        };
+        format!(
+            ", {sent} AS sent_asset_id, {recv} AS received_asset_id, t.effective_since, t.mirrored_from, t.mirrored_at, \
+             (SELECT s.folded_block FROM shop.trade_chain_state s WHERE s.trade_id = t.id) AS verdict_block{nft}"
+        )
+    }
+}
+
+/// An NFT order's static clauses on the live join (`sent`, its token
+/// `token_num`): [`nft_trade_backed_sql`] without the ownership proof, and
+/// off the LAND branch. The item offers' decision ([`TradeTime::ItemDecision`]).
+fn nft_trade_static_sql(token_num: &str) -> String {
+    format!(
+        "(sent.asset_type = 3 AND {token_num} IS NOT NULL
+          AND NOT EXISTS (
+              SELECT FROM shop.trade_assets other
+              WHERE other.trade_id = t.id AND other.direction = 'sent' AND other.id <> sent.id
+          )
+          AND NOT (lower(t.network) = 'ethereum' AND sent.contract_address IN {land_registries}))",
+        land_registries = land_registries_sql(),
+    )
+}
+
+/// The build cursor of a decision, in [`TRADE_CURSORS`]' place: the served
+/// Ethereum chain at every height, its log caught up. The listable check
+/// then keeps every verdict that is open, settled and from a watched venue
+/// on that chain, at any height from 0, and reads no tail; the reader
+/// compares the verdict's height with the published fold.
+fn build_cursors_cte_sql() -> String {
+    build_cursors_cte_sql_for(&[super::chain_walk::ChainNet::Ethereum])
+}
+
+/// [`build_cursors_cte_sql`] with one row per network of `networks`, each
+/// on its served chain: the item offers' decision (`item_offer`), whose
+/// trades are on either network.
+fn build_cursors_cte_sql_for(networks: &[super::chain_walk::ChainNet]) -> String {
+    use super::chain_walk::ChainNet;
+    let (eth, matic) = served_chains();
+    let rows = networks
+        .iter()
+        .map(|net| {
+            let chain = match net {
+                ChainNet::Ethereum => eth,
+                ChainNet::Matic => matic,
+            };
+            format!(
+                "SELECT '{network}'::text AS network, {chain}::bigint AS chain_id, \
+                 9223372036854775807::bigint AS folded_block, true AS caught_up",
+                network = net.db_name(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    format!("{TRADE_CURSORS} AS MATERIALIZED ({rows})")
+}
+
+/// The decision rows of `unified_trades` for the LAND listing projection
+/// (`land_listing`), selling from `contracts_p` (a bound `text[]`) with
+/// expiry at `cutoff_p` ([`TradeTime::Decision`]). Always the listing legs'
+/// composition, whatever `trade_listing::reads_enabled` says: the current
+/// networks' legs less the journaled trades, those trades read live, and the
+/// networks whose legs are not current read live, as
+/// [`unified_trades_cte_for_listing`] composes them with the legs on.
+pub(super) fn unified_trades_decision_cte(cutoff_p: &str, contracts_p: &str) -> String {
+    let time = TradeTime::Decision { cutoff: cutoff_p };
+    let kind = Some(super::shop::ShopListingType::Secondary);
+    format!(
+        "{gate}, {tail}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        gate = super::trade_listing::gate_ctes_sql(),
+        tail = listing_nft_tail_ctes_sql(),
+        cursors = build_cursors_cte_sql(),
+        legs = unified_trades_legs_sql(
+            time,
+            TradeScope {
+                contracts: Some(contracts_p),
+                items: None,
+                accepted: false,
+            },
+            kind,
+            None
+        ),
+        dirty = unified_trades_live_sql(
+            time,
+            Some(contracts_p),
+            kind,
+            "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
+            "TRUE",
+            None,
+        ),
+        stale = unified_trades_live_sql(
+            time,
+            Some(contracts_p),
+            kind,
+            "shop.trades t",
+            "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
+             AND lower(t.network) IN (SELECT network FROM trade_listing_gate WHERE NOT use_table)",
+            None,
+        ),
+    )
+}
+
+/// The decision rows of `unified_trades` for the item offers
+/// (`item_offer`), with expiry at `cutoff_p` ([`TradeTime::ItemDecision`]):
+/// item orders, and NFT orders received in USD-pegged MANA (legacy MANA
+/// resales are not stored), on both networks, each checked as listable on
+/// its network's build cursor ([`build_cursors_cte_sql_for`]). With `keys`,
+/// only the trades of those item keys' contracts, their item orders and legs
+/// those of the keys ([`ItemKeysSql`]): a superset of the keys' rows. Always
+/// the listing legs' composition, as [`unified_trades_decision_cte`].
+pub(super) fn item_offers_decision_cte(cutoff_p: &str, keys: Option<ItemKeysSql<'_>>) -> String {
+    use super::chain_walk::ChainNet;
+    use super::shop::ShopListingType;
+    let time = TradeTime::ItemDecision { cutoff: cutoff_p };
+    let scope = TradeScope {
+        contracts: keys.map(|k| k.contracts),
+        items: keys,
+        accepted: false,
+    };
+    let usd = crate::types::ASSET_TYPE_USD_PEGGED_MANA;
+    let reads = move |kind: ShopListingType| match kind {
+        ShopListingType::Primary => "TRUE".to_string(),
+        ShopListingType::Secondary => format!("recv.asset_type = {usd}"),
+    };
+    format!(
+        "{gate}, {cursors}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        gate = super::trade_listing::gate_ctes_sql(),
+        cursors = build_cursors_cte_sql_for(&ChainNet::ALL),
+        legs = unified_trades_legs_sql(time, scope, None, Some(&reads)),
+        dirty = unified_trades_live_scoped_sql(
+            time,
+            scope,
+            None,
+            "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
+            "TRUE",
+            Some(&reads),
+        ),
+        stale = unified_trades_live_scoped_sql(
+            time,
+            scope,
+            None,
+            "shop.trades t",
+            "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
+             AND lower(t.network) IN (SELECT network FROM trade_listing_gate WHERE NOT use_table)",
+            Some(&reads),
+        ),
+    )
+}
+
+/// [`unified_trades_cte`]'s rows, after the cursors they are checked on
+/// ([`TRADE_CURSORS`]). With the listing legs on
+/// (`trade_listing::reads_enabled`), three disjoint parts on one snapshot:
+/// (A) the legs (`shop.trade_listing_legs`) of each network whose legs are
+/// built and current (`trade_listing_gate`), less the trades the journal
+/// names (`trade_listing_dirty_ids`); (B) those trades, read live; (C) the
+/// networks whose legs are not current, read live. Every part applies the
+/// same predicate fragments; (A) applies the NFT ones to the leg's copy of
+/// its token's `shop.nft` row and reads each network's NFT tail once. With
+/// `reads`, a read of `listing_type` takes only the rows it accepts of each
+/// trade kind, applied in every part before anything is verified.
 pub(super) fn unified_trades_cte_for_listing(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
 ) -> String {
-    use super::shop::ShopListingType;
+    unified_trades_cte_for_items(now_p, since_p, contracts_p, None, listing_type, reads)
+}
 
+/// [`unified_trades_cte_for_listing`], with its item orders and listing
+/// legs restricted to `items` when given ([`ItemKeysSql`]). NFT orders read
+/// live keep the contract scope alone: an ERC-721 token's item comes from
+/// its ID, which no index lists.
+pub(super) fn unified_trades_cte_for_items(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    items: Option<ItemKeysSql<'_>>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    let cursors = trade_cursors_cte_sql(now_p);
+    let time = TradeTime::Live {
+        now: now_p,
+        since: since_p,
+    };
+    let scope = TradeScope {
+        contracts: contracts_p,
+        items,
+        accepted: false,
+    };
+    if !super::trade_listing::reads_enabled() {
+        return format!(
+            "{cursors}, unified_trades AS ({})",
+            unified_trades_live_scoped_sql(
+                time,
+                scope,
+                listing_type,
+                "shop.trades t",
+                "TRUE",
+                reads,
+            )
+        );
+    }
+    format!(
+        "{gate}, {tail}, {cursors}, {trades}",
+        gate = super::trade_listing::gate_ctes_sql(),
+        tail = listing_nft_tail_ctes_sql(),
+        trades = legs_composition_sql(time, scope, listing_type, reads),
+    )
+}
+
+/// `unified_trades` in the listing legs' composition: the legs of the
+/// networks whose legs are current less the journaled trades, those trades
+/// read live, and every trade of a network whose legs are not current read
+/// live. After `trade_listing::gate_ctes_sql()`, [`listing_nft_tail_ctes_sql`]
+/// and the trade cursors' CTE.
+fn legs_composition_sql(
+    time: TradeTime<'_>,
+    scope: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    format!(
+        "unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        legs = unified_trades_legs_sql(time, scope, listing_type, reads),
+        dirty = unified_trades_live_scoped_sql(
+            time,
+            scope,
+            listing_type,
+            "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
+            "TRUE",
+            reads,
+        ),
+        stale = unified_trades_live_scoped_sql(
+            time,
+            scope,
+            listing_type,
+            "shop.trades t",
+            "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
+             AND lower(t.network) IN (SELECT network FROM trade_listing_gate WHERE NOT use_table)",
+            reads,
+        ),
+    )
+}
+
+/// The predicate of `trade_listing_legs_offer_item`, verbatim, over a legs
+/// row `l`: the legs the item offers' decision accepts (item orders, and
+/// NFT orders not received in ERC-20 MANA). Written as the index's own
+/// predicate, so the planner matches the partial index without proving an
+/// implication.
+pub(super) const OFFER_ITEM_LEGS: &str =
+    "(l.type = 'public_item_order' OR l.received_asset_type <> 1)";
+
+/// `unified_trades` for the item keys a gated item-offers read takes live
+/// (`items`, of the contracts `contracts_p`), at `now_p` with the trades
+/// floor `since_p`: the listing legs' composition whatever
+/// `TRADE_LISTING_LEGS_READS` says, since the reader's gate proved both
+/// networks' legs current on this snapshot, and the legs arm reads only the
+/// legs the partial index holds ([`OFFER_ITEM_LEGS`]). Live NFT orders keep
+/// the contracts' scope, as in [`unified_trades_cte_for_items`]. After
+/// `trade_listing::gate_ctes_sql()` and [`listing_nft_tail_ctes_sql`],
+/// which the caller writes once for the whole read.
+pub(super) fn unified_trades_cte_for_offer_keys(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: &str,
+    items: ItemKeysSql<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    let time = TradeTime::Live {
+        now: now_p,
+        since: since_p,
+    };
+    let scope = TradeScope {
+        contracts: Some(contracts_p),
+        items: Some(items),
+        accepted: true,
+    };
+    format!(
+        "{cursors}, {trades}",
+        cursors = trade_cursors_cte_sql(now_p),
+        trades = legs_composition_sql(time, scope, listing_type, reads),
+    )
+}
+
+/// What `unified_trades` sells from: the contracts of a bound `text[]`, and
+/// the item keys of [`ItemKeysSql`]; each, when given, a restriction.
+#[derive(Clone, Copy, Default)]
+struct TradeScope<'a> {
+    contracts: Option<&'a str>,
+    items: Option<ItemKeysSql<'a>>,
+    /// The legs arm reads only the legs `trade_listing_legs_offer_item`
+    /// holds, with its predicate verbatim ([`OFFER_ITEM_LEGS`]).
+    accepted: bool,
+}
+
+/// The live rows of `unified_trades`: the trades `trades_from` names (it
+/// binds `t`), that `scope` keeps, verified on this snapshot. The oracle of
+/// the listing legs. A read of both kinds with `reads` reads each kind
+/// apart, as two disjoint arms: each arm then starts from the open trades
+/// of its kind (`idx_trades_type_expires`) or from the trades its reads
+/// accept (`idx_trade_assets_received_usd`), not from every trade's
+/// received asset.
+pub(super) fn unified_trades_live_sql(
+    time: TradeTime<'_>,
+    contracts_p: Option<&str>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<TradeReads>,
+) -> String {
+    let contracts = TradeScope {
+        contracts: contracts_p,
+        items: None,
+        accepted: false,
+    };
+    unified_trades_live_scoped_sql(time, contracts, listing_type, trades_from, scope, reads)
+}
+
+/// [`unified_trades_live_sql`] over the trades of `sells`.
+/// `unified_trades` read live from `shop.trades` at `now_p` with the trades
+/// floor `since_p`, every open trade in scope, whatever the legs switch
+/// says, after its cursors' CTE: the item offers' oracle (never the legs,
+/// never the decision mode).
+#[cfg(test)]
+pub(super) fn unified_trades_live_cte_sql(now_p: &str, since_p: &str, reads: TradeReads) -> String {
+    format!(
+        "{cursors}, unified_trades AS ({live})",
+        cursors = trade_cursors_cte_sql(now_p),
+        live = unified_trades_live_scoped_sql(
+            TradeTime::Live {
+                now: now_p,
+                since: since_p,
+            },
+            TradeScope {
+                contracts: None,
+                items: None,
+                accepted: false,
+            },
+            None,
+            "shop.trades t",
+            "TRUE",
+            Some(reads),
+        ),
+    )
+}
+
+fn unified_trades_live_scoped_sql(
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<TradeReads>,
+) -> String {
+    use super::shop::ShopListingType::{Primary, Secondary};
+    let arm = |kind: Option<super::shop::ShopListingType>, reads: Option<&str>| {
+        unified_trades_live_kind_sql(time, sells, kind, trades_from, scope, reads)
+    };
+    match (listing_type, reads) {
+        (None, Some(reads)) => [Primary, Secondary]
+            .map(|kind| arm(Some(kind), Some(&reads(kind))))
+            .join(" UNION ALL "),
+        (kind, reads) => arm(kind, kind.zip(reads).map(|(k, r)| r(k)).as_deref()),
+    }
+}
+
+/// [`unified_trades_live_sql`]'s rows of the trade kinds `listing_type`
+/// reads that `reads` accepts. An arm of item orders alone with item keys
+/// starts from the keys' sent assets ([`ItemKeysSql::sent_item_assets`]),
+/// not from every sent asset of their contracts.
+fn unified_trades_live_kind_sql(
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<&str>,
+) -> String {
     // Two price legs can share a materialized CTE. Filter the trade kind
     // before it verifies rows that neither leg can use.
-    let trade_kind = match listing_type {
-        Some(ShopListingType::Primary) => "t.type = 'public_item_order'",
-        Some(ShopListingType::Secondary) => "t.type = 'public_nft_order'",
-        None => "t.type IN ('public_item_order', 'public_nft_order')",
-    };
-    use super::chain_walk::ChainNet;
-    let of = contracts_p
+    let trade_kind = trade_kind_sql(listing_type);
+    let contracts = sells
+        .contracts
         .map(|p| format!(" AND sent.contract_address IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
+    let items = match (sells.items, listing_type) {
+        (Some(keys), Some(super::shop::ShopListingType::Primary)) => {
+            format!(" AND sent.id IN ({})", keys.sent_item_assets())
+        }
+        _ => String::new(),
+    };
+    let of = format!("{contracts}{items}");
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
-    let mainnet = format!(
-        "t.chain_id IN ({}, {})",
-        ChainNet::Ethereum.chain_id(),
-        ChainNet::Matic.chain_id()
+    let item_num = uint_or_null("sent_item.item_id");
+    // The item offers' decision carries the token's `shop.nft` facts, as
+    // the listing legs copy them (`listing_legs_select_sql`), and keeps only
+    // the NFT arm's static clauses: the reader verifies the rest.
+    let (nft_join, backed) = if time.item_decision() {
+        (
+            format!(
+                "LEFT JOIN LATERAL (SELECT true AS present, n.owner, n.transferred_block FROM shop.nft n \
+                 WHERE t.type = 'public_nft_order' AND n.network = lower(t.network) \
+                 AND n.contract_address = sent.contract_address AND n.token_id = {token_num}) nft ON true "
+            ),
+            nft_trade_static_sql(&token_num),
+        )
+    } else {
+        (
+            String::new(),
+            nft_trade_backed_sql(time.clock(), &token_num, eth, matic, time.live()),
+        )
+    };
+    let nft_columns = format!(
+        "{token_num} AS token_num, COALESCE(nft.present, false) AS nft_present, nft.owner AS nft_owner, \
+         nft.transferred_block AS nft_transferred_block"
     );
     format!(
-        "unified_trades AS ( \
-           SELECT t.id, t.type::text AS type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.contract AS trade_contract, \
+        "SELECT t.id, t.type::text AS type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.contract AS trade_contract, \
                   sent.contract_address AS contract_address_sent, \
                   COALESCE({item_num}, div({token_num}, {shift}::numeric)) AS item_id, \
                   sent_erc721.token_id AS token_id, \
                   recv.asset_type::int4 AS received_asset_type, \
                   recv.contract_address AS received_contract, \
                   recv_erc20.amount AS amount_received, \
-                  recv.beneficiary AS beneficiary \
-           FROM shop.trades t \
+                  recv.beneficiary AS beneficiary{decision} \
+           FROM {trades_from} \
            JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent'{of} \
            LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
            LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
-           JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
+           {nft_join}JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
-           WHERE {trade_kind} \
-             AND t.expires_at > {now_p} AND t.effective_since <= {now_p} \
+           WHERE {trade_kind} AND ({scope}) \
+             AND {open}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
              AND {counted} \
@@ -774,23 +1521,168 @@ pub(super) fn unified_trades_cte_for_listing(
              AND (sent_item.asset_id IS NULL OR {item_num} IS NOT NULL) \
              AND (sent_erc721.asset_id IS NULL OR {token_num} IS NOT NULL) \
              AND (t.type <> 'public_nft_order' OR {backed}) \
-             AND (t.type <> 'public_item_order' OR EXISTS ( \
-                   SELECT 1 FROM shop.items ci \
-                   WHERE ci.network = lower(t.network) AND ci.contract_address = lower(sent.contract_address) \
-                     AND ci.chain_id = t.chain_id AND ({mainnet} OR ci.testnet_verified) \
-                     AND ci.item_id = {item_num} AND lower(ci.creator) = lower(t.signer))) \
-             AND (t.type <> 'public_item_order' OR EXISTS ( \
-                   SELECT 1 FROM shop.collections mc \
-                   WHERE mc.network = lower(t.network) AND mc.contract_address = lower(sent.contract_address) \
-                     AND mc.chain_id = t.chain_id AND ({mainnet} OR mc.testnet_verified) \
-                     AND lower(t.contract) = ANY(mc.minters))) \
-         )",
+             AND {item_checks}",
         served = served_chain_sql("t"),
-        item_num = uint_or_null("sent_item.item_id"),
         shift = ITEM_ID_SHIFT,
-        listable = super::trade_events::listable_on_chain_sql("t", now_p),
-        backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
-        counted = super::trades::counted_sql("t.", since_p)
+        listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
+        counted = time.counted_sql(),
+        open = time.open_sql(),
+        decision = time.decision_columns("sent.id", "recv.id", &nft_columns),
+        item_checks = item_order_checks_sql("sent.contract_address", &item_num),
+        reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
+    )
+}
+
+/// Part (A) of `unified_trades`: the listing legs of the networks whose legs
+/// are current, less the trades the journal names, through the same
+/// read-time fragments as the live rows. With item keys, each leg is one of
+/// the keys' items, of either kind ([`ItemKeysSql::legs_predicate`]).
+fn unified_trades_legs_sql(
+    time: TradeTime<'_>,
+    sells: TradeScope<'_>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<TradeReads>,
+) -> String {
+    use super::shop::ShopListingType::{Primary, Secondary};
+    let trade_kind = trade_kind_sql(listing_type);
+    let reads = match (listing_type, reads) {
+        (None, Some(reads)) => Some(format!(
+            "((t.type = 'public_item_order' AND {}) OR (t.type = 'public_nft_order' AND {}))",
+            reads(Primary),
+            reads(Secondary)
+        )),
+        (kind, reads) => kind.zip(reads).map(|(k, r)| r(k)),
+    };
+    let contracts = sells
+        .contracts
+        .map(|p| format!(" AND l.contract_address_sent IN (SELECT unnest({p}::text[]))"))
+        .unwrap_or_default();
+    let items = sells
+        .items
+        .map(|keys| format!(" AND {}", keys.legs_predicate()))
+        .unwrap_or_default();
+    let accepted = if sells.accepted {
+        format!(" AND {OFFER_ITEM_LEGS}")
+    } else {
+        String::new()
+    };
+    let of = format!("{contracts}{items}{accepted}");
+    // The legs of the networks whose legs are current. The item offers'
+    // decision names a leg's network as `lower(l.network)`, the leading
+    // expression of `trade_listing_legs_offer_item`, so that index serves
+    // its whole-table read too: on `network_key`, the planner ANDs that
+    // index with another legs index read across the network
+    // (`trade_listing_legs_sent_asset` on dcl.dev).
+    // The rows are the same: the drains write `network_key` as
+    // `lower(t.network)` ([`listing_legs_select_sql`]), and nothing else
+    // writes the legs.
+    let network = if time.item_decision() {
+        "lower(l.network)"
+    } else {
+        "l.network_key"
+    };
+    let (eth, matic) = served_chains();
+    format!(
+        "SELECT t.id, t.type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.trade_contract, \
+                t.contract_address_sent, t.item_id, t.token_id, t.received_asset_type, t.received_contract, \
+                t.amount_received, t.beneficiary{decision} \
+           FROM (SELECT l.trade_id AS id, l.sent_asset_id, l.received_asset_id, l.type, l.signer, l.created_at, \
+                        l.expires_at, l.effective_since, \
+                        l.network, l.network_key, l.chain_id, l.trade_contract AS contract, l.trade_contract, \
+                        l.hashed_signature, l.mirrored_from, l.mirrored_at, l.contract_address_sent, l.item_id, \
+                        l.item_num, l.token_num, l.token_id, l.received_asset_type, l.received_contract, \
+                        l.amount_received, l.beneficiary, l.land_branch, l.nft_present, l.nft_owner, \
+                        l.nft_transferred_block \
+                 FROM shop.trade_listing_legs l \
+                 WHERE {network} IN (SELECT network FROM trade_listing_gate WHERE use_table) \
+                   AND NOT EXISTS (SELECT 1 FROM trade_listing_dirty_ids d \
+                                   WHERE d.network = l.network_key AND d.trade_id = l.trade_id){of}) t \
+           CROSS JOIN LATERAL (SELECT t.received_asset_type AS asset_type, t.received_contract AS contract_address) recv \
+           WHERE {trade_kind} \
+             AND {open}{reads} \
+             AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
+             AND {listable} \
+             AND {counted} \
+             AND {served} \
+             AND (t.type <> 'public_nft_order' OR {backed}) \
+             AND {item_checks}",
+        served = served_chain_sql("t"),
+        listable = super::trade_events::listable_on_cursors_sql("t", TRADE_CURSORS),
+        // A leg holds only rows that passed the static clauses when it was
+        // built; the item offers' decision then leaves the LAND branch out.
+        backed = if time.item_decision() {
+            "NOT t.land_branch".to_string()
+        } else {
+            nft_leg_backed_sql(time.clock(), eth, matic, time.live())
+        },
+        counted = time.counted_sql(),
+        open = time.open_sql(),
+        decision = time.decision_columns(
+            "t.sent_asset_id",
+            "t.received_asset_id",
+            "t.token_num, t.nft_present, t.nft_owner, t.nft_transferred_block"
+        ),
+        item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
+        reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
+    )
+}
+
+/// Each served network's NFT tail past its published fold, read once in
+/// block order on the event key (`trade_listing_nft_tail`, one extra row to
+/// tell a full tail), and the networks whose tail is over the limit
+/// (`trade_listing_nft_tail_full`): their tokens take the per-token proof.
+pub(super) fn listing_nft_tail_ctes_sql() -> String {
+    format!(
+        "trade_listing_nft_tail AS MATERIALIZED (
+            SELECT c.network, e.contract_address, e.token_id, e.kind
+            FROM shop.chain_cursor c
+            CROSS JOIN LATERAL (
+                SELECT e.contract_address, e.token_id, e.kind FROM shop.nft_event e
+                WHERE e.network = c.network AND e.block_number > c.folded_block
+                ORDER BY e.block_number DESC, e.log_index DESC LIMIT {limit}
+            ) e
+            WHERE c.indexer = 'nft' AND c.network IN (SELECT network FROM trade_listing_gate WHERE use_table)
+        ),
+        trade_listing_nft_tail_full AS MATERIALIZED (
+            SELECT network FROM trade_listing_nft_tail GROUP BY network HAVING count(*) > {POLYGON_TRANSFER_TAIL_LIMIT}
+        )",
+        limit = POLYGON_TRANSFER_TAIL_LIMIT + 1,
+    )
+}
+
+/// The listing legs of the trades `scope` keeps (a predicate on `t`), as
+/// `shop.trade_listing_legs` rows: the join, the projection and the static
+/// clauses of [`unified_trades_live_sql`], with each NFT order's copy of its
+/// token's `shop.nft` row (off the LAND branch). Nothing read-time: no
+/// clock, cursor, verdict, cancellation, catalogue or tail.
+pub(super) fn listing_legs_select_sql(scope: &str) -> String {
+    let token_num = uint_or_null("sent_erc721.token_id");
+    let item_num = uint_or_null("sent_item.item_id");
+    let land_branch = format!(
+        "(lower(t.network) = 'ethereum' AND sent.contract_address IN {})",
+        land_registries_sql()
+    );
+    format!(
+        "SELECT t.id, sent.id, recv.id, t.network, lower(t.network), t.chain_id, t.type::text, t.signer, t.contract, \
+                t.hashed_signature, t.created_at, t.expires_at, t.effective_since, t.mirrored_from, t.mirrored_at, \
+                sent.contract_address, COALESCE({item_num}, div({token_num}, {shift}::numeric)), {item_num}, {token_num}, \
+                sent_erc721.token_id, recv.asset_type::int4, recv.contract_address, recv_erc20.amount, recv.beneficiary, \
+                {land_branch}, n.network IS NOT NULL, n.owner, n.transferred_block \
+         FROM shop.trades t \
+         JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' \
+         LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
+         LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
+         JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
+         JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
+         LEFT JOIN shop.nft n ON t.type = 'public_nft_order' AND NOT {land_branch} \
+              AND n.network = lower(t.network) AND n.contract_address = sent.contract_address AND n.token_id = {token_num} \
+         WHERE t.type IN ('public_item_order', 'public_nft_order') AND ({scope}) \
+           AND (sent_item.asset_id IS NULL OR {item_num} IS NOT NULL) \
+           AND (sent_erc721.asset_id IS NULL OR {token_num} IS NOT NULL) \
+           AND (t.type <> 'public_nft_order' OR (sent.asset_type = 3 AND {token_num} IS NOT NULL \
+                AND NOT EXISTS (SELECT FROM shop.trade_assets other \
+                                WHERE other.trade_id = t.id AND other.direction = 'sent' AND other.id <> sent.id)))",
+        shift = ITEM_ID_SHIFT,
     )
 }
 
@@ -929,6 +1821,7 @@ fn listing_contracts(f: &CatalogFilters) -> Vec<String> {
 enum LegacyRows {
     Book,
     PricePrefix,
+    ListingRank(CatalogSortBy),
     RankedPage,
 }
 
@@ -1001,6 +1894,10 @@ fn build_legacy_orders_cte(
         if let Some(max) = &max {
             live.push_str(&format!(" AND o.price <= {max}::numeric"));
         }
+        if let (LegacyRows::ListingRank(sort), ChainNet::Matic) = (rows, net) {
+            build_polygon_listing_rank(b, sort, &live, &owner_at_fold);
+            continue;
+        }
         let order_rows = match (rows, net) {
             (LegacyRows::PricePrefix, _) => "legacy_price_prefix o".to_owned(),
             // nft_index::FOLD_NFT_SQL sets Polygon item_id = div(token_id, ITEM_SHIFT).
@@ -1071,6 +1968,67 @@ fn build_legacy_orders_cte(
     b.push(") ");
 }
 
+/// The first verified order in rank order suffices for each item's rank
+/// and sale membership. Full listing fields come from the selected page.
+fn build_polygon_listing_rank(
+    b: &mut Builder,
+    sort: CatalogSortBy,
+    live: &str,
+    owner_at_fold: &str,
+) {
+    let (priority, membership) = match sort {
+        CatalogSortBy::RecentlyListed => (" ORDER BY o.created_at DESC", ""),
+        CatalogSortBy::Cheapest => (" ORDER BY o.price", ""),
+        // Sold time lives on the item. An available store offer already
+        // proves membership without a resale.
+        _ => ("", " AND NOT ranked.has_store_offer"),
+    };
+    // nft_index::FOLD_NFT_SQL derives Polygon item_id from these token bits.
+    // Each live order's item is computed once, behind an `OFFSET 0` fence,
+    // and joined to the candidates by hash. Without the fence the planner
+    // may reach orders per candidate through the contract index: on a page
+    // with few candidates (emotes), every candidate rescans its contract's
+    // whole open book.
+    b.push(&format!(
+        "SELECT 'matic'::text AS network, g.contract_address, g.item_id,
+                1::bigint AS listings_count, chosen.price AS min_price,
+                chosen.price AS max_price, chosen.created_at AS latest
+         FROM (
+             SELECT o.contract_address, ranked.item_id,
+                    array_agg(ROW(o.token_id, o.seller::text, o.price, o.created_at){priority}) AS orders
+             FROM (
+                 SELECT o.contract_address, o.token_id, o.seller, o.price, o.created_at,
+                        div(o.token_id, {ITEM_ID_SHIFT}::numeric) AS item_id
+                 FROM shop.legacy_order o
+                 JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address
+                 WHERE {live}
+                 OFFSET 0
+             ) o
+             JOIN listing_rank_items ranked ON ranked.network = 'matic'
+                 AND ranked.contract_address = o.contract_address
+                 AND ranked.item_id = o.item_id
+             WHERE true{membership}
+             GROUP BY o.contract_address, ranked.item_id
+         ) g
+         JOIN LATERAL (
+             SELECT o.price, o.created_at
+             FROM ROWS FROM (
+                 unnest(g.orders) AS (token_id numeric, seller text, price numeric, created_at bigint)
+             ) WITH ORDINALITY o
+             JOIN LATERAL (
+                 SELECT n.network, n.contract_address, n.token_id, n.item_id, n.transferred_block
+                 FROM shop.nft n
+                 WHERE n.network = 'matic' AND n.contract_address = g.contract_address
+                   AND n.token_id = o.token_id AND n.owner = o.seller
+                 OFFSET 0
+             ) n ON true
+             JOIN shop.chain_cursor nft_fold ON nft_fold.indexer = 'nft' AND nft_fold.network = 'matic'
+             WHERE n.item_id = g.item_id AND {owner_at_fold}
+             ORDER BY o.ordinality LIMIT 1
+         ) chosen ON true"
+    ));
+}
+
 struct ListingValues {
     count: &'static str,
     min: &'static str,
@@ -1116,7 +2074,70 @@ fn head_or_accessory_list(list: &[&str]) -> String {
         .join(", ")
 }
 
+fn is_canonical_item_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 78
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && (s == "0" || !s.starts_with('0'))
+}
+
+pub(super) fn push_item_id_filter(b: &mut Builder, clauses: &mut Vec<String>, item_id: &str) {
+    if is_canonical_item_id(item_id) {
+        let p = b.bind_string(item_id.to_string());
+        clauses.push(format!("items.item_id = {p}::numeric"));
+    } else {
+        clauses.push("FALSE".to_string());
+    }
+}
+
+pub(super) fn push_item_ids_filter(b: &mut Builder, clauses: &mut Vec<String>, ids: &[String]) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_pairs = std::collections::HashSet::new();
+    let mut unique_contracts: Vec<String> = Vec::new();
+    let mut unique_items: Vec<String> = Vec::new();
+    let mut seen_contracts = std::collections::HashSet::new();
+    let mut seen_items = std::collections::HashSet::new();
+    for id in ids {
+        let Some((contract, item)) = id.rsplit_once('-') else {
+            continue;
+        };
+        if contract.is_empty() || !is_canonical_item_id(item) {
+            continue;
+        }
+        if !seen_pairs.insert((contract, item)) {
+            continue;
+        }
+        if seen_contracts.insert(contract) {
+            unique_contracts.push(contract.to_string());
+        }
+        if seen_items.insert(item) {
+            unique_items.push(item.to_string());
+        }
+        pairs.push((contract.to_string(), item.to_string()));
+    }
+    if pairs.is_empty() {
+        clauses.push("FALSE".to_string());
+        return;
+    }
+    if unique_contracts.len() == 1 || unique_items.len() == 1 {
+        let uc = b.bind_strings(&unique_contracts);
+        let ui = b.bind_strings(&unique_items);
+        clauses.push(format!(
+            "items.contract_address = ANY({uc}) AND items.item_id = ANY({ui}::text[]::numeric[])"
+        ));
+    } else {
+        let (contracts, items): (Vec<String>, Vec<String>) = pairs.into_iter().unzip();
+        let c = b.bind_strings(&contracts);
+        let i = b.bind_strings(&items);
+        clauses.push(format!(
+            "(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest({c}::text[], {i}::text[]) AS k(c, i))"
+        ));
+    }
+}
+
 /// The item-level predicates every catalog shape applies (old `build_collections_where`).
+const STORE_OFFER_SQL: &str = "(items.search_is_store_minter = true AND items.available > 0)";
+
 fn build_where(
     b: &mut Builder,
     f: &CatalogFilters,
@@ -1170,7 +2191,7 @@ fn build_where(
     if f.is_sold_out {
         parts.push("items.available = 0".to_string());
     }
-    let store = "(items.search_is_store_minter = true AND items.available > 0)";
+    let store = STORE_OFFER_SQL;
     let trade_mint = if is_v2 {
         format!(
             "(COALESCE({}, false) AND COALESCE(offchain_orders.items_listings_count, 0) > 0 AND items.available > 0)",
@@ -1240,8 +2261,7 @@ fn build_where(
         parts.push(format!("items.contract_address = ANY({p})"));
     }
     if let Some(id) = f.item_id.as_deref().filter(|s| !s.is_empty()) {
-        let p = b.bind_string(id.to_string());
-        parts.push(format!("items.item_id::text = {p}"));
+        push_item_id_filter(b, &mut parts, id);
     }
     let mint_price = mint_price_sql(is_v2);
     if let Some(mn) = &f.min_price {
@@ -1277,10 +2297,7 @@ fn build_where(
         parts.push(mint);
     }
     if !f.ids.is_empty() {
-        let p = b.bind_strings(&f.ids);
-        parts.push(format!(
-            "(items.contract_address || '-' || items.item_id::text) = ANY({p})"
-        ));
+        push_item_ids_filter(b, &mut parts, &f.ids);
     }
     if f.emote_has_sound {
         parts.push("items.emote_has_sound = true".to_string());
@@ -1481,27 +2498,99 @@ fn build_catalog_price_prefix(f: &CatalogFilters, scope: &CatalogScope, now_ms: 
     b
 }
 
+fn build_catalog_listing_rank(
+    f: &CatalogFilters,
+    scope: &CatalogScope,
+    now_ms: i64,
+    sort: CatalogSortBy,
+) -> Builder {
+    let mut b = Builder::new();
+    let now = b.bind_i64(now_ms);
+    let mint_price = mint_price_sql(false);
+    b.push(&format!(
+        "WITH listing_rank_items AS MATERIALIZED (
+            SELECT items.network, items.contract_address, items.item_id,
+                   items.first_listed_at, items.sold_at,
+                   {STORE_OFFER_SQL} AS has_store_offer, {mint_price} AS mint_price"
+    ));
+    catalog_item_joins(&mut b, false);
+    let metadata = CatalogFilters {
+        is_on_sale: None,
+        ..f.clone()
+    };
+    let listings = ListingValues::new(true, false);
+    build_where(&mut b, &metadata, false, &listings, Some(scope));
+    b.push("), ");
+    build_legacy_orders_cte(&mut b, f, scope, &now, false, LegacyRows::ListingRank(sort));
+    b.push(
+        ", ranked_listings AS MATERIALIZED (
+            SELECT items.network, items.contract_address, items.item_id,
+                   items.first_listed_at, items.sold_at, legacy_orders.latest,
+                   LEAST(items.mint_price, legacy_orders.min_price) AS min_price_num
+            FROM listing_rank_items items ",
+    );
+    b.push(CATALOG_LEGACY_JOIN);
+    if f.is_on_sale == Some(true) {
+        b.push(" WHERE items.has_store_offer OR legacy_orders.listings_count > 0 ");
+    }
+    b.push(
+        ") SELECT page.network, page.contract_address, page.item_id, total, true AS covered
+           FROM (SELECT count(*) AS total FROM ranked_listings) counted
+           LEFT JOIN LATERAL (
+               SELECT items.network, items.contract_address, items.item_id::text AS item_id
+               FROM ranked_listings items ",
+    );
+    build_order_by(
+        &mut b,
+        f,
+        false,
+        &ListingValues {
+            latest: "items.latest",
+            ..listings
+        },
+    );
+    catalog_limit(&mut b, f);
+    b.push(") page ON true");
+    b
+}
+
 #[derive(sqlx::FromRow)]
 struct RankedCatalogItem {
-    network: String,
-    contract_address: String,
-    item_id: String,
+    network: Option<String>,
+    contract_address: Option<String>,
+    item_id: Option<String>,
     total: i64,
     covered: bool,
 }
 
+struct CatalogItemKey {
+    network: String,
+    contract_address: String,
+    item_id: String,
+}
+
 struct RankedCatalogPage {
-    items: Vec<RankedCatalogItem>,
+    items: Vec<CatalogItemKey>,
     total: i64,
 }
 
 impl RankedCatalogPage {
     fn covered(items: Vec<RankedCatalogItem>) -> Option<Self> {
         let total = items.first()?.total;
-        items
-            .iter()
-            .all(|item| item.covered)
-            .then_some(Self { items, total })
+        if items.iter().any(|item| !item.covered) {
+            return None;
+        }
+        let items = items
+            .into_iter()
+            .filter_map(|item| {
+                Some(CatalogItemKey {
+                    network: item.network?,
+                    contract_address: item.contract_address?,
+                    item_id: item.item_id?,
+                })
+            })
+            .collect();
+        Some(Self { items, total })
     }
 
     fn bind_candidates(&self, b: &mut Builder) {
@@ -1651,26 +2740,66 @@ fn build_catalog_page_query(
     (b.sql, b.args)
 }
 
-/// The old `fix_thumbnail`: the L2 thumbnail URN gets its `0x` and item id.
+/// The old `fix_thumbnail`, on the item URN of a thumbnail URL and nothing
+/// else: a URN that is the whole input or one segment of the URL's path. The
+/// query and fragment (from the first `?` or `#`) are never read, and an
+/// authority is one only right after a `scheme://` or `//` at the start. The
+/// URN's network is spelled as the catalogue spells it (`polygon` as `matic`,
+/// `mainnet` as `ethereum`). An L2 `collections-v2` URN with a bare contract
+/// gets its `0x`, and, when the contract is the URN's last part before
+/// `/thumbnail`, the item's `blockchain_id`. Every other byte (the scheme, the
+/// authority with its port, the other segments, the query and the fragment) is
+/// kept, and a URL whose path holds no such segment comes back as it is.
 pub fn fix_thumbnail(thumbnail: &str, blockchain_id: &str) -> String {
-    if thumbnail.is_empty() {
-        return String::new();
+    const URN: &str = "urn:decentraland:";
+    let (prefix, suffix) =
+        thumbnail.split_at(thumbnail.find(['?', '#']).unwrap_or(thumbnail.len()));
+    let is_scheme = |scheme: &str| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    let authority = prefix
+        .find("://")
+        .filter(|&at| is_scheme(&prefix[..at]))
+        .map(|at| at + 3)
+        .or_else(|| prefix.starts_with("//").then_some(2));
+    let path_start = authority.map_or(0, |authority| {
+        prefix[authority..]
+            .find('/')
+            .map_or(prefix.len(), |slash| authority + slash)
+    });
+    let path = &prefix[path_start..];
+    let at = if authority.is_none() && path.starts_with(URN) {
+        Some(0)
+    } else {
+        path.find(&format!("/{URN}"))
+            .map(|slash| path_start + slash + 1)
+    };
+    let Some(at) = at else {
+        return thumbnail.to_string();
+    };
+    let (head, rest) = prefix.split_at(at);
+    let (urn, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut parts: Vec<String> = urn.split(':').map(String::from).collect();
+    match parts[2].as_str() {
+        "polygon" => parts[2] = "matic".to_string(),
+        "mainnet" => parts[2] = "ethereum".to_string(),
+        _ => {}
     }
-    let t = thumbnail
-        .replace("polygon", "matic")
-        .replace("mainnet", "ethereum");
-    if t.contains("ethereum") {
-        return t;
+    let bare_v2 = parts[2] != "ethereum"
+        && parts.get(3).is_some_and(|kind| kind == "collections-v2")
+        && parts
+            .get(4)
+            .is_some_and(|contract| !contract.is_empty() && !contract.starts_with("0x"));
+    if bare_v2 {
+        parts[4] = format!("0x{}", parts[4]);
+        if parts.len() == 5 && tail.starts_with("/thumbnail") {
+            parts.push(blockchain_id.to_string());
+        }
     }
-    let mut parts: Vec<String> = t.split(':').map(String::from).collect();
-    if parts.len() <= 5 {
-        return t;
-    }
-    if !parts[5].starts_with("0x") {
-        let with_prefix = format!("0x{}", parts[5]);
-        parts[5] = with_prefix.replace("/thumbnail", &format!(":{blockchain_id}/thumbnail"));
-    }
-    parts.join(":")
+    format!("{head}{}{tail}{suffix}", parts.join(":"))
 }
 
 fn row_to_item(r: &sqlx::postgres::PgRow) -> CatalogItem {
@@ -1791,23 +2920,34 @@ async fn rank_catalog_page(
     is_v2: bool,
     books: Option<&CatalogScope>,
 ) -> Result<Option<RankedCatalogPage>, sqlx::Error> {
-    let Some(scope) = books.filter(|scope| {
-        !is_v2
-            && scope.reads_book
-            && (scope.nets.len() == ChainNet::ALL.len()
-                || (f.network == Some(Network::Matic) && scope.nets == [ChainNet::Matic]))
-            && f.uses_price_prefix()
-    }) else {
+    let Some(scope) = books.filter(|scope| !is_v2 && scope.reads_book) else {
         return Ok(None);
     };
-    let probe = build_catalog_price_prefix(f, scope, read.now.timestamp_millis());
+    let listing_sort = if scope.nets.contains(&ChainNet::Matic) {
+        f.listing_rank_sort()
+    } else {
+        None
+    };
+    let now = read.now.timestamp_millis();
+    let probe = if let Some(sort) = listing_sort {
+        build_catalog_listing_rank(f, scope, now, sort)
+    } else if f.uses_price_prefix()
+        && (scope.nets.len() == ChainNet::ALL.len()
+            || (f.network == Some(Network::Matic) && scope.nets == [ChainNet::Matic]))
+    {
+        build_catalog_price_prefix(f, scope, now)
+    } else {
+        return Ok(None);
+    };
     let rows = sqlx::query_as_with(sqlx::AssertSqlSafe(probe.sql), probe.args)
         .fetch_all(&mut *read.tx)
         .await?;
     // A full prefix proves only prices before its frontier. An empty
     // page may still need the original count query for a nonzero skip.
     let ranked = RankedCatalogPage::covered(rows);
-    tracing::debug!(covered = ranked.is_some(), "catalog price prefix evaluated");
+    if listing_sort.is_none() {
+        tracing::debug!(covered = ranked.is_some(), "catalog price prefix evaluated");
+    }
     Ok(ranked)
 }
 
@@ -1836,6 +2976,11 @@ async fn fetch_page_answering(
     let ranked = rank_catalog_page(read, f, is_v2, books)
         .await
         .map_err(page_error)?;
+    if let Some(page) = &ranked
+        && page.items.is_empty()
+    {
+        return Ok((Vec::new(), page.total));
+    }
     let (sql, args) = build_catalog_page_query(f, is_v2, now, since, false, books, ranked.as_ref());
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&mut *read.tx)
@@ -2258,9 +3403,157 @@ pub async fn get_catalog_v2(
 }
 
 #[cfg(test)]
+pub(super) async fn fixture_catalog_page(
+    state: &MarketplaceState,
+    filters: &CatalogFilters,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Vec<CatalogItem>, i64), Response> {
+    let mut read = catalogue::begin_unchecked(state).await;
+    read.now = now;
+    let mut scope = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
+    scope.reads_book = true;
+    scope.v3_mints = scope.nets.clone();
+    scope.v3_resales = scope.nets.clone();
+    fetch_page(state, &mut read, filters, false, Some(&scope)).await
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let ids = vec!["urn:fixture".to_owned()];
+        let old = Arc::new(Vec::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let filling = {
+            let cache = cache.clone();
+            let ids = ids.clone();
+            let old = old.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(ids, || async {
+                        started_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        Ok(old)
+                    })
+                    .await
+                    .unwrap()
+            })
+        };
+        started_rx.await.unwrap();
+        cache
+            .picks_revision
+            .store(1, std::sync::atomic::Ordering::Release);
+        release_tx.send(()).unwrap();
+        filling.await.unwrap();
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), || async {
+                Err(ApiError::bad_request("database unavailable"))
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let new = Arc::new(Vec::new());
+        let current = cache
+            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &current));
+        let hit = cache
+            .picks_or_fetch(ids, || async {
+                panic!("hot display hit must not query SQL")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &hit));
+    }
+
+    #[tokio::test]
+    async fn pick_local_invalidation_rejects_an_inflight_fill() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["urn:fixture".to_owned()];
+        cache
+            .picks_or_fetch(ids.clone(), || async {
+                cache.invalidate();
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        assert!(cache.picks.get_stale(&ids).is_none());
+    }
+
+    #[tokio::test]
+    async fn slow_pick_refills_do_not_block_unrelated_cold_keys() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let slow = {
+            let cache = cache.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(vec!["slow".into()], || async {
+                        started_tx.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                    .await
+            })
+        };
+        started_rx.await.unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+        )
+        .await
+        .expect("unrelated keys fill concurrently")
+        .unwrap();
+        slow.abort();
+        let _ = slow.await;
+        cache
+            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .expect("cancelled leader releases its key");
+    }
+
+    #[tokio::test]
+    async fn pick_statement_deadline_releases_a_single_connection_pool() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_statement_deadline").await
+        else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.picks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            super::super::lists::picks_stats(&reader, &["fixture".into()], None),
+        )
+        .await
+        .expect("server cancels before request deadline");
+        let Err(ApiError::Database(sqlx::Error::Database(error))) = result else {
+            panic!("expected a PostgreSQL statement timeout");
+        };
+        assert_eq!(error.code().as_deref(), Some("57014"));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("cancelled statement releases the pool connection")
+        .unwrap();
+        lock.rollback().await.unwrap();
+        reader.close().await;
+        db.drop().await;
+    }
 
     #[tokio::test]
     async fn the_book_memo_key_changes_at_the_exact_expiry_boundary() {
@@ -2301,7 +3594,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn price_prefix_proves_catalog_pages_before_hydrating() {
+    async fn ranked_catalog_pages_match_the_full_book() {
         let Some(db) = super::super::tests::support::OwnDb::create("catalog_prefix").await else {
             return;
         };
@@ -2545,6 +3838,86 @@ mod tests {
             .uses_price_prefix()
         );
         drop(read);
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE shop.legacy_order SET price=1, created_at=99
+             WHERE network='matic' AND token_id={ITEM_ID_SHIFT}::numeric+2;
+             UPDATE shop.items SET search_is_store_minter=false WHERE item_id=1;
+             UPDATE shop.items SET item_type='emote_v1', search_is_store_minter=true
+             WHERE network='ethereum' AND item_id=3;"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut read = catalogue::begin_unchecked(&state).await;
+        read.now = chrono::DateTime::from_timestamp_millis(2000).unwrap();
+        for (book, network) in [(&scope, None), (&polygon, Some(Network::Matic))] {
+            for (sort, sale) in [
+                (CatalogSortBy::RecentlyListed, None),
+                (CatalogSortBy::RecentlyListed, Some(true)),
+                (CatalogSortBy::Cheapest, Some(true)),
+                (CatalogSortBy::RecentlySold, Some(true)),
+            ] {
+                for skip in [0, 1, 7] {
+                    let f = CatalogFilters {
+                        sort_by: Some(sort),
+                        network,
+                        is_on_sale: sale,
+                        category: sale.map(|_| NftCategory::Wearable),
+                        first: Some(1),
+                        skip: Some(skip),
+                        ..Default::default()
+                    };
+                    let ranked = rank_catalog_page(&mut read, &f, false, Some(book))
+                        .await
+                        .unwrap()
+                        .expect("exact listing rank");
+                    let expected_total = match (network, sale) {
+                        (Some(_), _) => 2,
+                        (None, Some(_)) => 3,
+                        (None, None) => 4,
+                    };
+                    assert_eq!(ranked.total, expected_total);
+                    assert_eq!(ranked.items.is_empty(), skip == 7);
+                    let (sql, args) = build_catalog_page_query(
+                        &f,
+                        false,
+                        read.now.naive_utc(),
+                        None,
+                        false,
+                        Some(book),
+                        None,
+                    );
+                    let expected = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
+                        .fetch_all(&mut *read.tx)
+                        .await
+                        .unwrap();
+                    let (page, total) = fetch_page(&state, &mut read, &f, false, Some(book))
+                        .await
+                        .unwrap();
+                    assert_eq!(total, expected_total);
+                    assert_eq!(
+                        serde_json::to_value(&page).unwrap(),
+                        serde_json::to_value(expected.iter().map(row_to_item).collect::<Vec<_>>())
+                            .unwrap(),
+                        "{sort:?}, {sale:?}, {network:?}, offset {skip}"
+                    );
+                }
+            }
+        }
+        let zero_page = CatalogFilters {
+            sort_by: Some(CatalogSortBy::RecentlyListed),
+            is_on_sale: Some(true),
+            first: Some(0),
+            ..Default::default()
+        };
+        assert!(zero_page.listing_rank_sort().is_none());
+        let (page, total) = fetch_page(&state, &mut read, &zero_page, false, Some(&scope))
+            .await
+            .unwrap();
+        assert!(page.is_empty());
+        assert_eq!(total, 0);
+        drop(read);
         db.drop().await;
     }
 
@@ -2629,6 +4002,120 @@ mod tests {
             listings: None,
             owners: None,
             picks: None,
+        }
+    }
+
+    /// The listing rank never runs with a concrete contract, item or price
+    /// filter: those pages keep the scoped full query. (`live` would carry
+    /// the contract and price predicates into the rank's fenced scan; only
+    /// `listing_rank_sort` keeps them out.)
+    #[test]
+    fn the_listing_rank_runs_only_without_contract_item_or_price_filters() {
+        let shallow = || CatalogFilters {
+            sort_by: Some(CatalogSortBy::RecentlyListed),
+            is_on_sale: Some(true),
+            first: Some(24),
+            ..Default::default()
+        };
+        assert_eq!(
+            shallow().listing_rank_sort(),
+            Some(CatalogSortBy::RecentlyListed)
+        );
+        let contract = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        for (filter, f) in [
+            (
+                "contract_addresses",
+                CatalogFilters {
+                    contract_addresses: vec![contract.to_string()],
+                    ..shallow()
+                },
+            ),
+            (
+                "ids",
+                CatalogFilters {
+                    ids: vec![format!("{contract}-1")],
+                    ..shallow()
+                },
+            ),
+            (
+                "item_id",
+                CatalogFilters {
+                    item_id: Some("1".to_string()),
+                    ..shallow()
+                },
+            ),
+            (
+                "min_price",
+                CatalogFilters {
+                    min_price: Some("1".to_string()),
+                    ..shallow()
+                },
+            ),
+            (
+                "max_price",
+                CatalogFilters {
+                    max_price: Some("1".to_string()),
+                    ..shallow()
+                },
+            ),
+        ] {
+            assert_eq!(f.listing_rank_sort(), None, "{filter}");
+        }
+    }
+
+    /// Every Polygon listing rank reads the live orders once, behind the
+    /// `OFFSET 0` fence, and joins the candidates on the item ID that
+    /// subquery computes. Without the fence the planner may rescan a
+    /// contract's open book per candidate (#2896). The live predicates (open,
+    /// unexpired, in a Polygon mainnet collection) stay inside the fence: out
+    /// of it, the scan would read the whole book, or rank filled and expired
+    /// orders.
+    #[test]
+    fn the_listing_rank_joins_candidates_to_one_fenced_scan_of_the_live_orders() {
+        let fenced = "div(o.token_id, $SHIFT::numeric) AS item_id \
+             FROM shop.legacy_order o \
+             JOIN shop.collections c ON c.network = o.network AND c.contract_address = o.contract_address \
+             WHERE o.network = 'matic' AND"
+            .replace("$SHIFT", ITEM_ID_SHIFT);
+        let joined = "OFFSET 0 ) o JOIN listing_rank_items ranked ON ranked.network = 'matic' \
+             AND ranked.contract_address = o.contract_address AND ranked.item_id = o.item_id";
+        for nets in [ChainNet::ALL.to_vec(), vec![ChainNet::Matic]] {
+            let mut scope = CatalogScope::new(Catalogue::Mainnet, nets.clone());
+            scope.reads_book = true;
+            for sort in [
+                CatalogSortBy::RecentlyListed,
+                CatalogSortBy::Cheapest,
+                CatalogSortBy::RecentlySold,
+            ] {
+                let f = CatalogFilters {
+                    sort_by: Some(sort),
+                    is_on_sale: Some(true),
+                    first: Some(24),
+                    ..Default::default()
+                };
+                assert_eq!(f.listing_rank_sort(), Some(sort));
+                let sql = build_catalog_listing_rank(&f, &scope, 0, sort)
+                    .sql
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(sql.contains(&fenced), "{nets:?} {sort:?}: {sql}");
+                assert!(sql.contains(joined), "{nets:?} {sort:?}: {sql}");
+                let start = sql.find("AS item_id FROM shop.legacy_order o").unwrap();
+                let end = start + sql[start..].find(joined).unwrap();
+                let inside = &sql[start..end];
+                for predicate in [
+                    "o.network = 'matic'",
+                    "c.chain_id = 137",
+                    "o.status = 'open'",
+                    "o.expires_at >",
+                ] {
+                    assert!(
+                        inside.contains(predicate),
+                        "{nets:?} {sort:?}: {predicate} left the fence: {sql}"
+                    );
+                }
+            }
         }
     }
 
@@ -2790,7 +4277,10 @@ mod tests {
             ..Default::default()
         };
         let (v2, _) = build_catalog_query(&f, true, now, None, false);
-        assert!(v2.contains("WITH unified_trades AS"), "{v2}");
+        assert!(
+            v2.starts_with("WITH ") && v2.contains("unified_trades AS ("),
+            "{v2}"
+        );
         assert!(
             v2.contains("NOT EXISTS (SELECT 1 FROM shop.trade_cancellations"),
             "{v2}"
@@ -2818,9 +4308,13 @@ mod tests {
         assert!(v1.contains("NULL::text AS open_item_trade_id"), "{v1}");
         let (count, _) = build_catalog_query(&f, true, now, None, true);
         assert!(
-            count.starts_with("WITH unified_trades")
+            count.starts_with("WITH ")
+                && count.contains("unified_trades AS (")
                 && count.contains("SELECT COUNT(*)::int8 AS total")
-                && !count.contains("LIMIT"),
+                && !count
+                    .replace(&listing_nft_tail_ctes_sql(), "")
+                    .replace(&crate::market::trade_events::caught_up_sql("c"), "")
+                    .contains("LIMIT"),
             "{count}"
         );
         let ids = CatalogFilters {
@@ -2830,7 +4324,9 @@ mod tests {
         };
         let (sql, _) = build_catalog_query(&ids, true, now, None, false);
         assert!(
-            sql.contains("(items.contract_address || '-' || items.item_id::text) = ANY("),
+            sql.contains("items.contract_address = ANY(")
+                && sql.contains("items.item_id = ANY(")
+                && sql.contains("::text[]::numeric[])"),
             "{sql}"
         );
         assert!(
@@ -2854,6 +4350,67 @@ mod tests {
     }
 
     #[test]
+    fn catalog_item_id_and_ids_predicates_stay_sargable_and_pair_exact() {
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let query = |f: CatalogFilters| build_catalog_query(&f, false, now, None, true).0;
+
+        let canonical = query(CatalogFilters {
+            item_id: Some("0".into()),
+            ..Default::default()
+        });
+        assert!(canonical.contains("items.item_id = $"), "{canonical}");
+        assert!(canonical.contains("::numeric"), "{canonical}");
+        assert!(!canonical.contains("items.item_id::text"), "{canonical}");
+
+        let empty_item = query(CatalogFilters {
+            item_id: Some(String::new()),
+            ..Default::default()
+        });
+        assert!(
+            !empty_item.contains("FALSE") && !empty_item.contains("items.item_id ="),
+            "empty item_id remains a no-op in catalog: {empty_item}"
+        );
+
+        for bad in ["00", "01", "not-a-number"] {
+            let sql = query(CatalogFilters {
+                item_id: Some(bad.into()),
+                ..Default::default()
+            });
+            assert!(sql.contains(" AND FALSE "), "{bad}: {sql}");
+        }
+
+        let single = query(CatalogFilters {
+            ids: vec!["0xc-1".into(), "0xc-2".into()],
+            ..Default::default()
+        });
+        assert!(
+            single.contains("items.contract_address = ANY(")
+                && single.contains("items.item_id = ANY(")
+                && !single.contains("unnest("),
+            "{single}"
+        );
+
+        let multi = query(CatalogFilters {
+            ids: vec!["0xc-1".into(), "0xd-2".into(), "0xc-1".into()],
+            ..Default::default()
+        });
+        assert!(
+            !multi.contains("items.contract_address = ANY(")
+                && !multi.contains("items.item_id = ANY(")
+                && multi.contains("(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest("),
+            "{multi}"
+        );
+
+        let malformed = query(CatalogFilters {
+            ids: vec!["0xc-00".into(), "broken".into()],
+            ..Default::default()
+        });
+        assert!(malformed.contains(" AND FALSE "), "{malformed}");
+    }
+
+    #[test]
     fn thumbnails_and_urns_normalize_as_before() {
         assert_eq!(
             fix_thumbnail(
@@ -2869,6 +4426,82 @@ mod tests {
                 "1"
             ),
             "https://x/urn:decentraland:ethereum:collections-v1:atari_launch:hat/thumbnail"
+        );
+        // A port, or a network word in the authority, moves no part of the URN; a
+        // canonical URL, with or without them, comes back byte for byte.
+        let contents = "https://peer.example:443/lambdas/collections/contents";
+        assert_eq!(
+            fix_thumbnail(
+                &format!(
+                    "{contents}/urn:decentraland:polygon:collections-v2:c5aaaa47d4ed16932d9970352afbd5e0df5a4925/thumbnail"
+                ),
+                "0"
+            ),
+            format!(
+                "{contents}/urn:decentraland:matic:collections-v2:0xc5aaaa47d4ed16932d9970352afbd5e0df5a4925:0/thumbnail"
+            )
+        );
+        for canonical in [
+            format!("{contents}/urn:decentraland:matic:collections-v2:0xc5aaaa47d4ed16932d9970352afbd5e0df5a4925:0/thumbnail"),
+            "https://polygon-mainnet.example:8443/contents/urn:decentraland:matic:collections-v2:0xabc:1/thumbnail".to_string(),
+            "https://x/urn:decentraland:amoy:collections-v2:0xabc:1/thumbnail".to_string(),
+            "https://x/urn:decentraland:matic:collections-thirdparty:brand:sneakers:1/thumbnail".to_string(),
+            "urn:decentraland:matic:collections-v2:0xabc:0".to_string(),
+            "https://x/thumbnail.png".to_string(),
+        ] {
+            assert_eq!(fix_thumbnail(&canonical, "7"), canonical);
+        }
+        // A URN only in the query or the fragment is the origin's, not the item's:
+        // the URL comes back byte for byte. A URN in the path is repaired and the
+        // query after it kept as it is.
+        for opaque in [
+            "https://cdn.example:8443/thumb.png?source=urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111&sig=abc",
+            "https://cdn.example/thumb.png#urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111",
+            "https://cdn.example/a-urn:decentraland:polygon:collections-v2:abc/thumbnail",
+        ] {
+            assert_eq!(fix_thumbnail(opaque, "5"), opaque);
+        }
+        assert_eq!(
+            fix_thumbnail(
+                &format!(
+                    "{contents}/urn:decentraland:polygon:collections-v2:abc/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
+                ),
+                "5"
+            ),
+            format!(
+                "{contents}/urn:decentraland:matic:collections-v2:0xabc:5/thumbnail?sig=urn:decentraland:polygon:collections-v2:abc&v=1#urn:decentraland:mainnet:x"
+            )
+        );
+        // A URL with an empty path: the slash after `?` or `#` is the query's or the
+        // fragment's, not a path segment's. A `://` in a relative URL's query is no
+        // scheme: the path URN before it is repaired.
+        let urn =
+            "urn:decentraland:polygon:collections-v2:1111111111111111111111111111111111111111";
+        for opaque in [
+            format!("https://cdn.example?image=/{urn}/thumbnail&sig=abc"),
+            format!("https://cdn.example#/{urn}/thumbnail"),
+            format!("//cdn.example?image=/{urn}/thumbnail"),
+        ] {
+            assert_eq!(fix_thumbnail(&opaque, "5"), opaque);
+        }
+        assert_eq!(
+            fix_thumbnail(
+                &format!("/contents/{urn}/thumbnail?origin=https://cdn.example/x"),
+                "5"
+            ),
+            "/contents/urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:5/thumbnail?origin=https://cdn.example/x"
+        );
+        assert_eq!(
+            fix_thumbnail(&format!("//cdn.example:8443/{urn}/thumbnail"), "5"),
+            "//cdn.example:8443/urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:5/thumbnail"
+        );
+        // A bare contract followed by its item id gets only its `0x`.
+        assert_eq!(
+            fix_thumbnail(
+                "https://x:80/urn:decentraland:polygon:collections-v2:abc:3/thumbnail",
+                "3"
+            ),
+            "https://x:80/urn:decentraland:matic:collections-v2:0xabc:3/thumbnail"
         );
         let out = expand_urn_network_forms(&[
             "urn:decentraland:ethereum:collections-v1:0xabc:0".to_string()
@@ -2909,6 +4542,7 @@ mod tests {
             "1::numeric",
             ChainNet::Ethereum.testnet_chain_id(),
             ChainNet::Matic.testnet_chain_id(),
+            true,
         );
         let query = format!(
             "SELECT {backed} FROM (SELECT 'ETHEREUM' AS network, $2::text AS signer, gen_random_uuid() AS id) t
@@ -2955,6 +4589,7 @@ mod tests {
             "1::numeric",
             ChainNet::Ethereum.testnet_chain_id(),
             ChainNet::Matic.testnet_chain_id(),
+            true,
         );
         let query = format!(
             "SELECT {backed} FROM (SELECT 'MATIC' AS network, $2::text AS signer, gen_random_uuid() AS id) t
@@ -3122,3 +4757,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "unified_trades_parity.rs"]
+mod unified_trades_parity;

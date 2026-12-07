@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { CREATOR_FUND_CONTACT_EMAIL, CREATOR_FUND_CONTACT_PROMPT, CREATOR_FUND_FAQ } from "../creator-fund/faq";
 import { HELP_FAQ, HELP_SUPPORT_UPDATES } from "./content";
 import { HelpView, type HelpViewProps } from "./HelpView";
+import { INTERCOM_HANDOFF_MS } from "./intercom";
 
 vi.hoisted(() =>
   Object.assign(window, {
@@ -33,11 +34,15 @@ beforeEach(() => {
   ];
   fetchMock = vi.fn(async (url: string) => new Response(null, { status: url === UP ? 200 : 503 }));
   vi.stubGlobal("fetch", fetchMock);
-  user = userEvent.setup();
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+  user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Lets the unmounted page's chat session shut down before the next test.
+  await act(() => vi.advanceTimersByTimeAsync(INTERCOM_HANDOFF_MS));
+  vi.useRealTimers();
   auth.address = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -388,6 +393,8 @@ describe("HelpView chat banner", () => {
       act(() => (intercom.mock.calls.find(([command]) => command === "ready")![1] as () => void)());
       expect(document.activeElement).toBe(contactLink());
       await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy email" }));
+      await user.tab();
       expect(document.activeElement).toBe(chatButton());
       await user.keyboard("{Enter}");
       expect(intercom).toHaveBeenCalledWith("show");
@@ -406,6 +413,25 @@ describe("HelpView chat banner", () => {
       document.querySelector("script[data-intercom]")!.dispatchEvent(new Event("error"));
       await waitFor(() => expect(document.querySelector("script[data-intercom]")).toBeNull());
       await checkEmailFallback();
+    });
+  });
+
+  describe("when the messenger disappears after reporting readiness", () => {
+    beforeEach(async () => {
+      renderView({ intercomAppId: "app-test" });
+      Object.assign(window, { Intercom: intercom });
+      document.querySelector("script[data-intercom]")!.dispatchEvent(new Event("load"));
+      await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.anything()));
+      act(() => (intercom.mock.calls.find(([command]) => command === "ready")![1] as () => void)());
+      delete (window as Window & { Intercom?: unknown }).Intercom;
+    });
+
+    it("should replace the failed chat action and move keyboard focus to email support", async () => {
+      chatButton().focus();
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("button", { name: "CHAT NOW" })).toBeNull();
+      expect(contactLink()?.getAttribute("href")).toBe("mailto:support@decentraland.org");
+      expect(document.activeElement).toBe(contactLink());
     });
   });
 

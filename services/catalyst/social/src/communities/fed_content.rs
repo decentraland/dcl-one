@@ -37,10 +37,14 @@ pub(super) async fn uploaded_body(
     )
     .bind(hash)
     .bind(uploader)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(match cid {
-        Some(cid) => state.storage.retrieve(&cid).await.ok().flatten(),
+        Some(cid) => match state.storage.retrieve_on(conn, &cid).await {
+            Ok(body) => body,
+            Err(crate::storage::StorageError::Authority(error)) => return Err(error),
+            Err(_) => None,
+        },
         None => None,
     })
 }
@@ -92,7 +96,7 @@ pub async fn put_content(
         }
         Err(e) => return db_err(e),
     }
-    if CONTENT_LIMITER.check(signer.as_str()) == RateLimitDecision::Deny {
+    if !CONTENT_LIMITER.allow(&state.pool, signer.as_str()).await {
         return err_json(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
     }
     let (hash, size) = (content_hash(&body), body.len());

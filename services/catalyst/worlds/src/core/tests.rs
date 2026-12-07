@@ -226,6 +226,60 @@ async fn fixture() -> Option<Fixture> {
     fixture_with(PersonalWorldsPolicy::disabled(), None).await
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn access_log_drops_count_rows_by_queue_and_insert_failure() {
+    let Some(f) = fixture().await else { return };
+    let recorder = super::metrics::metrics_builder().unwrap().build_recorder();
+    let scrape = recorder.handle();
+    let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+    super::metrics::register_series();
+
+    let world = format!("access-log-{}.dcl.eth", Uuid::new_v4());
+    f.state.record_access(&world, "visitor", "join", "room");
+    assert_eq!(f.state.flush_access_log().await.unwrap(), 1);
+    assert!(
+        scrape
+            .render()
+            .contains("worlds_access_log_rows_dropped_total{reason=\"insert_error\"} 0")
+    );
+
+    // A constraint failure discards one whole batch during shutdown. The remaining
+    // two queued rows must still persist after admission has been closed.
+    f.state
+        .record_access(&world, "visitor", "invalid_action", "room");
+    for _ in 1..(super::ACCESS_LOG_BATCH + 2) {
+        f.state.record_access(&world, "visitor", "leave", "room");
+    }
+    let jobs = super::Jobs::new();
+    f.state.spawn_access_log(&jobs);
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(10))
+            .await
+            .is_empty()
+    );
+    let rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM worlds.world_access_log WHERE world_name=$1")
+            .bind(&world)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 3);
+    f.state.record_access(&world, "visitor", "join", "room");
+    let metrics = scrape.render();
+    assert!(
+        metrics.lines().any(|line| line
+            == format!(
+                "worlds_access_log_rows_dropped_total{{reason=\"insert_error\"}} {}",
+                super::ACCESS_LOG_BATCH
+            )),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("worlds_access_log_rows_dropped_total{reason=\"queue_closed\"} 1"),
+        "{metrics}"
+    );
+}
+
 fn world_name() -> WorldName {
     WorldName::parse(&format!(
         "w{}.dcl.eth",
@@ -2130,6 +2184,110 @@ async fn store_png(f: &Fixture) -> String {
         .await
         .unwrap();
     hash
+}
+
+#[tokio::test]
+async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_failure() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "world-thumbnail-authority",
+        crate::db::scratch::Schema::Full,
+        1,
+    )
+    .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    f.storage.denylist().bind_authority(f.pool.clone());
+    let owner = Wallet::random().address;
+    let thumb = store_png(&f).await;
+    let world = world_name();
+    let entity = scene_entity(&world, "Thumbnail world", &thumb, "0,0", &["0,0"]);
+    let entity_id = hash_bytes_v1(entity.to_string().as_bytes());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        deploy(
+            &f,
+            &world,
+            &owner,
+            &entity_id,
+            &entity,
+            &["0,0"],
+            &Deploy::Owner,
+        ),
+    )
+    .await
+    .expect("thumbnail authority must reuse the sole held connection")
+    .unwrap();
+    let settings = store::get_world_settings(&f.pool, &world)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.thumbnail_hash.as_deref(), Some(thumb.as_str()));
+
+    // A failed authority read must not turn a valid image into an absent setting
+    // and then commit the publication. Keep the lock held through that assertion.
+    sqlx::query("SET statement_timeout = '100ms'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let writer = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*f.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut held = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.denylist IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let failed_world = world_name();
+    let entity = scene_entity(
+        &failed_world,
+        "Unavailable authority",
+        &thumb,
+        "0,0",
+        &["0,0"],
+    );
+    let entity_id = hash_bytes_v1(entity.to_string().as_bytes());
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        deploy(
+            &f,
+            &failed_world,
+            &owner,
+            &entity_id,
+            &entity,
+            &["0,0"],
+            &Deploy::Owner,
+        ),
+    )
+    .await
+    .expect("the caller's shorter authority timeout stays bounded")
+    .unwrap_err();
+    assert_eq!(error.status(), 500);
+    assert!(
+        store::get_world_settings(&f.pool, &failed_world)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(timeout, "100ms");
+    held.rollback().await.unwrap();
+    writer.close().await;
+    database.drop().await;
 }
 
 #[tokio::test]
@@ -4086,19 +4244,30 @@ async fn admin_pages_and_the_index_agree_on_the_scene_count() {
     )
     .await
     .unwrap();
+    let empty_world = world_name();
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ($1)")
+        .bind(empty_world.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
     let (page, total) = store::admin_list_worlds_page(&f.pool, 10_000, 0)
         .await
         .unwrap();
     let row = page.iter().find(|w| w.name == world.key()).unwrap();
     assert_eq!(row.scene_count, 1);
+    let empty_row = page.iter().find(|w| w.name == empty_world.key()).unwrap();
+    assert_eq!(empty_row.scene_count, 0);
+    assert!(page.windows(2).all(|pair| pair[0].name < pair[1].name));
     assert_eq!(total, page.len() as i64);
     let (empty, total_past_end) = store::admin_list_worlds_page(&f.pool, 10, 1_000_000)
         .await
         .unwrap();
     assert!(empty.is_empty());
-    // The past-the-end page counts separately, and tests running beside this
-    // one on the shared scratch database only add worlds in between.
+    // Concurrent tests may add worlds between calls.
     assert!(total_past_end >= total, "{total_past_end} < {total}");
+    let (empty, zero_limit_total) = store::admin_list_worlds_page(&f.pool, 0, 0).await.unwrap();
+    assert!(empty.is_empty());
+    assert!(zero_limit_total >= total);
 }
 
 #[tokio::test]
@@ -4164,6 +4333,136 @@ async fn manifest_keeps_total_order_limit_and_empty_worlds_in_one_query() {
     .await;
     assert_eq!(body["total"], 513);
     assert_eq!(body["spawn_coordinate"], json!({ "x": "0", "y": "0" }));
+}
+
+async fn insert_scene(
+    pool: &PgPool,
+    world: &WorldName,
+    entity_id: &str,
+    parcels: &[String],
+    mirror_source: Option<&str>,
+) {
+    sqlx::query(
+        "INSERT INTO worlds.world_scenes \
+         (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size, \
+          mirror_source) \
+         VALUES ($1, $2, '[]', '{}', 'owner', $3, 0, $4)",
+    )
+    .bind(world.key())
+    .bind(entity_id)
+    .bind(parcels)
+    .bind(mirror_source)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The Registry route's layout lists every occupied parcel of the world's
+/// local scenes, which the worlds route's capped list does not; a world held
+/// only as a mirrored copy is not its to answer; a blocked world, a refused
+/// name and a world without a scene have no parcel.
+#[tokio::test]
+async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
+    let Some(f) = fixture().await else { return };
+    let denylist = crate::content::Denylist::default();
+    denylist.add("denied");
+    let layout = async |world: &WorldName| {
+        super::manifest::registry_layout(&f.state, world.display(), &denylist)
+            .await
+            .unwrap()
+    };
+
+    let own = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name, spawn_coordinates) VALUES ($1, '-2,0')")
+        .bind(own.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let line: Vec<String> = (-3..510).rev().map(|i| format!("{i},0")).collect();
+    insert_scene(&f.pool, &own, "kept", &line, None).await;
+    insert_scene(&f.pool, &own, "denied", &["800,0".to_string()], None).await;
+    insert_scene(
+        &f.pool,
+        &own,
+        "copy",
+        &["900,0".to_string()],
+        Some("https://worlds.example"),
+    )
+    .await;
+    let ours = layout(&own).await.expect("a world held here");
+    assert_eq!(ours.total, 513);
+    assert_eq!(
+        ours.parcels,
+        (-3..510).map(|i| format!("{i},0")).collect::<Vec<_>>(),
+        "every parcel, ordered by x, without the mirrored and the denied scene"
+    );
+    assert_eq!(ours.spawn_coordinates.as_deref(), Some("-2,0"));
+    let route = store::world_manifest(&f.pool, &own).await.unwrap().unwrap();
+    assert_eq!(route.total, 515, "the worlds route counts every scene");
+    assert_eq!(route.parcels.len(), 500, "and lists the first 500");
+
+    let bare = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(bare.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let empty = layout(&bare).await.expect("a world held here");
+    assert_eq!((empty.total, empty.parcels.len()), (0, 0));
+
+    let blocked = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name, blocked_since) VALUES ($1, now())")
+        .bind(blocked.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_scene(&f.pool, &blocked, "scene", &["0,0".to_string()], None).await;
+    let refused = layout(&blocked).await.expect("a world held here");
+    assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+
+    let banned = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(banned.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_scene(&f.pool, &banned, "scene", &["0,0".to_string()], None).await;
+    {
+        let _deny = DenyListed::seed(&f.state.names, vec![banned.label().to_string()]);
+        let refused = layout(&banned).await.expect("answered, not forwarded");
+        assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+    }
+    assert_eq!(layout(&banned).await.unwrap().total, 1);
+
+    let mirrored = world_name();
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name, mirror_source) \
+         VALUES ($1, 'https://worlds.example')",
+    )
+    .bind(mirrored.key())
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    insert_scene(
+        &f.pool,
+        &mirrored,
+        "scene",
+        &["0,0".to_string()],
+        Some("https://worlds.example"),
+    )
+    .await;
+    assert!(
+        super::manifest::registry_layout(&f.state, mirrored.display(), &denylist)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        super::manifest::registry_layout(&f.state, world_name().display(), &denylist)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -5062,6 +5361,150 @@ async fn owner_gated_permission_routes_verify_the_bare_path_through_the_gateway_
         json!({ "type": "allow-list", "wallets": [], "communities": [] })
     );
     assert_eq!(perms["permissions"]["streaming"]["wallets"], json!([]));
+}
+
+/// A worlds upstream applies the last publish it receives, so a world's rows
+/// go one at a time: while one is being sent, no other row of that world is
+/// claimed, for half the upstream's window at most. A worker whose lease
+/// another process took claims and sends nothing.
+#[tokio::test]
+async fn a_worlds_rows_wait_for_a_send_in_flight_and_a_superseded_worker_claims_nothing() {
+    use tokio_util::sync::CancellationToken;
+
+    let upstream = forward::test_support::FakeUpstream::start("").await;
+    let Some(f) = fixture_with(PersonalWorldsPolicy::disabled(), Some(&upstream.base)).await else {
+        return;
+    };
+    let forwarder = f.state.forwarder.clone().unwrap();
+    let world = world_name();
+    let owner = Wallet::random();
+    f.names.set(&owner.address, world.label());
+    let first = deployment(&owner, &world, "First", "0,0", &["0,0"]).await;
+    post_entity(&f.app, &first, 200).await;
+    let second = deployment(&owner, &world, "Second", "1,0", &["1,0"]).await;
+    post_entity(&f.app, &second, 200).await;
+    let statuses = async || -> Vec<(String, i32)> {
+        sqlx::query_as(
+            "SELECT status, attempts FROM worlds.forward_outbox WHERE entity_id = ANY($1) ORDER BY id",
+        )
+        .bind(vec![first.entity_id.clone(), second.entity_id.clone()])
+        .fetch_all(&f.pool)
+        .await
+        .unwrap()
+    };
+    let cancel = CancellationToken::new();
+
+    // Another worker is sending the first row.
+    sqlx::query(
+        "UPDATE worlds.forward_outbox SET status = 'sending', attempts = 1, \
+             next_attempt_at = timezone('UTC', now()) + interval '5 minutes' WHERE entity_id = $1",
+    )
+    .bind(&first.entity_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(forwarder.run_pass(&cancel).await.unwrap().total(), 0);
+    assert!(upstream.posts().is_empty(), "the world's next row waits");
+    assert_eq!(
+        statuses().await,
+        vec![("sending".to_string(), 1), ("queued".to_string(), 0)]
+    );
+
+    // That worker died with its claim, which still has minutes to run. Past
+    // half the upstream's window the world's next publish no longer waits
+    // for it: waiting out the claim would leave it too old to be accepted.
+    sqlx::query(
+        "UPDATE worlds.forward_outbox SET updated_at = timezone('UTC', now()) - $2 * interval '1 millisecond' \
+         WHERE entity_id = $1",
+    )
+    .bind(&first.entity_id)
+    .bind(super::forwarding::LANE.in_flight_block_ms() + 1000)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let report = forwarder.run_pass(&cancel).await.unwrap();
+    assert_eq!((report.accepted, report.total()), (1, 1));
+    assert_eq!(
+        statuses().await,
+        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)]
+    );
+    assert_eq!(upstream.posts().len(), 1);
+
+    // The dead worker's claim ran out: its row is due again.
+    sqlx::query(
+        "UPDATE worlds.forward_outbox SET next_attempt_at = timezone('UTC', now()) - interval '1 second' \
+         WHERE entity_id = $1",
+    )
+    .bind(&first.entity_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    // A worker whose lease moved claims nothing and sends nothing.
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        f.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases.try_acquire("worlds-forward").await.unwrap().unwrap();
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let stale = forwarder
+        .run_pass_fenced(&cancel, Some(held.fence()))
+        .await
+        .unwrap();
+    assert_eq!(stale.total(), 0);
+    assert_eq!(upstream.posts().len(), 1, "nothing more was sent");
+    assert_eq!(
+        statuses().await,
+        vec![("sending".to_string(), 1), ("accepted".to_string(), 1)],
+        "the row was not claimed"
+    );
+    held.release().await;
+
+    // The fenced claim dropped its transaction rather than rolling it back:
+    // sqlx sends that ROLLBACK as the connection returns to the pool, so the
+    // row it locked stays locked a moment longer, and a claim, which skips
+    // locked rows, would pass it over until then. Wait for the lock to go.
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mut probe = f.pool.begin().await.unwrap();
+        let read = sqlx::query(
+            "SELECT 1 FROM worlds.forward_outbox WHERE entity_id = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(&first.entity_id)
+        .fetch_optional(&mut *probe)
+        .await;
+        probe.rollback().await.unwrap();
+        match read {
+            Ok(_) => break,
+            Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03") => {
+                assert!(
+                    tokio::time::Instant::now() < until,
+                    "the fenced claim's row lock outlived 5 s"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Err(e) => panic!("probing the first row's lock: {e}"),
+        }
+    }
+    let report = forwarder.run_pass(&cancel).await.unwrap();
+    assert_eq!((report.accepted, report.total()), (1, 1));
+    let mut sent = Vec::new();
+    for post in &upstream.posts() {
+        sent.push(forward::test_support::parse(post).await.fields["entityId"].clone());
+    }
+    assert_eq!(
+        sent,
+        vec![second.entity_id.clone(), first.entity_id.clone()],
+        "each once: the second while the first was held, then the first"
+    );
 }
 
 /// A local publish is queued in its transaction and sent, unchanged, to the
@@ -7427,6 +7870,7 @@ async fn a_publish_answers_the_first_failed_check_in_the_old_words() {
     refused(app, &owner, profile, &[file], message).await;
 
     let five = ["0,0", "0,1", "0,2", "0,3", "0,4"];
+    set_limit_override(&f.pool, &world, Some(4), None).await;
     let message = "Deployment failed: Max allowed scene dimensions is 4 parcels.";
     refused(
         app,
@@ -7436,6 +7880,7 @@ async fn a_publish_answers_the_first_failed_check_in_the_old_words() {
         message,
     )
     .await;
+    set_limit_override(&f.pool, &world, None, None).await;
 
     let extra: &[u8] = b"not listed";
     let message = format!(
@@ -7511,6 +7956,20 @@ fn limits_case(world: &WorldName, query: &str) -> Case {
 }
 
 #[tokio::test]
+async fn a_world_scene_can_deploy_more_than_four_parcels_by_default() {
+    let Some(f) = fixture().await else { return };
+    let (world, owner) = (world_name(), Wallet::random());
+    f.names.set(&owner.address, world.label());
+    let five = ["0,0", "0,1", "0,2", "0,3", "0,4"];
+    let d = deployment(&owner, &world, "Five parcels", "0,0", &five).await;
+    post_entity(&f.app, &d, 200).await;
+    assert_eq!(
+        deployed_entity_ids(&f.pool, &world).await,
+        vec![d.entity_id]
+    );
+}
+
+#[tokio::test]
 async fn world_limits_report_what_a_publish_is_checked_against() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = (world_name(), Wallet::random());
@@ -7519,7 +7978,7 @@ async fn world_limits_report_what_a_publish_is_checked_against() {
 
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": crate::policy::MAX_SCENE_SIZE_BYTES.to_string(), "maxParcels": 4 })
+        json!({ "maxSceneSizeInBytes": crate::policy::MAX_SCENE_SIZE_BYTES.to_string(), "maxParcels": 90_000 })
     );
     expect(app, limits_case(&world, "?parcels=0,0&parcels=1,0"), 200).await;
     for bad in [
@@ -7542,7 +8001,7 @@ async fn world_limits_report_what_a_publish_is_checked_against() {
     set_limit_override(&f.pool, &unowned, None, Some(1234)).await;
     assert_eq!(
         expect(app, limits_case(&unowned, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": "1234", "maxParcels": 4 }),
+        json!({ "maxSceneSizeInBytes": "1234", "maxParcels": 90_000 }),
         "an override's size needs no owner"
     );
 
@@ -8668,7 +9127,7 @@ async fn an_ens_world_publishes_for_its_holder_under_the_ens_cap() {
     let app = &f.app;
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 4 })
+        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 90_000 })
     );
     let file: &[u8] = b"twelve bytes";
     let content = json!([{ "file": "a.bin", "hash": hash_bytes_v1(file) }]);
@@ -8687,7 +9146,7 @@ async fn an_ens_world_publishes_for_its_holder_under_the_ens_cap() {
     refused(app, &owner, entity.clone(), &[file], message).await;
     assert_eq!(
         expect(app, limits_case(&world, ""), 200).await,
-        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 4 }),
+        json!({ "maxSceneSizeInBytes": "10", "maxParcels": 90_000 }),
         "ENS_MAX_SIZE wins over an override, as upstream"
     );
     let file: &[u8] = b"tiny";
@@ -9063,21 +9522,24 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
         .await
         .unwrap();
     let mut publishes = Vec::new();
+    let mut publisher_pids = Vec::new();
     for ((world, charge), tag) in [&a, &b].into_iter().zip(charges).zip(['c', 'e']) {
         let (id, entity) = (cid(tag), scene_at(1, &["0,0"]));
         f.storage
             .store(&id, bytes::Bytes::from(entity.to_string()))
             .await
             .unwrap();
-        let (pool, storage, world, owner) = (
-            f.pool.clone(),
-            f.storage.clone(),
-            world.clone(),
-            owner.clone(),
+        let mut conn = f.pool.acquire().await.unwrap();
+        publisher_pids.push(
+            sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap(),
         );
+        let (storage, world, owner) = (f.storage.clone(), world.clone(), owner.clone());
         publishes.push(tokio::spawn(async move {
-            store::deploy_scene(
-                &pool,
+            store::deploy_scene_with_on(
+                &mut conn,
                 &storage,
                 SceneDeployment {
                     world: &world,
@@ -9093,14 +9555,38 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
                     quota: Some(&charge),
                     name_check: None,
                 },
+                None,
             )
             .await
         }));
     }
-    wait_for_lock(&f.pool, blocker, 2).await;
+    // The first publisher holds the catalogue revision row before waiting on quota;
+    // the second can wait on that publisher. Observe these exact sessions through
+    // the whole blocking chain, rather than requiring both to wait directly on quota.
+    assert!(
+        crate::shared::test_wait::until(async || {
+            sqlx::query_scalar::<_, i64>(
+                "WITH RECURSIVE blocked(pid) AS (
+                    SELECT $1::integer
+                    UNION
+                    SELECT a.pid FROM pg_stat_activity a
+                    JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+                    WHERE a.wait_event_type = 'Lock'
+                ) SELECT count(*) FROM blocked WHERE pid = ANY($2)",
+            )
+            .bind(blocker)
+            .bind(&publisher_pids)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap()
+                == 2
+        })
+        .await,
+        "both publishers must depend on the held quota lock"
+    );
     assert!(
         publishes.iter().all(|p| !p.is_finished()),
-        "both wait for the lock"
+        "both publishers remain blocked"
     );
     held.commit().await.unwrap();
 

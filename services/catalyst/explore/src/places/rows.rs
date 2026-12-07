@@ -18,10 +18,23 @@ use crate::sanitize::{
     ContentOrigin, sanitize_image_url, sanitize_place_description, strip_all_markup_opt,
 };
 
+/// The 30-day visitors a row answers: the mirrored, network-wide figure when
+/// the row carries one, else this node's count from the presence archive
+/// (`explore.place_visits`, `places::visits`), else 0. A derived row has no
+/// mirrored figure, so the local count fills it, and a mirrored place never
+/// trades the network's count for this node's smaller sample. A PK probe per
+/// row without a mirrored figure; the `user_visits` order sorts on the same
+/// expression.
+pub(super) const USER_VISITS_SQL: &str = "COALESCE(user_visits_num, (SELECT pv.visits_30d FROM explore.place_visits pv WHERE pv.place_id = place_indexed.id), 0)";
+
 /// The lookup is outside the candidate/page sort and uses the world name primary key.
 pub(super) const WORLD_THUMBNAIL_JOIN: &str = "LEFT JOIN (SELECT name AS thumbnail_world_name, \
     thumbnail_hash AS world_thumbnail_hash FROM worlds.worlds) thumbnails \
     ON place_indexed.world AND thumbnail_world_name = lower(place_indexed.world_name)";
+
+/// Interaction fields are projected only for returned rows, after page selection.
+pub(super) const INTERACTIONS_JOIN: &str =
+    "LEFT JOIN explore.place_interaction_counts ic ON ic.entity_id = place_indexed.id";
 
 pub(super) fn place_columns() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
@@ -41,9 +54,9 @@ pub(super) fn place_columns() -> &'static str {
     raw->>'disabled_reason' AS disabled_reason,
     created_at_ts AS created_at,
     updated_at_ts AS updated_at,
-    favorites + COALESCE((SELECT ic.favorites FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), 0) AS favorites,
-    COALESCE((SELECT CASE WHEN ic.imported > 0 THEN ic.likes ELSE place_indexed.likes + ic.likes END FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), likes) AS likes,
-    COALESCE((SELECT CASE WHEN ic.imported > 0 THEN ic.dislikes ELSE place_indexed.dislikes + ic.dislikes END FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), dislikes) AS dislikes,
+    place_indexed.favorites + COALESCE(ic.favorites, 0) AS favorites,
+    CASE WHEN ic.imported > 0 THEN ic.likes ELSE place_indexed.likes + COALESCE(ic.likes, 0) END AS likes,
+    CASE WHEN ic.imported > 0 THEN ic.dislikes ELSE place_indexed.dislikes + COALESCE(ic.dislikes, 0) END AS dislikes,
     categories,
     highlighted,
     raw->>'highlighted_image' AS highlighted_image,
@@ -63,10 +76,10 @@ pub(super) fn place_columns() -> &'static str {
     {USER_LIKE_SQL} AS user_like,
     {USER_DISLIKE_SQL} AS user_dislike,
     user_count_num AS user_count,
-    COALESCE(user_visits_num, 0) AS user_visits,
+    {USER_VISITS_SQL} AS user_visits,
     settings_version_num AS settings_version,
-    COALESCE((SELECT CASE WHEN ic.imported > 0 THEN ic.like_rate ELSE COALESCE(ic.like_rate, like_rate_num) END FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), CASE WHEN EXISTS (SELECT 1 FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id AND ic.imported > 0) THEN NULL ELSE like_rate_num END) AS like_rate,
-    COALESCE((SELECT CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id), CASE WHEN EXISTS (SELECT 1 FROM explore.place_interaction_counts ic WHERE ic.entity_id = place_indexed.id AND ic.imported > 0) THEN NULL ELSE like_score_num END) AS like_score,
+    CASE WHEN ic.imported > 0 THEN ic.like_rate ELSE COALESCE(ic.like_rate, like_rate_num) END AS like_rate,
+    CASE WHEN ic.imported > 0 THEN ic.like_score ELSE COALESCE(ic.like_score, like_score_num) END AS like_score,
     {textsearch} AS textsearch
 "#
         )
@@ -334,6 +347,9 @@ pub struct PlaceListFilters {
     pub only_excluded_from_ranking: bool,
     pub search: Option<String>,
     pub creator_address: Option<String>,
+    /// `creator_address` matches the served column alone (`GET /api/places`'
+    /// `only_served_creator`), not the creators a document names.
+    pub only_served_creator: bool,
     pub sdk: Option<String>,
     pub order_by: PlaceOrderBy,
     pub order_desc: bool,
@@ -406,13 +422,14 @@ impl PlaceOrderBy {
     }
     /// The stored read of the raw key (schemas/10_explore.sql, both legs):
     /// the `most_active` filter and the order of every value but the like
-    /// score, which `order_expr` renders.
+    /// score, which `order_expr` renders. `user_visits` is the served value
+    /// (`USER_VISITS_SQL`), the mirrored figure before this node's count.
     pub(super) fn column(self) -> &'static str {
         match self {
             Self::LikeScore => "like_score_num",
             Self::UpdatedAt => "updated_at_ts",
             Self::CreatedAt => "created_at_ts",
-            Self::UserVisits => "COALESCE(user_visits_num, 0)",
+            Self::UserVisits => USER_VISITS_SQL,
             Self::MostActive => "COALESCE(user_count_num, 0)",
         }
     }

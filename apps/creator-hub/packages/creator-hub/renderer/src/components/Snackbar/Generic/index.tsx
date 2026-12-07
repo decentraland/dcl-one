@@ -1,4 +1,4 @@
-import Spinner from '@ui/atoms/Spinner';
+import Spinner from '/@/atoms/Spinner';
 
 import { type GenericNotification } from '/@/modules/store/snackbar/types';
 
@@ -45,6 +45,7 @@ export function Generic({ severity, message, description, onClose }: Props) {
     <SnackbarAlert
       {...props}
       data-testid={testId}
+      onClose={onClose}
     >
       {message}
     </SnackbarAlert>

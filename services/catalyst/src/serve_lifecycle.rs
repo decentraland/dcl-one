@@ -49,8 +49,9 @@ pub(super) fn install_metrics(raw: &str) -> anyhow::Result<()> {
 
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[
-        crate::builder::handlers::collections::FAMILIES,
         jobs::FAMILIES,
+        crate::abgen::FAMILIES,
+        crate::shared::fleet_limit::FAMILIES,
         crate::storage::FAMILIES,
         crate::worlds::core::metrics::FAMILIES,
         crate::social::rpc::FAMILIES,
@@ -63,15 +64,22 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::chain_index::portal::FAMILIES,
         crate::explore::api::auth_api::FAMILIES,
         crate::explore::api::map::FAMILIES,
+        crate::explore::api::map::TILE_FAMILIES,
         crate::explore::api::registry::FAMILIES,
         crate::explore::api::auth_api::SOCKET_FAMILIES,
         crate::shop::market::profiles::FAMILIES,
+        crate::shop::market::search::FAMILIES,
         crate::shop::market::lambdas_metrics::FAMILIES,
         crate::shop::market::notice_cursor::FAMILIES,
         crate::shop::credits::metrics::FAMILIES,
+        crate::shop::evm::metrics::FAMILIES,
+        crate::shop::coupons::sync::FAMILIES,
         crate::shop::market::bids::FAMILIES,
+        crate::shop::market::activity::FAMILIES,
         crate::shop::market::orders::FAMILIES,
         crate::shop::market::nft_reads::FAMILIES,
+        crate::shop::market::land_listing::FAMILIES,
+        crate::shop::market::item_offer::READ_FAMILIES,
         crate::chain_index::graph::FAMILIES,
     ])
 }

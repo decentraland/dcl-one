@@ -11,6 +11,7 @@ import type { CommunitiesState, CommunitySave } from '../../features/session/use
 import { fakeProfileState, fakeSession } from '../harness'
 import type { CardAction } from '../../features/chat/ProfileCardPresentation'
 import { setPlaceLike } from '@explorer-core/features/map/mapApi'
+import { pending, sessionId } from '@explorer-core/lib/analytics'
 
 vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@explorer-core/features/map/mapApi')>()),
@@ -18,6 +19,11 @@ vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
 }))
 
 afterEach(resetPopups) // the community modal now lives on the module-level popup stack
+
+// The empty states' icons, as drawn: two people for the communities, a lens for a search.
+const PEOPLE_PATH = 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-7 1.5C5.5 12.5 2 14 2 16.5V19h8v-2.5c0-1 .5-2 1.4-2.7a7 7 0 0 0-2.9-.8Zm7 0c-.6 0-1.2.1-1.8.2 1 .8 1.8 1.8 1.8 3.3V19h6v-2.5c0-2.5-3.5-4-6-4Z'
+const iconPaths = (title: HTMLElement): (string | null)[] =>
+  [...(title.closest('[data-variant="inline"]')?.querySelectorAll(':scope > [aria-hidden="true"] svg path') ?? [])].map((path) => path.getAttribute('d'))
 
 const community = (over: Partial<Community>): Community => ({
   id: 'c1',
@@ -64,8 +70,9 @@ describe('communities page clicks', () => {
 
   it('Join on a public browse card joins that community', async () => {
     const communities = renderPage([community({ id: 'c1', role: 'none' })])
-    expect(screen.getByText(/Public · 12 Members/)).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Join' }))
+    expect(screen.getByText('Public')).toBeInTheDocument()
+    expect(screen.getByText('12 Members')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /^Join community:/ }))
     expect(vi.mocked(communities.join)).toHaveBeenCalledWith('c1')
   })
 
@@ -74,8 +81,9 @@ describe('communities page clicks', () => {
       community({ id: 'p1', name: 'Locked', privacy: 'private' }),
       community({ id: 'p2', name: 'Asked', privacy: 'private', pendingRequestId: 'r2' })
     ])
-    expect(screen.getAllByText(/Private · 12 Members/)).toHaveLength(2)
-    expect(screen.queryByRole('button', { name: 'Join' })).toBeNull()
+    expect(screen.getAllByText('Private')).toHaveLength(2)
+    expect(screen.getAllByText('12 Members')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /^Join community:/ })).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Request to Join' }))
     expect(vi.mocked(communities.requestToJoin)).toHaveBeenCalledWith('p1')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel join request' }))
@@ -96,10 +104,22 @@ describe('communities page clicks', () => {
   })
 
   it('View on a joined community opens its modal and loads detail', async () => {
+    const first = pending().length
     const communities = renderPage([community({ id: 'c1', role: 'member' })])
     await userEvent.click(screen.getByRole('button', { name: 'View' }))
     expect(vi.mocked(communities.loadDetail)).toHaveBeenCalledWith('c1')
-    expect(screen.getByRole('heading', { name: 'Builders' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
+    expect(pending().slice(first).filter((event) => event.event === 'open_community_profile').map((event) => event.properties)).toEqual([
+      { community_id: 'c1', session_id: sessionId() }
+    ])
+  })
+
+  it('opens a community programmatically without counting a profile click', () => {
+    const first = pending().length
+    renderPage([community({ id: 'c1' })])
+    act(() => { openCommunityModal('c1', () => undefined) })
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
+    expect(pending().slice(first).filter((event) => event.event === 'open_community_profile')).toEqual([])
   })
 
   // My Communities is its own list (every membership, an unlisted one too), apart from the grid
@@ -171,6 +191,47 @@ describe('communities page clicks', () => {
     vi.mocked(communities.loadBrowse).mockClear()
     await userEvent.click(screen.getByRole('button', { name: 'Back to Browse Communities' }))
     expect(vi.mocked(communities.loadBrowse)).toHaveBeenCalledWith('')
+  })
+
+  it('says nothing matches a search with no results in the shared empty state', () => {
+    renderPage([], { browse: { search: 'zzzz' } })
+    const title = screen.getByText('No Communities match your search terms.')
+    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    // the search glyph: a lens and its handle
+    expect(iconPaths(title)).toEqual(['M21 21l-4.3-4.3'])
+    expect(title.closest('[data-variant="inline"]')?.querySelector('svg circle')).not.toBeNull()
+    expect(screen.queryByText('No communities streaming')).toBeNull()
+  })
+
+  it('says no community is streaming when the Streaming filter hides every community', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })])
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    const title = screen.getByText('No communities streaming')
+    expect(title.closest('[data-variant="inline"]')).not.toBeNull()
+    expect(iconPaths(title)).toEqual([PEOPLE_PATH])
+    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+  })
+
+  it('says no community is streaming when a search finds communities but none is live', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders' })], { browse: { search: 'Build' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    expect(screen.queryByText('No Communities match your search terms.')).toBeNull()
+  })
+
+  it('says none of My Communities is streaming when the Streaming filter hides them all', async () => {
+    renderPage([], { mine: [community({ id: 'm1', name: 'Mine', role: 'member' })] })
+    await userEvent.click(screen.getByRole('button', { name: 'VIEW ALL ›' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('No communities streaming')).toBeInTheDocument()
+    expect(screen.queryByText('You haven’t joined any communities yet.')).toBeNull()
+  })
+
+  it('keeps showing a live community when the Streaming filter is on', async () => {
+    renderPage([community({ id: 'c1', name: 'Builders', voiceChatStatus: { isActive: true, participantCount: 3, moderatorCount: 1 } })])
+    await userEvent.click(screen.getByRole('button', { name: 'Streaming' }))
+    expect(screen.getByText('Builders')).toBeInTheDocument()
+    expect(screen.queryByText('No communities streaming')).toBeNull()
   })
 
   it('a failed first page shows no count and no empty state (the toast says it failed)', () => {
@@ -897,7 +958,7 @@ describe('community delete', () => {
     act(() => {
       openCommunityModal('c7', onClosed)
     })
-    expect(screen.getByRole('heading', { name: 'Builders' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Builders', level: 2 })).toBeInTheDocument()
     rerender(view('c7'))
     expect(screen.queryByRole('heading', { name: 'Builders' })).toBeNull()
     expect(onClosed).toHaveBeenCalledTimes(1)

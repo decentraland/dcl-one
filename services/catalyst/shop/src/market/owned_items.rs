@@ -277,16 +277,29 @@ static ITEMS_STATE_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// `Err(NotReady)` unless `nets` meet `rule` at `now` and, with `items`,
-/// each one's catalogue can name the items: the items mirror finished a pass
-/// on it, or the collections index owns it and answers a descriptive read
-/// (the inventories show the items' names, rarities and categories).
+/// What a read takes from the catalogue besides the nft index.
+#[derive(Clone, Copy)]
+pub enum Naming<'a> {
+    /// Nothing: ownership only.
+    Ownership,
+    /// The items' names, rarities and categories, read on this node: the
+    /// networks it takes from the mirror
+    /// ([`catalogue::expects_projection`]) come from its own settings.
+    Items(&'a MarketplaceState),
+}
+
+/// `Err(NotReady)` unless `nets` meet `rule` at `now` and, when the read
+/// names its items, each one's catalogue can name them: the collections
+/// index owns it and answers a descriptive read, or the items mirror
+/// finished a pass on it. On a network this process takes from the mirror,
+/// that pass must be proven on its chain until the index publishes it
+/// ([`catalogue::takeover_proof`]), as for the catalogue's own reads.
 pub async fn check(
     conn: &mut PgConnection,
     catalogue: Catalogue,
     nets: &[ChainNet],
     rule: Rule,
-    items: bool,
+    items: Naming<'_>,
     now: DateTime<Utc>,
 ) -> Result<(), ReadError> {
     for &net in nets {
@@ -300,7 +313,7 @@ pub async fn check(
                 ),
             ));
         }
-        if items {
+        if let Naming::Items(node) = items {
             let row = sqlx::query(sqlx::AssertSqlSafe(ITEMS_STATE_SQL.as_str()))
                 .bind(net.db_name())
                 .fetch_one(&mut *conn)
@@ -310,6 +323,16 @@ pub async fn check(
             match state.owned_verdict(chain, Purpose::Describe, now) {
                 Some(verdict) => {
                     verdict.map_err(|why| ReadError::NotReady(Source::CollectionsIndex, why))?;
+                }
+                None if catalogue::expects_projection(node, net) => {
+                    catalogue::takeover_proof(
+                        net,
+                        chain,
+                        super::mirrors::Mirror::Items,
+                        state.items_pass,
+                        state.items_chain,
+                    )
+                    .map_err(|(source, why)| ReadError::NotReady(source, why))?;
                 }
                 None => {
                     let mainnet = catalogue == Catalogue::Mainnet;
@@ -339,7 +362,7 @@ pub async fn snapshot(
     catalogue: Catalogue,
     nets: &[ChainNet],
     rule: Rule,
-    items: bool,
+    items: Naming<'_>,
 ) -> Result<Transaction<'static, Postgres>, ReadError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -383,7 +406,7 @@ pub async fn require_inventory(
             state.settings.catalogue(),
             category_networks(category),
             Rule::Fresh,
-            true,
+            Naming::Items(state),
         )
         .await?;
         let publications = Publications::read(&mut tx, catalogue)
@@ -579,18 +602,34 @@ fn parse_catalogue_urn(urn: &str, catalogue: Catalogue) -> Option<ItemRef> {
     }
 }
 
+/// The v2 pairs' tokens, index-only on `nft_owner_items_idx`'s four keys.
+/// `transferred_block >= 0` is that index's predicate (true of every row,
+/// stated only by the profile reads, so no other reader's plan uses it).
 const TOKENS_V2_SQL: &str = "\
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
 FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS r(owner, urn, network, contract, item) \
 JOIN shop.nft n ON n.network = r.network AND n.contract_address = r.contract AND n.item_id = r.item::numeric AND n.owner = r.owner \
+  AND n.transferred_block >= 0 \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
+/// The v1 pairs' tokens. The collections resolve once (`shop.collections`
+/// has no index on `urn`, and Ethereum's are few); each pair then probes
+/// `nft_owner_items_idx` by owner, Ethereum and its collection's contract
+/// behind a fence (`OFFSET 0`), so the planner cannot read an owner's whole
+/// Ethereum range, or a collection's every token, before knowing the
+/// contract (`transferred_block >= 0`: the index's predicate, as in
+/// [`TOKENS_V2_SQL`]). `wearable_id` is compared in full on the row. The
+/// same joins, equalities and order as a plain join of the three.
 const TOKENS_V1_SQL: &str = "\
+WITH r AS MATERIALIZED (SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable)), \
+     c AS MATERIALIZED (SELECT c.urn, c.contract_address FROM shop.collections c \
+                        WHERE c.network = 'ethereum' AND c.urn IN (SELECT collection FROM r)) \
 SELECT r.owner, r.urn, n.token_id::text AS token_id \
-FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS r(owner, urn, collection, wearable) \
-JOIN shop.collections c ON c.network = 'ethereum' AND c.urn = r.collection \
-JOIN shop.nft n ON n.network = 'ethereum' AND n.contract_address = c.contract_address \
-  AND n.wearable_id = r.wearable AND n.owner = r.owner \
+FROM r JOIN c ON c.urn = r.collection \
+CROSS JOIN LATERAL (SELECT n.token_id, n.transferred_block, n.transferred_log FROM shop.nft n \
+                    WHERE n.network = 'ethereum' AND n.contract_address = c.contract_address \
+                      AND n.wearable_id = r.wearable AND n.owner = r.owner AND n.transferred_block >= 0 \
+                    OFFSET 0) n \
 ORDER BY r.owner, r.urn, n.transferred_block DESC, n.transferred_log DESC, n.token_id";
 
 /// The parseable `(owner, URN)` pairs of `requested`, by kind, and the
@@ -725,7 +764,7 @@ pub async fn owned_tokens_observed(
     if r.v2.is_empty() && r.v1.is_empty() {
         return Ok((HashMap::new(), None));
     }
-    let mut tx = snapshot(pool, catalogue, &r.nets, rule, false).await?;
+    let mut tx = snapshot(pool, catalogue, &r.nets, rule, Naming::Ownership).await?;
     let publications = Publications::read(&mut tx, catalogue).await?;
     let owned = read_tokens(&mut tx, &r).await?;
     tx.rollback().await.ok();
@@ -766,7 +805,7 @@ pub async fn owned_tokens_and_names(
     if !nets.contains(&ChainNet::Ethereum) {
         nets.push(ChainNet::Ethereum);
     }
-    let mut tx = snapshot(pool, catalogue, &nets, rule, false).await?;
+    let mut tx = snapshot(pool, catalogue, &nets, rule, Naming::Ownership).await?;
     let publications = Publications::read(&mut tx, catalogue).await?;
     let owned = if r.v2.is_empty() && r.v1.is_empty() {
         HashMap::new()
@@ -858,6 +897,10 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[path = "owned_items_tests.rs"]
+mod token_read_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -910,9 +953,10 @@ mod tests {
         let mut other = cursor(true, Some(100), 100, Some(0));
         other.indexer = chain_walk::INDEXER_SALES.to_string();
         assert!(!Rule::Complete.holds(&other, now));
-        // A publish stamped ahead of the clock is not trusted as fresh.
         let ahead = cursor(true, Some(100), 100, Some(-5));
-        assert!(!Rule::Fresh.holds(&ahead, now));
+        assert!(Rule::Fresh.holds(&ahead, now));
+        let beyond = cursor(true, Some(100), 100, Some(-11));
+        assert!(!Rule::Fresh.holds(&beyond, now));
     }
 
     #[test]
@@ -1029,17 +1073,26 @@ mod tests {
         use super::super::catalogue::owning;
         let nets = [ChainNet::Matic];
         test_support::publish(&pool, &nets, true, std::time::Duration::from_secs(60)).await;
-        let checked = |pool: PgPool| async move {
-            let mut conn = pool.acquire().await.unwrap();
-            check(
-                &mut conn,
-                Catalogue::Mainnet,
-                &nets,
-                Rule::Fresh,
-                true,
-                Utc::now(),
-            )
-            .await
+        // A node that projects nothing: the mirror's rule off the index.
+        let node = MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        );
+        let checked = |pool: PgPool| {
+            let node = &node;
+            async move {
+                let mut conn = pool.acquire().await.unwrap();
+                check(
+                    &mut conn,
+                    Catalogue::Mainnet,
+                    &nets,
+                    Rule::Fresh,
+                    Naming::Items(node),
+                    Utc::now(),
+                )
+                .await
+            }
         };
         assert!(
             checked(pool.clone()).await.is_ok(),

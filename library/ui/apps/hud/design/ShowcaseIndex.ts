@@ -71,6 +71,7 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   dismissToast: 'the toast queue API, which ToastHost draws',
   hasOpenPopup: 'the popup layer API, which PopupHost draws',
   openPopup: 'the popup layer API, which PopupHost draws',
+  preloadRarityPanels: 'fetches the rarity art ahead; it draws nothing',
   rarityOf: 'a rarity art lookup the cards use',
   rarityPanel: 'a rarity art lookup the cards use',
   rarityTile: 'a rarity art lookup the cards use',
@@ -79,5 +80,6 @@ export const SHOWCASE_NOT_COMPONENTS: Readonly<Record<string, string>> = {
   showDialog: 'opens a dialog on the popup layer: the Dialogs section calls it',
   showToast: 'shows a toast: the Toast section calls it',
   subscribePopups: 'the popup layer API, which PopupHost draws',
-  topPopupOrder: 'the popup layer API, which PopupHost draws'
+  topPopupOrder: 'the popup layer API, which PopupHost draws',
+  useArmed: 'a hook: whether ArmedButton’s wait has passed, for a confirm pressed on more than its button'
 }
