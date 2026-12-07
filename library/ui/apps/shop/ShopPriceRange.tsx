@@ -54,7 +54,7 @@ export function ShopPriceRange({ min, max, to, inputType = 'number', inputMode =
     />
   )
   return (
-    <>
+    <div className={styles.range}>
       {min && max ? (
         <div className={styles.inputs}>
           {field(min)}
@@ -69,6 +69,6 @@ export function ShopPriceRange({ min, max, to, inputType = 'number', inputMode =
           <span>{ends[1]}</span>
         </div>
       </div>
-    </>
+    </div>
   )
 }

@@ -4,6 +4,25 @@ use anyhow::Context;
 use shop::types::{ChainId, EvmAddress};
 use std::time::Duration;
 
+/// Logs when the node's API processes can ask PostgreSQL for more connections
+/// than it admits. A failed read of the limit says nothing: startup goes on.
+pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, own: u32) {
+    match crate::db::connection_limit(pool).await {
+        Ok(admitted) => {
+            tracing::info!(
+                own,
+                admitted,
+                fleet_api_processes = config.node.fleet_api_processes,
+                "PostgreSQL connections this process can open, and what the server admits"
+            );
+            if let Some(warning) = config.node.pg_budget_warning(own, admitted) {
+                tracing::warn!("{warning}");
+            }
+        }
+        Err(error) => tracing::debug!(%error, "reading the PostgreSQL connection limit"),
+    }
+}
+
 /// The job runner `serve` and `index` both build: leased in
 /// `JOB_LEASE_NAMESPACE` unless `JOB_LEASES_ENABLED=false`, standing fleet
 /// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`). One builder

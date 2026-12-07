@@ -27,9 +27,8 @@ export {
 } from './ShopLandFilters'
 export {
   ShopCategoryFilter,
-  ShopCategoryActions,
   ShopCategoryButton,
-  ShopCategoryLink,
+  ShopCategoryLandsIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter

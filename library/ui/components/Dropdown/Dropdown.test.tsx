@@ -438,22 +438,23 @@ describe('Dropdown', () => {
     })
   })
 
-  describe('when semi-transparent', () => {
-    it('marks the variant and shows the chosen value beside its chevron', () => {
+  describe('when secondary', () => {
+    it('shows its label inside the trigger, before the value, and keeps it as the field name', () => {
       const { container } = render(
-        <Dropdown variant="semiTransparent" label="Sort by" labelHidden options={SORTS} value="cheapest" onChange={() => {}} />
+        <Dropdown variant="secondary" label="Sort by" options={SORTS} value="cheapest" onChange={() => {}} />
       )
-      expect(container.firstElementChild).toHaveAttribute('data-variant', 'semiTransparent')
-      expect(combobox()).toHaveTextContent('Cheapest')
-      expect(combobox().querySelector('svg')).not.toBeNull()
+      expect(container.firstElementChild).toHaveAttribute('data-variant', 'secondary')
+      expect(combobox('Sort by')).toHaveTextContent('Sort byCheapest')
     })
 
-    it('keeps the listbox and the keyboard of the other variants', async () => {
+    it('keeps the listbox and the keyboard of the other variants, with a check on the chosen option', async () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
-      render(<Dropdown variant="semiTransparent" label="Sort by" labelHidden options={SORTS} value="newest" onChange={onChange} />)
-      await user.click(combobox())
-      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'true')
+      render(<Dropdown variant="secondary" label="Sort by" options={SORTS} value="newest" onChange={onChange} />)
+      await user.click(combobox('Sort by'))
+      const chosen = screen.getByRole('option', { name: 'Newest' })
+      expect(chosen).toHaveAttribute('aria-selected', 'true')
+      expect(chosen.querySelector('svg')).not.toBeNull()
       await user.keyboard('{ArrowDown}{Enter}')
       expect(onChange).toHaveBeenCalledWith('cheapest')
       expect(screen.queryByRole('listbox')).toBeNull()
