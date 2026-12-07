@@ -106,4 +106,28 @@
       display: none;
     }
   }
+
+  /* The design's shop-results-bar (controls=semiTransparent), on desktop: the count in text/secondary at body/sm's
+     20px line, then the 240px search and the 140px Sort by, both 48px, space/12 apart; space/16 down to the grid. */
+  @media (min-width: 901px) {
+    .root[data-controls='semiTransparent'] {
+      gap: var(--dcl-space-12);
+      margin-bottom: var(--dcl-space-16);
+    }
+    .root[data-controls='semiTransparent'] .count {
+      color: var(--dcl-text-secondary);
+      line-height: 20px;
+    }
+    .root[data-controls='semiTransparent'] .right {
+      gap: var(--dcl-space-12);
+    }
+    .root[data-controls='semiTransparent'] .search {
+      flex: 0 0 240px;
+      min-width: 0;
+    }
+    .root[data-controls='semiTransparent'] .sort {
+      width: auto;
+      min-width: 140px;
+    }
+  }
 }

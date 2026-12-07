@@ -4,7 +4,7 @@
 // payment, a payment not seen in the watch's time, the Credits granted, and failed (RETRY where it can help).
 
 import { Button, Spinner, Tag } from '@dcl/one-ui'
-import { ArmedButton, Modal, ModalActions, ModalTitle } from '../../design'
+import { Modal, ModalActions, ModalTitle, useArmed } from '../../design'
 import coin from '../../assets/sidebar-shop/credits.svg?no-inline'
 import packStack1 from '../../assets/credits/pack-stack1.webp'
 import packStack2 from '../../assets/credits/pack-stack2.webp'
@@ -43,10 +43,16 @@ function Balance({ credits }: { credits: number | null }): React.JSX.Element | n
   )
 }
 
-/** A pack (Figma credits-card, explorer, md): its Credits, its picture and its price on the button that buys it. */
+/**
+ * A pack (Figma credits-card, explorer, md): its Credits, its picture and its price on the button that buys it. A press
+ * anywhere on the card buys it, as on the web Shop's Buy Credits page; the button stays the keyboard's way in, and its
+ * click reaches the card. The packs replace the loading step under the pointer, so the card answers only once it has
+ * been up a moment: a second click of the press that opened it must not buy.
+ */
 function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (packId: string) => void }): React.JSX.Element {
+  const armed = useArmed()
   return (
-    <li className={styles.pack}>
+    <li className={styles.pack} onClick={armed ? () => onBuy?.(pack.id) : undefined}>
       {pack.bestValue && (
         <Tag variant="featured" className={styles.recommended}>
           Recommended
@@ -60,10 +66,9 @@ function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (pac
         <span className={styles.unit}>CREDITS</span>
       </span>
       <img className={styles.art} src={art} alt="" draggable={false} />
-      {/* The packs replace the loading step under the pointer: a second click of the press that opened it must not buy. */}
-      <ArmedButton variant="secondary" radius="md" className={styles.buy} aria-label={`Buy ${wholeCredits(pack.credits)} Credits for ${packPrice(pack.usd)}`} onClick={() => onBuy?.(pack.id)}>
+      <Button appearance="hud" variant="secondary" radius="md" className={styles.buy} aria-label={`Buy ${wholeCredits(pack.credits)} Credits for ${packPrice(pack.usd)}`} aria-disabled={armed ? undefined : true}>
         {packPrice(pack.usd)}
-      </ArmedButton>
+      </Button>
     </li>
   )
 }
