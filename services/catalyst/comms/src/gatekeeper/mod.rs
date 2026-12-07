@@ -122,7 +122,7 @@ pub struct RawSettings {
     /// `PRIVATE_MESSAGES_ROOM_ID` (default `private-messages`).
     pub private_messages_room_id: String,
     /// `AUTHORITATIVE_SERVER_ADDRESS`: the one wallet that may mint the host
-    /// token; unset refuses every `/get-server-scene-adapter` caller.
+    /// token and read `/v1/scene-rooms`; unset refuses the mint and makes the reads 503.
     pub authoritative_server_address: Option<String>,
     /// `MODERATOR_TOKEN`: the bearer of the user-moderation routes.
     pub moderator_token: Option<String>,
@@ -173,13 +173,23 @@ const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
 const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
-/// Leases an API replica configured for durable cleanup can acquire.
-pub const CLEANUP_JOBS: &[&str] = &[
-    BAN_REMOVAL_JOB,
-    STREAMING_CLEANUP_JOB,
-    PLACE_REMOVAL_JOB,
-    VOICE_EXPIRATION_JOB,
-];
+const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
+
+/// Every serve can compact shared webhook receipts. The other cleanup leases
+/// also need a replica configured to perform their media operations.
+pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
+    if media_cleanup {
+        &[
+            WEBHOOK_COMPACTION_JOB,
+            BAN_REMOVAL_JOB,
+            STREAMING_CLEANUP_JOB,
+            PLACE_REMOVAL_JOB,
+            VOICE_EXPIRATION_JOB,
+        ]
+    } else {
+        &[WEBHOOK_COMPACTION_JOB]
+    }
+}
 
 impl RawSettings {
     /// The old binary's defaults for everything but the credentials.
@@ -364,7 +374,16 @@ impl Settings {
         let gatekeeper_auth_token = raw.gatekeeper_auth_token.filter(|s| !s.is_empty());
         if authoritative_server_address.is_none() {
             tracing::warn!(
-                "AUTHORITATIVE_SERVER_ADDRESS unset; POST /get-server-scene-adapter rejects every caller"
+                "AUTHORITATIVE_SERVER_ADDRESS unset; POST /get-server-scene-adapter refuses every caller and GET /v1/scene-rooms answers 503"
+            );
+        }
+        let realm_name = raw
+            .realm_name
+            .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string());
+        if admission::scene_rooms::genesis_room_realm(&realm_name).is_none() {
+            tracing::warn!(
+                realm_name,
+                "REALM_NAME cannot name a Genesis City room; GET /v1/scene-rooms/main/... answers 503 genesis-not-hosted"
             );
         }
         if moderator_token.is_none() && moderator_addresses.is_empty() {
@@ -423,9 +442,7 @@ impl Settings {
             },
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
-            realm_name: raw
-                .realm_name
-                .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string()),
+            realm_name,
         })
     }
 
@@ -1095,6 +1112,14 @@ pub fn router(state: SharedState) -> Router {
         .route(
             "/scene-participants",
             get(admission::handlers::list_participants),
+        )
+        .route(
+            admission::scene_rooms::LIST_PATH,
+            get(admission::scene_rooms::list),
+        )
+        .route(
+            admission::scene_rooms::MEMBER_PATH,
+            get(admission::scene_rooms::get),
         )
         .route(
             "/scene-admin",

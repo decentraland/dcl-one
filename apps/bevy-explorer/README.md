@@ -98,18 +98,18 @@ of the compiled engine's cache key, so that build recompiles the WASM.
 | `bevy-explorer-ci-status.yml` | After each `bevy-explorer-ci.yml` run of a PR that selected an explorer job | The *Build* and *Tests* sections of the PR's [CI status comment](#bevy-explorer-ci-status) |
 | `bevy-explorer-scenes.yml` | Graphical scene tests (main pushes, nightly 03:17 UTC, manual) | Verdict, logs, screenshots |
 | `bevy-explorer-desktop.yml` | Manual Linux/Windows AMD64 packaging | Desktop archives |
-| `bevy-explorer-headless-build.yml` | Reusable platform compilation; Windows and macOS run beside Linux smoke | Engine + sidecar archives; platform npm tarballs |
-| `bevy-explorer-headless.yml` | Publish the four validated platform packages after CI; explicit manual builds include Linux | Headless npm packages; manual prerelease |
+| `bevy-explorer-headless-build.yml` | Reusable platform compilation; Windows, macOS and Linux ARM64 run beside Linux smoke | Engine + sidecar archives; platform npm tarballs |
+| `bevy-explorer-headless.yml` | Publish the four required platform packages after CI, plus Linux ARM64 when it passed; explicit manual builds include Linux | Headless npm packages; manual prerelease |
 | `apis-sites-compile.yml` | Reusable compilation of the APIs and the Sites apps beside the web producer | Cache entries that the image builds restore |
 | `apis-sites-images.yml` | Reusable image builds after the web producer; publish after complete CI | Tested AMD64/ARM64 APIs and Sites images |
-| `bevy-explorer-images.yml` | Images from a successful main CI run | Web (Linux AMD64/ARM64), headless (Linux AMD64) |
+| `bevy-explorer-images.yml` | Images from a successful main CI run | Web and headless (Linux AMD64/ARM64) |
 | `bevy-explorer-rollout-manual.yml` | Roll out a CDN version at `decentraland.zone/play` or `decentraland.org/play` by hand | Rollout records |
 | `bevy-explorer-upstream.yml` | Daily upstream check and drift report | Run summary; drift artifact |
 
 `tooling/bevy-ci.py` selects engine and image jobs per changed input. Unknown engine inputs and
 manual Explorer dispatch select all engine checks. Image-only edits reuse a matching completed
-web producer and do not select native compilation. On main, non-Linux headless packages build
-alongside Headless Smoke; its stripped, tested Linux binaries also supply the Linux npm package.
+web producer and do not select native compilation. On main, the macOS, Windows and Linux ARM64 headless packages build
+alongside Headless Smoke; its stripped, tested Linux binaries also supply the Linux x64 npm package.
 *Relay wake in the browser* runs the `dcl_wasm` crate's wasm tests in headless Chrome: a scene
 worker's `Atomics.waitAsync` ends on the engine's send. It runs when that crate, the workspace and
 vendored crates it reaches by path, the protocol, the Bevy fork's patch series, the workspace's
@@ -155,7 +155,11 @@ such as a backend-only change, leaves the pull request without a comment. When t
 requested, both sections go to pending; when its test jobs, or its build jobs, end while the run
 goes on (`explorer-section-ended.sh`, a wait with a limit in a job without write permission),
 that section is written from the jobs. The build section does not wait for the preview
-publication: its row says publishing until the completed run links the preview. When the run
+publication: its row says publishing until the completed run links the preview. The preview is
+served from `cdn.decentraland.org`, which has no sign-in page: there MetaMask and Coinbase sign in
+with the browser wallet on the Explorer's own page, for a day and for that tab only, since every
+package on that origin reads its `localStorage`; the social methods and WalletConnect are refused
+with a message (`library/explorer-core/shell/walletLogin.ts`). When the run
 completes, both sections are
 composed from its jobs and artifacts (`explorer-ci-sections.sh`). A completed run that ran no test
 job reads the newer runs of this workflow for the head commit of an open pull request: while one
@@ -181,8 +185,18 @@ dispatched run on main publishes nothing (no web package, rollout, headless pack
 once it passes, run `apis-sites-images.yml` on main with `publish` for the images. A pull request
 push replaces that pull request's running run. Image and headless publishers run on successful
 main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
-matrix and artifacts before publishing. The launcher takes its version from all four platform
-packages, never the callback run ID. An APIs + Sites or headless release is superseded only by a
+matrix and artifacts before publishing. The launcher takes its version from the platform packages
+it pins (the four required ones, and Linux ARM64 when it was built and published), never the
+callback run ID. The Linux ARM64 headless lane, package and image,
+is optional until it has passed on main once: when it fails, the four other packages and the
+AMD64 headless image still publish, without ARM64. Seven places declare that and must change
+together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
+`consumer_source` (`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
+`OPTIONAL_PLATFORMS` in `tooling/image-publish.py`, `continue-on-error` in
+`bevy-explorer-headless-build.yml`, the `linux-arm64` publish in `bevy-explorer-headless.yml`, and
+the `headless-arm64` gate and the two `continue-on-error` lines in `bevy-explorer-images.yml`. The
+build steps of the two optional jobs have a limit below their job's: a step that exceeds its limit
+fails the job, while a job that exceeds its own is cancelled. An APIs + Sites or headless release is superseded only by a
 newer main run that changed that component and succeeded or was re-run (an earlier attempt may
 have published); a newer first attempt still waiting or failed does not. Any failed consumer build
 also fails the coordinated run and prevents automatic publication; graphical acceptance is still a
@@ -235,11 +249,11 @@ replays can overwrite tags. Desktop/headless `publish` creates a prerelease tagg
 | Package | Published by | Contents |
 | --- | --- | --- |
 | `@dcl-regenesislabs/bevy-explorer-web` | `bevy-explorer-ci.yml`, `publish-web` job | The `deploy/web` that `package-web` stamps and rebuilds from the web job's tested artifact, addressed to `https://cdn.decentraland.org/<package>/<version>`; the movement scene goes to the CDN only (`.npmignore`) |
-| `@dcl-regenesislabs/bevy-headless-server` + `-darwin-arm64`, `-darwin-x64`, `-linux-x64`, `-win32-x64` | `bevy-explorer-headless.yml`, `publish` job | Launcher, engine and `dcl_deno_ipc` sidecar |
+| `@dcl-regenesislabs/bevy-headless-server` + `-darwin-arm64`, `-darwin-x64`, `-linux-arm64`, `-linux-x64`, `-win32-x64` | `bevy-explorer-headless.yml`, `publish` job | Launcher, engine and `dcl_deno_ipc` sidecar |
 
 `decentraland/oddish-action` stamps `0.1.0-<run id>.commit-<sha>`: `next` from main, `latest` from a
 manual headless run on main, a chosen `publish-tag` from a branch. npm trusted publishing (OIDC): each
-of the six names must list `decentraland/dcl-one` and its workflow on npmjs.com. Before the npm
+of the seven names must list `decentraland/dcl-one` and its workflow on npmjs.com. Before the npm
 publish, `decentraland/actions/cdn-deploy` uploads the web package over OIDC without a rollout;
 once a main build's npm publish succeeds, the `rollout-web` job rolls that version out at
 `decentraland.zone/play`, unless the `next` dist-tag already names a newer run's version: the CDN
@@ -249,6 +263,20 @@ read the dist-tags. Retry with "re-run failed jobs": the upload skips a version 
 CDN, and a failed rollout re-runs alone. The check reads `next`, not what the zone serves: after a
 manual rollout, the rollout of the run that `next` names rolls its version out again, whether it is
 re-run after a failure or was still queued behind the manual one.
+
+The headless `publish` job publishes the four required platform packages, then `-linux-arm64`,
+then the launcher, pinned to the platform packages this release has. npm accepts a trusted
+publisher only for a package that exists, so `-linux-arm64` needs one publish by hand (a
+placeholder version) before its trusted publisher can be set. Until then npm rejects its publish:
+the job warns in its log and summary, and the release has the four other platforms and a launcher
+that does not name `linux-arm64` (on that platform the launcher exits 78 and reports that the
+release has no build for it). The first headless release after the setup includes it.
+
+A published release never gains Linux ARM64: its launcher is already published without it.
+Re-running the failed ARM64 job, or the `publish` job, keeps the run ID and so the version; the
+publish then leaves the ARM64 package out with a warning. To release it, wait for the next main
+build of the headless engine, or run `bevy-explorer-headless.yml` on main with `publish` (that
+release takes `latest` and creates a prerelease).
 
 Same-repo PRs publish under the `pr-<n>` dist-tag. The CI status *Build* section links the exact
 package version for the run after checking its CDN completion marker's commit against the web

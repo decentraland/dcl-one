@@ -1,8 +1,19 @@
-import { Button } from '@dcl/one-ui'
 import { useCallback, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import helpGirl from '../assets/help/help_girl.webp'
 import { AnimatedBackground } from '../../../components/AnimatedBackground/AnimatedBackground'
+import { Button } from '../../../components/Button/Button'
+import { CopyFeedback } from '../../../components/CopyFeedback/CopyFeedback'
 import styles from './HelpChatBanner.module.css'
+
+type EmailAction = {
+  address: string
+  label: string
+  copyLabel: string
+  copiedLabel: string
+  copySuccessAnnouncement: string
+  copyFailureAnnouncement: string
+  copyFailureHint: string
+}
 
 type HelpChatBannerProps = {
   title: string
@@ -10,7 +21,7 @@ type HelpChatBannerProps = {
   actionLabel: string
 } & (
   | { onAction: () => void; emailAction?: never }
-  | { onAction?: () => void; emailAction: { address: string; label: string } }
+  | { onAction?: () => void; emailAction: EmailAction }
 )
 
 /** The banner that stays at the bottom of the help center and opens the support chat. */
@@ -51,15 +62,33 @@ function HelpChatBanner({
           {subtitle}
         </p>
         {emailAction && (
-          <Button
-            ref={emailLink}
-            size="lg"
-            variant="secondary"
-            className={styles.action}
-            href={`mailto:${emailAction.address}`}
-          >
-            {emailAction.label}
-          </Button>
+          <div className={styles.emailActions}>
+            <Button
+              ref={emailLink}
+              size="lg"
+              variant="secondary"
+              href={`mailto:${emailAction.address}`}
+            >
+              {emailAction.label}
+            </Button>
+            <CopyFeedback
+              value={emailAction.address}
+              copiedLabel={emailAction.copiedLabel}
+              successAnnouncement={emailAction.copySuccessAnnouncement}
+              errorAnnouncement={emailAction.copyFailureAnnouncement}
+            >
+              {(copy, state) => (
+                <span className={styles.copyControl}>
+                  <Button size="lg" variant="outline" onClick={copy}>
+                    {emailAction.copyLabel}
+                  </Button>
+                  {state === 'failed' && (
+                    <span aria-hidden="true">{emailAction.copyFailureHint}</span>
+                  )}
+                </span>
+              )}
+            </CopyFeedback>
+          </div>
         )}
         {onAction && (
           <Button ref={rememberChatFocus} size="lg" className={styles.action} onClick={onAction}>

@@ -261,7 +261,7 @@ describe("the Shop frame", () => {
     );
     await act(async () => {});
     const subnav = screen.getAllByTestId("subnav")[0]!;
-    const marks = () => [subnav.hasAttribute("data-scrolled"), document.body.hasAttribute("data-shop-scrolled")];
+    const marks = () => [subnav.hasAttribute("data-scrolled"), document.body.hasAttribute("data-page-scrolled")];
     expect(marks()).toEqual([false, false]);
     scrollTo(100);
     expect(marks()).toEqual([true, true]);
@@ -270,6 +270,6 @@ describe("the Shop frame", () => {
     scrollTo(0);
     expect(marks()).toEqual([false, false]);
     unmount();
-    expect(document.body.hasAttribute("data-shop-scrolled")).toBe(false);
+    expect(document.body.hasAttribute("data-page-scrolled")).toBe(false);
   });
 });

@@ -32,6 +32,7 @@ import {
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   WearableCard,
   type ShopCardRarity,
   type WearableCardRarity
@@ -623,7 +624,13 @@ export const cardEntries: GalleryEntry[] = [
     name: 'ShopCard',
     group: 'Cards',
     summary: 'An item in the Shop or a catalogue grid, with its price and loading skeleton.',
-    components: ['ShopCard', 'ShopCardFavorite', 'ShopCardPrice', 'ShopCardSkeleton'],
+    components: [
+      'ShopCard',
+      'ShopCardFavorite',
+      'ShopCardPrice',
+      'ShopCardSkeleton',
+      'ShopDiscountBadge'
+    ],
     examples: [
       {
         id: 'rarities',
@@ -690,6 +697,16 @@ export const cardEntries: GalleryEntry[] = [
               href="#item"
             />
             <SelectableShopCard />
+          </div>
+        )
+      },
+      {
+        id: 'discount-badge',
+        title: 'ShopDiscountBadge',
+        render: () => (
+          <div className={layout.row}>
+            <ShopDiscountBadge label="-20%" />
+            <ShopDiscountBadge label="-35%" size="lg" />
           </div>
         )
       },
