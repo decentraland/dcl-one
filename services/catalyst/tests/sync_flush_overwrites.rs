@@ -2,8 +2,9 @@
 //! The batched sync flush's overwrite semantics against a real postgres: a newer entity on
 //! a pointer marks the older one deleted whichever order they arrive in (across flushes or
 //! inside one batch), active_pointers follows the winner, and the startup repair
-//! (`resolve_deleter_deployments`) agrees with the legacy successor rule. Needs
-//! CATALYST_TEST_DATABASE_URL; each test gets its own scratch database.
+//! (`resolve_deleter_deployments`) agrees with the successor rule: a row's deleter is its
+//! nearest newer row of the same type on any of its pointers, whatever that row's status.
+//! Needs CATALYST_TEST_DATABASE_URL; each test gets its own scratch database.
 
 use std::sync::Arc;
 
@@ -316,7 +317,7 @@ async fn shrunk_pointer_set_clears_uncovered_active_pointer() {
 }
 
 #[tokio::test]
-async fn startup_repair_matches_legacy_successors_for_overlapping_pointer_histories() {
+async fn startup_repair_matches_the_nearest_successor_for_overlapping_pointer_histories() {
     let Some(db) = db::scratch_database().await else {
         return;
     };
@@ -344,7 +345,6 @@ async fn startup_repair_matches_legacy_successors_for_overlapping_pointer_histor
             WHERE newer.entity_type = older.entity_type
               AND newer.entity_id != older.entity_id
               AND newer.entity_pointers && older.entity_pointers
-              AND newer.deleter_deployment IS NULL
               AND (newer.entity_timestamp, newer.entity_id)
                     > (older.entity_timestamp, older.entity_id)
             ORDER BY newer.entity_timestamp, newer.entity_id LIMIT 1
