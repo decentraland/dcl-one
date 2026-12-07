@@ -111,6 +111,7 @@ jobs:
       FOUNDATION_DEV_STARTUP_TIMEOUT: '120'
       # The cluster holds only scratch databases; see tooling/dev.py DISPOSABLE_POSTGRES_SETTINGS.
       FOUNDATION_DEV_DISPOSABLE_POSTGRES: '1'
+      CATALYST_TEST_BINARY_TIMEOUT: ${{ matrix.os == 'macos-15' && '1800' || '900' }}
     steps:
       - name: Reserve disk space for the Rust test build
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -187,6 +188,7 @@ jobs:
           version: v0.19.0
           disable_annotations: true
       - name: Run backend tests with PostgreSQL and isolated NATS
+        timeout-minutes: ${{ matrix.os == 'macos-15' && 85 || 40 }}
         env:
           SCCACHE_GHA_ENABLED: 'true'
           SCCACHE_GHA_VERSION: dcl-dev-rust-tests-v1
