@@ -120,7 +120,10 @@ directly into the target.
 
 | Feature | How to preserve it / remaining gap |
 | --- | --- |
-| Profiles, avatars and published Genesis scenes | Catalyst content sync fetches deployment records, signing proofs and content files from peers. Profile pages and Lambdas (profile/content lookup APIs) read that content and chain ownership; realm lists come from configured peers. They have no separate page database. Import the content denylist (blocked content IDs) and repair missing avatar images separately. No SQL import of `content.*`. |
+| Profiles and saved avatar appearance | **Sync available; no new importer needed.** Configure production Catalyst peers and let content sync fetch profiles and their referenced files. Verify the copied profiles before switching. |
+| Published Genesis scenes | **Sync available; no new importer needed.** The same content sync fetches scene records, signing proofs and content files. Verify historical and active scene coverage; one scene loading successfully does not prove the copy is complete. World scenes use the separate Worlds database/file import above. |
+| Avatar profile pictures | **Sync includes these; a repair command is available for missing pictures.** After profiles sync, run `catalyst content repair-profile-snapshots` to fetch missing referenced images from `SYNC_SOURCE`, then verify they load. |
+| Profile pages, profile/content lookup APIs and realm lists | **No separate database to migrate.** Pages and lookup APIs use synced content and chain ownership; realm lists use configured peers. Verify those inputs and the resulting responses. |
 | First-time user setup | **No import path** for `explore_api.onboarding_checkpoints`: completed setup steps, email lookup and reminder history. These are saved progress, separate from pending sign-ins. See [Onboarding checkpoints](../DATABASE.md#onboarding-checkpoints-workload). |
 | Explorer lists and feature switches | Mirror public lists and flags using [Development's upstream inventory](development.md#production-apis-in-use). **No import path** for operator changes in `lists_local` and `feature_flags_local`; review and reapply them through operator APIs. |
 | Blocked content/users and moderator access | Fetch remote block lists and import the operator content-denylist file. **No import path** for local user blocks in `explore_api.denylist_users_local`; reapply intended entries. Seed moderator/admin lists from configuration. |
@@ -133,6 +136,12 @@ directly into the target.
 | Rewards campaigns, governance and externally managed pages | **Not migrated**: no campaign, reward-stock or rewards database source exists. Seasonal Credits goals are target-owned data, not an import of those campaigns. Governance and CMS data remain external. |
 | Safety records and audit history | The gatekeeper import includes saved player IP/device records, not live presence. **No import path** for complete upstream presence archives or operations/audit history; only facts named in a source mapping are carried. |
 | Saved referral login days | Redis sets record days already credited toward an invite reward. They are **lasting progress**, despite being outside PostgreSQL. Follow the [Social mapping's cutover procedure](../tooling/migration/sources/social-service-ea/MAPPING.md) to merge them; the SQL import alone is incomplete. |
+
+**Available does not mean already copied to the destination.** The sync and repair
+paths above exist; this guide does not establish that they have completed on
+the target. Follow [step 5](#5-rebuild-data-that-has-another-authority) and verify
+coverage there. Do not import `content.*` through SQL. Content blocks are a
+separate transfer, listed under blocked content/users above.
 
 ## Temporary requests and live session data
 
