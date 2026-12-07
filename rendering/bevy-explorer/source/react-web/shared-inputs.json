@@ -15954,7 +15954,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
-      "sha256": "852050e8a3eb6a33de19e043f4ce0f0d1070760f32a97577b868a8c5eec4f74f"
+      "sha256": "af080bb74bf41ecb67ba976e951e2a45e16d73e30e09122eb9e3de1fd8f08eb4"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesPage.module.css",
@@ -17082,7 +17082,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/placesBrowser.test.tsx",
-      "sha256": "eb1fdf62350d83c75b5d663965e087a22877646dae4b08aa7fa8213c16f01b83"
+      "sha256": "6aba624ac08de5d1b0ae53ae2cdde550629c5b07d8c54256452d875c9b91254c"
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",

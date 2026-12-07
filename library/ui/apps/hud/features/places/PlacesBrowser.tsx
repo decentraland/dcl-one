@@ -151,7 +151,7 @@ export function PlacesBrowser({
     <div className={styles.browser}>
       <header className={styles.header}>
         <h1 className={styles.title}>Places</h1>
-        <Tabs items={PILLS} value={pill} onChange={pick} aria-label="Places sections" />
+        <Tabs variant="section" items={PILLS} value={pill} onChange={pick} aria-label="Places sections" />
         <div className={styles.tools}>
           <div className={styles.sortWrap}>
             <button type="button" className={styles.sort} aria-haspopup="listbox" aria-expanded={sortOpen} disabled={section !== 'all'} onClick={() => setSortOpen((o) => !o)}>

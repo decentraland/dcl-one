@@ -60,7 +60,7 @@ describe('when a Places section tab is chosen', () => {
     expect(explore.tabIndex).toBe(-1)
   })
 
-  it('should leave no focus on a section the pointer clicks, so a later arrow key stays with the game', async () => {
+  it('should release focus from a section the pointer clicks, so a later ArrowRight switches no section', async () => {
     render(<PlacesBrowser onPick={vi.fn()} />)
     const user = userEvent.setup()
     const tabs = within(screen.getByRole('tablist', { name: 'Places sections' }))
