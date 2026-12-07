@@ -49,9 +49,10 @@ pub fn session_address(raw: &str) -> Option<String> {
     (hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(lower)
 }
 
-/// Pulse's `listener_grant::decompose` (#2797 at 88206d3c3f): inclusive, non-overlapping rects
-/// sorted by `(x1, y1)`. From each parcel not yet covered, in `(x, y)` order, grow along y
-/// while parcels remain, then along x a whole column at a time.
+/// The grant's `Rects` encoding (`docs/comms/multiplayer-channels.md`): inclusive,
+/// non-overlapping rects sorted by `(x1, y1)`. From each parcel not yet covered, in `(x, y)`
+/// order, grow along y while parcels remain, then along x a whole column at a time. The engine
+/// splits a scene's parcels the same way, so its AoI is the grant's rects.
 pub fn decompose(parcels: &BTreeSet<(i32, i32)>) -> Vec<Rect> {
     let mut remaining: HashSet<(i32, i32)> = parcels.iter().copied().collect();
     let mut rects = Vec::new();

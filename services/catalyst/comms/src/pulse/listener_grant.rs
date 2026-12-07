@@ -493,4 +493,46 @@ mod tests {
         assert!(!cut);
         assert_eq!(inside, aoi(vec![rect(1, 3, 1, 5)]));
     }
+
+    #[test]
+    fn clip_of_rows_across_columns_stays_within_the_grant_area() {
+        // the most pieces a grant and an unpriced AoI allow: as many full-height one-parcel
+        // columns as the payload holds, crossed by one row per map row
+        let encoder = ParcelEncoder::new(Default::default());
+        let payload = |columns: &[ParcelRect]| {
+            let rects = columns
+                .iter()
+                .map(|r| format!("{},{},{},{}", r.min_x, r.min_z, r.max_x, r.max_z))
+                .collect::<Vec<_>>()
+                .join(";");
+            format!(
+                "{HEADER}\nVersion: {VERSION}\nRealm: r\nSceneId: bafkrei{}\nSession: 0x{}\nRects: {rects}\nExpiration: 2026-01-01T00:00:00Z",
+                "a".repeat(52),
+                "a".repeat(40),
+            )
+        };
+        let mut columns = Vec::new();
+        for x in -9.. {
+            columns.push(rect(x, -152, x, 160));
+            if payload(&columns).len() > MAX_GRANT_PAYLOAD_BYTES {
+                columns.pop();
+                break;
+            }
+        }
+        let s = parse(&payload(&columns), &encoder).unwrap().scope;
+        let (min_x, max_x) = (columns[0].min_x, columns[columns.len() - 1].max_x);
+        let sent = aoi((-152..=160).map(|z| rect(min_x, z, max_x, z)).collect());
+        let encoded: usize = sent.iter().map(prost::Message::encoded_len).sum();
+        assert!(encoded <= crate::pulse::hardening::SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES);
+
+        // admitted as an update: what it covers is exactly the grant
+        assert_eq!(s.overlap(&sent), s.parcels());
+        let (clipped, cut) = s.clip(&sent);
+        assert!(!cut);
+        let pieces = &clipped[0].parcel_rects;
+        assert_eq!(pieces.len(), columns.len() * 313);
+        assert!(pieces.iter().all(|p| area(p) == 1));
+        assert_eq!(crate::casts::len_i64(pieces.len()), s.parcels());
+        assert_eq!(parcels_of(&clipped), parcels_of(&aoi(s.rects.clone())));
+    }
 }

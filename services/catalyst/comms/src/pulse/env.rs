@@ -112,7 +112,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_SCENE_LISTENER_MAX_PARCELS",
-        "scene-listener AoI budget in parcels: sum of rect areas over every announced realm plus 4 per realm. It does not apply to a listener admitted by a grant: that listener is bounded by its grant's area and, as the authoritative host, priced only past a 4096-byte encoded AoI (default 4096)",
+        "scene-listener AoI budget in parcels, except for a listener admitted by a grant: that listener is bounded by its grant's area, which only the multiplayer controller's MULTIPLAYER_MAX_SCENE_PARCELS limits below the map, and like the authoritative host it is priced only past a 4096-byte encoded AoI. A priced AoI counts the sum of rect areas over every announced realm plus 4 per realm (default 4096)",
     ),
     (
         "PULSE_SCENE_LISTENER_WALLETS",
