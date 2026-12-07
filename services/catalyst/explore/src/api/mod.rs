@@ -31,6 +31,7 @@ pub mod map;
 pub mod mirror;
 pub mod onboarding;
 pub mod posters;
+mod projection_reload;
 pub mod realm_provider;
 pub mod registry;
 pub mod runtime_config;
@@ -560,6 +561,10 @@ pub struct State {
     /// Shop's LAND and Estate listings, names and rentals, attached after
     /// construction (`attach_land_market`): the rest of the tile grid.
     pub land_market: std::sync::OnceLock<Arc<dyn map::LandMarket>>,
+    /// The worlds area's layouts for the Registry's world manifest, attached
+    /// after construction (`attach_world_layouts`); without it the route is
+    /// forwarded.
+    pub world_layouts: std::sync::OnceLock<Arc<dyn registry::WorldLayouts>>,
 }
 
 pub type Shared = Arc<State>;
@@ -608,6 +613,7 @@ impl State {
             auth_sockets: Default::default(),
             land_authz: std::sync::OnceLock::new(),
             land_market: std::sync::OnceLock::new(),
+            world_layouts: std::sync::OnceLock::new(),
         });
         state
             .denylist
@@ -646,55 +652,13 @@ impl State {
     /// maintenance, the denylist snapshot reload and the tile grid reload
     /// (`explorer-map-grid-reload`, every 10 s) run on every process.
     fn spawn_projection_reload(self: &Arc<Self>, jobs: &Jobs, every: Duration) {
-        for projection in ["flags", "satellite", "manifest"] {
-            let state = self.clone();
-            let name = match projection {
-                "flags" => "explorer-flags-reload",
-                "satellite" => "explorer-satellite-reload",
-                _ => "explorer-manifest-reload",
-            };
-            jobs.spawn_periodic(
-                name,
-                PeriodicCfg::every(every).after_first_interval(),
-                move |_ctx| {
-                    let state = state.clone();
-                    async move {
-                        tokio::time::timeout(Duration::from_secs(5), async {
-                            match projection {
-                                "flags" => feature_flags::reload(
-                                    &state.flags,
-                                    &state.pool,
-                                    &state.settings.feature_flags_app,
-                                )
-                                .await
-                                .map_err(anyhow::Error::from),
-                                "satellite" => state.satellite.load(&state.pool).await,
-                                _ => {
-                                    state
-                                        .world_manifest
-                                        .load(&state.pool, &state.content.storage)
-                                        .await
-                                }
-                            }
-                        })
-                        .await
-                        .context("Explorer projection reload timed out")?
-                    }
-                },
-            );
-        }
+        projection_reload::spawn(self, jobs, every, projection_reload::RELOAD_TIMEOUT);
     }
 
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         auth_api::spawn_identity_sweeper(self, jobs);
         self.auth_sockets.spawn(self, jobs);
-        denylist::spawn_reload(
-            self,
-            jobs,
-            denylist::RELOAD_INTERVAL,
-            denylist::RELOAD_TIMEOUT,
-        );
-        self.spawn_projection_reload(jobs, Duration::from_secs(5));
+        self.spawn_projection_reload(jobs, projection_reload::RELOAD_INTERVAL);
         let pool = self.pool.clone();
         jobs.spawn_periodic_leased(
             "opensea-cache-expiry",
@@ -949,6 +913,11 @@ impl State {
     /// Attaches Shop's LAND listings reader; `false` if one was attached already.
     pub fn attach_land_market(&self, market: Arc<dyn map::LandMarket>) -> bool {
         self.land_market.set(market).is_ok()
+    }
+
+    /// Attaches the worlds area's layouts reader; `false` if one was attached already.
+    pub fn attach_world_layouts(&self, layouts: Arc<dyn registry::WorldLayouts>) -> bool {
+        self.world_layouts.set(layouts).is_ok()
     }
 }
 

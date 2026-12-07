@@ -167,49 +167,6 @@ CREATE TABLE content.server_sync_cursors (
     CONSTRAINT server_sync_cursors_pkey PRIMARY KEY (server_url)
 );
 
-CREATE TABLE content.item_history_replay (
-    id boolean NOT NULL DEFAULT true,
-    algorithm integer,
-    source_set text[],
-    entity_types text[],
-    history_floor_ms bigint,
-    pass_started_at timestamp without time zone,
-    stopped boolean NOT NULL DEFAULT false,
-    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
-    CONSTRAINT item_history_replay_pkey PRIMARY KEY (id),
-    CONSTRAINT item_history_replay_id_check CHECK (id)
-);
-
-CREATE TABLE content.item_history_replay_peers (
-    peer text NOT NULL,
-    pass_started_at timestamp without time zone NOT NULL,
-    from_ms bigint NOT NULL,
-    last_id text,
-    done boolean NOT NULL DEFAULT false,
-    debt bigint NOT NULL DEFAULT 0,
-    observed_frontier_ms bigint NOT NULL DEFAULT 0,
-    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
-    CONSTRAINT item_history_replay_peers_pkey PRIMARY KEY (peer),
-    CONSTRAINT item_history_replay_peers_debt_check CHECK (debt >= 0)
-);
-
-CREATE TABLE content.item_history_coverage (
-    id boolean NOT NULL DEFAULT true,
-    algorithm integer NOT NULL,
-    source_set text[] NOT NULL,
-    entity_types text[] NOT NULL,
-    history_floor_ms bigint NOT NULL,
-    pass_started_at timestamp without time zone NOT NULL,
-    pass_completed_at timestamp without time zone NOT NULL,
-    observed_frontier_ms bigint NOT NULL,
-    debt bigint NOT NULL,
-    lease_namespace text NOT NULL,
-    lease_pid integer NOT NULL,
-    lease_backend_start timestamp without time zone NOT NULL,
-    CONSTRAINT item_history_coverage_pkey PRIMARY KEY (id),
-    CONSTRAINT item_history_coverage_id_check CHECK (id)
-);
-
 -- ── content: local authority and audit ─────────────────────────────────────
 
 -- Provenance for entities published directly against this node's write API,
@@ -240,6 +197,30 @@ CREATE TABLE content.denylist (
 
 -- Case-insensitive pointer checks use the same indexed authority as exact ids.
 CREATE INDEX content_denylist_lower_id_idx ON content.denylist (lower(id));
+
+-- The remote moderation lists (DENYLIST_URLS, src/content/denylist.rs) as one
+-- process of the node last fetched them, so every process hides the same ids
+-- and the node asks each URL once per interval. `source` is the SHA-256 of
+-- the list's URL, never the URL: its query may carry a credential. A source
+-- row with no id rows is a list that answered empty. The leased
+-- `content-denylist-remote` job alone writes both tables, each list replaced
+-- in one fenced transaction; every process reads them every 30 s. A cache of
+-- upstream lists: not local authority, never the operator's `content.denylist`.
+CREATE TABLE content.denylist_remote_source (
+    source text NOT NULL,
+    fetched_at timestamp without time zone NOT NULL,
+    CONSTRAINT denylist_remote_source_pkey PRIMARY KEY (source),
+    CONSTRAINT denylist_remote_source_check CHECK (source ~ '^[0-9a-f]{64}$')
+);
+
+CREATE TABLE content.denylist_remote (
+    source text NOT NULL,
+    id text NOT NULL,
+    CONSTRAINT denylist_remote_pkey PRIMARY KEY (source, id),
+    CONSTRAINT denylist_remote_source_fkey FOREIGN KEY (source)
+        REFERENCES content.denylist_remote_source (source) ON DELETE CASCADE,
+    CONSTRAINT denylist_remote_id_check CHECK (id <> '' AND octet_length(id) <= 512)
+);
 
 -- The upstream forwarding outbox (src/content/forward.rs): one row per local
 -- deploy (`POST /entities`) this node sends on, unchanged, to
@@ -376,6 +357,8 @@ CREATE INDEX local_entities_tombstoned_idx ON content.local_entities (tombstoned
 -- a claim never walks the rows queued for another upstream.
 CREATE INDEX forward_outbox_due_idx ON content.forward_outbox USING btree (target, next_attempt_at, id)
     WHERE status IN ('queued', 'sending');
+CREATE INDEX forward_outbox_retention_idx ON content.forward_outbox (updated_at, id)
+    WHERE status NOT IN ('queued', 'sending');
 -- The expiry sweep's keyset page (created_at < $cutoff ORDER BY created_at,
 -- entity_id) and the server-wide oldest upload a quota 429 waits on.
 CREATE INDEX pending_deployments_created_at_idx ON content.pending_deployments USING btree (created_at, entity_id);
@@ -601,3 +584,41 @@ CROSS JOIN notified
 LEFT JOIN removed r ON true
 ORDER BY r.pointer;
 END $unpublish$;
+
+-- Committed change generations for process-local projection followers.
+CREATE TABLE meta.projection_revisions (
+    name text PRIMARY KEY,
+    revision bigint NOT NULL
+);
+
+CREATE FUNCTION meta.advance_projection_revision() RETURNS trigger AS $$
+DECLARE changed boolean;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        -- The projection columns are fixed by the trigger's DDL. Restamping a
+        -- mirror's fetch time leaves its served contents and revision alone.
+        EXECUTE format('SELECT EXISTS (SELECT %1$s FROM changed_new EXCEPT ALL SELECT %1$s FROM changed_old)', TG_ARGV[1]) INTO changed;
+        IF NOT changed THEN RETURN NULL; END IF;
+    END IF;
+    INSERT INTO meta.projection_revisions (name, revision) VALUES (TG_ARGV[0], 1)
+    ON CONFLICT (name) DO UPDATE SET revision = meta.projection_revisions.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER denylist_projection_insert
+    AFTER INSERT ON content.denylist REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_update
+    AFTER UPDATE ON content.denylist REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_delete
+    AFTER DELETE ON content.denylist REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_truncate
+    AFTER TRUNCATE ON content.denylist
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');

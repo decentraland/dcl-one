@@ -67,11 +67,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         credits_usd_pegged_feed_max_age_secs: config.shop.credits_usd_pegged_feed_max_age_secs,
         daily_summary_hour_utc: config.shop.credits_daily_summary_hour_utc,
         checkout_fulfillment_mode: config.shop.checkout_fulfillment_mode.clone(),
-        require_purchase_intent: config.shop.credits_require_purchase_intent,
         checkout_worker_interval_secs: config.shop.checkout_worker_interval_secs,
-        checkout_max_attempts: config.shop.checkout_max_attempts,
-        escrow_lock_days: config.shop.escrow_lock_days,
-        mock_fulfillment: config.shop.credits_mock_fulfillment,
         mock_card: config.shop.credits_mock_card,
         credits_signer_key: non_empty(&config.shop.credits_signer_key),
         credits_manager_contract: non_empty(&config.shop.credits_manager_contract),
@@ -142,6 +138,18 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         realm_name: non_empty(&config.node.realm_name),
     })
     .context("LIVEKIT_* / COMMS_* configuration")?;
+    if config.node.comms_cleanup_standby {
+        anyhow::ensure!(
+            config.node.job_leases_enabled,
+            "COMMS_CLEANUP_STANDBY requires JOB_LEASES_ENABLED=true"
+        );
+        let api = reqwest::Url::parse(&settings.livekit.api_url);
+        anyhow::ensure!(
+            settings.livekit.configured
+                && api.is_ok_and(|url| url.has_host() && matches!(url.scheme(), "http" | "https")),
+            "COMMS_CLEANUP_STANDBY requires configured LiveKit credentials and an HTTP(S) API host"
+        );
+    }
     settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
     Ok(settings)
 }
@@ -151,14 +159,6 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
 pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Settings> {
     builder::Settings::parse(builder::RawSettings {
         eth_network: Some(config.node.eth_network.clone()),
-        matic_collections_subgraph_url: config
-            .market_upstreams
-            .matic_collections_subgraph_url
-            .clone(),
-        third_party_registry_subgraph_url: config
-            .validator
-            .third_party_registry_l2_subgraph_url
-            .clone(),
         writes_enabled: config.create.create_writes_enabled,
         polygon_rpc_url: config.create.builder_polygon_rpc_url.clone(),
         admin_addresses: config.create.builder_admin_addresses.clone(),
@@ -251,6 +251,41 @@ mod tests {
     use crate::config::Config;
 
     #[test]
+    fn cleanup_standby_requires_leases_livekit_and_nats() {
+        let host = "http://localhost";
+        let broker = "nats://localhost";
+        let key = "standby-test-key";
+        for (leases, api_key, host, broker, expected) in [
+            ("false", key, host, broker, Some("JOB_LEASES_ENABLED")),
+            ("true", "", host, broker, Some("LiveKit")),
+            ("true", key, "", broker, Some("LiveKit")),
+            ("true", key, host, "   ", Some("NATS_URL")),
+            ("true", key, host, broker, None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", "false"),
+                ("COMMS_CLEANUP_STANDBY", "true"),
+                ("NATS_URL", broker),
+                ("JOB_LEASES_ENABLED", leases),
+                ("LIVEKIT_ALLOW_DEV_CREDS", "true"),
+                ("LIVEKIT_API_KEY", api_key),
+                ("LIVEKIT_API_SECRET", "standby-test-secret"),
+                ("LIVEKIT_HOST", host),
+                ("LIVEKIT_LIVE_PARTICIPANTS_API_URL", host),
+            ])
+            .unwrap();
+            let settings = config
+                .validate_serve_messaging()
+                .and_then(|()| comms_settings(&config));
+            match expected {
+                Some(key) => assert!(format!("{:#}", settings.unwrap_err()).contains(key)),
+                None => assert!(settings.is_ok()),
+            }
+        }
+    }
+
+    #[test]
     fn a_node_running_socials_slack_bot_starts_with_the_curation_notices_off_until_their_channel_is_set()
      {
         let settings = |extra: &[(&'static str, &'static str)]| {
@@ -309,45 +344,6 @@ mod tests {
         );
         let err = format!("{:#}", settings(&[("ETH_NETWORK", "goerli")]).unwrap_err());
         assert!(err.contains("ETH_NETWORK=goerli"), "{err}");
-    }
-
-    #[test]
-    fn the_builder_reads_its_networks_subgraphs_unless_a_setting_names_one() {
-        let subgraphs = |extra: &[(&'static str, &'static str)]| {
-            let mut vars = vec![("DATABASE_URL", "postgres:///catalyst")];
-            vars.extend_from_slice(extra);
-            let settings = builder_settings(&Config::parse_env_for_tests(vars).unwrap()).unwrap();
-            (
-                settings.default_collections_subgraph,
-                settings.default_registry_subgraph,
-            )
-        };
-        let some = |url: &str| Some(url.to_string());
-        assert_eq!(
-            subgraphs(&[]),
-            (
-                some("https://subgraph.decentraland.org/collections-matic-mainnet"),
-                some("https://subgraph.decentraland.org/tpr-matic-mainnet")
-            )
-        );
-        assert_eq!(
-            subgraphs(&[("ETH_NETWORK", "sepolia")]),
-            (
-                some("https://subgraph.decentraland.org/collections-matic-amoy"),
-                some("https://subgraph.decentraland.org/tpr-matic-amoy")
-            )
-        );
-        for value in ["https://subgraph.example/set", ""] {
-            assert_eq!(
-                subgraphs(&[
-                    ("ETH_NETWORK", "sepolia"),
-                    ("MATIC_COLLECTIONS_SUBGRAPH_URL", value),
-                    ("THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL", value),
-                ]),
-                (None, None),
-                "{value:?} is set: the node's settings answer"
-            );
-        }
     }
 
     #[test]

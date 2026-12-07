@@ -25,6 +25,7 @@ let
   # their dummy, with the third-party trees laid over them by directory.
   ownFiles = [
     workspace
+    (root + /library/explorer-core/features/shop/commerceWire.json)
     (root + /library/protocol/proto)
     (root + /library/vendor/rusty_enet)
     (root + "/${explorerDir}/vendor")

@@ -337,20 +337,32 @@ State, in every build:
   two runs compare the same crowd; `seed` alone goes back to a new crowd each time.
   `cap <n>` sets Max Avatars for the session only (1 to 1025), past the setting's range (1 to 100), and
   `cap all` sets no cap, as the player's Unlimited Avatars setting does, so real players and scene avatars hide no demo avatar: either wins
-  over the Max Avatars and Unlimited Avatars settings, which it neither changes nor saves, until `cap` alone goes back
-  to the setting. The reply is JSON: `count`, `built` (demo avatars whose build finished), `shown` (not
+  over the Max Avatars and Unlimited Avatars settings, which show it disabled while the config file keeps the player's
+  values, until `cap` alone goes back to the setting. The reply is JSON: `count`, `built` (demo avatars whose build finished), `shown` (not
   hidden) and `drawn` (a mesh in some view this frame), `cap` (the one in force, `"all"` for none), `sessionCap`
   (what `cap` set, else `null`),
   `layout`, `seed`, `maleOnly`, `wearables`, `catalog` (its size), `emote`; the avatars a `clear` or `remove-random`
   removes are not counted in its own reply. The Avatar debug section of the debug panel shows
   the counts and sets the cap, layout and seed. The E2E package's `avatar-sweep` drives it.
 - `/spring_bones [true|false]`: spring bones, the swing of a wearable's own bones (hair, tails,
-  capes): `enabled` (the Jiggle Bones setting, which an argument sets and saves),
+  capes): `enabled` (an argument sets it for this run: the Jiggle Bones setting shows it
+  disabled, and the config file keeps the player's),
   `simulated_avatars` of at most `max_simulated_avatars`, `simulated_chains`, and for the player's
   built avatar `player_simulated`, `chains`, `joints` (spring bones in them) and `longest_chain`,
   each `null` with a reason in `unavailable` until the avatar is built. The player is simulated
   first, then the avatars nearest the camera and in front of it. The Spring bones debug section
   reads it.
+- `/run_overrides [clear <field>|clear all]`: the values this run uses in place of the
+  player's, as JSON `{"overrides": [{"field", "run", "player"}], "summary"}` (no avatar cap is
+  `"all"`; the debug panel's Run overrides section shows `summary` and clears them all): from the settings launch flags (`--fps`,
+  `--vsync`, `--no_fog`, `--threads`, `--impost`, `--impost_multi`, `--bake`, `--sysinfo`,
+  `--scene_log_to_console`), the console commands that set a setting (`/fps`, `/scene_threads`,
+  `/fog`, `/impost`, `/impost_multisample`, `/spring_bones`, `/avatar_demo cap`) and the host
+  (`/session_graphics`). Their settings show the run's value, disabled; the config file keeps
+  the player's, and a preset or setting changed meanwhile changes the player's. A field has one
+  override: a later one replaces the earlier (the host's `/session_graphics fps 30` replaces
+  `--fps`), and `clear`, or ending the later one, gives the player's value back, not the earlier
+  one's.
 - `/chat_history [count]`: the last chat messages sent and received (200 kept), oldest first,
   with the sender's address and `messageId`, and `total` counting every message so far. Commands,
   emote markers and direct messages are left out; `/dm_history` has those.
@@ -561,6 +573,18 @@ State, in every build:
   controls the camera). With `on` or `off` it opens or closes the mode, which lands a frame
   later; the second word is the source the analytics record, `console` by default (the HUD's
   buttons pass `button`). The debug panel's "Photo mode" section binds it.
+  `--position x y z`, `--look-at x y z` and `--fov F` (Decentraland world coordinates, degrees
+  from 10 to 120) place the photo camera, opening photo mode first when it is closed (with `on`
+  or no state; not with `off`), and reply the same state once the camera is there, with `placed`
+  (where it landed, Decentraland world coordinates, where `position` is the engine's), `settled`
+  and `settleMs`. A part not given stays as it is; aiming levels the roll. `--timeout-seconds S`
+  (5 by default, at most 300, only with a pose flag) bounds the landing: when photo mode has not
+  opened by then, a scene camera or leaving the world keeps it closed, or a later request closes
+  it first (`/photo_mode off`, the photo mode key), `settled` is `false` and `warning` says why. Refused, `{"refused", "cause"}`, before anything opens: a position
+  more than 50 m from the player (`cause.limit` `reach`), a scene holding the camera
+  (`cause.holder` `scene`), the player out of the world, or another pose still landing
+  (`cause.holder` `photo_mode --position`). The debug panel's "Photo mode" section binds
+  `--position`, `--look-at` and `--fov` too, one flag an input.
 - `/take_photo [button|shortcut|console]`: a photo in photo mode, captured from the window, cut to
   the photo frame, encoded and uploaded to the camera-reel service; the reply is the same state,
   and a refusal names why (mode off, a photo in flight, the storage unknown or full, the capture
@@ -585,6 +609,30 @@ State, in every build:
   one loads, or if it fails, its part of the ground or cliffs is drawn in a flat colour). With a
   layer and a value it shows or hides that layer, in preview mode only. The debug panel's
   "Landscape" section binds it.
+- `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
+  [--panel]`: the active scene's log lines (the debug panel's parcel with `--panel`), oldest
+  first, from the scene's own ring of its last 1000 lines. Every line, of any scene and of the
+  client, takes its `seq` from one counter. The first line is a header `latestSeq=N dropped=N
+  source=scene` (`scene+client` with `--client`, ` omitted=N` when `count` left older lines out):
+  `latestSeq` is the newest seq given out, to pass as the next read's `--since` (only lines after
+  it), and `dropped` counts the lines after the cursor that were evicted before this read (exact
+  without `--since`; with it, the most it can be). A `/reload` starts the scene's ring again: the
+  new scene's lines take later seqs, so the cursor still selects only them, but the lines the old
+  scene wrote after the cursor are gone and `dropped` does not count them. `count` keeps the
+  newest lines (20, or all with `--since`). `--client` adds the engine's own warnings and errors
+  from a ring of the last 1000 (never its info lines; a line is cut at 4096 bytes and a credential
+  in it is replaced). On the web a client line logged while the ring is being read or written is
+  not kept, and a read whose cursor it follows counts it in `dropped`. Every line reads
+  `<seq> [<time>] [scene] <severity> <text>` or `<seq> [<time>] [client:<target>] <severity>
+  <text>`, whatever the flags. A scene line's time is the scene's own clock, in seconds since it
+  started; a client line's is the engine's, in seconds since launch: the two clocks differ, and
+  the seq gives the order across them. A text's further lines are indented four spaces.
+  `--severity` is the least severity shown. A scene's lines are `info` (its `console.log`) or
+  `error` (what it writes with `console.error` or throws, and what the engine reports about it),
+  so `--severity error` reads every failure of the scene; the client's lines are `warn` or
+  `error`. So `trace`, `debug` and `info` show the same lines. With `--client`, a failure the
+  engine reports about a scene reads twice: once as the scene's `[scene] error` line and once as
+  the engine's own `[client:scene_runner] error` line.
 - `/media_state`: the loaded video players and audio streams as JSON, the Media player debug
   section's reading. On the web each row also carries the source's reopen state:
   `retryAttempt` (reopens since its last 5 s of playback), `retryFailures` (failures since the
@@ -614,6 +662,31 @@ Movement:
 - `/movement_state`: the active locomotion settings, the last completed movement step's
   `requested`, `actual` and `external` velocities in SDK axes, whether the player is on the ground
   and its height over it (the debug panel's Locomotion section).
+- `/move_player_to <x> <y> <z> [duration] [--camera-target x y z] [--avatar-target x y z] [--wait
+  [--timeout-seconds S]]` (preview only): moves the player to a Decentraland world point, over
+  `duration` seconds or at once, as a scene's `movePlayerTo` does and through the same mapping
+  (`RpcCall::move_player`): `--camera-target` turns the camera along the line from the new position
+  (the feet) to a point, and `--avatar-target` turns the avatar to face one (the camera target
+  without it). The camera takes that direction in every mode, so the point is not centred from the
+  eyes or from an orbiting camera. Without `--wait` it replies `moved to (x, y, z)` or, with a
+  duration, `arrived at (x, y, z)`. With `--wait` it replies JSON once the player has moved, stands
+  on the ground and has been still (under 0.3 m/s) for 0.25 s: `position` (Decentraland world
+  coordinates), `parcel`, `settled`, `settleMs`. A move to a point in the air has not settled until
+  the player lands. When `--timeout-seconds` runs out first, `settled` is `false` and `warning`
+  names what it waited for: the move, the landing or the stillness. It defaults to 10 s after the
+  duration, held to 300, and takes at most 300. `settled` says the player is still, not that the
+  scene there is ready: the move does not wait for a scene that has not loaded, and the player can
+  settle before its colliders exist. For a ready scene use `/teleport --wait`. A move another move
+  replaces fails with `move cancelled` either way. The player removed while it waits fails with
+  `the player was removed`.
+- `/camera_mode first_person|third_person|drone`: sets the player's zoom level, as zooming in or
+  out does (the drone level is third person to scenes). It replies JSON at once, `before`, `after`
+  and `changed`; the camera then blends to the level as it does after a zoom (`/camera_state`
+  `blending`, whose `level` and `levelInEffect` use the same names: `first_person`,
+  `third_person` and `drone`). It is refused, `{"refused", "cause"}`, while photo mode holds the camera
+  (`cause.holder` `photo_mode`) and while a scene's camera mode area or virtual camera does
+  (`cause.holder` `scene`, with the scene's `scene` title, `sceneHash` and the `mode` it holds:
+  a level or `cinematic`). The debug panel's "Camera" section binds it as "Zoom level".
 
 Scene animations:
 
@@ -663,10 +736,11 @@ The HUD and input:
   left, or 0 to 1 of the window with `--normalized`. It replies JSON: `x` and `y` in pixels,
   `normalized`, `button`, `screen` and, on the web, `input` (`trusted` or `synthetic`).
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
-  and `/click_entity <entity> [--bounds] [--button pointer|primary|secondary] [--event
-  click|down|up] [--timeout-frames N]`: hover or click a scene entity of the active scene by id
-  through the pointer pipeline, on native and web alike. The pointer ray is aimed from the camera
-  at the entity, and a click presses the key or mouse button bound to the action. The reply is
+  and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
+  [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the
+  pointer pipeline, on native and web alike. The pointer ray is aimed from the camera at the
+  entity, and a click presses the key or mouse button bound to the action, any scene input action
+  by its lowercase SDK name (`pointer`, the default, `primary`, `jump`, `action_3`, ...). The reply is
   JSON: `hit` (`entity`, `container`, `scene`, `playerDistance`, `cameraDistance`, or `null`), the
   hover `entries`, the pointer `events` the scene got (`event`, `button`, `tick`) and a `diagnosis`
   (`null`, `blocked by entity <id>`, `entity not live`, `input held by the HUD`,
@@ -676,6 +750,12 @@ The HUD and input:
   shorter than its frames plus 3, whatever `--timeout-frames` says.
   A blocked outcome is a resolved reply with `diagnosis` set, not a failure.
   [Interaction](interaction.md) has every option and reply field.
+- `/debug_pointer [true|false]` (preview only): show, hide or (without an argument) toggle the
+  pointer target in the debug overlay, and reply JSON with what the pointer targets now: `kind`
+  (`scene_entity`, `ui`, `avatar`, `nothing`), `container`, `scene`, `mesh`, `inPlayerScene`,
+  `hitPoint`, `playerDistance`, `cameraDistance`, `entries`, `rayFromScreenCenter`,
+  `aimedByCommand` and `ray`. It
+  presses and hovers nothing ([Interaction](interaction.md#reading-the-pointer-target)).
 - `/raycast_stats` (JSON: the capped tier's `budgetMs`, `ran`, `deferred` and `spentMs`, and the
   uncapped tier's `uncappedRan` and `uncappedSpentMs`, each for its last frame with raycasts to
   cast) and `/raycast_budget [ms|auto]` (show the capped budget, a tenth of the target frame, or

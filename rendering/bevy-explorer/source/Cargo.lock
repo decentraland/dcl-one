@@ -690,10 +690,12 @@ dependencies = [
  "chrono",
  "clap",
  "common",
+ "comms",
  "console 0.1.0",
  "js-sys",
  "serde",
  "serde_json",
+ "sysinfo",
  "system_bridge",
  "uuid",
  "wallet",
@@ -3538,6 +3540,7 @@ dependencies = [
  "alloy-core",
  "anyhow",
  "async-compat",
+ "base64 0.22.1",
  "bevy",
  "bevy_kira_audio",
  "dcl_component",
@@ -3577,6 +3580,7 @@ dependencies = [
  "bevy_kira_audio",
  "bimap",
  "bitflags 2.13.1",
+ "chrono",
  "cid",
  "clap",
  "common",
@@ -7170,7 +7174,6 @@ dependencies = [
  "bevy_console",
  "common",
  "console 0.1.0",
- "platform",
  "strum 0.27.2",
  "system_bridge",
  "tokio",
@@ -11050,6 +11053,7 @@ dependencies = [
  "bevy",
  "bevy_console",
  "bevy_dui",
+ "bevy_kira_audio",
  "bimap",
  "boimp",
  "clap",
@@ -11081,9 +11085,11 @@ dependencies = [
  "scene_material",
  "serde",
  "serde_json",
+ "sha2",
  "spin_sleep",
  "swash",
  "system_bridge",
+ "taffy",
  "test_logging",
  "tokio",
  "ttf-parser 0.21.1",
@@ -12276,8 +12282,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.7.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab4f4d046dd956a47a7e1a2947083d7ac3e6aa3cfaaead36173ceaa5ab11878c"
+source = "git+https://github.com/decentraland/dcl-one?rev=51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5#51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5"
 dependencies = [
  "arrayvec",
  "grid",

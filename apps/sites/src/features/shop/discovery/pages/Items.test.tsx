@@ -325,6 +325,12 @@ describe("the collectibles grid", () => {
   it("the NAMEs category goes to the NAMEs page", async () => {
     items("/shop/items?category=names");
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names"));
+    expect(screen.getByTestId("where")).not.toHaveTextContent("section=resale");
+  });
+
+  it("the NAMEs category opens the NAME resale browse for a visitor with the Marketplace", async () => {
+    items("/shop/items?category=names", { marketplace: true });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/names?section=resale"));
   });
 
   it("add to cart keeps the listing, not a price", async () => {
@@ -375,7 +381,7 @@ describe("the creators and collection pickers", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
-        String(input).includes("/lambdas/profiles")
+        String(input).includes("/shop-api/v1/profiles/faces")
           ? new Response(JSON.stringify([{ avatars: [{ ethAddress: CREATOR, userId: CREATOR, name: "Nacho", hasClaimedName: true, avatar: {} }] }]), { status: 200, headers: { "content-type": "application/json" } })
           : new Response("{}", { status: 200 }),
       ),
@@ -396,7 +402,7 @@ describe("the creators and collection pickers", () => {
     items("/shop/items", { client });
     await screen.findAllByTestId("card");
     fireEvent.focus(screen.getByRole("combobox", { name: "Creators" }));
-    // /lambdas/profiles answers nothing here: the name can only come from the ranking.
+    // /shop-api/v1/profiles/faces answers nothing here: the name can only come from the ranking.
     expect(await screen.findByRole("option", { name: "Nacho" })).toBeTruthy();
   });
 
