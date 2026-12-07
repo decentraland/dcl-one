@@ -68,7 +68,6 @@ import { editorEntry } from '@explorer-core/features/editorHost/source'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
-import { setNativeQuit } from '../gate/exitApplication'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
 import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
@@ -1972,7 +1971,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
     setMapTransport((msg) => driver.send(msg))
-    setNativeQuit(() => driver.send({ kind: 'quit' }))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
     const discardSessionEdits = (): void => {
@@ -3144,7 +3142,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => {
       off()
       setMapTransport(null)
-      setNativeQuit(null)
       nearbyPlayers.setTransport(null)
       mapPins.clear()
       driver.dispose()

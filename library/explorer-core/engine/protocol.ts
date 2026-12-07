@@ -324,7 +324,6 @@ export type PageToScene =
   | EngineViewportRequest
   | InteractableAreaMessage
   | GetGalleryRequest
-  | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
   | GetFeatureFlagsRequest
@@ -2157,11 +2156,6 @@ export interface FeatureFlagsMessage {
   kind: 'featureFlags'
   requestId: number
   flags: FeatureFlag[] | null
-}
-
-/** Native only: the web page has nothing to close. */
-export interface QuitRequest {
-  kind: 'quit'
 }
 
 /** One page of the local player's camera reel (signed, so private photos are included), newest

@@ -681,8 +681,9 @@ fn on_page_envelope(
                     write_prefs(&state.prefs);
                 }
             }
-            // The launch gate's Exit (library/ui/apps/hud features/gate): it is up before the
-            // page has a session, so the bridge scene's own quit is not there to carry it.
+            // The HUD's Exit (library/ui/apps/hud features/gate/exitApplication.ts), on the
+            // launch gate as anywhere else: the gate is up before the page has a session, so
+            // the request comes straight from the page and through no scene.
             Some("quit") => {
                 sys.write(SystemApi::Quit);
             }

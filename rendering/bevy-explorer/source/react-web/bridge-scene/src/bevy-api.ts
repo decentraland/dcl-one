@@ -163,7 +163,6 @@ export type BevyApiInterface = {
   getHomeScene: () => Promise<HomeScene>
   /** null takes the lobby stage down. */
   setLobbyStage?: (stage: LobbyStage | null) => Promise<void>
-  quit?: () => void
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */
   getWorldAccess?: (world: string) => Promise<WorldAccessVerdict>
   /** Pin the home scene the engine boots into and the HUD's home actions go to. */

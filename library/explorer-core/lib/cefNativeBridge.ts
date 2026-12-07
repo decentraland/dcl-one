@@ -135,8 +135,8 @@ export function cefOpenDownloads(): void {
   cefApi()?.emit({ to: 'engine', kind: 'openDownloads' })
 }
 
-/** Asks the engine to quit, with no session behind the request: the launch gate's Exit comes before
- *  any driver exists. False when window.cef is absent. */
+/** Asks the engine to quit. No session is behind the request: the launch gate's Exit comes before
+ *  any driver exists, and every other Exit goes the same way. False when window.cef is absent. */
 export function cefQuit(): boolean {
   const cef = cefApi()
   if (cef == null) return false
