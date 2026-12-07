@@ -3,13 +3,32 @@ import { getRealm } from '~system/Runtime'
 const STORAGE_SERVER_ORG = 'https://storage.decentraland.org'
 const STORAGE_SERVER_ZONE = 'https://storage.decentraland.zone'
 
-async function resolveStorageServerUrl(): Promise<string> {
+type RealmInfo = { isPreview: boolean; baseUrl: string }
+
+async function resolveRealmInfo(): Promise<RealmInfo> {
   const { realmInfo } = await getRealm({})
 
   if (!realmInfo) {
     throw new Error('Unable to retrieve realm information')
   }
 
+  return realmInfo
+}
+
+let memoizedRealm: Promise<RealmInfo> | null = null
+
+// The realm never changes mid-session; a failed lookup is dropped so a later call retries.
+function getRealmInfo(): Promise<RealmInfo> {
+  if (!memoizedRealm) {
+    memoizedRealm = resolveRealmInfo()
+    memoizedRealm.catch(() => {
+      memoizedRealm = null
+    })
+  }
+  return memoizedRealm
+}
+
+function storageServerUrlFor(realmInfo: RealmInfo): string {
   // Local development / preview mode
   if (realmInfo.isPreview) {
     return realmInfo.baseUrl
@@ -24,7 +43,13 @@ async function resolveStorageServerUrl(): Promise<string> {
   return STORAGE_SERVER_ORG
 }
 
-let memoizedUrl: Promise<string> | null = null
+/**
+ * Whether the scene runs in preview mode, where storage is the local preview server.
+ * @internal
+ */
+export async function isPreviewRealm(): Promise<boolean> {
+  return (await getRealmInfo()).isPreview
+}
 
 /**
  * Determines the correct storage server URL based on the current realm.
@@ -38,12 +63,6 @@ let memoizedUrl: Promise<string> | null = null
  *
  * @returns The storage server base URL
  */
-export function getStorageServerUrl(): Promise<string> {
-  if (!memoizedUrl) {
-    memoizedUrl = resolveStorageServerUrl()
-    memoizedUrl.catch(() => {
-      memoizedUrl = null
-    })
-  }
-  return memoizedUrl
+export async function getStorageServerUrl(): Promise<string> {
+  return storageServerUrlFor(await getRealmInfo())
 }
