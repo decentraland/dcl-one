@@ -48,12 +48,23 @@ Pinned at `98897af692f26063a088aebb2ea5bb3f683168a2` (migrations through
   because the Amoy copy holds none of their contracts, while their items
   keep answering `matic` URNs.
 - `items.content_hash`: the newest item curation's content hash.
+- `items.video`: the hash of the item's video, as upstream stores it. Some drafts
+  hold the file name `video.mp4` instead, meaning the `video.mp4` entry of their
+  `contents`; the import takes that entry's hash, and no video when the entry is
+  absent (184 drafts in the production data, all saved in August and September
+  2023, none published). A NULL `video` is an item without a video.
 - `items.data` and `items.metrics` are copied as the JSON text upstream
   stores, keys in the order a save wrote them: the content hash of a
   published or third-party item serializes them in that order. `item`
   refuses a database whose `builder.items.data` is still `jsonb`: run
   `schemas/releases/builder-item-documents-and-uploaders.sql` first.
-- Names are trimmed (node CHECK); empty `price`/`beneficiary`/`rarity` become
+- Names are trimmed (node CHECK). A collection or item whose name is blank
+  is left out and reported; the items of a left-out collection load as loose
+  drafts. The dump holds 3 such collections and 9 such items, all drafts from
+  2021–2024. A price that is not a whole number of wei a uint256 holds
+  (negative, over 78 digits, or text) is dropped and reported; the item
+  loads without one. The dump holds 8, all drafts in unpublished
+  collections. Empty `price`/`beneficiary`/`rarity` become
   NULL; addresses are lowercased. An item whose collection is missing
   upstream, or not on the node yet, becomes a loose draft (`collection_id`
   NULL); a later run attaches it once the node holds the collection (see
@@ -109,6 +120,8 @@ Each step reports in its log what it left out, by count and first ids:
 - An item whose `contents` names a file the node refuses: fix the name
   upstream (or accept that the item stays out), then run again (see
   "Blobs").
+- An item naming a file upstream lost (see "Blobs"): restore the file
+  upstream and copy it, or accept that the item stays out.
 - A new item whose URN doesn't start with its collection's URN, or a changed
   one left as the node holds it: upstream holds an inconsistent item; fix it
   upstream or accept it.
@@ -182,14 +195,26 @@ checked against the blob inventory until then. An item's `video` is a name too: 
 of each staged item's video as well, and stops the batch when the video's
 hash is not in the
 blob inventory either. What an imported name and record let a wallet read is the file
-routes' decision, the same as for a save and an upload on the node. The blob copy (out of
-scope) copies the bytes into the blob store's item-files tree
-(`<STORAGE_ROOT_FOLDER>/item-files`, where the node keeps item files apart from
-the content tree) and must record each hash in `dcl_migration.blob_inventory (source,
-object_key, hash, size)` with `source = 'builder-server'` and
-`object_key = hash`; `item_content` stops the batch on any missing hash, and on any
-hash whose inventory size is over 250,000,000 bytes, the largest file the node keeps
+routes' decision, the same as for a save and an upload on the node. `item_content` stops
+the batch on any hash missing from `dcl_migration.blob_inventory (source, object_key, hash,
+size)` (`source = 'builder-server'`, `object_key = hash`), and on any hash whose inventory
+size is over 250,000,000 bytes, the largest file the node keeps
 (`builder.uploaded_contents.size`; an item's video up to that size, any other file too).
+
+`migrate.py blobs builder-server` fills that inventory. Upstream stored every item file
+and video in its bucket under `contents/<hash>`. The copy reads each hash the source's
+`items.contents` and `items.video` name from the bucket (`--from-s3 BUCKET`, keys under
+`contents/`) or from a local copy of that prefix (`--from-dir`, `aws s3 sync
+s3://<bucket>/contents DIR`), checks the bytes hash to the name, and stores them in the
+item-files namespace, `<STORAGE_ROOT_FOLDER>/blobs/item-files/<shard>/<hash>`, where the
+node keeps item files apart from the content tree. A node whose volume still keeps them
+under the earlier name `<STORAGE_ROOT_FOLDER>/item-files` has them moved into the namespace
+first: the directory is renamed when the namespace isn't there yet, and otherwise each file
+moves to the same `<shard>/<hash>` in it. A file the namespace already holds with the same
+bytes is removed from the earlier directory, and one it holds with other bytes stays there
+and is reported. Restart the node afterwards so it reads them there. With no earlier
+directory the copy skips that move. `blobs builder-server --verify` lists the imported items
+whose files the namespace lacks, and `run builder-server` ends with the same check.
 
 Upstream accepts any file name in `contents`; the node refuses an empty
 name, one over 256 characters and one with a backslash. An item whose
@@ -198,6 +223,15 @@ item whose files don't make up its content hash: `item` doesn't take that
 save (the node keeps the item's earlier save, or doesn't hold the item),
 and `item_content` writes none of its files and reports it by count and
 first ids. Once the name is fixed upstream, the next run takes the item.
+
+An item whose `contents` or `video` names a hash the copy recorded in
+`dcl_migration.blob_missing` (absent upstream, or not a content id at all,
+such as `Qm1` or a URL) is left out the same way: `item` doesn't take that
+save and `item_content` writes none of its files, both reported by count and
+first ids. In the production data these are 11 drafts naming made-up hashes
+and 2 naming the empty file, which upstream never stored; none is published.
+Once the file is copied, `blobs builder-server --retry-missing` records it and
+the next run takes the item.
 
 ## Not migrated
 
@@ -284,9 +318,9 @@ upstream whatever changed between rehearsals; start over earlier too
 whenever a run leaves rows out with no duplicate upstream. Start over only
 while creator writes have stayed closed since the first run, and don't run
 the node's storage GC until the run that follows has finished: the copied
-blobs are unreferenced in between. The run doesn't check the item-files tree
-for them, so after a GC in that gap, delete the `builder-server` rows of
-`dcl_migration.blob_inventory` and copy the blobs again before the run.
+blobs are unreferenced in between. The run's final check lists any file a GC
+removed from the item-files namespace; after a GC in that gap, delete the `builder-server`
+rows of `dcl_migration.blob_inventory` and copy the blobs again.
 
 ```sh
 psql "$TARGET_DATABASE_URL" -X -f tooling/migration/sources/builder-server/start_over.sql

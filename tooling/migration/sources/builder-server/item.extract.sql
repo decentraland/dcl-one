@@ -4,7 +4,7 @@ SELECT i.id,
        i.name,
        i.description,
        i.thumbnail,
-       i.video,
+       v.video,
        i.type,
        i.rarity,
        i.price,
@@ -27,8 +27,17 @@ SELECT i.id,
        i.local_content_hash,
        ic.content_hash,
        i.created_at AT TIME ZONE 'UTC' AS created_at,
-       i.updated_at AT TIME ZONE 'UTC' AS updated_at
+       i.updated_at AT TIME ZONE 'UTC' AS updated_at,
+       ARRAY(SELECT f.value FROM json_each_text(v.contents) f
+             UNION SELECT v.video WHERE v.video IS NOT NULL) AS named_hashes
 FROM items i
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{}'::json END AS contents
+) o
+CROSS JOIN LATERAL (
+    SELECT o.contents,
+           CASE WHEN i.video = 'video.mp4' THEN NULLIF(o.contents->>'video.mp4', '') ELSE i.video END AS video
+) v
 LEFT JOIN collections c ON c.id = i.collection_id
 LEFT JOIN LATERAL (
     SELECT content_hash

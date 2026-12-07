@@ -9,11 +9,11 @@ state is not imported, the node derives it), item contents, the virtual
 third parties, collection and item curations, collection events and slot
 usage cheques. See MAPPING.md.
 
-Prerequisite, out of scope for a DB import: every item content hash must be
-in the blob store's item-files tree (<STORAGE_ROOT_FOLDER>/item-files) and
-recorded, with its size, in
-dcl_migration.blob_inventory (source 'builder-server', object_key = hash);
-item_content stops on a missing hash of an item it writes.
+Prerequisite: `migrate.py blobs builder-server` copies every item content hash
+from upstream's bucket (contents/<hash>) into the blob store's item-files
+namespace (<STORAGE_ROOT_FOLDER>/blobs/item-files) and records it, with its
+size, in dcl_migration.blob_inventory (source 'builder-server', object_key =
+hash); item_content stops on a missing hash of an item it writes.
 
 Not migrated: projects, asset_packs, assets, deployments,
 pools, pool_groups, pool_likes (no target), the collections' managers,
@@ -89,6 +89,7 @@ columns = [
   { name = "content_hash", type = "text" },
   { name = "created_at", type = "timestamptz" },
   { name = "updated_at", type = "timestamptz" },
+  { name = "named_hashes", type = "text[]" },
 ]
 
 [[step]]

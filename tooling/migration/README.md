@@ -18,7 +18,7 @@ transactions-server (its relay history has no chain or contract, which
 `economy.transactions` requires), chain-derived tables the node's indexers
 rebuild, and rows the upstream mirrors fill. Each `MAPPING.md` names the
 tables it leaves to the node. `blobs` copies the blobs of the sources it knows
-(`worlds-content-server` and `camera-reel-service`), `blobs badges` the badge art into the node's
+(`worlds-content-server`, `camera-reel-service` and `builder-server`), `blobs badges` the badge art into the node's
 `BADGES_ASSETS_DIR`, and `blobs social-service-ea` the imported communities' thumbnails, and
 `blobs events` the imported events' posters; the others need an external copy
 that fills the same records.
@@ -43,6 +43,14 @@ in-app purchases cannot be clawed back by a later Apple refund
   checking the store holds every blob its imported rows name, and fails when
   one is missing. `blobs worlds-content-server` also goes before `run places`
   (world images are rewritten to the copied thumbnails' CIDs).
+- **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET --to
+  "$STORAGE_ROOT_FOLDER"` copies the files and videos upstream items name from the
+  bucket's `contents/` into the node's item-files namespace,
+  `<STORAGE_ROOT_FOLDER>/blobs/item-files`. On a node that still keeps them in the earlier
+  `<STORAGE_ROOT_FOLDER>/item-files`, it first moves them into the namespace (the whole
+  directory, or file by file when the namespace already holds files) and skips the move
+  when there is none. Restart the node after a move so it reads the
+  files there (`sources/builder-server/MAPPING.md`, "Blobs").
 - **Badge art.** The node embeds the art of its seed badges only. After
   `run badges`, `migrate.py blobs badges --to "$BADGES_ASSETS_DIR"` copies
   every texture the imported catalog's `assets` name from upstream's CDN (or
@@ -156,6 +164,8 @@ python3 tooling/migration/migrate.py run places --since 2026-10-01T00:00:00Z
 python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs builder-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
 python3 tooling/migration/migrate.py worlds-limits whitelist.json --max-size-mb 100
@@ -181,8 +191,7 @@ carry upstream deletions or URN swaps: make the final sync a start-over
 (`sources/builder-server/start_over.sql`, which refuses a node that took
 builder writes and empties the builder tables, the import's ledger and its
 checkpoints in one transaction) followed by a run, with no storage GC in
-between (the run doesn't check the item-files tree for the copied files); see
-MAPPING.md "Start over".
+between; see MAPPING.md "Start over".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective

@@ -15,15 +15,34 @@ $$;
 
 CREATE TEMP TABLE incoming_item ON COMMIT DROP AS
 SELECT s.id, c.id AS collection_id, lower(s.eth_address) AS eth_address, btrim(s.name) AS name, s.description,
-       s.thumbnail, s.video, s.type, lower(NULLIF(s.rarity, '')) AS rarity, NULLIF(s.price, '') AS price,
+       s.thumbnail, s.video, s.type, lower(NULLIF(s.rarity, '')) AS rarity,
+       CASE WHEN s.price ~ '^[0-9]{1,78}$' THEN s.price END AS price,
        lower(NULLIF(s.beneficiary, '')) AS beneficiary, s.data, s.metrics, s.utility, s.mappings, s.urn_suffix,
        s.blockchain_item_id, s.is_published, s.total_supply, s.local_content_hash, s.content_hash,
        s.created_at AT TIME ZONE 'UTC' AS created_at, s.updated_at AT TIME ZONE 'UTC' AS updated_at,
        CASE WHEN s.video IS NOT NULL THEN lower(s.eth_address) END AS video_named_by,
-       m.id IS NOT NULL AS imported
+       m.id IS NOT NULL AS imported,
+       EXISTS (SELECT 1 FROM unnest(s.named_hashes) h(hash)
+                JOIN dcl_migration.blob_missing b ON b.source = 'builder-server' AND b.object_key = h.hash) AS lost
 FROM stage s
 LEFT JOIN builder.collections c ON c.id = s.collection_id
-LEFT JOIN dcl_migration.builder_imported m ON m.step = 'item' AND m.id = s.id::text;
+LEFT JOIN dcl_migration.builder_imported m ON m.step = 'item' AND m.id = s.id::text
+WHERE btrim(s.name) <> '';
+
+DO $nameless$ DECLARE n bigint; ids text; BEGIN
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM stage WHERE btrim(name) = '') k;
+  IF n > 0 THEN RAISE NOTICE
+    'builder-server/item: % items with a blank name are left out, first: %', n, ids;
+  END IF; END $nameless$;
+
+DO $unpayable$ DECLARE n bigint; ids text; BEGIN
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM stage
+           WHERE btrim(name) <> '' AND price <> '' AND price !~ '^[0-9]{1,78}$') k;
+  IF n > 0 THEN RAISE NOTICE
+    'builder-server/item: % items whose price no wallet can pay are imported without it, first: %', n, ids;
+  END IF; END $unpayable$;
 
 CREATE TEMP TABLE changed_item ON COMMIT DROP AS
 SELECT s.id, i.collection_id AS unit_collection, CASE WHEN i.collection_id IS NULL THEN i.id END AS unit_item
@@ -68,8 +87,8 @@ UNION
 SELECT a.id FROM parts a JOIN parts y ON y.provider = a.provider AND y.part = a.part AND y.id <> a.id WHERE a.asked;
 
 CREATE TEMP TABLE item_plan ON COMMIT DROP AS
-SELECT p.*, p.prefix_fits AND p.urn_free AS fits
-FROM (SELECT s.id, s.imported,
+SELECT p.*, p.prefix_fits AND p.urn_free AND NOT p.lost AS fits
+FROM (SELECT s.id, s.imported, s.lost,
              pg_temp.builder_item_urn_fits(s.urn_suffix, s.collection_id) AS prefix_fits,
              s.id NOT IN (SELECT id FROM item_urn_taken) AS urn_free
         FROM incoming_item s
@@ -90,6 +109,11 @@ DO $left_out$ DECLARE n bigint; ids text; BEGIN
     FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM item_plan WHERE NOT urn_free) k;
   IF n > 0 THEN RAISE NOTICE
     'builder-server/item: % items whose URN another item holds are left out, first: %; if upstream holds no such duplicate (a swap, or a row deleted and created again), start over (MAPPING.md, "Start over")', n, ids;
+  END IF;
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM item_plan WHERE lost) k;
+  IF n > 0 THEN RAISE NOTICE
+    'builder-server/item: % items naming a file upstream lost are left out (or left as the node holds them), first: %; see dcl_migration.blob_missing', n, ids;
   END IF; END $left_out$;
 
 WITH refreshed AS (

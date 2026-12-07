@@ -512,6 +512,54 @@ class Cids(unittest.TestCase):
                                  (blobs.hash_bytes_v1(data), blobs.hash_bytes_v0_unixfs(data)), (size, piece))
 
 
+class Namespaces(unittest.TestCase):
+    def test_the_tooling_should_resolve_the_namespaces_the_node_declares(self):
+        rust = (ROOT / 'services/catalyst/storage/src/namespace.rs').read_text()
+        declared = dict(re.findall(r'path: "([^"]+)",\s*earlier: Some\("([^"]+)"\)', rust))
+        self.assertEqual(declared, blobs.NAMESPACES)
+
+    def test_a_volume_should_resolve_as_the_node_does(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), root / 'blobs/item-files')
+        (root / 'item-files').mkdir()
+        self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), root / 'item-files')
+        (root / 'blobs/item-files').mkdir(parents=True)
+        self.assertEqual(blobs.namespace_dir(root, 'blobs/item-files'), root / 'blobs/item-files')
+
+    def test_when_both_names_hold_files_it_should_move_the_earlier_ones_into_the_namespace(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        earlier, namespace = root / 'item-files', root / 'blobs/item-files'
+
+        def put(tree, data, name=None):
+            name = name or blobs.hash_bytes_v1(data)
+            (tree / blobs.shard(name)).mkdir(parents=True, exist_ok=True)
+            (tree / blobs.shard(name) / name).write_bytes(data)
+            return name
+
+        only_earlier = put(earlier, b'only in the earlier tree')
+        both = put(earlier, b'in both trees')
+        put(namespace, b'in both trees')
+        differs = put(earlier, b'earlier copy')
+        put(namespace, b'namespace copy', differs)
+        only_namespace = put(namespace, b'only in the namespace')
+
+        said = blobs.move_earlier(root, 'blobs/item-files')
+        self.assertIn('moved 1 files', said)
+        self.assertIn('1 already there', said)
+        self.assertIn('1 left in', said)
+        for name, data in ((only_earlier, b'only in the earlier tree'), (both, b'in both trees'),
+                           (differs, b'namespace copy'), (only_namespace, b'only in the namespace')):
+            self.assertEqual((namespace / blobs.shard(name) / name).read_bytes(), data)
+        self.assertEqual(sorted(p.relative_to(earlier) for p in earlier.rglob('*') if p.is_file()),
+                         [Path(blobs.shard(differs)) / differs])
+
+        (earlier / blobs.shard(differs) / differs).unlink()
+        blobs.move_earlier(root, 'blobs/item-files')
+        self.assertFalse(earlier.exists())
+
+
 class BlobCopy(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

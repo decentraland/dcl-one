@@ -1490,14 +1490,14 @@ def cmd_run(args, sources):
     # into the wrong root since `blobs` fails the run instead of serving missing files.
     verify = sorted({step.source for step, _, _ in plans
                      if step.name in BLOB_SETS.get(step.source, {}).get('steps', ())})
-    store = None
+    stores = {}
     if verify and (not args.dry_run or any(step.source == CAMERA for step, _, _ in plans)):
-        store = load_blobs_module().Store(storage_root(args))
+        stores = {name: blob_store(name, storage_root(args)) for name in verify}
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
                 run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.name)),
-                         batch_size=args.batch_size, log=log, store=store, dry=True, work_dir=args.work_dir, timeouts=timeouts)
+                         batch_size=args.batch_size, log=log, store=stores.get(step.source), dry=True, work_dir=args.work_dir, timeouts=timeouts)
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
             log('dry run (one transaction, rolled back):')
@@ -1511,15 +1511,15 @@ def cmd_run(args, sources):
             log(f'  {step.name}: {walk.reason}')
             rows, writes = run_step(step, source_url, target_url, walk,
                                     checkpoints.get((step.source, step.name)), batch_size=args.batch_size, log=log,
-                                    store=store, work_dir=args.work_dir, timeouts=timeouts)
+                                    store=stores.get(step.source), work_dir=args.work_dir, timeouts=timeouts)
             log(f'  {step.name}: done, {rows} rows in this walk; {writes}')
         for name in verify:
             if name == CAMERA:
                 continue  # Each bounded Camera batch was hash-verified before publication.
             log(f'{name}: checking that the store holds every imported blob')
             # Objects upstream itself lost are served as missing, as upstream did.
-            if verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)):
-                raise MigrationError(f'{name}: imported rows name blobs missing from {store.contents};'
+            if verify_blobs(name, stores[name], target_url, log, recorded_missing(name, target_url)):
+                raise MigrationError(f'{name}: imported rows name blobs missing from {stores[name].contents};'
                                      ' re-run `blobs` (and never run the storage GC between `blobs` and `run`)')
     return 0
 
@@ -1602,6 +1602,26 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex'
 ) x ORDER BY o, k""",
         'steps': {'world', 'world_scene'},
     },
+    'builder-server': {
+        'source': """
+SELECT encode(convert_to(k, 'UTF8'), 'hex') FROM (
+    SELECT DISTINCT k FROM (
+        SELECT f.value AS k FROM items i
+        CROSS JOIN LATERAL json_each_text(CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{}'::json END) f
+        UNION ALL
+        SELECT NULLIF(video, 'video.mp4') FROM items
+    ) x WHERE coalesce(k, '') <> ''
+) y ORDER BY k""",
+        'target': """
+SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex') FROM (
+    SELECT item_id || '/' || file AS o, hash AS k FROM builder.item_contents
+    UNION ALL
+    SELECT id || ' (video)', video FROM builder.items WHERE coalesce(video, '') <> ''
+) x ORDER BY o, k""",
+        'steps': {'item_content'},
+        'namespace': 'blobs/item-files',
+        's3_prefix': 'contents/',
+    },
 }
 RECORD_BATCH = 1000
 
@@ -1616,6 +1636,13 @@ def hex_rows(out, width):
                 raise MigrationError(f'unexpected psql row with {len(fields)} fields')
             rows.append([bytes.fromhex(f).decode() for f in fields])
     return rows
+
+
+def blob_store(source, root):
+    """The store a source's blobs go to: its namespace, resolved as the node resolves it, else `contents`."""
+    blobs = load_blobs_module()
+    namespace = BLOB_SETS.get(source, {}).get('namespace')
+    return blobs.Store(root, blobs.namespace_dir(root, namespace).relative_to(root) if namespace else 'contents')
 
 
 def storage_root(args):
@@ -1895,18 +1922,24 @@ def cmd_blobs(args, sources):
     if args.from_url or args.refresh:
         raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
-        return verify_blobs(args.source, store, target_url, log)
+        return verify_blobs(args.source, blob_store(args.source, storage_root(args)), target_url, log)
     if bool(args.from_dir) == bool(args.from_s3):
         raise MigrationError('pass exactly one of --from-dir DIR or --from-s3 BUCKET')
+    prefix = args.s3_prefix if args.s3_prefix is not None else BLOB_SETS[args.source].get('s3_prefix', '')
     try:
-        upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3,
-                                                                                         args.s3_prefix)
+        upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
     except (OSError, RuntimeError) as e:
         raise MigrationError(str(e)) from e
+    namespace = BLOB_SETS[args.source].get('namespace')
+    if namespace:
+        try:
+            log(f'{args.source}: {blobs.move_earlier(storage_root(args), namespace)}')
+        except blobs.SourceError as e:
+            raise MigrationError(str(e)) from e
+    store = blob_store(args.source, storage_root(args))
     source_url = database_url(sources[args.source].database_env)
     keys = [k for (k,) in hex_rows(psql(source_url, BLOB_SETS[args.source]['source'] + ';\n', read_only=True), 1)]
     ensure_checkpoint_table(target_url)
@@ -2304,7 +2337,8 @@ def parser():
     blobs.add_argument('--refresh', action='store_true',
                        help='badges: copy every texture again, also those already in the directory')
     blobs.add_argument('--from-s3', metavar='BUCKET', help='upstream S3 bucket (needs boto3)')
-    blobs.add_argument('--s3-prefix', default='', help=argparse.SUPPRESS)
+    blobs.add_argument('--s3-prefix', help='the key prefix of the objects in --from-s3 (default: the source\'s;'
+                                           ' builder-server: contents/, the others: none)')
     blobs.add_argument('--workers', type=int, default=8)
     blobs.add_argument('--allow-missing', action='store_true',
                        help='record objects absent or unreadable upstream as missing however many there are'

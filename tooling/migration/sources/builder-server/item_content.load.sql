@@ -8,6 +8,10 @@ END $lock$;
 CREATE TEMP TABLE refused_item ON COMMIT DROP AS
 SELECT DISTINCT item_id FROM stage WHERE file = '' OR char_length(file) > 256 OR position('\' in file) > 0;
 
+CREATE TEMP TABLE lost_item ON COMMIT DROP AS
+SELECT DISTINCT s.item_id FROM stage s
+JOIN dcl_migration.blob_missing b ON b.source = 'builder-server' AND b.object_key = s.hash;
+
 DO $refused$ DECLARE n bigint; ids text; BEGIN
   SELECT count(*), string_agg(item_id::text, ', ' ORDER BY item_id) FILTER (WHERE rn <= 10) INTO n, ids
     FROM (SELECT item_id, row_number() OVER (ORDER BY item_id) AS rn FROM refused_item) k;
@@ -18,7 +22,7 @@ DO $refused$ DECLARE n bigint; ids text; BEGIN
 CREATE TEMP TABLE current_stage ON COMMIT DROP AS
 SELECT s.* FROM stage s
 JOIN builder.items i ON i.id = s.item_id AND i.updated_at = s.item_updated_at AT TIME ZONE 'UTC'
-WHERE s.item_id NOT IN (SELECT item_id FROM refused_item);
+WHERE s.item_id NOT IN (SELECT item_id FROM refused_item UNION SELECT item_id FROM lost_item);
 
 DO $missing$ DECLARE n bigint; BEGIN
   SELECT count(DISTINCT h.hash) INTO n

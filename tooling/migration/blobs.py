@@ -5,7 +5,9 @@ communities' thumbnails into the store (`blobs social-service-ea`), and the impo
 
 The store layout is `services/catalyst/storage`'s: `<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`,
 shard = the first four hex digits of sha1(cid), written through a `<name>.<pid>.<seq>.tmp` staging
-file and a rename (the node's startup sweep removes a staging file a crash leaves behind). Every
+file and a rename (the node's startup sweep removes a staging file a crash leaves behind). A source whose
+blobs live in a namespace (`NAMESPACES`, each with its directory's earlier name, as
+`services/catalyst/storage/src/namespace.rs` declares them) is stored there instead. Every
 object's bytes are re-hashed before they are stored; the CID functions reproduce
 `library/dcl-auth/src/hash.rs`.
 """
@@ -343,9 +345,54 @@ class S3Source:
 
 # ── the node's store ────────────────────────────────────────────────────────
 
+NAMESPACES = {'blobs/item-files': 'item-files'}
+
+
+def namespace_dir(root, path):
+    """`Namespace::resolve`: the namespace when it exists, else its earlier name when that exists, else the namespace."""
+    current, earlier = Path(root) / path, Path(root) / NAMESPACES[path]
+    return earlier if earlier.exists() and not current.exists() else current
+
+
+def move_earlier(root, path):
+    """Moves the namespace's earlier directory into it, the line to log: the whole directory when the namespace
+    is not there yet, else each file to the same place in the namespace. A file the namespace already holds with
+    the same bytes is removed from the earlier directory; one it holds with other bytes stays there."""
+    current, earlier = Path(root) / path, Path(root) / NAMESPACES[path]
+    if not earlier.exists():
+        return f'nothing to move: no {earlier}'
+    current.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if not current.exists():
+            os.rename(earlier, current)
+            return f'moved {earlier} to {current}; restart the node so it reads it there'
+        moved = same = differ = 0
+        for source in sorted(earlier.rglob('*')):
+            if not source.is_file() or source.is_symlink():
+                continue
+            target = current / source.relative_to(earlier)
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(source, target)
+                moved += 1
+            elif target.read_bytes() == source.read_bytes():
+                source.unlink()
+                same += 1
+            else:
+                differ += 1
+        for directory in sorted((d for d in earlier.rglob('*') if d.is_dir()), reverse=True) + [earlier]:
+            with contextlib.suppress(OSError):
+                directory.rmdir()
+    except OSError as e:
+        raise SourceError(f'cannot move {earlier} to {current}: {e}') from e
+    return (f'moved {moved} files from {earlier} into {current}, {same} already there with the same bytes,'
+            f' {differ} left in {earlier} (the namespace holds other bytes under that name);'
+            ' restart the node so it reads them there')
+
+
 class Store:
-    def __init__(self, storage_root):
-        self.contents = Path(storage_root) / 'contents'
+    def __init__(self, storage_root, tree='contents'):
+        self.contents = Path(storage_root) / tree
 
     def path(self, cid):
         return self.contents / shard(cid) / cid

@@ -74,6 +74,78 @@ async fn root_layout_matches_the_nginx_alias() {
     let _ = tokio::fs::remove_dir_all(&tmp).await;
 }
 
+fn blob_at(tree: &Path, hash: &str) -> PathBuf {
+    tree.join(crate::hex_prefix(hash)).join(hash)
+}
+
+async fn place(tree: &Path, hash: &str, data: &[u8]) {
+    let path = blob_at(tree, hash);
+    tokio::fs::create_dir_all(path.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(path, data).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fresh_volume_keeps_item_files_in_the_blobs_namespace() {
+    let (tmp, storage) = fresh("itemfiles-fresh").await;
+    let items = storage.item_files().unwrap();
+    items.store(HASH, Bytes::from_static(b"x")).await.unwrap();
+    assert!(blob_at(&tmp.join("blobs/item-files"), HASH).is_file());
+    assert!(!tmp.join("item-files").exists());
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn a_volume_on_the_earlier_layout_reads_its_item_files_in_place() {
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-itemfiles-earlier-{}",
+        std::process::id()
+    ));
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+    place(&tmp.join("item-files"), HASH, b"earlier").await;
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let items = storage.item_files().unwrap();
+    assert_eq!(
+        &items.retrieve(HASH).await.unwrap().unwrap()[..],
+        b"earlier"
+    );
+    assert!(!tmp.join("blobs").exists());
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn a_volume_holding_both_names_reads_the_namespace_and_leaves_the_earlier_one() {
+    let tmp = std::env::temp_dir().join(format!(
+        "catalyst-storage-itemfiles-both-{}",
+        std::process::id()
+    ));
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+    place(&tmp.join("item-files"), HASH, b"earlier").await;
+    place(&tmp.join("blobs/item-files"), HASH, b"namespace").await;
+    let storage = Storage::from_config(&tmp).await.unwrap();
+    let items = storage.item_files().unwrap();
+    assert_eq!(
+        &items.retrieve(HASH).await.unwrap().unwrap()[..],
+        b"namespace"
+    );
+    assert_eq!(
+        tokio::fs::read(blob_at(&tmp.join("item-files"), HASH))
+            .await
+            .unwrap(),
+        b"earlier"
+    );
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
+#[tokio::test]
+async fn item_files_scratch_is_the_volume_tmp_wherever_the_tree_sits() {
+    let (tmp, storage) = fresh("itemfiles-scratch").await;
+    assert_eq!(storage.item_files().unwrap().scratch_dir(), tmp.join("tmp"));
+    assert_eq!(storage.scratch_dir(), tmp.join("tmp"));
+    let _ = tokio::fs::remove_dir_all(&tmp).await;
+}
+
 #[tokio::test]
 async fn delete_missing_is_silent_and_delete_strict_on_missing_is_ok() {
     let (tmp, storage) = fresh("delmiss").await;

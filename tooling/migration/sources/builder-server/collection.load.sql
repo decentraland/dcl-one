@@ -8,7 +8,15 @@ SELECT s.id, btrim(s.name) AS name, lower(s.eth_address) AS eth_address, s.salt,
 FROM (SELECT *, COALESCE(forum_link ~ '^https?://[^[:space:]]+$' AND char_length(forum_link) <= 2048
                          AND left(forum_link, char_length(:'forum_url') + 1) = :'forum_url' || '/', false) AS web_link
       FROM stage) s
-LEFT JOIN dcl_migration.builder_imported m ON m.step = 'collection' AND m.id = s.id::text;
+LEFT JOIN dcl_migration.builder_imported m ON m.step = 'collection' AND m.id = s.id::text
+WHERE btrim(s.name) <> '';
+
+DO $nameless$ DECLARE n bigint; ids text; BEGIN
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM stage WHERE btrim(name) = '') k;
+  IF n > 0 THEN RAISE NOTICE
+    'builder-server/collection: % collections with a blank name are left out, first: %; their items load as loose drafts', n, ids;
+  END IF; END $nameless$;
 
 CREATE TEMP TABLE changed_collection ON COMMIT DROP AS
 SELECT s.id FROM incoming_collection s JOIN builder.collections c ON c.id = s.id
