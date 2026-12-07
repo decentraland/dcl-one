@@ -1,6 +1,6 @@
 use super::*;
 use bevy::prelude::{Entity, Vec3};
-use common::rpc::{RequestContext, RpcCall, SCENE_IPC_CONTEXT};
+use common::rpc::{RequestContext, RpcCall, RpcStreamSender, SCENE_IPC_CONTEXT};
 use dcl_types::{
     scene_response_channel, RpcCalls, SceneCensus, SceneElapsedTime, SceneResourceCounters,
     SceneResponseReceiver,
@@ -20,6 +20,7 @@ struct Host {
     reader: ReadHalf<DuplexStream>,
     writer: WriteHalf<DuplexStream>,
     new_scene: Option<UnboundedSender<NewSceneCommand>>,
+    scenes: Arc<Mutex<HostScenes>>,
     responses_sx: TaggedSceneResponseSender,
     responses: SceneResponseReceiver,
     global: tokio::sync::broadcast::Sender<GlobalCrdtStateUpdate>,
@@ -36,12 +37,20 @@ impl Host {
         let (reader, writer) = tokio::io::split(host_end);
         let (new_scene_sx, new_scene_rx) = unbounded_channel();
         let (ended_sx, ended) = tokio::sync::oneshot::channel();
+        let scenes = Arc::new(Mutex::new(HostScenes::default()));
+        let engine_scenes = scenes.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
-            rt.block_on(run_host_connection(engine_in, engine_out, new_scene_rx));
+            rt.block_on(run_host_connection(
+                engine_in,
+                engine_out,
+                new_scene_rx,
+                engine_scenes,
+                Placement::PerScene,
+            ));
             let _ = ended_sx.send(());
         });
         // the context the host's reply channels are serialized in
@@ -51,10 +60,40 @@ impl Host {
             next_id: 1,
         }));
         let (responses_sx, responses) = scene_response_channel();
+        Self::with_responses(
+            reader,
+            writer,
+            new_scene_sx,
+            scenes,
+            responses_sx,
+            responses,
+            ended,
+        )
+    }
+
+    /// A second host whose scenes respond into `first`'s channel, as every scene does in the
+    /// engine; its scene ids start after `first`'s.
+    fn connect_sharing_responses_with(first: &Host) -> Self {
+        let mut host = Self::connect();
+        host.responses_sx = first.responses_sx.clone();
+        host.next_entity = 1000;
+        host
+    }
+
+    fn with_responses(
+        reader: ReadHalf<DuplexStream>,
+        writer: WriteHalf<DuplexStream>,
+        new_scene_sx: UnboundedSender<NewSceneCommand>,
+        scenes: Arc<Mutex<HostScenes>>,
+        responses_sx: TaggedSceneResponseSender,
+        responses: SceneResponseReceiver,
+        ended: tokio::sync::oneshot::Receiver<()>,
+    ) -> Self {
         Self {
             reader,
             writer,
             new_scene: Some(new_scene_sx),
+            scenes,
             responses_sx,
             responses,
             global: tokio::sync::broadcast::channel(16).0,
@@ -64,7 +103,7 @@ impl Host {
         }
     }
 
-    /// Queues a scene as `spawn_scene` does and reads the `NewScene` the engine writes.
+    /// Assigns and queues a scene as the pool does and reads the `NewScene` the engine writes.
     async fn start_scene(
         &mut self,
         is_super: bool,
@@ -104,6 +143,7 @@ impl Host {
             response_channel: SceneResponseSender::new(scene, self.responses_sx.clone()),
             system_api_sender: system_api_sx,
         };
+        assert!(command.assign_to(&self.scenes));
         let Ok(()) = self.new_scene.as_ref().unwrap().send(command) else {
             panic!("the engine stopped taking scenes");
         };
@@ -175,6 +215,11 @@ impl Host {
 
     async fn connection_ends(&mut self) -> bool {
         tokio::time::timeout(TIMEOUT, &mut self.ended).await.is_ok()
+    }
+
+    /// Messages this connection rejected so far.
+    fn rejected(&self) -> u64 {
+        self.scenes.lock().unwrap().rejected
     }
 
     /// Whether the engine released its side: reading then finds the end of the stream.
@@ -296,7 +341,7 @@ async fn engine_side_loops_end_together() {
 }
 
 #[tokio::test]
-async fn tagged_responses_are_delivered_for_each_scene() {
+async fn response_for_a_scene_of_this_host_is_delivered() {
     let mut host = Host::connect();
     let (first, _) = host.start_scene(false).await;
     let (second, _) = host.start_scene(false).await;
@@ -309,11 +354,347 @@ async fn tagged_responses_are_delivered_for_each_scene() {
 }
 
 #[tokio::test]
-async fn final_response_after_kill_is_delivered() {
+async fn response_for_an_unknown_scene_is_dropped_and_counted() {
+    let mut host = Host::connect();
+    let (scene, _) = host.start_scene(false).await;
+    let rejected = rejected_host_messages();
+
+    host.respond(SceneId(Entity::from_raw(1000)), 1).await;
+    host.respond(scene, 2).await;
+
+    assert_eq!(host.delivered().await, (scene, 2));
+    assert!(rejected_host_messages() > rejected);
+    assert_eq!(host.rejected(), 1);
+}
+
+#[tokio::test]
+async fn response_after_kill_is_delivered_within_the_grace_period() {
     let mut host = Host::connect();
     let (scene, _) = host.start_scene(false).await;
     host.kill_scene(scene).await;
 
+    host.respond(scene, 1).await;
+
+    assert_eq!(host.delivered().await, (scene, 1));
+}
+
+#[test]
+fn a_killed_scene_is_forgotten_after_the_grace_period() {
+    let mut scenes = HostScenes::default();
+    let killed_at = Instant::now();
+    scenes.start(1, scene_response_channel().0, None, killed_at);
+    scenes.kill(1, killed_at);
+
+    let before = killed_at + KILLED_SCENE_RETENTION - Duration::from_millis(1);
+    assert!(scenes.responses(1, before).is_some());
+    assert!(scenes
+        .responses(1, killed_at + KILLED_SCENE_RETENTION)
+        .is_none());
+}
+
+#[test]
+fn a_killed_scene_is_pruned_when_another_starts_after_the_grace_period() {
+    let mut scenes = HostScenes::default();
+    let killed_at = Instant::now();
+    scenes.start(1, scene_response_channel().0, None, killed_at);
+    scenes.kill(1, killed_at);
+
+    scenes.start(
+        2,
+        scene_response_channel().0,
+        None,
+        killed_at + KILLED_SCENE_RETENTION,
+    );
+
+    assert_eq!(scenes.scenes.len(), 1);
+    assert!(scenes.scenes.contains_key(&2));
+}
+
+fn subscription() -> (RpcCall, common::rpc::RpcStreamReceiver<String>) {
+    let (sender, receiver) = RpcStreamSender::channel();
+    (RpcCall::SubscribePlayerConnected { sender }, receiver)
+}
+
+#[tokio::test]
+async fn reply_channels_close_when_the_host_connection_ends() {
+    let mut host = Host::connect();
+    let (scene, _) = host.start_scene(false).await;
+    let (call, _receiver) = subscription();
+    host.send(&SceneToEngine::SceneResponse(
+        scene,
+        SceneResponse::ImmediateRpcCall(call),
+    ))
+    .await;
+    let (_, SceneResponse::ImmediateRpcCall(RpcCall::SubscribePlayerConnected { sender })) =
+        host.delivered_response().await
+    else {
+        panic!("expected the subscription");
+    };
+    assert!(!sender.is_closed());
+
+    host.writer.shutdown().await.unwrap();
+
+    assert!(host.connection_ends().await);
+    assert!(sender.is_closed());
+}
+
+#[tokio::test]
+async fn a_full_renderer_queue_uses_the_host_placement_policy() {
+    let (sender, mut inbox) = tokio::sync::mpsc::channel(1);
+    let response = |label: &str| (SceneId::DUMMY, SceneResponse::Error(label.to_owned()));
+    sender.try_send(response("first")).unwrap();
+
+    deliver_scene_response(&sender, response("headless"), Placement::Shared, true)
+        .await
+        .unwrap();
+    let desktop = deliver_scene_response(&sender, response("desktop"), Placement::Shared, false);
+    assert!(desktop.await.is_err());
+    let waiting = deliver_scene_response(&sender, response("separate"), Placement::PerScene, true);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    assert!(matches!(inbox.try_recv().unwrap().1, SceneResponse::Error(s) if s == "first"));
+    waiting.await.unwrap();
+    assert!(matches!(inbox.try_recv().unwrap().1, SceneResponse::Error(s) if s == "separate"));
+}
+
+#[tokio::test]
+async fn a_waiting_frame_reservation_does_not_delay_one_that_fits() {
+    let budget = FrameBudget::new(3);
+    let frame = |len: usize| {
+        let mut bytes = (len as u64).to_le_bytes().to_vec();
+        bytes.resize(8 + len, 0);
+        std::io::Cursor::new(bytes)
+    };
+    let mut first_stream = frame(1024);
+    let (_, first) = read_frame(&mut first_stream, &budget, HOST_FRAME_READ_TIMEOUT)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut large_stream = frame(1024);
+    let large = read_frame(&mut large_stream, &budget, HOST_FRAME_READ_TIMEOUT);
+    tokio::pin!(large);
+    assert!(futures_util::poll!(large.as_mut()).is_pending());
+
+    let mut small_stream = frame(512);
+    let small = read_frame(&mut small_stream, &budget, HOST_FRAME_READ_TIMEOUT);
+    tokio::pin!(small);
+    let std::task::Poll::Ready(Ok(Some((body, small_charge)))) =
+        futures_util::poll!(small.as_mut())
+    else {
+        panic!("a fitting reservation should be admitted immediately");
+    };
+    assert_eq!(body.len(), 512);
+    assert!(futures_util::poll!(large.as_mut()).is_pending());
+
+    drop(first);
+    let (body, _) = large.await.unwrap().unwrap();
+    assert_eq!(body.len(), 1024);
+    drop(small_charge);
+}
+
+#[tokio::test]
+async fn an_aged_reservation_gets_released_capacity_before_new_readers() {
+    let budget = FrameBudget::new(3);
+    let first = budget.reserve(2, Duration::ZERO).await;
+    let large = budget.reserve(2, Duration::ZERO);
+    tokio::pin!(large);
+    assert!(futures_util::poll!(large.as_mut()).is_pending());
+    assert_eq!(budget.permits.available_permits(), 0);
+    let small = budget.reserve(1, HOST_FRAME_READ_TIMEOUT);
+    tokio::pin!(small);
+    assert!(futures_util::poll!(small.as_mut()).is_pending());
+    drop(first);
+    assert!(futures_util::poll!(large.as_mut()).is_ready());
+    assert!(futures_util::poll!(small.as_mut()).is_ready());
+}
+
+#[tokio::test]
+async fn cancelling_an_aged_reservation_wakes_a_bypass_waiter() {
+    use std::{
+        future::Future,
+        task::{Context, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct WakeFlag(AtomicBool);
+
+    impl Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let budget = FrameBudget::new(3);
+    let held = budget.reserve(2, Duration::ZERO).await;
+    let mut aged = Box::pin(budget.reserve(2, Duration::ZERO));
+    assert!(futures_util::poll!(aged.as_mut()).is_pending());
+
+    let wake_flag = Arc::new(WakeFlag::default());
+    let waker = Waker::from(Arc::clone(&wake_flag));
+    let mut context = Context::from_waker(&waker);
+    let bypass = budget.reserve(1, HOST_FRAME_READ_TIMEOUT);
+    tokio::pin!(bypass);
+    assert!(bypass.as_mut().poll(&mut context).is_pending());
+
+    drop(aged);
+    assert!(wake_flag.0.load(Ordering::Relaxed));
+    assert!(bypass.as_mut().poll(&mut context).is_ready());
+    drop(held);
+}
+
+#[tokio::test]
+async fn returning_readers_cannot_overtake_a_queued_large_frame() {
+    let budget = FrameBudget::new(3);
+    let first = budget.reserve(2, Duration::ZERO).await;
+    let waiting = budget.reserve(2, Duration::ZERO);
+    let other = budget.reserve(2, Duration::ZERO);
+    tokio::pin!(waiting, other);
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    assert!(futures_util::poll!(other.as_mut()).is_pending());
+
+    drop(first);
+    let returning = budget.reserve(2, Duration::ZERO);
+    tokio::pin!(returning);
+    assert!(futures_util::poll!(returning.as_mut()).is_pending());
+    assert!(futures_util::poll!(other.as_mut()).is_pending());
+    let std::task::Poll::Ready(served) = futures_util::poll!(waiting.as_mut()) else {
+        panic!("the older frame must be served from the released capacity");
+    };
+    drop(served);
+    assert!(futures_util::poll!(other.as_mut()).is_ready());
+    assert!(futures_util::poll!(returning.as_mut()).is_ready());
+}
+
+#[tokio::test]
+async fn an_incomplete_frame_releases_capacity_on_timeout() {
+    let budget = FrameBudget::new(2);
+    let (mut writer, mut reader) = tokio::io::duplex(16);
+    writer.write_all(&1024u64.to_le_bytes()).await.unwrap();
+    writer.write_all(&[0]).await.unwrap();
+
+    let mut frame = 1024u64.to_le_bytes().to_vec();
+    frame.resize(1032, 0);
+    let mut other = std::io::Cursor::new(frame);
+    let first = read_frame(&mut reader, &budget, Duration::from_millis(25));
+    let second = read_frame(&mut other, &budget, HOST_FRAME_READ_TIMEOUT);
+    tokio::pin!(first);
+    tokio::pin!(second);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    assert!(matches!(first.await, Err(e) if e.is::<Rejected>()));
+    let (body, _) = second.await.unwrap().unwrap();
+    assert_eq!(body.len(), 1024);
+}
+
+#[test]
+fn system_api_is_taken_only_while_the_system_scene_runs() {
+    let mut scenes = HostScenes::default();
+    let now = Instant::now();
+    let (system_api, _rx) = unbounded_channel();
+    scenes.start(1, scene_response_channel().0, Some(system_api), now);
+    assert!(scenes.system_api().is_some());
+
+    scenes.kill(1, now);
+
+    assert!(scenes.system_api().is_none());
+    assert!(scenes.responses(1, now).is_some());
+}
+
+#[tokio::test]
+async fn a_host_flooding_the_shared_response_channel_holds_back_only_itself() {
+    let mut flooding = Host::connect();
+    let mut other = Host::connect_sharing_responses_with(&flooding);
+    let (flooded, _) = flooding.start_scene(false).await;
+    let (waiting, _) = other.start_scene(false).await;
+    // more than the channel holds
+    let flood = 1200;
+
+    for marker in 0..flood {
+        flooding.respond(flooded, marker).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    other.respond(waiting, 7).await;
+
+    let mut flooded_delivered = 0;
+    let mut waiting_delivered = false;
+    while flooded_delivered < flood || !waiting_delivered {
+        match flooding.delivered().await {
+            (scene, _) if scene == waiting => waiting_delivered = true,
+            _ => flooded_delivered += 1,
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut flooding.ended)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_stops_reading_is_ended_and_a_removed_scene_counts_as_killed_at_once() {
+    let mut host = Host::connect();
+    let (scene, _) = host.start_scene(false).await;
+    let renderer = host.renderer_channels.remove(&scene.0.to_bits()).unwrap();
+    // far more than the pipe holds, so the engine's writer waits on the host
+    for _ in 0..20_000 {
+        let _ = renderer.send(RendererResponse::GetCrdtSnapshot);
+    }
+
+    drop(renderer);
+
+    tokio::time::timeout(TIMEOUT, async {
+        while host.scenes.lock().unwrap().scenes[&scene.0.to_bits()]
+            .killed_at
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the kill was not recorded");
+    tokio::time::timeout(HOST_WRITE_TIMEOUT + TIMEOUT, &mut host.ended)
+        .await
+        .expect("the writer should end within its production timeout and test margin")
+        .expect("the host connection should report its exit");
+}
+
+#[tokio::test]
+async fn system_api_from_a_host_with_a_system_scene_is_forwarded() {
+    let mut host = Host::connect();
+    host.start_scene(false).await;
+    let (_, system_api) = host.start_scene(true).await;
+    let mut system_api = system_api.unwrap();
+
+    host.send(&SceneToEngine::SystemApi(SystemApi::LoginCancel))
+        .await;
+
+    let forwarded = tokio::time::timeout(TIMEOUT, system_api.recv()).await;
+    assert!(matches!(forwarded, Ok(Some(SystemApi::LoginCancel))));
+}
+
+#[tokio::test]
+async fn system_api_from_a_host_without_a_system_scene_is_dropped() {
+    let mut host = Host::connect();
+    let (scene, _) = host.start_scene(false).await;
+    let rejected = rejected_host_messages();
+
+    host.send(&SceneToEngine::SystemApi(SystemApi::LoginCancel))
+        .await;
+    host.respond(scene, 1).await;
+
+    assert_eq!(host.delivered().await, (scene, 1));
+    assert!(rejected_host_messages() > rejected);
+    assert_eq!(host.rejected(), 1);
+}
+
+#[tokio::test]
+async fn system_api_before_any_scene_does_not_end_the_engine_loop() {
+    let mut host = Host::connect();
+
+    host.send(&SceneToEngine::SystemApi(SystemApi::LoginCancel))
+        .await;
+    let (scene, _) = host.start_scene(false).await;
     host.respond(scene, 1).await;
 
     assert_eq!(host.delivered().await, (scene, 1));

@@ -135,11 +135,6 @@ fn main() -> Result<()> {
     let name_str = env::args().nth(1).expect("No socket name provided");
     let name = name_str.to_fs_name::<GenericFilePath>()?;
 
-    // connect ipc stream
-    let stream = rt.block_on(async move { Stream::connect(name).await.unwrap() });
-
-    let (recv_half, send_half) = stream.split();
-
     let asked_for_v8 = env::args().nth(2).as_deref() == Some(dcl_deno_ipc::V8_ARGUMENT);
     let in_v8 = asked_for_v8 && cfg!(feature = "v8");
     if asked_for_v8 && !in_v8 {
@@ -150,6 +145,10 @@ fn main() -> Result<()> {
     if in_v8 {
         dcl_deno::init_runtime();
     }
+
+    // The engine counts this host as ready when its connection is accepted.
+    let stream = rt.block_on(Stream::connect(name))?;
+    let (recv_half, send_half) = stream.split();
 
     // init context
     let (close_sx, close_rx) = tokio::sync::mpsc::unbounded_channel();

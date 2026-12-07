@@ -23,14 +23,17 @@ How this lands on each platform:
 
 | | Native | Web |
 |---|---|---|
-| Scene isolation | One guest per scene, each a wasmtime store with its own memory, inside the `dcl_deno_ipc` sidecar process, one process for all scenes | One sandbox worker per scene, with wasm memories of its own: the scene runtime's and the guest's |
+| Scene isolation | One Wasmtime store per scene inside a scene host. The desktop and headless default share one host; the headless server's `--scene-hosts per-scene` gives each scene its own process. The launcher gives hosts an empty stdin and routes stdout and stderr to the engine log | One sandbox worker per scene, with wasm memories of its own: the scene runtime's and the guest's |
 | Engine boundary | Process boundary; the sidecar talks to the engine over a pipe | The `dcl_wasm` relay runs in the engine's memory and copies messages wasm to wasm |
 | Signing key | Engine process (`wallet`) | The shell page, a separate process from the app page; the engine asks it for each signature through `wallet::remote_signer` |
-| SystemApi sender | Given to the scene the engine marks `is_super`; the engine forwards what the sidecar sends | Held by the engine-side relay for the one scene the engine marked super; any other scene that sends a `SystemApi` message is ended |
+| SystemApi sender | Given to the scene the engine marks `is_super`; the engine forwards `SystemApi` only from the sidecar running that scene, while it runs. On the desktop every scene shares the sidecar that runs the system scene, so this separates nothing there; it does where scenes get their own sidecar | Held by the engine-side relay for the one scene the engine marked super; any other scene that sends a `SystemApi` message is ended |
 
-The native sidecar is one trust domain: the engine trusts it as a whole and relies on the
-isolation between the guests inside it, which is wasmtime's of one store from another. A build
-that runs scenes in V8 relies on V8's isolation between isolates instead.
+The engine validates every frame the native host sends. A host speaks only for the scenes
+the engine assigned to it. Scenes in a shared host rely on Wasmtime store isolation, or V8
+isolate separation when debugging with V8. With `--scene-hosts per-scene`, loss of a host
+ends only its scene (`crates/dcl_deno_ipc/src/pool.rs`). Both processes run under the same OS
+identity. Where OS policy permits it, native code in the host can signal the engine or access
+its open descriptors. Restricting that access requires OS sandbox policy.
 
 A scene's fault is to end that scene and no other. A guest's memory stops at 512 MiB, where a
 script is refused more as an error it can catch: natively the store holds it to that, and on
@@ -42,12 +45,6 @@ flag, which a running guest meets every 100 ms (`crates/dcl_wasmtime/src/wasm_gu
 `crates/dcl_wasmtime/src/lib.rs`). On web the worker is terminated. Nothing bounds what the
 scenes of one sidecar use together: on a scene server that is the orchestrator's, by where it
 places scenes, and a client sets no limit on how many scenes it runs.
-
-The native IPC connection ends if a frame from the scene host is truncated, exceeds its size
-limit, or fails to decode. A full renderer response queue ends the desktop connection. The
-orchestrated headless server drops the response to keep the shared host running. The bundled
-scene host checks outbound frame size and open reply channels per scene and ends the scene that
-exceeds either limit.
 
 ## Rules
 
@@ -78,6 +75,26 @@ a signed request supplies method, URL and body only; the engine builds the signe
 (realm, profile, scene) from its own state. Do not add a path that hands a scene, the sidecar, or
 the app page anything derived from the key, and do not let scene-supplied metadata into a
 signature.
+
+**The engine validates each host's frames and authority.** A frame over the size limit, cut
+short, read too slowly, or undecodable ends the connection. The engine decodes with MessagePack's bounded default nesting. The bundled host ends a scene that exceeds
+its reply-channel limit or produces a response above the frame size bound.
+
+Host readers reserve twice the frame length against a 3 GiB accounting budget before reading
+its body. Capacity is released when the decoded message is handed on or its read is abandoned.
+Smaller frames can use available capacity for up to 10 seconds before a waiting reader joins
+the FIFO queue. Its total wait also depends on earlier holders releasing their frames.
+
+The engine accepts the connection from the process it started. It delivers responses only for
+scenes it assigned to that host and honors `SystemApi` only while the host's system scene is
+live. A killed scene's final responses can arrive for a short retention period. The engine drops
+new immediate RPCs and snapshot comparisons for that scene. It records a warning on the first rejected host message per connection, including responses
+for unassigned scenes and unauthorized `SystemApi` messages.
+
+A per-scene host waits for space in the renderer's bounded response queue. Shared headless drops
+a response when the queue is full. Desktop ends the shared connection. The engine also ends a
+host that takes more than 10 seconds to read a frame.
+`crates/dcl_deno_ipc/src/engine_ipc_tests.rs` checks the engine side of the connection.
 
 **On web, the HUD never touches `localStorage`.** The app page and the sandbox workers share an
 origin with the shell page that holds the key. The first `localStorage` read loads the origin's

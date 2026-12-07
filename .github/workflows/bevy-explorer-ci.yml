@@ -643,6 +643,11 @@ jobs:
         env:
           CARGO_MESSAGES: ${{ github.workspace }}/rendering/bevy-explorer/source/target/cargo-messages/headless.jsonl
         run: python3 ../../../apps/bevy-explorer/build-headless.py --scene-runtime-cache ../../../.cache/scene-runtime
+      - name: Test headless scene reporting
+        run: |
+          cargo test --release --locked --no-default-features --features headless,livekit --bin headless --no-run \
+            --message-format=json-render-diagnostics > target/cargo-messages/headless-tests.jsonl
+          cargo test --release --locked --no-default-features --features headless,livekit --bin headless
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Strip the Linux distribution before testing
