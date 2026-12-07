@@ -310,7 +310,7 @@ pub(super) fn build_routes(
             ),
         );
     // The operator plane under the old gateway's prefixes: credits under
-    // /credits only (its /users, /cart and /checkout would collide at the root; the
+    // /credits only (its /users and other short paths would collide at the root; the
     // handlers verify a signed fetch over the request path or a matching
     // x-original-path), the relay under /rpc (rpc.<domain>/x -> /rpc/x),
     // the imposter zips under /bvimposters (the prefix baked into the explorer

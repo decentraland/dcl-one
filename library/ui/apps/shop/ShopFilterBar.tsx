@@ -108,8 +108,7 @@ export function ShopOpenFilters({
 }) {
   return (
     <div className={styles.mobileFilter} data-inline={inline || undefined}>
-      <Button variant="outline" size="sm" onClick={onOpenFilters} data-testid="open-filters">
-        <GeneralFilters size={16} aria-hidden="true" />
+      <Button variant="outline" size="sm" leadingIcon={<GeneralFilters size={16} />} onClick={onOpenFilters} data-testid="open-filters">
         {t('filterBar.filters')}
       </Button>
     </div>

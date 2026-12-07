@@ -92,13 +92,21 @@ node's budget.
   A process that is down takes its share with it until it returns.
 - The Cast presenter keeps its sessions in one process's memory. Only the primary
   mounts its route, as it does the archipelago socket, and the gateway sends
-  `/cast-presenter-service` and `/ws` to the primary (`GATEWAY_PRIMARY_UPSTREAMS`),
+  `/cast-presenter-service`, `/ws` and the connector hosts' `/ws` to the primary
+  (`GATEWAY_PRIMARY_UPSTREAMS`, one address),
   so its presentation cap and its one presentation per room hold for the node.
   Presentations stop while the primary is down.
-- The Social socket cap per address and its subscription bucket stay per process
-  until processes announce socket claims to each other. A divided socket cap would
-  refuse a person's own devices, and a divided subscription burst would refuse a
-  reconnecting client's streams.
+- The Social socket cap per account (8, the oldest displaced) and the
+  subscription bucket of `/social-rpc/v1/stream` stay in each process, and the
+  gateway sends one client address to one process for `/social-rpc`. For a client
+  on one network address the limits are then those of a single process. An
+  account that connects from several addresses can reach as many processes and
+  hold the limits in each; that is accepted, because the limits are per account,
+  accounts are free, and what bounds a process's sockets is
+  `WS_MAX_CONCURRENT_CONNECTIONS`. Processes do not announce socket claims to
+  each other: over a bus that may drop a message, a lost release would close a
+  live socket. A divided socket cap would refuse a person's own devices, and a
+  divided subscription burst would refuse a reconnecting client's streams.
 - Every `serve` keeps its own complete LiveKit occupancy reads at their cadence,
   because presence corrects missed room events from them
   ([World presence](2026-11-21-world-presence-counts-as-online.md)). The load on
@@ -130,13 +138,19 @@ and shared through the database, or kept per process with its cost stated.
 - **The disposable email domain list.** Kept per process: one fetch of a static
   file per hour per process.
 
-Still one fetch per process: Shop's DAPPS document and the two Credits goal
-documents (every 60 seconds each), and the content deny lists of `DENYLIST_URLS`
-(every 120 seconds). Sharing them needs somewhere to store what each fetched,
-which is its own decision: the flags service answers by the asking site, so
-Shop's and Social's `dapps` documents are not one row, the Credits documents are
-dropped when their source fails, and the remote content lists are deliberately
-kept out of `content.denylist`.
+- **The content deny lists (`DENYLIST_URLS`).** One process fetches each URL under
+  a lease, as it takes the lease and every 120 seconds, and stores the list in
+  `content.denylist_remote`; every process loads the stored lists every 30
+  seconds. Each URL gets one request per interval from the node. A process that
+  does not hold the lease hides a newly listed id up to 30 seconds later. A
+  process that starts before a URL has a stored list fetches it once for itself.
+  The lists stay out of the operator's `content.denylist`, and a URL is stored as
+  its SHA-256, because its query may carry a credential.
+- **Shop's DAPPS document and the two Credits goal documents.** Kept per process,
+  by decision: one fetch of each every 60 seconds per process. Sharing them would
+  have Shop and Credits read a row another area owns, an ownership edge this
+  saving does not justify. The flags service answers by the asking site, so
+  Shop's and Social's `dapps` documents are not one row.
 
 ## Next work
 
@@ -157,7 +171,8 @@ window holds more distinct pointers than a cap (`max_size`). That needs a spend
 of several keys in one statement and a count over keys, which the shared bucket
 does not have yet.
 
-The process count setting divides the limits listed above. The
-socket claims follow as a separate change, and so does a budget for subgraph
+The process count setting divides the limits listed above. A budget for subgraph
+reads follows as a separate change: no limit on them exists to divide, and a new one needs a measured request
+rate.
 reads: no limit on them exists to divide, and a new one needs a measured request
 rate.

@@ -327,8 +327,6 @@ export const GroupedWearableSchema = z.object({
   maxTransferredAt: z.string(),
   category: z.string(),
   itemType: z.string().optional(),
-  status: z.string().optional(),
-  unlockAt: z.number().optional(),
 });
 
 export const ImportableListingSchema = z.object({
@@ -585,8 +583,6 @@ export const ProfileWearableSchema = z.object({
   name: z.string(),
   rarity: z.string(),
   price: z.string().optional(),
-  status: z.string().optional(),
-  unlockAt: z.number().optional(),
 });
 
 export const ShopCouponSchema = z.object({
