@@ -250,12 +250,19 @@ impl MicrophonePublication {
     }
 
     /// Runs from `Drop`, outside the livekit runtime, so it only signals: the capture stops
-    /// feeding samples, and the task mutes, disables and unpublishes the track.
+    /// feeding samples, and the task mutes, disables and unpublishes the track. On web it also
+    /// tells the page to stop the browser mic.
     pub(crate) fn revoke(&self) {
         self.revoked.store(true, Ordering::SeqCst);
         let mut state = self.state.lock_ignore_poison();
         state.revoked = true;
         state.transmitting = false;
+        // On web this is a command to the page, which stops the browser source now, even while
+        // `publish_track` still waits. On native, muting a published track spawns on tokio.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(track) = &state.track {
+            mute_local_track(track, true);
+        }
         if state.stopped_at.is_none() && !state.draining {
             state.draining = true;
             self.drain.0.fetch_add(1, Ordering::SeqCst);
