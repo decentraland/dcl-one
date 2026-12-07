@@ -91,6 +91,7 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_STORAGE_TRUSTED_CIDRS` | empty | Client networks (such as scene-host egress) with a higher, bounded storage budget |
 | `GATEWAY_RESOLVERS` | resolv.conf | DNS servers |
 | `GATEWAY_STORAGE_ROOT` | empty | Content mount; API sets `STORAGE_X_ACCEL_BASE=/__protected_storage` |
+| `GATEWAY_MODE` | empty | Empty renders the full gateway; `scene-storage` renders only [scene storage](#scene-storage-mode). Any other value fails at startup |
 
 - Publish only port 8080; keep APIs and Sites private; terminate TLS before it.
 - Operator paths (`/admin`, `/server`, `/metabase`, telemetry admin, and an `admin` segment directly under an API mount or its `/v1` or `/api`, such as `/rpc/admin` or `/shop-api/v1/admin`, and the worlds `/worlds-content-server/gc` and `/reprocess-ab`) are gated on the normalized path; an allowed network does not authenticate.
@@ -121,3 +122,37 @@ Any other `/credits/...` path is taken as already prefixed: Stripe's
 URL from its realm base URL, so the realm hosts `worlds-content-server`,
 `realm-provider` and `realm-provider-ea` leave a path under `/comms-gatekeeper/`
 or `/cast-presenter-service/` unprefixed; no service of these hosts has such a path.
+
+## Scene storage mode
+
+With `GATEWAY_MODE=scene-storage` the image serves world storage to hosted scene
+pods and nothing else. The storage service is then reached over plain HTTP
+inside the cluster network. Only scene pods should reach port 8081; the network
+policies in the `dcl-one-infra` repository allow that.
+
+- Port 8081 answers any `Host`. It forwards `/values...`, `/players...` and
+  `/env...` (the scene SDK's storage paths) to `GATEWAY_APIS_UPSTREAMS` under
+  `/world-storage`, with the path and query as sent, so `%2F` and `%3F` in a key
+  reach the service. `x-original-path` is the path as sent. Every other path,
+  and a path with dot segments (`.`, `..`, `%2e`) or empty segments (`//`), gets 404.
+- The client is the TCP peer. Rate and connection limits, `X-Real-IP`,
+  `X-Forwarded-For` and `CF-Connecting-IP` use it; forwarded headers and
+  `GATEWAY_TRUSTED_PROXY_CIDRS` are ignored. `True-Client-IP`, `Forwarded`,
+  `X-Forwarded-Host` and `X-Catalyst-Admin-Gate` are removed.
+- Limits per client address: 100 requests a second (burst 400), of which writes
+  30 a second (burst 60), the public `/world-storage` budget; 16 connections with
+  a request in progress and 4 writes in flight, then 429. The server takes 256
+  requests in progress at once, then 429. Bodies are capped at 529,408 bytes, answered with
+  the service's JSON 413.
+- Timeouts: 10 s for request headers, the body and each write to the client,
+  15 s keep-alive, 5 s to connect to the APIs and 30 s for their answer.
+- Port 8080 serves only `/_gateway/healthz` (200) for liveness and readiness
+  probes; any other path is 404. Port 8081 has no health path.
+- The other settings keep their validation; `GATEWAY_SITES_UPSTREAMS` and the
+  rest of the public routing are not used.
+
+```sh
+docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,size=64m -p 8081:8081 -e GATEWAY_MODE=scene-storage \
+  quay.io/decentraland/dcl-one-gateway:main
+```

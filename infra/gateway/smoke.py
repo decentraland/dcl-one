@@ -94,10 +94,10 @@ def serve():
 
 
 def request(host, path, *, vhost="example.test", headers=None, method="GET", body=None,
-            include_headers=False):
+            include_headers=False, port=8080):
     # Stay below the real production rate budget, even when testing all aliases.
     time.sleep(0.04)
-    conn = http.client.HTTPConnection(host, 8080, timeout=10)
+    conn = http.client.HTTPConnection(host, port, timeout=10)
     conn.request(method, path, body=body, headers={"Host": vhost, **(headers or {})})
     response = conn.getresponse()
     result = response.status, response.read()
@@ -179,6 +179,35 @@ def wait_ready(host, path="/_gateway/healthz"):
     raise AssertionError(f"{host} did not become ready")
 
 
+def check_scene_storage(host):
+    """GATEWAY_MODE=scene-storage: the storage paths on 8081 as sent, the health check on 8080."""
+    import gateway
+    spoofed = {"X-Forwarded-For": "198.51.100.7", "X-Real-IP": "198.51.100.7", "True-Client-IP": "198.51.100.7",
+               "CF-Connecting-IP": "198.51.100.7", "Forwarded": "for=198.51.100.7",
+               "X-Forwarded-Host": "attacker.invalid", "X-Forwarded-Proto": "https"}
+    for path in ["/values/a%2Fb%3Fc?x=1", "/players/0xa/values/k", "/env/KEY"]:
+        status, body = request(host, path, vhost="attacker.invalid", headers=spoofed, port=8081)
+        assert status == 200, ("scene storage", path, status, body)
+        data = json.loads(body)
+        assert (data["upstream"], data["path"]) == ("apis", "/world-storage" + path), (path, data)
+        sent = data["headers"]
+        assert sent["x-original-path"] == path, (path, sent)
+        assert sent["x-real-ip"] == sent["x-forwarded-for"] == sent["cf-connecting-ip"] != "198.51.100.7", sent
+        assert (sent["host"], sent["x-forwarded-proto"]) == ("apis", "http"), sent
+        for name in ("true-client-ip", "forwarded", "x-forwarded-host", "x-catalyst-admin-gate"):
+            assert name not in sent, (name, sent)
+    for path in ["/", "/about", "/_gateway/healthz", "/world-storage/values/k", "/usage/world",
+                 "/values/../env", "/values/%2e%2E/env", "//values", "/values//k"]:
+        result = request(host, path, port=8081)
+        assert result[0] == 404, ("scene storage", path, result)
+    assert request(host, "/values/k")[0] == 404
+    too_large = gateway.STORAGE_BODY_CAP_BYTES + 1
+    for body in [b"x" * too_large, iter([b"x" * too_large])]:
+        status, answer = request(host, "/values/k", method="PUT", body=body, port=8081)
+        assert (status, json.loads(answer)) == (413, gateway.STORAGE_TOO_LARGE), (status, answer)
+    print("Scene storage mode forwards only the storage paths, as sent, with the peer as the client.", flush=True)
+
+
 def assert_budget(statuses, capacity):
     # The exact last admitted slot can vary at a worker/timer boundary.
     # Still require a useful initial allowance, its ceiling, and sustained 429s.
@@ -190,7 +219,7 @@ def assert_budget(statuses, capacity):
 def client(args):
     table = json.loads(Path(args.table).read_text())
     (public, admitted, untrusted, trusted, accel, storage_trusted, late, rate_public, rate_trusted,
-     rate_untrusted, rate_admitted) = args.targets
+     rate_untrusted, rate_admitted, scene_storage) = args.targets
     for host in args.targets:
         wait_ready(host)
 
@@ -328,6 +357,7 @@ def client(args):
     ]:
         status, answer = request(public, path, vhost=vhost, method="PUT", body=body)
         assert (status, json.loads(answer)) == (413, gateway.STORAGE_TOO_LARGE), (path, vhost, status, answer)
+    check_scene_storage(scene_storage)
     for path, host in [("/", "admin.example.test"), ("/admin/api/jobs", "gateway.example.test")]:
         assert request(public, path, vhost=host, headers=forged)[0] == 403
     for path, host in [("/pulse/x.data", "internal.example.test"),
@@ -491,6 +521,8 @@ def smoke(args):
                 ("rate-untrusted", {"GATEWAY_STORAGE_TRUSTED_CIDRS": "198.51.100.0/24"}),
                 ("rate-admitted", {"GATEWAY_TRUSTED_PROXY_CIDRS": fixture_ip + "/32",
                                    "GATEWAY_ADMIN_CIDRS": "198.51.100.0/24"}),
+                ("scene-storage", {"GATEWAY_MODE": "scene-storage",
+                                   "GATEWAY_TRUSTED_PROXY_CIDRS": fixture_ip + "/32"}),
             ]
             targets = []
             for name, extra in cases:
@@ -532,7 +564,7 @@ if __name__ == "__main__":
     parser.add_argument("--client", action="store_true")
     parser.add_argument("--unresolved")
     parser.add_argument("--table")
-    parser.add_argument("--targets", nargs=11)
+    parser.add_argument("--targets", nargs=12)
     parser.add_argument("--rate-fixture")
     parser.add_argument("--image", default="foundation-gateway:nix")
     parser.add_argument("--revision")
