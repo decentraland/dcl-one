@@ -34,9 +34,9 @@ The bake photographs the model, held still and with its textures at full size (n
 13 by 13 directions all around it (boimp's spherical grid), 128 by 128 texels each with 8 by 8
 samples per texel, framing a sphere around the model's bounds, and stores it in boimp's larger
 palette of 4096 entries with the depth per texel, built with palette weights that favour colour
-and coverage over normals and keep the coverage of merged entries, where the scene impostors
-keep boimp's own (`GRID_MODE`, `GRID_SIZE`, `TILE_SIZE`, `PALETTE_RMSE` and `PALETTE_WEIGHTS`
-in `crates/visuals/src/landscape_trees/bake.rs`). boimp trims the empty edges of each view. It runs
+and coverage over normals, equal to boimp's defaults (`GRID_MODE`, `GRID_SIZE`, `TILE_SIZE`,
+`PALETTE_RMSE` and `PALETTE_WEIGHTS` in `crates/visuals/src/landscape_trees/bake.rs`). boimp trims
+the empty edges of each view. It runs
 as a test in a renderer with no window, from `rendering/bevy-explorer/source` on a machine with a
 GPU:
 

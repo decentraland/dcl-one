@@ -31,16 +31,17 @@ pub(crate) const TILE_SIZE: u32 = 128;
 /// per texel): none, so every impostor takes it. In 256 entries Tree03's trunk takes its leaves'
 /// green.
 const PALETTE_RMSE: f32 = 0.0;
-/// How the palette weighs each channel: colour and coverage over normals, and a merged group keeps
-/// the share of its pixels that is covered. A tree's impostor is mostly leaf edges that the bake's
-/// samples leave partly covered, and boimp's own weights, which the scene impostors keep, merge
-/// them into opaque groups and flatten the crowns' colours.
+/// How the palette weighs each channel: colour and coverage over normals. A tree's impostor is
+/// mostly leaf edges that the bake's samples leave partly covered, and a lighter weight on
+/// coverage merges them into opaque groups and flattens the crowns' colours. These equal boimp's
+/// defaults and are stated here so that a change of those leaves the trees' files as they are.
 const PALETTE_WEIGHTS: PaletteWeights = PaletteWeights {
-    // R, G, B, alpha, roughness, metallic, normal x, normal y, depth
-    cut: [2.0, 2.0, 2.0, 4.0, 1.0, 1.0, 0.5, 0.5, 3.0],
-    // the cut's without depth
-    merge: [2.0, 2.0, 2.0, 4.0, 1.0, 1.0, 0.5, 0.5],
-    alpha_by_count: true,
+    rgb: 2.0,
+    alpha: 4.0,
+    roughness: 1.0,
+    metallic: 1.0,
+    normal: 0.5,
+    depth: 3.0,
 };
 /// Samples per texel along each axis.
 pub(crate) const MULTISAMPLE: u32 = 8;
