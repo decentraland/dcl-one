@@ -6,7 +6,7 @@
 // AssetList.tsx (infinite scroll)
 // Copyright 2020 Metaverse Holdings Ltd. Licensed under the Apache License, Version 2.0.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import { Button, EmptyState, GeneralGrid, GeneralMapPin, GeneralSearch, SearchBar, ShopCardSkeleton, ShopFilterBar, ShopLandFilters } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
@@ -171,8 +171,13 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   // commits a moment after its release, from an older render's closure, and must not undo what came since.
   const latestParams = useRef(params);
   latestParams.current = params;
-  // The URL the last slider release navigated to, while it may still take the next one's place in history.
-  const lastSliderUrl = useRef<string | null>(null);
+  // The history entry the last slider release created (by its router key), which the next release may replace.
+  // `pending` waits for the navigation to land, when the entry's key is known.
+  const location = useLocation();
+  const sliderEntry = useRef<{ key: string | null; pending: boolean }>({ key: null, pending: false });
+  useEffect(() => {
+    if (sliderEntry.current.pending) sliderEntry.current = { key: location.key, pending: false };
+  }, [location.key]);
 
   const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}, how: { slider?: boolean } = {}) => {
     const current = latestParams.current;
@@ -191,9 +196,10 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
       else q.set(k, v);
     }
     // A run of slider releases keeps one history entry: a release replaces the entry the previous one created while
-    // that entry is still the current URL. Back, or any other change, starts a new run.
-    const replace = !!how.slider && lastSliderUrl.current === current.toString();
-    lastSliderUrl.current = how.slider ? q.toString() : null;
+    // that entry is still the current one. Back (another entry, even with the same query) or any other change
+    // starts a new run.
+    const replace = !!how.slider && sliderEntry.current.key !== null && sliderEntry.current.key === location.key;
+    sliderEntry.current = { key: null, pending: !!how.slider };
     latestParams.current = q;
     setParams(q, { replace });
   };

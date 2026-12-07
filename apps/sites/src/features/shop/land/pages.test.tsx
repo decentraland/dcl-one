@@ -352,6 +352,40 @@ describe("/shop/lands", () => {
     expect(nftReads(client).at(-1)!.get("minPrice")).toBe("1");
   });
 
+  it("starts a new slider run after Back, even on an entry with the same query", async () => {
+    function QueryAndBack() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      return (
+        <>
+          <output aria-label="Current query">{search}</output>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    const client = stubClient({ "GET /shop-api/v1/nfts": nfts([]) });
+    render(
+      <ShopHarness session="web3" path="/shop/lands?minPrice=1" route="/shop/lands">
+        <LandsPage client={client} loadTiles={tiles} />
+        <QueryAndBack />
+      </ShopHarness>,
+    );
+    await screen.findByText("No LAND matches these filters");
+    const slider = screen.getByRole("slider", { name: "Minimum price" });
+    const release = (value: string) => {
+      fireEvent.change(slider, { target: { value } });
+      fireEvent.pointerUp(slider);
+    };
+    release("2");
+    release("1");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+    release("3");
+    expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=3");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByLabelText("Current query")).toHaveTextContent("minPrice=1"));
+  });
+
   it("checks a typed maximum against a minimum just set by the slider", async () => {
     const client = renderLands("web3", "/shop/lands", { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");
