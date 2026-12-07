@@ -236,7 +236,7 @@ export function updateHorizontalVelocity() {
   stunEnd = stunEndTime();
 
   if (horizontalResync) {
-    const move = resyncMove(prevActualVelocity, slope);
+    const move = resyncMove(prevActualVelocity, slope, slideVelocity());
     state.vx = move.x; state.vz = move.z;
     state.ax = state.vx * right.x + state.vz * right.z;
     state.az = state.vx * fwd.x + state.vz * fwd.z;
@@ -293,14 +293,17 @@ export function replyVelocity(
 // The move velocity the horizontal model goes on from after the engine took the move over (horizontalResync): the
 // horizontal velocity the avatar moved at, `actual`, less, on the steep face `slope`, the slide's part of it. The
 // vertical model takes the slide's speed from `actual.y` (resyncVertical, slideResync), and the reply adds its
-// horizontal velocity down the face again (slideVelocity), so the move keeps none of it. The slide's part is the
-// horizontal speed down the face that goes with `actual.y` along the face, up to what `actual` moves down the face.
-export function resyncMove(actual: Vector3, slope: Slope): HorizontalVelocity {
+// horizontal velocity down the face again, `slide` (slideVelocity), so the move keeps none of it. The slide's part is
+// the horizontal speed down the face that goes with `actual.y` along the face, up to what `actual` moves down the face.
+// The move keeps all of `actual` on the tick the avatar reaches the face, which it reached at the velocity of a reply in
+// the air, and when the reply sends no slide, as while an air jump holds the height.
+export function resyncMove(actual: Vector3, slope: Slope, slide: HorizontalVelocity): HorizontalVelocity {
   resynced.x = actual.x;
   resynced.z = actual.z;
   const n = slope.normal;
   const h = Math.hypot(n.x, n.z);
-  if (slope.angle > 0 && actual.y < 0 && h > 1e-6) {
+  const slides = slide.x !== 0 || slide.z !== 0;
+  if (slope.angle > 0 && !slope.entered && slides && actual.y < 0 && h > 1e-6) {
     const down = (actual.x * n.x + actual.z * n.z) / h;
     const slid = Math.min(down, -actual.y * n.y / h);
     if (slid > 0) {

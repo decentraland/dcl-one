@@ -1701,10 +1701,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   air. Each tick the slide takes the speed the avatar moved at short of what the
   reply moves it at, so a move up, down or along the face gives the slide no speed. When the
   engine takes the move over on a face, the slide goes on from the speed the avatar moved at
-  down the face and the move from the rest, so the reply that follows sends the slide once. A
-  fall that reaches the face carries its speed onto it, as does a slide that leaves a face and
-  reaches one again within 0.14 s (the coyote time), before the ground, a jump or the glider:
-  the speed keeps its size and turns down the face. After a longer fall the next face starts
+  down the face and the move from the rest, so the reply that follows sends the slide once. The
+  move goes on from all of it on the tick the avatar reaches the face, where the last reply came
+  from the air and sent no slide, and when the reply that follows sends no slide, as while an
+  air jump holds the height. A fall that reaches the face carries its speed onto it, as does a
+  slide that leaves a face and reaches one again within 0.14 s (the coyote time), before the
+  ground, a jump or the glider: the speed keeps its size and turns down the face. After a longer fall the next face starts
   from the fall speed, since the air move keeps none of the slide's horizontal speed.
   On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
   there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
