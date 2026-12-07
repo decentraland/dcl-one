@@ -95,7 +95,7 @@
     white-space: nowrap;
   }
 
-  @container (max-width: 479px) {
+  @container (max-width: 399px) {
     .label {
       position: absolute;
       width: 1px;
