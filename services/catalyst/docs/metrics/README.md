@@ -75,3 +75,46 @@ area pages. A typical availability alert reads these legacy series:
 
 Whether each is emitted, replaced or not applicable is stated in
 [content](content.md), [sync](sync.md) and [lambdas](lambdas.md).
+
+## Outbound Ethereum RPC usage
+
+The serve and index processes expose the shared JSON-RPC client's POST attempts
+(`dcl_rpc_posts_total`) and their individual members (`dcl_rpc_calls_total`).
+A POST with 100 block reads increments the former by one and the latter by
+100. A refused endpoint contributes zero. A send that fails after admission
+still counts. Provider invoices and calls through other HTTP clients require
+separate reconciliation.
+
+Rank callers over a day with:
+
+```promql
+sum by (component, network, purpose, method) (increase(dcl_rpc_calls_total[1d]))
+```
+
+The methods broken out are `eth_getBlockByNumber`, `eth_getLogs` and
+`eth_call`. Other method names share `other`. The market supervisor attributes
+a shared walk once to `shared_walk`. Individual projections, the LAND and
+credits walks, Content access validation and Builder publication checks have
+their own component labels. Calls without instrumentation at the caller use
+`unattributed` and `unknown`. Labels never contain addresses, URLs or params.
+
+Compare `purpose="event_timestamp"` (missing log times), `consistency_check`
+(window hash checks), `timestamp_search` (Content block lookup),
+`deployment_validation` and `publication_verification`. Remaining market
+reads use `index_walk`. Filter `attempt="repeat"` for explicit Content block
+retries, missing batch member fallbacks and narrowed log ranges. Other
+re-issued reads without a retry marker appear as initial attempts. Redirected
+POSTs have their own attempt label.
+
+Compare the RPC series with the following workload measures over the same
+processes and interval:
+
+- `increase(dcl_index_blocks_processed_total[1d])` counts the heights each market
+  projection committed, including replays. A shared window advances each
+  participating projection. Its physical requests enter the RPC counters once.
+- `dcl_index_backlog_blocks` gives the distance to the eligible target at
+  the start of the last market walk. Inspect its trend across active owners
+  to distinguish catching up from following the head.
+- `increase(dcl_content_deployment_access_checks_total[1d])` counts access
+  checks entered, including locally resolved checks. Divide Content RPC
+  members by that count for calls per check.

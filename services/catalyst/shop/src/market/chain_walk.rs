@@ -2406,6 +2406,7 @@ pub(crate) async fn commit_window(
         owner.check(&mut tx).await?;
     }
     tx.commit().await?;
+    dcl_http::jsonrpc::usage::committed(ix.indexer(), ix.chain_id(), header.number, expected.0);
     Ok(written)
 }
 
@@ -2434,6 +2435,7 @@ async fn walk(
     out.head = head;
     let stop = settings.stop_block(net);
     let target = target_block(safe_head, stop);
+    dcl_http::jsonrpc::usage::backlog(ix.indexer(), ix.chain_id(), target, cur.last_block);
     touch_once(
         pool,
         owner,
@@ -2501,7 +2503,8 @@ async fn walk(
         // branch between two equal reads at `to`, the end's hash names the
         // branch the logs came from, and the predecessor proves the window
         // extends the committed prefix.
-        let before = source.header(to).await?;
+        let before =
+            dcl_http::jsonrpc::usage::purpose("consistency_check", source.header(to)).await?;
         out.requests += before.requests;
         let window = source
             .window(next, to, &groups, &mut chunk)
@@ -2524,13 +2527,18 @@ async fn walk(
         };
         let predecessor = match expected.1.as_deref() {
             Some(_) => {
-                let p = source.header(casts::to_u64(expected.0)?).await?;
+                let p = dcl_http::jsonrpc::usage::purpose(
+                    "consistency_check",
+                    source.header(casts::to_u64(expected.0)?),
+                )
+                .await?;
                 out.requests += p.requests;
                 Some(p.value)
             }
             None => None,
         };
-        let after = source.header(to).await?;
+        let after =
+            dcl_http::jsonrpc::usage::purpose("consistency_check", source.header(to)).await?;
         out.requests += after.requests;
         anyhow::ensure!(
             before.value == after.value,

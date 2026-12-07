@@ -80,6 +80,7 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[
         crate::jobs::FAMILIES,
+        dcl_http::jsonrpc::usage::FAMILIES,
         crate::chain_index::portal::FAMILIES,
         crate::chain_index::graph::FAMILIES,
         crate::shop::market::SALES_REPAIR_METRICS,

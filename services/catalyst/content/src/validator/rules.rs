@@ -1028,6 +1028,7 @@ impl<E: ExternalCalls, B: BlockchainChecker> ContentValidator<'_, E, B> {
         deployment: &Deployment<'_>,
         deadline: tokio::time::Instant,
     ) -> ValidationResponse {
+        crate::series::ACCESS_CHECKS.handle([]).increment(1);
         if self.access_passed {
             return ValidationResponse::Ok;
         }

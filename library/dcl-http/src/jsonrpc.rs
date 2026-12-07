@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{Outbound, SendError, read_body_capped};
 
 mod blocks;
+pub mod usage;
 mod wire;
 
 pub use blocks::*;
@@ -24,6 +25,7 @@ pub struct Rpc<'a> {
     url: &'a str,
     timeout: Duration,
     body_cap: usize,
+    usage: Option<usage::Context>,
 }
 
 impl std::fmt::Debug for Rpc<'_> {
@@ -42,11 +44,17 @@ impl<'a> Rpc<'a> {
             url,
             timeout: DEFAULT_TIMEOUT,
             body_cap: DEFAULT_BODY_CAP,
+            usage: None,
         }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    pub fn with_usage(mut self, context: usage::Context) -> Self {
+        self.usage = Some(context);
         self
     }
 
@@ -61,7 +69,11 @@ impl<'a> Rpc<'a> {
             .post(self.url)
             .timeout(self.timeout)
             .json(body)
-            .send()
+            .send_observed(|method, hop| {
+                if method == reqwest::Method::POST {
+                    usage::record(self.usage, body, hop);
+                }
+            })
             .await
             .map_err(|e| match e {
                 SendError::Refused(m) => RpcError::Refused(m),

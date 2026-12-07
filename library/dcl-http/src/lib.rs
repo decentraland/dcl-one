@@ -928,7 +928,7 @@ impl Outbound {
     /// with the guard re-run on each. A body that cannot be cloned (a
     /// stream) is sent once and its redirect, if any, returned as is.
     pub async fn execute(&self, req: reqwest::Request) -> Result<reqwest::Response, SendError> {
-        self.execute_with_redirect_limit(req, self.max_redirects, false)
+        self.execute_with_redirect_limit(req, self.max_redirects, false, |_, _| {})
             .await
     }
 
@@ -937,6 +937,7 @@ impl Outbound {
         mut req: reqwest::Request,
         max_redirects: usize,
         fetch_redirects: bool,
+        mut on_send: impl FnMut(&reqwest::Method, usize),
     ) -> Result<reqwest::Response, SendError> {
         for hop in 0..=max_redirects {
             let client = if self.allow_private {
@@ -944,6 +945,7 @@ impl Outbound {
             } else {
                 self.client_for(req.url()).await?
             };
+            on_send(req.method(), hop);
             let resp = match req.try_clone() {
                 Some(copy) => client.execute(copy).await?,
                 None => return Ok(client.execute(req).await?),
@@ -1156,12 +1158,20 @@ impl GuardedRequest {
     }
 
     pub async fn send(self) -> Result<reqwest::Response, SendError> {
+        self.send_observed(|_, _| {}).await
+    }
+
+    async fn send_observed(
+        self,
+        on_send: impl FnMut(&reqwest::Method, usize),
+    ) -> Result<reqwest::Response, SendError> {
         let req = self.builder.build()?;
         self.outbound
             .execute_with_redirect_limit(
                 req,
                 self.max_redirects.unwrap_or(self.outbound.max_redirects),
                 self.fetch_redirects,
+                on_send,
             )
             .await
     }

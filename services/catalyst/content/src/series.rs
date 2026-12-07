@@ -75,6 +75,11 @@ pub(crate) const RATE_LIMITER_MAX_SIZE: GaugeFamily<1> = gauge(
     "Configured max size for deployment rate limiter cache",
     &["entity_type"],
 );
+pub(crate) const ACCESS_CHECKS: CounterFamily<0> = counter(
+    "dcl_content_deployment_access_checks_total",
+    "Deployment access checks entered, including checks resolved locally.",
+    &[],
+);
 pub(crate) const BLOCK_FETCH_RETRIES: CounterFamily<1> = counter(
     "dcl_block_fetch_retries_total",
     "Total retried block RPC reads during on-chain validation (per network)",
@@ -229,6 +234,7 @@ pub const FAMILIES: &[Descriptor] = &[
     RATE_LIMITED.descriptor,
     RATE_LIMITER_KEYS.descriptor,
     RATE_LIMITER_MAX_SIZE.descriptor,
+    ACCESS_CHECKS.descriptor,
     BLOCK_FETCH_RETRIES.descriptor,
     BLOOM_FILTER_CHECKS.descriptor,
     GC_RUNS.descriptor,

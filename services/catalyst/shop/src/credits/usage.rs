@@ -783,6 +783,16 @@ impl UsageIndex {
         ctx: Option<&JobContext>,
         fold_enabled: bool,
     ) -> anyhow::Result<PassOutcome> {
+        dcl_http::jsonrpc::usage::Context::index("credits_usage", self.settings.chain_id)
+            .scope(self.walk_usage(ctx, fold_enabled))
+            .await
+    }
+
+    async fn walk_usage(
+        &self,
+        ctx: Option<&JobContext>,
+        fold_enabled: bool,
+    ) -> anyhow::Result<PassOutcome> {
         let settings = &self.settings;
         let (Some(rpc_url), Some(contract)) =
             (settings.rpc_url.as_deref(), settings.contract.as_deref())

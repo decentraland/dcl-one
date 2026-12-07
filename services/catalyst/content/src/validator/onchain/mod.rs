@@ -270,7 +270,13 @@ async fn read_block(
     network: &'static str,
     tag: BlockTag,
 ) -> Result<BlockInfo, BlockError> {
-    let rpc = Rpc::new(http, url).with_timeout(BLOCK_READ_TIMEOUT);
+    let rpc = Rpc::new(http, url)
+        .with_usage(dcl_http::jsonrpc::usage::Context::new(
+            "content",
+            network,
+            "timestamp_search",
+        ))
+        .with_timeout(BLOCK_READ_TIMEOUT);
     let rpc = &rpc;
     let mut attempt = 0;
     // `after` always carries the jittered wait, overriding the helper's own
@@ -285,7 +291,7 @@ async fn read_block(
             let base = BLOCK_READ_BASE_MS << (attempt - 1);
             let wait = Duration::from_millis(base + rand::random::<u64>() % base);
             async move {
-                Ok(match rpc.block(tag).await {
+                Ok(match dcl_http::jsonrpc::usage::repeat(attempt > 1, rpc.block(tag)).await {
                     Err(e) if !last && transient(&e) => {
                         tracing::debug!(error = %e, ?tag, attempt, "block read failed, asking again");
                         crate::series::block_fetch_retried(network);
@@ -334,7 +340,13 @@ impl Chain {
     }
 
     fn rpc(&self) -> Rpc<'_> {
-        Rpc::new(&self.http, &self.url).with_timeout(RPC_TIMEOUT)
+        Rpc::new(&self.http, &self.url)
+            .with_usage(dcl_http::jsonrpc::usage::Context::new(
+                "content",
+                self.network,
+                "deployment_validation",
+            ))
+            .with_timeout(RPC_TIMEOUT)
     }
 
     async fn block_at(&self, timestamp: i64) -> Result<Option<BlockInfo>, ValidatorError> {
@@ -447,7 +459,10 @@ impl Chain {
                 .map(|((to, data), envelope)| async move {
                     match envelope {
                         Some(envelope) => self.call_answer(result_of(envelope)),
-                        None => self.call(*to, data, tag, None).await,
+                        None => {
+                            dcl_http::jsonrpc::usage::repeat(true, self.call(*to, data, tag, None))
+                                .await
+                        }
                     }
                 })
                 .collect();
@@ -487,7 +502,13 @@ impl Chain {
                 .map(|(a, envelope)| async move {
                     holds_code(match envelope {
                         Some(envelope) => result_of(envelope),
-                        None => self.rpc().call("eth_getCode", code_params(a)).await,
+                        None => {
+                            dcl_http::jsonrpc::usage::repeat(
+                                true,
+                                self.rpc().call("eth_getCode", code_params(a)),
+                            )
+                            .await
+                        }
                     })
                 })
                 .collect();

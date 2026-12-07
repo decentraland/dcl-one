@@ -2085,6 +2085,17 @@ fn replay_begun(state: &LandAuthzState, started: ReplayStart) -> anyhow::Result<
 /// budget, and when caught up fold and (within [`HEAD_LAG_BLOCKS`] of the
 /// confirmed head, with no `stop_block` holding the index short) publish.
 pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
+    let network = match state.settings.network.as_str() {
+        crate::chain_index::registries::NETWORK_MAINNET => "mainnet",
+        crate::chain_index::registries::NETWORK_SEPOLIA => "sepolia",
+        _ => "other",
+    };
+    dcl_http::jsonrpc::usage::Context::new("land_authz", network, "index_walk")
+        .scope(walk(state, ctx))
+        .await
+}
+
+async fn walk(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
     let settings = &state.settings;
     let Some(rpc_url) = settings.rpc_url.as_deref() else {
         bail!("ETH_RPC_URL is unset: the land-authz indexer has no log source");

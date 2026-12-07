@@ -3566,6 +3566,7 @@ dependencies = [
  "axum",
  "bytes",
  "chrono",
+ "dcl-metrics",
  "futures",
  "parking_lot",
  "reqwest 0.13.5",
