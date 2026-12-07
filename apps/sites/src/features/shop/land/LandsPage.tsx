@@ -175,8 +175,9 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
   // `pending` waits for the navigation to land, when the entry's key is known.
   const location = useLocation();
   const sliderEntry = useRef<{ key: string | null; pending: boolean }>({ key: null, pending: false });
+  // Any other move (Back, Forward, a link) ends the run, even onto the run's own entry.
   useEffect(() => {
-    if (sliderEntry.current.pending) sliderEntry.current = { key: location.key, pending: false };
+    sliderEntry.current = { key: sliderEntry.current.pending ? location.key : null, pending: false };
   }, [location.key]);
 
   const update = (patch: Partial<LandFilters>, extra: Record<string, string | null> = {}, how: { slider?: boolean } = {}) => {
