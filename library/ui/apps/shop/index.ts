@@ -15,10 +15,20 @@ export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
+  ShopLandFilters,
+  LAND_STATUS_LABEL,
+  PLAZA_DISTANCE_MAX,
+  PLAZA_DISTANCE_MIN,
+  type ShopLandCategory,
+  type ShopLandChange,
+  type ShopLandFilterValues,
+  type ShopLandFiltersProps,
+  type ShopLandStatus
+} from './ShopLandFilters'
+export {
   ShopCategoryFilter,
-  ShopCategoryActions,
   ShopCategoryButton,
-  ShopCategoryLink,
+  ShopCategoryLandsIcon,
   ShopFilterSection,
   ShopFilterSidebar,
   ShopRarityFilter
@@ -95,3 +105,5 @@ export {
   type StepRail,
   type StepRails
 } from './ShopPaymentMethodStep'
+// The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
+export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'

@@ -452,6 +452,7 @@ impl CheckError {
                 Some(super::trade_events::unreadable_reason(error))
             }
             Self::Database(_, error) => {
+                crate::db::read_scope::observe(&error);
                 tracing::error!(%error, "trades_mirror read failed");
                 None
             }
@@ -516,6 +517,7 @@ pub(super) fn not_ready_response(not_ready: NotReady) -> Response {
     match not_ready {
         NotReady::Refused(why) => unavailable(Source::TradesMirror, &why),
         NotReady::Database(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::error!(error = %e, "trades_mirror read failed");
             super::internal_server_error()
         }
@@ -1517,6 +1519,7 @@ fn number_param(pairs: &[(String, String)], key: &str) -> Result<Option<i64>, Re
 }
 
 fn market_error(e: sqlx::Error) -> Response {
+    crate::db::read_scope::observe(&e);
     tracing::error!(error = %e, "trades query failed");
     (
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,

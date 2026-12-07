@@ -13,6 +13,7 @@ import {
   type ExperienceCardProps,
   type JumpIn,
   type LiveEventCardProps,
+  type LivePlaceCardProps,
   type UpcomingEventCardProps,
   useEventsCopy,
 } from "@dcl/one-ui";
@@ -20,6 +21,7 @@ import {
 import { useAuth } from "@/data/lib/auth/context";
 import { siteUrl } from "@/data/lib/catalyst/bases";
 import type { JumpPlaceRecord } from "@/data/lib/catalyst/jump/jump";
+import { eventOccurrence } from "@/data/lib/catalyst/places/events";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import {
   calendarQuery,
@@ -68,6 +70,7 @@ import {
   placeShareUrl,
   placeTarget,
   readDayOffset,
+  GENESIS_PLAZA,
   relativeStart,
   TAB_PARAM,
   usersLabel,
@@ -203,47 +206,51 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   // One batched profile read per section, each asking only for wallets an earlier section did not.
   const creatorGroups = useMemo(
     () => [
-      creatorWallets(liveItems.map((item) => (item.kind === "event" ? item.event : item.place))),
+      creatorWallets(liveItems.map(({ event }) => event)),
       creatorWallets(detail.data ? [detail.data] : place.data ? [place.data] : []),
     ],
     [liveItems, detail.data, place.data],
   );
   const profiles = useCreatorProfiles(creatorGroups);
-  // Counted once both reads settled, so a client navigation never reports the empty first render.
-  // Genesis Plaza shown because nothing is live is not a live item.
-  const liveCount = liveItems.filter((item) => !(item.kind === "place" && item.fallback)).length;
-  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveCount, upcomingEvents.length, offset);
-  const liveCards: LiveEventCardProps[] = liveItems.map((item): LiveEventCardProps => {
-    if (item.kind === "event") {
-      const href = eventHref(item.event.id, search);
-      return {
-        id: item.event.id,
-        title: item.event.name ?? text("Untitled event"),
-        image: eventImage(item.event.image, pageOrigin),
-        href,
-        onOpen: open(href, item.event.id),
-        users: item.users,
-        usersLabel: item.users === undefined ? undefined : usersLabel(item.users, locale),
-        creator: eventCreator(item.event, profiles, locale),
-        live: true,
-        jumpIn: jumpIn(eventTarget(item.event)),
-      };
-    }
-    const target = placeTarget(item.place);
-    const href = placeHref(target, search);
+  // Count once both reads settle, so a client navigation never reports the empty first render.
+  useViewedOnce(sid, !live.isPending && !upcoming.isPending, liveItems.length, upcomingEvents.length, offset);
+  const liveCards: LiveEventCardProps[] = liveItems.map(({ event, users }) => {
+    const href = eventHref(event.id, search);
+    const { start } = eventOccurrence(event);
+    const startTime = start ? Date.parse(start) : NaN;
     return {
-      id: item.place.id,
-      title: item.place.title ?? text("Untitled place"),
-      image: item.place.image,
+      id: event.id,
+      title: event.name ?? text("Untitled event"),
+      image: eventImage(event.image, pageOrigin),
       href,
-      onOpen: open(href),
-      users: item.users,
-      usersLabel: usersLabel(item.users, locale),
-      creator: placeCreator(item.place, profiles, locale),
-      live: false,
-      jumpIn: jumpIn(target),
+      onOpen: open(href, event.id),
+      users,
+      usersLabel: users === undefined ? undefined : usersLabel(users, locale),
+      creator: eventCreator(event, profiles, locale),
+      time:
+        start && startTime <= now
+          ? { label: formatHomeStarted(locale, Math.floor((now - startTime) / 60_000)), dateTime: start }
+          : undefined,
+      jumpIn: jumpIn(eventTarget(event)),
     };
   });
+
+  // Genesis Plaza takes the rail whenever the settled live read shows nothing: no qualifying event, or the
+  // read failed. It waits for the first read to settle, so it never flashes before live events; it is not a live item.
+  const plazaTarget = placeTarget(GENESIS_PLAZA);
+  const plazaHref = placeHref(plazaTarget, search);
+  const fallbackCard: LivePlaceCardProps | undefined =
+    !live.isPending && !liveItems.length
+      ? {
+          id: GENESIS_PLAZA.id,
+          title: GENESIS_PLAZA.title ?? text("Untitled place"),
+          image: GENESIS_PLAZA.image,
+          href: plazaHref,
+          onOpen: open(plazaHref),
+          creator: placeCreator(GENESIS_PLAZA, profiles, locale),
+          jumpIn: jumpIn(plazaTarget),
+        }
+      : undefined;
 
   const upcomingCards: UpcomingEventCardProps[] = upcomingEvents.map((event) => {
     const href = eventHref(event.id, search);
@@ -339,7 +346,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         </>
       }
     >
-      <LiveNow cards={liveCards} />
+      <LiveNow cards={liveCards} fallback={fallbackCard} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
         sectionRef={calendarRef}

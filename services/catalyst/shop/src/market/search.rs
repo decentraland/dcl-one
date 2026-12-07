@@ -249,16 +249,19 @@ enum SeekFailure {
 
 impl SeekFailure {
     /// The failure behind `error`, by its type, never by its text.
+    /// A deadline in the query phase is the read request's cut, counted
+    /// ([`crate::db::read_scope`]): either the statement bound
+    /// (`limit_statement_to`) cancelled the query, or the client-side
+    /// deadline at the same instant fired first.
     fn of(error: anyhow::Error) -> Self {
-        let statement_timeout = |e: &sqlx::Error| {
-            e.as_database_error()
-                .is_some_and(|d| d.code().as_deref() == Some("57014"))
-        };
         if let Some(SeekDeadline(phase)) = error.downcast_ref() {
+            if *phase == Phase::Query {
+                crate::db::read_scope::count_cut();
+            }
             Self::Deadline(*phase)
         } else if error
             .downcast_ref::<sqlx::Error>()
-            .is_some_and(statement_timeout)
+            .is_some_and(crate::db::read_scope::observe)
         {
             // Only the exchange sets a statement timeout.
             Self::Deadline(Phase::Query)
@@ -512,7 +515,7 @@ async fn seek_ranked_page(
     // in the phase the task reached.
     let connected = Arc::new(AtomicBool::new(false));
     let in_query = Arc::clone(&connected);
-    let task = tokio::spawn(async move {
+    let task = crate::db::read_scope::spawn(async move {
         let _reader = reader;
         let mut connection = match tokio::time::timeout_at(deadline, state.pool.acquire()).await {
             Ok(Ok(connection)) => connection,

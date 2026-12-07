@@ -31,7 +31,8 @@ use sqlx::Row;
 
 use super::catalog::{
     Builder, FRAGMENT_SMART_WEARABLE_V1, FRAGMENT_WEARABLE_V1, FRAGMENT_WEARABLE_V2,
-    WEARABLE_ITEM_TYPES, escape_like, expand_urn_network_forms, unified_trades_cte, v3_minter_expr,
+    WEARABLE_ITEM_TYPES, escape_like, expand_urn_network_forms, push_item_id_filter,
+    push_item_ids_filter, unified_trades_cte, v3_minter_expr,
 };
 use super::catalogue::{self, Access, CatalogueRead, Purpose};
 use super::chain_walk::ChainNet;
@@ -721,7 +722,9 @@ const NESTED_LOOPS_OFF: &str = "SET LOCAL enable_nestloop = off";
 /// rows, so unnamed it is planned for its own arrays on every request. It
 /// runs with [`NESTED_LOOPS_OFF`], and the transaction's own value is put
 /// back after it, so the read's other statements plan as they would have,
-/// whatever the caller set.
+/// whatever the caller set. `conn` must be in a transaction: outside one,
+/// both settings last only for their own statement and the winners plan
+/// with nested loops on.
 async fn fetch_items(
     conn: &mut sqlx::PgConnection,
     (sql, args): (String, sqlx::postgres::PgArguments),
@@ -974,14 +977,10 @@ pub(crate) fn build_items_query_over(
         wheres.push(format!("items.contract_address = ANY({p})"));
     }
     if let Some(it) = &f.item_id {
-        let p = b.bind_string(it.clone());
-        wheres.push(format!("items.item_id::text = {p}"));
+        push_item_id_filter(&mut b, &mut wheres, it);
     }
     if !keyed && !f.ids.is_empty() {
-        let p = b.bind_strings(&f.ids);
-        wheres.push(format!(
-            "(items.contract_address || '-' || items.item_id::text) = ANY({p})"
-        ));
+        push_item_ids_filter(&mut b, &mut wheres, &f.ids);
     }
     if let Some(n) = f.network {
         let p = b.bind_string(n.db_name().to_string());
@@ -1311,7 +1310,10 @@ async fn run_items(
 
 /// [`run_items`] on `conn`. Where the open item orders decide the work
 /// ([`reads_winners`]), the winners are read first, once, on the same
-/// snapshot, clock and trades floor as the page and its total.
+/// snapshot, clock and trades floor as the page and its total. `conn` must
+/// be in a `REPEATABLE READ` transaction, as the catalogue read's is: the
+/// three statements share its snapshot, and [`fetch_items`]'s settings are
+/// transaction-local.
 #[allow(
     clippy::too_many_arguments,
     reason = "the read's connection, clock and trades floor, and the request"
@@ -1414,7 +1416,10 @@ pub async fn mana_usd_rate(state: &MarketplaceState) -> Result<ManaUsdRate, Resp
     let v = cached(state, Ttl::S60, "economy:mana_usd".into(), || async {
         let row = crate::mana::quote::newest_spot(&state.pool)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                crate::db::read_scope::observe(&e);
+                e.to_string()
+            })?;
         Ok(match row {
             Some((rate, taken_at)) => json!({ "rate": rate, "taken_at": taken_at }),
             None => json!({}),
@@ -2185,7 +2190,7 @@ mod tests {
         );
         assert!(!sql.contains("price_credits"), "{sql}");
         assert!(
-            sql.contains("items.item_id::text = $3"),
+            sql.contains("items.item_id = $3::numeric"),
             "the clock is $1, the trades floor $2: {sql}"
         );
         let (sql, _) = build_items_query(
@@ -2265,6 +2270,84 @@ mod tests {
         );
         assert_eq!(sql.matches("ILIKE").count(), 4, "{sql}");
         assert!(sql.contains("items.item_type = ANY("), "{sql}");
+    }
+
+    #[test]
+    fn item_id_and_ids_predicates_stay_sargable_and_pair_exact() {
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let query = |f: ItemFilters| {
+            build_items_query(&f, &ServedItems::mainnets(), None, None, now, None, true).0
+        };
+
+        for canonical in ["0", "7", &"9".repeat(78)] {
+            let sql = query(ItemFilters {
+                item_id: Some(canonical.into()),
+                ..Default::default()
+            });
+            assert!(sql.contains("items.item_id = $3::numeric"), "{sql}");
+            assert!(!sql.contains("items.item_id::text"), "{sql}");
+        }
+        for bad in ["", "00", "07", "-1", "abc", &"1".repeat(79)] {
+            let sql = query(ItemFilters {
+                item_id: Some(bad.into()),
+                ..Default::default()
+            });
+            let tail = &sql[sql.find("SELECT COUNT").unwrap()..];
+            assert!(tail.contains(" AND FALSE"), "{bad}: {tail}");
+            assert!(!tail.contains("items.item_id ="), "{bad}: {tail}");
+        }
+
+        let single_contract = query(ItemFilters {
+            ids: vec!["0xa-1".into(), "0xa-2".into()],
+            ..Default::default()
+        });
+        assert!(
+            single_contract.contains(
+                "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])"
+            ),
+            "{single_contract}"
+        );
+        assert!(
+            !single_contract.contains("unnest("),
+            "single contract needs no pair disambiguation: {single_contract}"
+        );
+
+        let single_item = query(ItemFilters {
+            ids: vec!["0xa-1".into(), "0xb-1".into()],
+            ..Default::default()
+        });
+        assert!(
+            single_item.contains(
+                "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])"
+            ),
+            "{single_item}"
+        );
+        assert!(
+            !single_item.contains("unnest("),
+            "single item_id needs no pair disambiguation: {single_item}"
+        );
+
+        let multi = query(ItemFilters {
+            ids: vec!["0xa-1".into(), "0xb-2".into(), "0xa-1".into()],
+            ..Default::default()
+        });
+        assert!(
+            !multi.contains("items.contract_address = ANY(")
+                && !multi.contains("items.item_id = ANY("),
+            "multi-contract multi-item avoids cartesian SAOP probes: {multi}"
+        );
+        assert!(
+            multi.contains("(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest($3::text[], $4::text[]) AS k(c, i))"),
+            "multi-contract multi-item rejects cross-pairs: {multi}"
+        );
+
+        let malformed = query(ItemFilters {
+            ids: vec!["0xa-00".into(), "no-num".into(), "-1".into(), "0xa-".into()],
+            ..Default::default()
+        });
+        assert!(malformed.contains(" AND FALSE"), "{malformed}");
     }
 
     fn item(id: &str, price: &str, on_sale: bool) -> Item {
@@ -2413,6 +2496,7 @@ mod tests {
     /// A keyed read (`ids=`) reads its items' orders per item: handing it the
     /// winners is the caller's bug, which a debug build stops on.
     #[test]
+    #[cfg(debug_assertions)]
     #[should_panic(expected = "a keyed read takes its items' orders per item")]
     fn a_keyed_read_is_never_handed_the_winners() {
         let pairs: Vec<(String, String)> = [
@@ -2632,5 +2716,224 @@ mod tests {
              follow-up is to drop NESTED_LOOPS_OFF from fetch_items after checking the dense and sparse \
              pages in METRICS.md, not to change this fixture until a plan nests again"
         );
+    }
+
+    /// The plans of the item and `ids` filters over a seeded catalogue: the
+    /// statement `build_items_query` emits against the same statement with
+    /// the filter it had before (`item_id::text`, the joined
+    /// `contract-item` text). It prints the shared buffers and the indexes
+    /// of each plan, with `items_contract_item_idx` and after dropping it,
+    /// and fails unless the emitted plan seeks the item in that index, and
+    /// in `items_pkey` without it, and returns the old statement's rows.
+    ///
+    /// Run it from `services/catalyst`, with `CATALYST_TEST_DATABASE_URL`
+    /// set as for `make catalyst-test`:
+    /// `cargo test -p catalyst-shop --lib -- --ignored --nocapture market::items::tests::item_filter_plans_benchmark`
+    #[tokio::test]
+    #[ignore = "benchmark"]
+    async fn item_filter_plans_benchmark() {
+        let Some(own) = crate::market::tests::support::OwnDb::create("items_item_bench").await
+        else {
+            return;
+        };
+        let pool = own.pool.clone();
+        // 6,150 collections of two items each, 6,000 on Polygon and 150 on
+        // Ethereum, in rows as wide as a catalogue item's.
+        sqlx::raw_sql(
+            "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, \
+                 is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+             SELECT CASE WHEN g <= 6000 THEN 'matic' ELSE 'ethereum' END, '0x' || lpad(to_hex(g), 40, '0'), \
+                    CASE WHEN g <= 6000 THEN 137 ELSE 1 END, 'Bench ' || g, '0x00000000000000000000000000000000000000aa', \
+                    '0x00000000000000000000000000000000000000aa', 'urn:bench:' || g, true, true, false, g, 0, 0, now() \
+             FROM generate_series(1, 6150) g; \
+             INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
+                 total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
+             SELECT CASE WHEN g <= 6000 THEN 'matic' ELSE 'ethereum' END, '0x' || lpad(to_hex(g), 40, '0'), i, \
+                    CASE WHEN g <= 6000 THEN 137 ELSE 1 END, 'wearable_v2', 'urn:bench:' || g || ':' || i, \
+                    '0x00000000000000000000000000000000000000aa', 'common', 0, 10, 10, 0, repeat(md5(g::text), 40), \
+                    'Item', 'hat', 2 * g + i, 0, 0, now() \
+             FROM generate_series(1, 6150) g CROSS JOIN generate_series(0, 1) i; \
+             ANALYZE shop.collections; ANALYZE shop.items",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .naive_utc();
+        let contract = |n: u32| format!("0x{n:040x}");
+        let id = |n: u32, item: u32| format!("{}-{item}", contract(n));
+        let ids = |list: &[String]| ItemFilters {
+            ids: list.to_vec(),
+            ..Default::default()
+        };
+        let any_form =
+            "items.contract_address = ANY($3) AND items.item_id = ANY($4::text[]::numeric[])";
+        let pair_form = "(items.contract_address, items.item_id) IN (SELECT k.c, k.i::numeric FROM unnest($3::text[], $4::text[]) AS k(c, i))";
+        // The `ids` filter before this change, its array bind as a literal.
+        let old_ids = |list: &[String]| {
+            format!(
+                "(items.contract_address || '-' || items.item_id::text) = ANY('{{{}}}'::text[])",
+                list.join(",")
+            )
+        };
+        let one_contract = [id(7, 0), id(7, 1)];
+        let pair = [id(7, 0), id(4242, 1)];
+        let ten: Vec<String> = (1..=10).map(|n| id(577 * n, n % 2)).collect();
+        // (case, filters, the emitted filter, the filter before, items found)
+        let cases = [
+            (
+                "contractAddress and itemId",
+                ItemFilters {
+                    contract_addresses: vec![contract(7)],
+                    item_id: Some("1".into()),
+                    ..Default::default()
+                },
+                "items.item_id = $4::numeric",
+                "items.item_id::text = $4".to_string(),
+                1,
+            ),
+            (
+                "ids, two items of one contract",
+                ids(&one_contract),
+                any_form,
+                old_ids(&one_contract),
+                2,
+            ),
+            (
+                "ids, two items of two contracts",
+                ids(&pair),
+                pair_form,
+                old_ids(&pair),
+                2,
+            ),
+            (
+                "ids, ten items of ten contracts",
+                ids(&ten),
+                pair_form,
+                old_ids(&ten),
+                10,
+            ),
+        ];
+        // The statement for `f`, or the one before this change when `old`
+        // names the filter it had.
+        let statement = |f: &ItemFilters, new: &str, old: Option<&str>| {
+            let (sql, args) =
+                build_items_query(f, &ServedItems::mainnets(), None, None, now, None, false);
+            assert!(sql.contains(new), "{sql}");
+            (old.map_or(sql.clone(), |old| sql.replace(new, old)), args)
+        };
+        // The second run's plan, the shared buffers of its top node (hit and
+        // read) and the `shop.items` indexes it scans.
+        async fn explain(
+            conn: &mut sqlx::PgConnection,
+            (sql, args): (String, sqlx::postgres::PgArguments),
+        ) -> (Vec<String>, u64, Vec<String>) {
+            let sql = format!("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) {sql}");
+            let mut lines: Vec<String> = Vec::new();
+            for _ in 0..2 {
+                lines = sqlx::query_scalar_with(sqlx::AssertSqlSafe(sql.clone()), args.clone())
+                    .fetch_all(&mut *conn)
+                    .await
+                    .unwrap();
+            }
+            let buffers = lines
+                .iter()
+                .take_while(|l| !l.starts_with("Planning"))
+                .find_map(|l| l.trim().strip_prefix("Buffers: shared "))
+                .map(|l| {
+                    l.split(',')
+                        .next()
+                        .unwrap_or_default()
+                        .split(' ')
+                        .filter_map(|t| t.strip_prefix("hit=").or(t.strip_prefix("read=")))
+                        .map(|n| n.parse::<u64>().unwrap())
+                        .sum()
+                })
+                .unwrap_or(0);
+            let mut indexes: Vec<String> = Vec::new();
+            for l in &lines {
+                let name = l
+                    .split_once(" using ")
+                    .or(l.split_once("Bitmap Index Scan on "))
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .filter(|n| n.starts_with("items_"));
+                if let Some(name) = name.filter(|n| !indexes.iter().any(|i| i == n)) {
+                    indexes.push(name.to_string());
+                }
+            }
+            (lines, buffers, indexes)
+        }
+        async fn found(
+            conn: &mut sqlx::PgConnection,
+            (sql, args): (String, sqlx::postgres::PgArguments),
+        ) -> Vec<String> {
+            sqlx::query_scalar_with(
+                sqlx::AssertSqlSafe(format!(
+                    "SELECT r.contract_address || '-' || r.item_id::text FROM ({sql}) r"
+                )),
+                args,
+            )
+            .fetch_all(conn)
+            .await
+            .unwrap()
+        }
+        // Whether the plan seeks the item in `index`.
+        let seeks_item = |plan: &[String], index: &str| {
+            plan.windows(2).any(|w| {
+                w[0].contains(index) && w[1].contains("Index Cond") && w[1].contains("item_id")
+            })
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        let mut indexed = Vec::new();
+        for (case, f, new, _, _) in &cases {
+            let (plan, buffers, indexes) = explain(&mut conn, statement(f, new, None)).await;
+            assert!(
+                seeks_item(&plan, "items_contract_item_idx"),
+                "{case}: {}",
+                plan.join("\n")
+            );
+            indexed.push((buffers, indexes));
+        }
+        sqlx::raw_sql("DROP INDEX shop.items_contract_item_idx")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        for ((case, f, new, old, items), (buffers, indexes)) in cases.iter().zip(indexed) {
+            let (old_plan, old_buffers, old_indexes) =
+                explain(&mut conn, statement(f, new, Some(old))).await;
+            let (plan, plain_buffers, plain_indexes) =
+                explain(&mut conn, statement(f, new, None)).await;
+            // The old statement's buffers over `new`, in tenths.
+            let ratio = |new: u64| {
+                let tenths = (old_buffers * 10 + new / 2) / new.max(1);
+                format!("{}.{}", tenths / 10, tenths % 10)
+            };
+            println!(
+                "{case}: old {old_buffers} buffers {old_indexes:?}; new {plain_buffers} buffers {plain_indexes:?}, ratio {}; \
+                 new with items_contract_item_idx {buffers} buffers {indexes:?}, ratio {}",
+                ratio(plain_buffers),
+                ratio(buffers),
+            );
+            assert!(
+                seeks_item(&plan, "items_pkey"),
+                "{case}: {}",
+                plan.join("\n")
+            );
+            assert!(
+                plain_buffers <= old_buffers,
+                "{case}: old plan\n{}",
+                old_plan.join("\n")
+            );
+            let rows = found(&mut conn, statement(f, new, None)).await;
+            assert_eq!(rows.len(), *items, "{case}");
+            assert_eq!(
+                rows,
+                found(&mut conn, statement(f, new, Some(old))).await,
+                "{case}"
+            );
+        }
+        drop(conn);
+        own.drop().await;
     }
 }
