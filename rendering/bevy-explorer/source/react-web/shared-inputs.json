@@ -3234,6 +3234,14 @@
       "path": "library/ui/apps/hud/assets/sidebar-rail",
       "entries": [
         {
+          "name": "LICENSE",
+          "kind": "regular"
+        },
+        {
+          "name": "NOTICE.md",
+          "kind": "regular"
+        },
+        {
           "name": "backpack-on.svg",
           "kind": "regular"
         },
@@ -3311,10 +3319,6 @@
         },
         {
           "name": "map.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "me-backpack.svg",
           "kind": "regular"
         },
         {
@@ -15889,7 +15893,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.module.css",
-      "sha256": "3a7a1ef42068b1ce0a6add8fd833098966f4ef33ddffd00d8be6060abd84655f"
+      "sha256": "35ba438a6444914376f5eaf63d73f85b52d5c97681ec21d8f3de7563ab056143"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
@@ -16141,7 +16145,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "881d4fc6949f7526fe1798e46787c653f9100fe94540253b8f6c9cb8430ddfeb"
+      "sha256": "83e3c24e020df77ca7f395fa6c11f2f3b4cb4404a6da495258c20604cc3b3318"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -16421,7 +16425,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "e658673628cc602d7852f871c9f7ecd460492f761f20cfb141af4bfc723f96d4"
+      "sha256": "328877a9e48b1c4cef2f4fe00233804b9a4b8aa955179342decce4cbf809af48"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",

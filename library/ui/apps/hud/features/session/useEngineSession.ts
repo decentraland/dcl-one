@@ -2448,17 +2448,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setEmotes(msg.emotes)
           break
         case 'skyTime': {
-          // read before the engine applied what this menu just sent
+          // read before the engine applied what the footer just sent
           if (Date.now() - skyboxSentAt.current < SKYBOX_SETTLE_MS) break
           const { hours, locked, speed, followsClock } = msg.state
           setSkyboxSceneLocked(locked)
           setSkyboxProgressingState(speed !== 0)
           if (speed !== 0) skyboxDaySpeed.current = speed
-          // The menu shows the time the sky shows, except an hour the player dragged a stopped
+          // The footer shows the time the sky shows, except an hour the player dragged a stopped
           // clock to: the sky is still on its way there.
           const playersClock = followsClock && speed === 0 && !locked
           if (!playersClock) skyboxDragged.current = false
-          if (!skyboxDragged.current) setSkyboxHoursState(hours)
+          // to the minute, as the footer shows it: a report within the same minute renders nothing
+          if (!skyboxDragged.current) setSkyboxHoursState(Math.round(hours * 60) / 60)
           break
         }
         case 'mic':

@@ -262,7 +262,7 @@
   --rail-bg: rgba(0, 0, 0, 0.7); /* a navigation button's circle */
   --rail-divider: var(--dcl-transparencies-white-20);
   --rail-tag: #727272; /* the #tag after the player's name in the Me panel */
-  --rail-rule: #7e7e7e; /* the hairline between the Me panel's groups; the shared MenuDivider copies this value */
+  --rail-rule: #7e7e7e; /* the minimap divider above the time row; the shared MenuDivider copies this value */
   --rail-panel-left: 66px; /* where a panel beside the navigation column starts */
   --shadow-rail-panel: 0 6px 4px rgba(0, 0, 0, 0.25); /* the Nearby Voice and Volume popovers */
   --shadow-rail-panel-wide: 0 6px 8px rgba(0, 0, 0, 0.25); /* the Notifications panel */

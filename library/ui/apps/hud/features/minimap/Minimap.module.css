@@ -20,6 +20,8 @@
   --minimap-stats-gap: 22.5px;
   --minimap-map: 240px;
   --minimap-map-h: 238px;
+  /* Unity's 92% black, blended in linear space, lets about a quarter of a bright scene through */
+  --minimap-surface: rgba(0, 0, 0, 0.74);
 
   position: fixed;
   /* Offsets are reference px too: the transform scales the box, not its place. */
@@ -49,8 +51,7 @@
   inset: 0;
   z-index: -1;
   border-radius: var(--r-md);
-  /* Unity's 92% black, blended in linear space, lets about a quarter of a bright scene through */
-  background: rgba(0, 0, 0, 0.74);
+  background: var(--minimap-surface);
 }
 
 /* Camera style — the engine renders the map behind the page, in the square inside the map's
@@ -73,6 +74,18 @@
     var(--hole-right) var(--hole-top),
     var(--hole-left) var(--hole-top)
   );
+}
+
+/* The hole is square-cornered and the map's corners are rounded: the surface's colour fills the
+   hole's corners outside the map, a ring of shadow around the map clipped to the hole. */
+.cutoutRoot .surface::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-minimap);
+  box-shadow: 0 0 0 var(--r-minimap) var(--minimap-surface);
+  clip-path: inset(0);
+  pointer-events: none;
 }
 
 /* ---- header row: collapse, place name, actions ---- */
