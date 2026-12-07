@@ -2235,10 +2235,29 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
 
     // A failed authority read must not turn a valid image into an absent setting
     // and then commit the publication. Keep the lock held through that assertion.
-    sqlx::query("SET statement_timeout = '100ms'")
-        .execute(&f.pool)
+    // The caller's shorter budget is its connection's own: outside a read
+    // scope the pool resets a session-level `SET` each time it hands the
+    // connection out, so this caller's pool of one connects with 100 ms.
+    let short = fixture_on_pool(
+        crate::db::connect_pool(
+            &database.url,
+            &crate::db::PoolSettings {
+                max_connections: 1,
+                statement_timeout_ms: 100,
+                ..Default::default()
+            },
+        )
         .await
-        .unwrap();
+        .unwrap(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    short.storage.denylist().bind_authority(short.pool.clone());
+    assert_eq!(store_png(&short).await, thumb);
     let writer = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with((*f.pool.connect_options()).clone())
@@ -2261,7 +2280,7 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         deploy(
-            &f,
+            &short,
             &failed_world,
             &owner,
             &entity_id,
@@ -2281,7 +2300,7 @@ async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_fa
             .is_none()
     );
     let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
-        .fetch_one(&f.pool)
+        .fetch_one(&short.pool)
         .await
         .unwrap();
     assert_eq!(timeout, "100ms");
