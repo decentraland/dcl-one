@@ -2,7 +2,7 @@
 // source=components/Button/Button.tsx
 // component=Button
 // contract=1
-// states=icon-start#15721:321,icon-end#15721:642,icon-start-swap#15721:963,icon-end-swap#15721:1284,price#18230:241,price-icon#18230:482
+// states=icon-start#15721:321,icon-end#15721:642,icon-start-swap#15721:963,icon-end-swap#15721:1284
 import figma from 'figma'
 const instance = figma.selectedInstance
 const property0 = instance.getEnum('variant', {
@@ -32,9 +32,8 @@ const state = instance.getEnum('state', {
   loading: ' loading'
 })
 const label = instance.getString('label#15721:0')
-const price = instance.getBoolean('show-price#18230:0', { true: ' price={price}', false: '' })
 export default {
-  example: figma.tsx`<Button${property0}${property1}${property2}${state} label="${label}"${price} />`,
+  example: figma.tsx`<Button${property0}${property1}${property2}${state} label="${label}" />`,
   imports: ["import { Button } from '@dcl/one-ui'"],
   id: 'Button',
   metadata: { nestable: true }

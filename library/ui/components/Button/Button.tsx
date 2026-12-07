@@ -91,7 +91,6 @@ type DefaultLook = (
       trailingIcon?: never
       startIcon?: never
       endIcon?: never
-      price?: never
     }
 ) & {
   appearance?: 'default'
@@ -103,10 +102,6 @@ type DefaultLook = (
   trailingIcon?: ReactNode
   startIcon?: ReactNode
   endIcon?: ReactNode
-  /** An inline price. When an icon supplies the unit, include it in the accessible label. */
-  price?:
-    | { label: string; icon: ReactNode; accessibleLabel: string }
-    | { label: string; icon?: undefined; accessibleLabel?: string }
   forceState?: 'hover' | 'pressed' | 'focus'
   contentLayout?: 'intrinsic' | 'fill'
 } & ({ iconOnly?: false } | ({ iconOnly: true } & AccessibleName)) &
@@ -303,7 +298,6 @@ function DefaultButton(props: DefaultProps) {
     trailingIcon,
     startIcon,
     endIcon,
-    price,
     iconOnly = false,
     round,
     iconSize,
@@ -315,7 +309,6 @@ function DefaultButton(props: DefaultProps) {
   } = props
   const layout = contentLayout === 'fill' ? 'fill' : 'intrinsic'
   const compact = iconOnly || variant === 'iconOnly'
-  const priceAccessibleLabel = price?.accessibleLabel?.trim()
   const unavailable =
     disabled || loading || native['aria-disabled'] === true || native['aria-disabled'] === 'true'
   const classes = [styles.root, className].filter(Boolean).join(' ')
@@ -342,22 +335,6 @@ function DefaultButton(props: DefaultProps) {
         <span className={styles.label} data-button-label>
           {children === undefined ? label : children}
         </span>
-        {!compact && price?.label.trim() ? (
-          <>
-            {' '}
-            <span className={styles.price}>
-              {price.icon != null && (
-                <span className={styles.priceIcon} aria-hidden="true">
-                  {price.icon}
-                </span>
-              )}
-              <span aria-hidden={Boolean(priceAccessibleLabel) || undefined}>{price.label}</span>
-              {priceAccessibleLabel ? (
-                <span className={styles.priceAccessibleLabel}>{priceAccessibleLabel}</span>
-              ) : null}
-            </span>
-          </>
-        ) : null}
         {(trailingIcon ?? endIcon) != null && (
           <span className={styles.icon} aria-hidden="true">
             {trailingIcon ?? endIcon}

@@ -20,3 +20,12 @@ export function seesMana({ flag, wallet }: { flag: boolean; wallet: ShopWalletKi
 export function seesSplit({ flag, split, wallet }: { flag: boolean; split: boolean; wallet: ShopWalletKind | null }): boolean {
   return split && seesMana({ flag, wallet })
 }
+
+/**
+ * Paying a cart with Credits and MANA together: to a buyer shown the one-item split (`seesSplit`), and only while
+ * `dapps-shop-credits-mana-cart-split` is on (`cart`). The HUD must also take the cart's parts by their receipts; that is
+ * the request's to say, not the buyer's.
+ */
+export function seesCartSplit({ flag, split, cart, wallet }: { flag: boolean; split: boolean; cart: boolean; wallet: ShopWalletKind | null }): boolean {
+  return cart && seesSplit({ flag, split, wallet })
+}

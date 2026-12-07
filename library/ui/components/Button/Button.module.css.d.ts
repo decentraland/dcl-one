@@ -5,9 +5,6 @@ declare const styles: {
   readonly hudHeader: string
   readonly content: string
   readonly label: string
-  readonly price: string
-  readonly priceAccessibleLabel: string
-  readonly priceIcon: string
   readonly icon: string
   readonly spinner: string
 }

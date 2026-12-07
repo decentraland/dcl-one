@@ -9,7 +9,6 @@ import { CATEGORIES, subCategoryLabel } from '../../../shop/discovery/lib/catego
 import {
   PRICE_SLIDER_MAX,
   PRICE_SLIDER_STEPS,
-  priceToSliderPct,
   priceToSliderPos,
   sliderPosToPrice
 } from '../../../shop/discovery/lib/price-slider'
@@ -18,6 +17,7 @@ import { RARITIES, rarityLabel } from '../../../shop/discovery/lib/rarity'
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
 import { Tooltip } from '../../components/Tooltip/Tooltip'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
+import { ShopPriceRange } from './ShopPriceRange'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
 import styles from './ShopCatalogueFilters.module.css'
 
@@ -212,9 +212,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
       : status === 'not_for_sale'
         ? t('filter.notForSale')
         : ''
-  const minPct = priceToSliderPct(sliderMin)
-  const maxPct = priceToSliderPct(sliderMax)
-
   return (
     <div className={styles.filters}>
       <ShopFilterSection
@@ -248,92 +245,54 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             summary={priceSummary}
             desktopStatic
           >
-            <div className={styles.filter_prices}>
-              <label>
-                <span>{t('assets.min')}</span>
-                <span className={styles.filter_pricebox}>
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    aria-label={t('assets.minPriceAria')}
-                    placeholder="0"
-                    value={drag.min !== undefined ? minText(drag.min) : priceMin}
-                    onChange={(e) => props.onPriceMin(e.target.value)}
-                  />
-                </span>
-              </label>
-              <span className={styles.filter_to}>{t('assets.priceTo')}</span>
-              <label>
-                <span>{t('assets.max')}</span>
-                <span className={styles.filter_pricebox}>
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    aria-label={t('assets.maxPriceAria')}
-                    placeholder="0"
-                    value={drag.max !== undefined ? maxText(drag.max) : priceMax}
-                    onChange={(e) => props.onPriceMax(e.target.value)}
-                  />
-                </span>
-              </label>
-            </div>
-            <div
-              className={styles.filter_slider}
-              style={{
-                ['--min-pct' as string]: `${minPct}%`,
-                ['--max-pct' as string]: `${maxPct}%`
+            <ShopPriceRange
+              min={{
+                label: t('assets.min'),
+                'aria-label': t('assets.minPriceAria'),
+                value: drag.min !== undefined ? minText(drag.min) : priceMin,
+                onChange: props.onPriceMin
               }}
-            >
-              <span className={styles.filter_track} aria-hidden="true" />
-              <span className={styles.filter_fill} aria-hidden="true" />
-              <input
-                type="range"
-                min={0}
-                max={PRICE_SLIDER_STEPS}
-                value={priceToSliderPos(sliderMin)}
-                aria-label={t('assets.minPriceSliderAria')}
-                aria-valuetext={sliderMin.toLocaleString('en-US')}
-                data-on-top={minPct >= 50 || undefined}
-                onChange={(e) =>
-                  setDrag((d) => ({
-                    ...d,
-                    min: Math.min(sliderPosToPrice(Number(e.target.value)), d.max ?? committedMax)
-                  }))
-                }
-                onPointerUp={commitSlide}
-                onKeyUp={commitSlide}
-                onBlur={commitSlide}
-              />
-              <input
-                type="range"
-                min={0}
-                max={PRICE_SLIDER_STEPS}
-                value={priceToSliderPos(sliderMax)}
-                aria-label={t('assets.maxPriceSliderAria')}
-                aria-valuetext={sliderMax.toLocaleString('en-US')}
-                onChange={(e) =>
-                  setDrag((d) => ({
-                    ...d,
-                    max: Math.max(sliderPosToPrice(Number(e.target.value)), d.min ?? committedMin)
-                  }))
-                }
-                onPointerUp={commitSlide}
-                onKeyUp={commitSlide}
-                onBlur={commitSlide}
-              />
-            </div>
-            <div className={styles.filter_range}>
-              <span>
-                <Icon name="credits" size={16} />
-                {sliderMin.toLocaleString('en-US')}
-              </span>
-              <span>
-                <Icon name="credits" size={16} />
-                {sliderMax.toLocaleString('en-US')}
-              </span>
-            </div>
+              max={{
+                label: t('assets.max'),
+                'aria-label': t('assets.maxPriceAria'),
+                value: drag.max !== undefined ? maxText(drag.max) : priceMax,
+                onChange: props.onPriceMax
+              }}
+              to={t('assets.priceTo')}
+              slider={{
+                low: priceToSliderPos(sliderMin),
+                high: priceToSliderPos(sliderMax),
+                max: PRICE_SLIDER_STEPS,
+                lowLabel: t('assets.minPriceSliderAria'),
+                highLabel: t('assets.maxPriceSliderAria'),
+                lowValueText: sliderMin.toLocaleString('en-US'),
+                highValueText: sliderMax.toLocaleString('en-US'),
+                // A handle that reaches the other one takes its exact price: a typed bound can fall between two
+                // steps of the slider, and rounding it to a step would filter on a price nobody chose.
+                onChange: (handle, position) =>
+                  setDrag((d) => {
+                    if (handle === 'low') {
+                      const ceiling = d.max ?? committedMax
+                      const price = position >= priceToSliderPos(ceiling) ? ceiling : sliderPosToPrice(position)
+                      return { ...d, min: Math.min(price, ceiling) }
+                    }
+                    const floor = d.min ?? committedMin
+                    const price = position <= priceToSliderPos(floor) ? floor : sliderPosToPrice(position)
+                    return { ...d, max: Math.max(price, floor) }
+                  }),
+                onCommit: commitSlide
+              }}
+              ends={[
+                <>
+                  <Icon name="credits" size={16} />
+                  {sliderMin.toLocaleString('en-US')}
+                </>,
+                <>
+                  <Icon name="credits" size={16} />
+                  {sliderMax.toLocaleString('en-US')}
+                </>
+              ]}
+            />
           </ShopFilterSection>
 
           <hr className={styles.filter_divider} />

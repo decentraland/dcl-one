@@ -1,5 +1,5 @@
 use bevy::ecs::system::RunSystemOnce;
-use common::structs::ServerConfiguration;
+use common::{runtime_analytics::LoadingEvent, structs::ServerConfiguration};
 use comms::SetCurrentScene;
 
 use super::*;
@@ -29,6 +29,7 @@ fn setup_lifecycle(world: &mut World) {
     world.init_resource::<LiveScenes>();
     world.init_resource::<RequiredScenes>();
     world.init_resource::<Events<LoadSceneEvent>>();
+    world.init_resource::<Events<RuntimeAnalytics>>();
     world.init_resource::<CurrentImposterScene>();
     world.init_resource::<PreviewMode>();
     world.init_resource::<CurrentSceneLoading>();
@@ -1084,7 +1085,8 @@ fn realm_app_taking_changes() -> (App, Entity) {
     use ipfs::{world_access::WorldCommsSecret, ChangeRealmEvent, IpfsResource, ServerAbout};
 
     let (mut app, player) = realm_app(RealmInitialLocation::None);
-    app.add_event::<ChangeRealmEvent>()
+    app.add_event::<LoadingEvent>()
+        .add_event::<ChangeRealmEvent>()
         .add_event::<PrintConsoleLine>()
         .init_resource::<WorldCommsSecret>()
         .add_systems(Update, ipfs::change_realm);

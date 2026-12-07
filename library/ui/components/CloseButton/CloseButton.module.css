@@ -2,8 +2,7 @@
 /* Figma `CloseCTA` (Property 1=Default|Hover): 46px, radius 12px, black, white at 10% on hover, a
  * 16.6px pearl cross. Figma `Close Button` (style=filled|plain, state=default|hover): filled is
  * 40px, radius 10px, black at 40% (20% on hover) with the 32px close icon; plain is 32px, radius
- * 8px, no background (white at 20% on hover) with the 24px thin close icon. Compact and rounded
- * variants keep the visible Figma dimensions while providing a larger clickable area. */
+ * 8px, no background (white at 20% on hover) with the 24px thin close icon. */
 @layer dcl.components {
   .root {
     position: relative;
@@ -43,67 +42,20 @@
     background: transparent;
   }
 
-  .root[data-variant='subtle'],
-  .root[data-variant='subtle-sm'] {
-    border-radius: var(--dcl-radius-xs);
-    background: var(--dcl-transparencies-white-10);
-  }
-
-  .root[data-variant='subtle'] {
-    width: 24px;
-    height: 24px;
-  }
-
-  .root[data-variant='subtle-sm'] {
-    width: 16px;
-    height: 16px;
-  }
-
-  .root[data-variant='filled-sm'] {
-    width: 30px;
-    height: 30px;
-    border-radius: var(--dcl-radius-sm);
-    background: var(--dcl-transparencies-black-40);
-  }
-
-  .root[data-variant^='rounded-'] {
-    width: var(--close-button-size);
-    height: var(--close-button-size);
-    border-radius: var(--dcl-radius-full);
-    background: color-mix(in srgb, var(--dcl-neutrals-white) 5%, transparent);
-  }
-
-  .root[data-variant='rounded-lg'] {
-    --close-button-size: 40px;
-  }
-
-  .root[data-variant='rounded-md'] {
-    --close-button-size: 32px;
-  }
-
-  .root[data-variant='rounded-sm'] {
-    --close-button-size: 24px;
-  }
-
-  .root[data-variant='rounded-xs'] {
-    --close-button-size: 16px;
-  }
-
   .icon {
     flex: none;
   }
 
   @media (hover: hover) {
-    .root[data-variant='solid']:hover:not(:disabled),
-    .root[data-variant^='rounded-']:hover:not(:disabled) {
+    .root[data-variant='solid']:hover:not(:disabled) {
       background: var(--dcl-transparencies-white-10);
     }
 
-    .root:is([data-variant='filled'], [data-variant='filled-sm']):hover:not(:disabled) {
+    .root[data-variant='filled']:hover:not(:disabled) {
       background: var(--dcl-transparencies-black-20);
     }
 
-    .root:is([data-variant='plain'], [data-variant='subtle'], [data-variant='subtle-sm']):hover:not(:disabled) {
+    .root[data-variant='plain']:hover:not(:disabled) {
       background: var(--dcl-transparencies-white-20);
     }
   }
@@ -119,23 +71,16 @@
     cursor: not-allowed;
   }
 
-  /* The target can be larger than the visible control. */
-  .root::after {
-    position: absolute;
-    inset: 50% auto auto 50%;
-    width: var(--close-button-target-size, 0);
-    height: var(--close-button-target-size, 0);
-    transform: translate(-50%, -50%);
-    content: '';
-  }
-
-  .root:is([data-variant='subtle-sm'], [data-variant='rounded-xs']) {
-    --close-button-target-size: 24px;
-  }
-
+  /* A finger gets a 44px target around the smaller looks; the look keeps its size. */
   @media (pointer: coarse) {
-    .root:not([data-variant='solid']) {
-      --close-button-target-size: 44px;
+    .root[data-variant='filled']::after,
+    .root[data-variant='plain']::after {
+      position: absolute;
+      inset: 50% auto auto 50%;
+      width: 44px;
+      height: 44px;
+      transform: translate(-50%, -50%);
+      content: '';
     }
   }
 

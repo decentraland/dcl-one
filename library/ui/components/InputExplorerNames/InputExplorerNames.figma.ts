@@ -2,7 +2,6 @@
 // source=components/InputExplorerNames/InputExplorerNames.tsx
 // component=InputExplorerNames
 // contract=1
-// states=prefix-text#18318:205
 import figma from 'figma'
 const instance = figma.selectedInstance
 const mode = instance.getEnum('state', {
@@ -21,10 +20,8 @@ const password = instance.getEnum('type', {
   'password-shown': ' type="password" allowPasswordReveal'
 })
 
-const prefix = instance.getBoolean('prefix#18318:164', { true: ' prefixText={prefixText}', false: '' })
-
 export default {
-  example: figma.tsx`<InputExplorerNames label={label} value={value} onChange={onChange}${mode}${password}${prefix} />`,
+  example: figma.tsx`<InputExplorerNames label={label} value={value} onChange={onChange}${mode}${password} />`,
   imports: ["import { InputExplorerNames } from '@dcl/one-ui'"],
   id: 'InputExplorerNames',
   metadata: { nestable: true }

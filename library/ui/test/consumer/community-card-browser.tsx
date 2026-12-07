@@ -1,21 +1,59 @@
-import { CommunityCard } from '@dcl/one-ui'
-import { createRoot } from 'react-dom/client'
+import '@fontsource-variable/inter'
 import '../../foundations/foundations.css'
+import { createRoot } from 'react-dom/client'
+import { Button, CommunityCard } from '../../index'
+import { ProfileCommunities } from '../../apps/sites/profile/ProfileCommunities'
 
+const params = new URLSearchParams(location.search)
+const privacy = params.has('private') ? 'private' : 'public'
 const description =
-  'Community description for members who explore live events, build new places and share ideas. The whole description remains available when the card shows an excerpt. Explore all activities in the community. See upcoming events and more experiences.'
-const details = { ownerName: 'Ada', membersLabel: '100 members' }
+  'People build together and share what they learn. There are workshops, pictures and events for every new member.'
+const status = document.createElement('output')
+document.body.append(status)
 
 createRoot(document.getElementById('root')!).render(
-  <main style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-    <div id="narrow" style={{ width: 280 }}>
-      <CommunityCard {...details} name="Narrow card" href="#narrow" description={description} />
-    </div>
-    <div id="wide" style={{ width: 400 }}>
-      <CommunityCard {...details} name="Wide card" href="#wide" description={description} />
-    </div>
-    <div id="empty" style={{ width: 280 }}>
-      <CommunityCard {...details} name="No description card" href="#empty" description="   " />
-    </div>
+  <main style={{ width: 280 }}>
+    {params.has('sites') ? (
+      <ProfileCommunities
+        own={params.has('joined')}
+        communities={[
+          {
+            id: 'builders',
+            picture: '',
+            name: 'Builders Guild',
+            href: '#builders',
+            copyHref: 'https://decentraland.org/social/communities/builders',
+            joined: params.has('joined')
+          }
+        ]}
+        total={1}
+        failed={false}
+        retry={() => {}}
+        exploreHref="#explore"
+      />
+    ) : (
+      <CommunityCard
+        name="Builders Guild"
+        ownerName="by Jane"
+        privacy={privacy}
+        requestPending={params.has('sent')}
+        description={description}
+        membersLabel="42 members"
+        openAction={() => {
+          status.value = 'Opened'
+        }}
+        actions={
+          <Button
+            size="md"
+            variant="secondaryLight"
+            onClick={() => {
+              status.value = 'Acted'
+            }}
+          >
+            Join
+          </Button>
+        }
+      />
+    )}
   </main>
 )

@@ -5,11 +5,7 @@
 import figma from 'figma'
 const instance = figma.selectedInstance
 
-const status = instance.getEnum('Property 1', {
-  Online: 'online',
-  Away: 'away',
-  Offline: 'offline'
-})
+const status = instance.getEnum('Property 1', { Online: 'online', Away: 'away' })
 
 export default {
   example: figma.tsx`<ConnectionStatus status="${status}" />`,

@@ -45,23 +45,6 @@ for (const Field of [InputExplorerNames, InputWebCreatorTools]) {
       })
     })
 
-    describe('and its input has a prefix', () => {
-      it('should describe the prefix without adding it to the editable value', () => {
-        render(<Field label="Handle" prefixText="@" defaultValue="Ada" />)
-        const input = screen.getByRole('textbox', { name: 'Handle' })
-        expect(input).toHaveAccessibleDescription('@')
-        expect(input).toHaveValue('Ada')
-        expect(screen.getByText('@')).toBeVisible()
-      })
-
-      it('should skip a blank prefix', () => {
-        render(<Field label="Handle" prefixText=" " />)
-        const input = screen.getByRole('textbox', { name: 'Handle' })
-        expect(input).not.toHaveAttribute('aria-describedby')
-        expect(input).not.toHaveAttribute('prefixtext')
-      })
-    })
-
     describe('and it is controlled', () => {
       let change: Mock<(value: string) => void>
 

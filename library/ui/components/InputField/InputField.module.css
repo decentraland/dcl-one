@@ -141,16 +141,6 @@
   .status:has(.error) {
     color: var(--dcl-feedback-error);
   }
-  .prefix {
-    flex: none;
-    color: var(--dcl-neutrals-silver);
-    white-space: nowrap;
-  }
-
-  .root[data-surface='explorer'] .prefix {
-    color: var(--dcl-neutrals-cloudy-sky);
-  }
-
   .suffix {
     flex: none;
     color: var(--dcl-neutrals-silver);

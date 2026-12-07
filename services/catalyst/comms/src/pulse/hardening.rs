@@ -38,11 +38,15 @@ pub enum DisconnectReason {
     SceneListenerIpLimitExceeded = 18,
 
     InvalidSceneListenerField = 19,
+
+    /// A presented scene-listener grant was malformed, expired, wrongly signed or bound, or the
+    /// handshake AoI fell outside it.
+    SceneListenerGrantRejected = 20,
 }
 
 impl DisconnectReason {
-    /// Every reason, in code order (1 to 19).
-    pub const ALL: [DisconnectReason; 19] = [
+    /// Every reason, in code order (1 to 20).
+    pub const ALL: [DisconnectReason; 20] = [
         DisconnectReason::Graceful,
         DisconnectReason::AuthTimeout,
         DisconnectReason::AuthFailed,
@@ -62,6 +66,7 @@ impl DisconnectReason {
         DisconnectReason::IpConnectionLimitExceeded,
         DisconnectReason::SceneListenerIpLimitExceeded,
         DisconnectReason::InvalidSceneListenerField,
+        DisconnectReason::SceneListenerGrantRejected,
     ];
 
     pub fn code(self) -> u32 {
@@ -1016,10 +1021,10 @@ pub const DEFAULT_SCENE_LISTENER_MAX_PARCELS: usize = 4096;
 
 pub const SCENE_LISTENER_REALM_BUDGET_COST: usize = 4;
 
-/// Largest encoded AoI a trusted source IP or authoritative host announces unpriced: the 4096-byte
-/// `Transport:BufferSize`, the one ceiling left once the budget is waived (an 8-byte rect names
-/// the whole world). ENet here admits far larger frames, so the ceiling is applied to the AoI
-/// itself, and a larger announcement is priced like anyone else's.
+/// Largest encoded AoI a trusted source IP, authoritative host or granted listener announces
+/// unpriced: the 4096-byte `Transport:BufferSize`, the one ceiling left once the budget is waived
+/// (an 8-byte rect names the whole world). ENet here admits far larger frames, so the ceiling is
+/// applied to the AoI itself, and a larger announcement is priced like anyone else's.
 pub const SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES: usize = 4096;
 
 pub const DEFAULT_CORRUPT_MAX_PER_MINUTE: u32 = 5;
@@ -1314,7 +1319,8 @@ mod tests {
             PacketCorrupted => Some(IpConnectionLimitExceeded),
             IpConnectionLimitExceeded => Some(SceneListenerIpLimitExceeded),
             SceneListenerIpLimitExceeded => Some(InvalidSceneListenerField),
-            InvalidSceneListenerField => None,
+            InvalidSceneListenerField => Some(SceneListenerGrantRejected),
+            SceneListenerGrantRejected => None,
         }
     }
 
@@ -2380,5 +2386,11 @@ mod tests {
         assert_eq!(DisconnectReason::InvalidEmoteField.code(), 12);
         assert_eq!(DisconnectReason::InvalidHandshakeField.code(), 15);
         assert_eq!(DisconnectReason::InvalidSceneListenerField.code(), 19);
+    }
+
+    /// Codes this fork adds; upstream Pulse has none of them.
+    #[test]
+    fn fork_disconnect_reason_codes_are_stable() {
+        assert_eq!(DisconnectReason::SceneListenerGrantRejected.code(), 20);
     }
 }

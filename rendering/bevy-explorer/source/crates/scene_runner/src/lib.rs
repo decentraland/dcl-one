@@ -94,6 +94,7 @@ pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
 mod scene_traffic;
+mod sdk6_adapter;
 mod stage;
 #[cfg(test)]
 pub mod test;
@@ -170,6 +171,13 @@ pub struct CrdtSnapshotEvent {
 pub struct EntityAllocatedEvent {
     pub scene_entity: Entity,
     pub results: Vec<Result<dcl_component::SceneEntityId, dcl_types::AllocError>>,
+}
+
+/// Carries the response to a [`RendererResponse::Profile`] request.
+#[derive(Event)]
+pub struct SceneProfileEvent {
+    pub scene_entity: Entity,
+    pub profile: Result<dcl_types::SceneProfile, String>,
 }
 
 // event which can be sent from anywhere to trigger replacing the current scene with the one specified
@@ -425,6 +433,7 @@ impl Plugin for SceneRunnerPlugin {
         app.add_event::<AppError>();
         app.add_event::<CrdtSnapshotEvent>();
         app.add_event::<EntityAllocatedEvent>();
+        app.add_event::<SceneProfileEvent>();
 
         app.configure_sets(
             Update,
@@ -1858,7 +1867,7 @@ fn send_scene_updates(
             .0
             .iter()
             .map(|(hash, (addr, _))| {
-                realm_info.room = Some(common::util::redact_access_token(addr));
+                realm_info.room = Some(common::scrub::credentials(addr).into_owned());
                 realm_info.is_connected_scene_room = Some(true);
                 // the realm this scene is in, which an orchestrated engine is told per scene —
                 // it is in none itself, so its own name is no answer for any of them
@@ -2080,6 +2089,7 @@ fn receive_scene_updates(
     mut toaster: Toaster,
     mut snapshot_events: EventWriter<CrdtSnapshotEvent>,
     mut entity_allocated_events: EventWriter<EntityAllocatedEvent>,
+    mut profile_events: EventWriter<SceneProfileEvent>,
     mut traffic: Query<&mut scene_traffic::SceneTraffic>,
 ) {
     loop {
@@ -2097,6 +2107,13 @@ fn receive_scene_updates(
                     entity_allocated_events.write(EntityAllocatedEvent {
                         scene_entity: scene_id.0,
                         results,
+                    });
+                    None
+                }
+                SceneResponse::Profile(profile) => {
+                    profile_events.write(SceneProfileEvent {
+                        scene_entity: scene_id.0,
+                        profile,
                     });
                     None
                 }
@@ -2122,7 +2139,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::CompareSnapshot(compare) => {
                     debug!("[{scene_id:?}] requested snapshot");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,
@@ -2230,7 +2251,11 @@ fn receive_scene_updates(
                 }
                 SceneResponse::ImmediateRpcCall(call) => {
                     debug!("[{scene_id:?}] immediate rpc: {call:?}");
-                    if let Ok(context) = scenes.get(scene_id.0) {
+                    if let Some(context) = scenes
+                        .get(scene_id.0)
+                        .ok()
+                        .filter(|context| !context.broken())
+                    {
                         rpc_call_events.write(RpcCallEvent {
                             origin: RpcOrigin::Scene {
                                 entity: scene_id.0,

@@ -17,6 +17,7 @@ import {
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
 /** The router's link, passed in so the card opens its item under any router. */
@@ -81,6 +82,8 @@ export type ShopCardProps = {
   badges?: ReactNode
   /** The price as the caller decided it: a `ShopCardPrice`, or the caller's own price line. */
   price?: ReactNode
+  /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
+  priceAlign?: 'start' | 'end'
   /** Shown in place of the creator, the label and the price while the card is hovered or holds focus. */
   actions?: ReactNode
   /** The item's page: the whole card links to it. */
@@ -96,8 +99,8 @@ export type ShopCardProps = {
   selectTestId?: string
   selected?: boolean
   /**
-   * `shop` is the in-world Shop's card: one meta row, actions on hover or focus. `catalogue` is a web
-   * grid's: a long price wraps under the label, and on a touch screen the actions always show.
+   * `shop` is the in-world Shop's card, its actions on hover or focus. `catalogue` is a web grid's, whose
+   * actions a touch screen always shows. In both, a price too long to share the meta row wraps under the label.
    */
   variant?: 'shop' | 'catalogue'
   /** Renders the name as a heading of this level, so a grid of cards can be navigated by heading. */
@@ -146,6 +149,7 @@ export function ShopCard({
   creator,
   badges,
   price,
+  priceAlign = 'end',
   actions,
   href,
   linkLabel,
@@ -220,6 +224,13 @@ export function ShopCard({
     >
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
+      {variant === 'catalogue' && (
+        <span
+          className={styles.thumbShadow}
+          style={{ backgroundImage: `url("${thumbShadow}")` }}
+          aria-hidden="true"
+        />
+      )}
       <span className={styles.thumb} data-testid={testId && `${testId}-media`}>
         {artwork ??
           (thumbnail && !failed ? (
@@ -243,12 +254,7 @@ export function ShopCard({
             <span className={styles.flapIcon}>{categoryIcon}</span>
           </span>
         )}
-        {discount != null && (
-          <span className={styles.discount}>
-            <span aria-hidden="true">🔥</span>
-            <span>{discount}</span>
-          </span>
-        )}
+        {discount != null && <ShopDiscountBadge label={discount} className={styles.discount} />}
       </span>
       <div className={styles.info}>
         {headingLevel ? (
@@ -284,7 +290,11 @@ export function ShopCard({
             </span>
           </span>
         )}
-        <span className={styles.meta} data-chips={actions != null || undefined}>
+        <span
+          className={styles.meta}
+          data-chips={actions != null || undefined}
+          data-price-align={priceAlign === 'start' ? 'start' : undefined}
+        >
           <span className={styles.tags}>
             {rarity != null && (
               <span className={styles.rarity} title={rarityDescription}>
@@ -334,6 +344,29 @@ function FlapGlyph() {
         d="M0 36.3979V44.4899C0.0196031 41.6005 1.17997 38.8328 3.23252 36.7844L29.7931 10.2773C29.8292 10.2412 29.8655 10.2055 29.9021 10.17L0 36.3979Z"
       />
     </svg>
+  )
+}
+
+/**
+ * The design system's discount-badge: a flame and a sale's cut, e.g. "-20%". `ShopCard` lays it over its
+ * thumbnail; `className` places it elsewhere, and `size="lg"` draws it 32px high, beside an item panel's rarity.
+ */
+export type ShopDiscountBadgeProps = {
+  /** The sale's cut, e.g. "-20%". */
+  label: string
+  /** `sm` (18px, a card's) or `lg` (32px, an item panel's). */
+  size?: 'sm' | 'lg'
+  className?: string
+}
+
+export function ShopDiscountBadge({ label, size = 'sm', className }: ShopDiscountBadgeProps) {
+  return (
+    <span className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge} data-size={size}>
+      <span className={styles.discountFlame} aria-hidden="true">
+        🔥
+      </span>
+      <span>{label}</span>
+    </span>
   )
 }
 
@@ -393,7 +426,11 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
         : GeneralPolygonMana
   return (
     <span title={props.title}>
-      <Mark size={16} aria-hidden="true" />
+      <Mark
+        size={16}
+        aria-hidden="true"
+        className={props.kind === 'mana' && props.network === 'ethereum' ? styles.ethereumMana : undefined}
+      />
       <span className={styles.visuallyHidden}>Price: </span>
       {props.amount}
       <span className={styles.visuallyHidden}>

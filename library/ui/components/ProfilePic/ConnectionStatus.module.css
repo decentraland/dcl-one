@@ -17,10 +17,6 @@
     background: var(--dcl-brand-yellow);
   }
 
-  .root[data-status='offline'] {
-    background: var(--dcl-neutrals-silver);
-  }
-
   @media (forced-colors: active) {
     .root {
       forced-color-adjust: none;

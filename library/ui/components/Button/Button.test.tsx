@@ -1069,36 +1069,3 @@ describe('when a default Button sets neither round nor icon size', () => {
     expect(button).not.toHaveAttribute('data-icon-size')
   })
 })
-
-describe('when a Button displays a price', () => {
-  it('should announce the price with the label and hide the decorative icon', () => {
-    render(
-      <Button
-        label="Buy"
-        price={{
-          label: '105',
-          accessibleLabel: '105 credits',
-          icon: <svg role="img" aria-label="Credits" />
-        }}
-      />
-    )
-    expect(screen.getByRole('button', { name: 'Buy 105 credits' })).not.toHaveAttribute('price')
-    expect(screen.queryByRole('img', { name: 'Credits' })).toBeNull()
-  })
-
-  it('should announce the visible price when its accessible label is blank', () => {
-    render(<Button label="Buy" price={{ label: '105 credits', accessibleLabel: ' ' }} />)
-    expect(screen.getByRole('button', { name: 'Buy 105 credits' })).toBeInTheDocument()
-  })
-
-  it('should skip a price with a blank label', () => {
-    render(
-      <Button
-        label="Buy"
-        price={{ label: ' ', accessibleLabel: 'Credits', icon: <span>Credits icon</span> }}
-      />
-    )
-    expect(screen.getByRole('button', { name: 'Buy' })).toBeInTheDocument()
-    expect(screen.queryByText('Credits icon')).toBeNull()
-  })
-})

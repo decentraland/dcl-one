@@ -49,7 +49,7 @@ type HudLook = {
   appearance: 'hud'
   /** Diameter in px (default 32). */
   size?: number
-  status?: ConnectionStatusValue
+  status?: ConnectionStatusValue | 'offline'
   /** The picture inset in its colour disc under a thin ring, as on the sidebar rail. */
   framed?: boolean
   /** The status dot's corner: bottom right (default), or a smaller dot at the top right. */

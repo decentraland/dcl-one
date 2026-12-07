@@ -22,9 +22,7 @@ import {
   JumpInIcon,
   ProfilePic,
   RailButton,
-  ShopCredits,
   SocialLink,
-  type CloseButtonVariant,
   type FriendCTAStatus
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
@@ -42,18 +40,6 @@ const variants = [
   'quaternary'
 ] as const
 const sizes = ['xl', 'lg', 'md', 'sm'] as const
-const closeButtonVariants: CloseButtonVariant[] = [
-  'solid',
-  'filled',
-  'plain',
-  'subtle',
-  'subtle-sm',
-  'filled-sm',
-  'rounded-lg',
-  'rounded-md',
-  'rounded-sm',
-  'rounded-xs'
-]
 const friendStatuses: FriendCTAStatus[] = ['add', 'sent', 'friend', 'reject', 'blocked']
 
 export const actionEntries: GalleryEntry[] = [
@@ -89,23 +75,6 @@ export const actionEntries: GalleryEntry[] = [
             <Button variant="inverse" size="md">
               inverse
             </Button>
-          </div>
-        )
-      },
-      {
-        id: 'price',
-        title: 'Price',
-        render: () => (
-          <div className={layout.row}>
-            <Button
-              label="Buy"
-              price={{
-                label: '105',
-                accessibleLabel: '105 credits',
-                icon: <ShopCredits size={20} />
-              }}
-            />
-            <Button label="Buy" size="md" price={{ label: '50' }} />
           </div>
         )
       },
@@ -561,10 +530,10 @@ export const actionEntries: GalleryEntry[] = [
         id: 'variants',
         title: 'Variants',
         render: () => (
-          <div className={layout.row} style={{ gap: 'var(--dcl-space-32)' }}>
-            {closeButtonVariants.map((variant) => (
-              <CloseButton key={variant} variant={variant} aria-label={`Close (${variant})`} />
-            ))}
+          <div className={layout.row}>
+            <CloseButton variant="solid" />
+            <CloseButton variant="filled" />
+            <CloseButton variant="plain" aria-label="Dismiss" />
           </div>
         )
       },

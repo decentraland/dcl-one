@@ -5,31 +5,8 @@ import styles from './CloseButton.module.css'
 /**
  * `solid`: the 46px black button of the Explorer bar. `filled`: the 40px dark button that closes a
  * section or a whole view. `plain`: the 32px button without a background, for modals, panels and toasts.
- * The other variants follow the sizes and surface treatments of the shared close button set.
  */
-export type CloseButtonVariant =
-  | 'solid'
-  | 'filled'
-  | 'plain'
-  | 'subtle'
-  | 'subtle-sm'
-  | 'filled-sm'
-  | 'rounded-lg'
-  | 'rounded-md'
-  | 'rounded-sm'
-  | 'rounded-xs'
-
-const VARIANT_ICONS = {
-  filled: { Icon: GeneralClose, size: 32 },
-  plain: { Icon: GeneralCloseThin, size: 24 },
-  subtle: { Icon: GeneralCloseThin, size: 16 },
-  'subtle-sm': { Icon: GeneralCloseThin, size: 10 },
-  'filled-sm': { Icon: GeneralClose, size: 16 },
-  'rounded-lg': { Icon: GeneralClose, size: 26 },
-  'rounded-md': { Icon: GeneralClose, size: 22 },
-  'rounded-sm': { Icon: GeneralClose, size: 18 },
-  'rounded-xs': { Icon: GeneralClose, size: 12 }
-} satisfies Record<Exclude<CloseButtonVariant, 'solid'>, { Icon: typeof GeneralClose; size: number }>
+export type CloseButtonVariant = 'solid' | 'filled' | 'plain'
 
 export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
   variant?: CloseButtonVariant
@@ -68,8 +45,6 @@ export function CloseButton({
   'aria-label': ariaLabel = 'Close',
   ...rest
 }: CloseButtonProps) {
-  const glyph = variant === 'solid' ? null : VARIANT_ICONS[variant]
-
   return (
     <button
       {...rest}
@@ -78,10 +53,12 @@ export function CloseButton({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
     >
-      {glyph ? (
-        <glyph.Icon className={styles.icon} size={glyph.size} focusable="false" aria-hidden="true" />
-      ) : (
+      {variant === 'solid' ? (
         <SolidCross />
+      ) : variant === 'filled' ? (
+        <GeneralClose className={styles.icon} size={32} focusable="false" aria-hidden="true" />
+      ) : (
+        <GeneralCloseThin className={styles.icon} size={24} focusable="false" aria-hidden="true" />
       )}
     </button>
   )

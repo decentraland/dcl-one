@@ -15,6 +15,7 @@ use bevy::{
     prelude::*,
 };
 use clap::Parser;
+use console::log_ring::LogRingLayer;
 use dcl_deno_ipc::init_runtime;
 use mimalloc::MiMalloc;
 use perf_output::{
@@ -71,7 +72,8 @@ fn main() {
             let layer = bevy::log::tracing_subscriber::fmt::layer()
                 .with_writer(non_blocking)
                 .with_ansi(false)
-                .and_then(PerfLogLayer::new(&BENCHMARK_LOG));
+                .and_then(PerfLogLayer::new(&BENCHMARK_LOG))
+                .and_then(LogRingLayer::new());
             #[cfg(feature = "performance-profiler")]
             let layer =
                 layer.and_then(webgpu_build::perf::profiled_scopes::profiled_scopes_layer());
@@ -91,7 +93,11 @@ fn main() {
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let exit_code = match decentraland_app_config() {
         Ok(decentraland_app_config) => {
-            // initialize v8 runtime from main thread
+            // start the scene host, running scenes in V8 where asked to
+            dcl_deno_ipc::SCENES_IN_V8.store(
+                decentraland_app_config.arguments.v8,
+                std::sync::atomic::Ordering::SeqCst,
+            );
             init_runtime().unwrap();
             // the autopilot ends its run with a code, success or failure
             let exit = decentraland_app.build(decentraland_app_config).run();
