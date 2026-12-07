@@ -252,7 +252,7 @@ export function Sidebar({
             avatar={profile ? { src: profile.picture, name: profile.name, color: userColor(profile.address, profile.name, profile.hasClaimedName, profile.nameColor) } : undefined}
             label="Me"
             tooltip="Profile"
-            className={styles.ringless}
+            ring="none"
             active={isOpen('me')}
             quiet={isOpen('me')}
             onClick={togglePanel('me')}
@@ -366,7 +366,9 @@ export function Sidebar({
           <IconButton
             icon="mic"
             art={glyph(voiceState === 'speaking' ? voiceFaceArt : voiceArt)}
-            className={voiceOn ? styles.voiceRing : `${styles.voiceOff} ${styles.ringless}`}
+            // Nearby Voice while on: unity-explorer's grey ring, open or not; off, no ring and a dimmed glyph
+            ring={voiceOn ? 'voice' : 'none'}
+            className={voiceOn ? undefined : styles.voiceOff}
             label="Nearby Voice"
             data-voice={voiceState}
             indicator={voiceOn}

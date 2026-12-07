@@ -48,6 +48,7 @@
   padding: 0 10px;
   border: 0;
   border-radius: var(--r-sm);
+  /* unity-explorer's opaque pill grey: no token has it (--white-10 is see-through) */
   background: #2d2c2f;
   color: var(--text);
   font-family: inherit;

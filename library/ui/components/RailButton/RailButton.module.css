@@ -32,6 +32,18 @@
   pointer-events: none;
 }
 
+/* `ring="voice"`: a 3px grey ring inside the circle while a voice button is on, open or not. The grey has no
+   token. */
+.voice::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 3px solid #6b6779;
+  border-radius: var(--dcl-radius-full);
+  pointer-events: none;
+}
+
 /* A profile picture: its colour fills the circle and the picture sits 5px in from the sides and 3px from the
    top and bottom, under a 2px white ring at 70 % that stays inside the selected ring. ProfilePic reads these. */
 .portrait {

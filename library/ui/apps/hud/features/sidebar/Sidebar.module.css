@@ -94,21 +94,6 @@ button.debugLauncher {
   background: var(--rail-bg);
   color: var(--text);
 }
-/* The Me button draws no selected ring, as unity-explorer's profile button. */
-.root button.ringless::after {
-  content: none;
-}
-/* Nearby Voice while on: Unity's grey 3px ring inside the circle, open or not; it takes no white
-   ring when its panel opens. */
-.root button.voiceRing::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  border: 3px solid #6b6779;
-  border-radius: var(--r-pill);
-  pointer-events: none;
-}
 
 /* Invisible strip on the screen edge that brings a hidden column back. */
 .reveal {

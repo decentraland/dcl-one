@@ -1,7 +1,7 @@
 /* Not in Figma: the panel a button of the Explorer HUD's navigation bar opens, and its rows, as
    unity-explorer's sidebar draws them. These rules sit outside the cascade layer, as the Panel's do: HUD
-   panels restyle the surface and its rows by class. The row's hover grey, the key's grey, the divider's grey,
-   the 12px corners and the HUD's font stack have no token. */
+   panels restyle the surface and its rows by class. The row's hover grey, the key's grey, the divider's grey
+   and the HUD's font stack have no token. */
 /* A navigation panel: 12px corners, 16px padding, 16px between its parts, no shadow. `div.root` outranks the
    Panel's own surface, which it replaces. */
 div.root {
@@ -12,7 +12,7 @@ div.root {
   width: 274px;
   padding: 16px;
   border: 0;
-  border-radius: 12px; /* = HUD --r-md */
+  border-radius: var(--dcl-radius-md);
   background: var(--dcl-neutrals-shadow);
   box-shadow: none;
   color: var(--dcl-neutrals-snow);

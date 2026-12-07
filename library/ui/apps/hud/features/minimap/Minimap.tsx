@@ -447,7 +447,7 @@ export const Minimap = memo(function Minimap({
           {map.x}, {map.y}
         </span>
         {online != null && (
-          <span className={styles.online} aria-label={`${online} online`}>
+          <span className={styles.online} role="img" aria-label={`${online} online`}>
             <span className={styles.onlineDot} aria-hidden="true" />
             <img className={styles.people} src={peopleIcon} alt="" draggable={false} />
             <span aria-hidden="true">{online}</span>
