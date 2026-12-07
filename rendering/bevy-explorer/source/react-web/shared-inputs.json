@@ -10608,10 +10608,6 @@
       "path": "library/ui/components/Modal",
       "entries": [
         {
-          "name": "MessageModal.figma.ts",
-          "kind": "regular"
-        },
-        {
           "name": "Modal.module.css",
           "kind": "regular"
         },
@@ -11293,10 +11289,6 @@
       "entries": [
         {
           "name": "TabsBar.composition.navigation.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "TabsBar.figma.ts",
           "kind": "regular"
         },
         {
