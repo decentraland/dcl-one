@@ -35,8 +35,9 @@ understand the change in one sitting.
 - Comments explain current invariants and constraints. Keep implementation provenance and
   decision history out of them; apply the [public-prose rule](#public-prose).
 - Existing comments survive a refactor unless they became wrong.
-- A `Drop` only releases what the value owns and signals the work's owner (a flag, a channel, an
-  abort, a lock). No calls into other libraries, no IO, no spawning, at most one lock: it runs
+- A `Drop` only releases what the value owns and signals the work's owner (a flag, a
+  non-blocking channel send, an abort, a lock). Beyond those: no calls into other libraries, no
+  IO, no spawning, at most one lock, and no field whose own drop does any of that: it runs
   wherever the last owner lets go. Cleanup that needs more happens in the task or system that
   owns it, or in an explicit completion path.
 - Reuse what exists: protocol and SDK types, the existing scheduling, picking and loading
