@@ -2117,10 +2117,12 @@ table and inserts it again in one transaction.
   the new process served its first pages.
 - **After.** The interval defaults to 24 h and is counted from the `built_at`
   of `shop.item_neighbors_meta`, not from process start. A pass rebuilds only
-  when no build exists, the last one was made by another algorithm, or the
-  interval has passed. Otherwise it waits until then, plus up to 5 min. A
-  restart reads one meta row. A due pass that cannot rebuild (no published nft
-  index yet, or another replica rebuilding) tries again after 10 min.
+  when no build exists, the last one was made by another algorithm, it left
+  out a network whose nft index has published since, or the interval has
+  passed. Otherwise it waits until then, plus up to 5 min. A restart reads the
+  meta row and the two nft cursors. A due pass that cannot rebuild (no
+  published nft index yet, or another replica rebuilding) tries again after
+  10 min, and a build that left a network out is checked every 10 min.
 
 One rebuild on the development deployment, as a `pg_stat_statements` delta over
 a page-guard window (2026-12-07, 11:30:50–11:32:26Z, build d47b85608):
