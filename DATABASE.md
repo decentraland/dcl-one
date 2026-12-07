@@ -8495,8 +8495,9 @@ builder (`market::items::build_items_query`).
   them for 10 rows.
 
   The page and the total run with nested loops off (`SET LOCAL
-  enable_nestloop = off`), set back to the default after each
-  (`items::fetch_items`). A page that walks an index to its LIMIT expects
+  enable_nestloop = off`). After each, the transaction's own value is put
+  back, whatever the caller set (`items::fetch_items`). A page that walks
+  an index to its LIMIT expects
   to stop early. Custom plan or generic, the planner then puts the winners
   on a Nested Loop's inner side and scans all of them again for each item
   it walks. Under a price range few items meet, that is every item times

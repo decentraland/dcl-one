@@ -4471,19 +4471,18 @@ async fn lateral_grid(
     conn: &mut sqlx::PgConnection,
     f: &super::items::ItemFilters,
     catalog: &super::items::CatalogItemsParams,
-    rate: &str,
+    (served, rate): (&super::items::ServedItems, &str),
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
 ) -> GridAnswer {
-    use super::items::{ServedItems, build_items_query};
+    use super::items::build_items_query;
     use sqlx::Row;
-    let served = ServedItems::mainnets();
-    let (sql, args) = build_items_query(f, &served, Some(rate), Some(catalog), now, since, false);
+    let (sql, args) = build_items_query(f, served, Some(rate), Some(catalog), now, since, false);
     let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_all(&mut *conn)
         .await
         .unwrap();
-    let (sql, args) = build_items_query(f, &served, Some(rate), Some(catalog), now, since, true);
+    let (sql, args) = build_items_query(f, served, Some(rate), Some(catalog), now, since, true);
     let total = sqlx::query_with(sqlx::AssertSqlSafe(sql), args)
         .fetch_one(&mut *conn)
         .await
@@ -4493,20 +4492,24 @@ async fn lateral_grid(
 }
 
 /// Every request of `requests` answers on one snapshot as the per-item
-/// lateral does; returns the winners' count and how many requests read them.
+/// lateral does, for the items `served` admits at MANA's USD `rate`;
+/// returns the winners' count and how many requests read them.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the requests, the clock and floor, the legs, the served items and rate, the phase"
+)]
 async fn assert_grid_reads_its_winners(
     pool: &PgPool,
     requests: &[String],
     now: chrono::NaiveDateTime,
     since: Option<chrono::NaiveDateTime>,
     legs: bool,
+    (served, rate): (&super::items::ServedItems, &str),
     phase: &str,
 ) -> (usize, usize) {
     use super::items::{
-        ServedItems, items_rows, parse_catalog_items_params, parse_filters, read_item_winners,
-        reads_winners,
+        items_rows, parse_catalog_items_params, parse_filters, read_item_winners, reads_winners,
     };
-    let rate = "0.5";
     let _legs = super::trade_listing::test_support::reads_on(legs);
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -4525,22 +4528,14 @@ async fn assert_grid_reads_its_winners(
             .collect();
         let f = parse_filters(&pairs).unwrap();
         let catalog = parse_catalog_items_params(&pairs);
-        let expected = lateral_grid(&mut tx, &f, &catalog, rate, now, since).await;
-        let (rows, total) = items_rows(
-            &mut tx,
-            &f,
-            &ServedItems::mainnets(),
-            Some(rate),
-            Some(&catalog),
-            now,
-            since,
-        )
-        .await
-        .unwrap();
+        let expected = lateral_grid(&mut tx, &f, &catalog, (served, rate), now, since).await;
+        let (rows, total) = items_rows(&mut tx, &f, served, Some(rate), Some(&catalog), now, since)
+            .await
+            .unwrap();
         assert_eq!(
             (raw_rows(&rows), total),
             expected,
-            "{phase}, legs {legs}, floor {since:?}: {query}"
+            "{phase}, legs {legs}, floor {since:?}, rate {rate}: {query}"
         );
         // The read's next statement plans with nested loops again.
         let nested: String = sqlx::query_scalar("SELECT current_setting('enable_nestloop')")
@@ -4843,13 +4838,29 @@ async fn the_items_grid_reads_each_open_item_order_once() {
     let floor = Some(now - chrono::Duration::days(1));
     // Winners: items 1, 2, 3, 4, 9, 11, 13, 14, 12 on each network, and 7
     // until the floor leaves its copy out.
+    // Two rates: which of a MANA and a USD-pegged order is cheaper, and the
+    // credit ranges, move with it.
+    let mainnets = super::items::ServedItems::mainnets();
     let check = async |phase: &str, expected: usize| {
-        for legs in [false, true] {
-            for (since, winners) in [(None, expected + 1), (floor, expected)] {
-                let (read, requests_reading) =
-                    assert_grid_reads_its_winners(pool, &requests, now, since, legs, phase).await;
-                assert_eq!(read, winners, "{phase}, legs {legs}, floor {since:?}");
-                assert!(requests_reading > requests.len() / 2, "{phase}");
+        for rate in ["0.5", "0.123456789"] {
+            for legs in [false, true] {
+                for (since, winners) in [(None, expected + 1), (floor, expected)] {
+                    let (read, requests_reading) = assert_grid_reads_its_winners(
+                        pool,
+                        &requests,
+                        now,
+                        since,
+                        legs,
+                        (&mainnets, rate),
+                        phase,
+                    )
+                    .await;
+                    assert_eq!(
+                        read, winners,
+                        "{phase}, legs {legs}, floor {since:?}, rate {rate}"
+                    );
+                    assert!(requests_reading > requests.len() / 2, "{phase}");
+                }
             }
         }
     };
@@ -4859,6 +4870,40 @@ async fn the_items_grid_reads_each_open_item_order_once() {
     // A cheaper order of the sold-out item after the drain: the journal names it.
     order("MATIC", &a, "3", CREATOR, 2, "100000000000000000").await;
     check("journaled", 10).await;
+    // A testnet node serves only the rows proven on its chains: the Polygon
+    // items moved to Amoy, half of them proven, answer as the lateral does;
+    // the Ethereum twin of item 12 stays on mainnet, so it isn't served (and
+    // can't tie with its Polygon copy on the cheapest sort, which breaks no
+    // tie across networks).
+    sqlx::query(
+        "UPDATE shop.items SET chain_id = 80002, testnet_verified = (item_id % 2 = 0) \
+         WHERE network = 'matic' AND contract_address = ANY($1)",
+    )
+    .bind(vec![a.clone(), b.clone()])
+    .execute(pool)
+    .await
+    .unwrap();
+    let proven: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shop.items WHERE contract_address = ANY($1) AND testnet_verified",
+    )
+    .bind(vec![a.clone(), b.clone()])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(proven > 0, "no proven testnet item to serve");
+    let testnets = super::items::ServedItems::testnets();
+    for legs in [false, true] {
+        assert_grid_reads_its_winners(
+            pool,
+            &requests,
+            now,
+            None,
+            legs,
+            (&testnets, "0.5"),
+            "testnet",
+        )
+        .await;
+    }
     own.drop().await;
 }
 
