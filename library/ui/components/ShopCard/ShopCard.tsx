@@ -225,7 +225,11 @@ export function ShopCard({
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
       {variant === 'catalogue' && (
-        <img className={styles.thumbShadow} src={thumbShadow} alt="" aria-hidden="true" />
+        <span
+          className={styles.thumbShadow}
+          style={{ backgroundImage: `url("${thumbShadow}")` }}
+          aria-hidden="true"
+        />
       )}
       <span className={styles.thumb} data-testid={testId && `${testId}-media`}>
         {artwork ??
@@ -422,7 +426,11 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
         : GeneralPolygonMana
   return (
     <span title={props.title}>
-      <Mark size={16} aria-hidden="true" />
+      <Mark
+        size={16}
+        aria-hidden="true"
+        className={props.kind === 'mana' && props.network === 'ethereum' ? styles.ethereumMana : undefined}
+      />
       <span className={styles.visuallyHidden}>Price: </span>
       {props.amount}
       <span className={styles.visuallyHidden}>

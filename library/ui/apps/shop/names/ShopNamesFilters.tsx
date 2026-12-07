@@ -245,11 +245,11 @@ function PriceRange({
         />
         <div className={styles.ends}>
           <span>
-            <img src={manaIcon} alt="" width={16} height={16} />
+            <MaskIcon className={styles.mana} src={manaIcon} size={16} />
             {shown(low)}
           </span>
           <span>
-            <img src={manaIcon} alt="" width={16} height={16} />
+            <MaskIcon className={styles.mana} src={manaIcon} size={16} />
             {shown(high)}
           </span>
         </div>

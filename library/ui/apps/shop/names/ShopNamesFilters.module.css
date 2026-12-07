@@ -186,6 +186,11 @@
     line-height: 1;
   }
 
+  /* The range is in Ethereum MANA: its mark in Decentraland's red, as the cards' prices draw it. */
+  .mana {
+    color: var(--dcl-brand-ruby);
+  }
+
   /* switch, size sm: a 28x18 track of White 10 (action/primary when on) and a 14px Snow knob. */
   .switch {
     --toggle-w: 28px;

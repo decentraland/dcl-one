@@ -408,6 +408,12 @@
     font-weight: 400;
   }
 
+  /* Ethereum MANA's mark in Decentraland's red, as the Marketplace and the in-world Shop draw it; Polygon MANA's
+     stays in the text's colour. */
+  .ethereumMana {
+    color: var(--dcl-brand-ruby);
+  }
+
   .price > span {
     display: inline-flex;
     align-items: center;
@@ -468,15 +474,15 @@
   }
 
   /* The item-card's shadow (shadow=true): a 7px bar of Pale Black, 12px in from each side at the thumbnail's
-     bottom, blurred, so a haze shows under the thumbnail. The image is the design's export, stretched to the box it
-     gives the blurred bar (7px around it, 7.29% past each side); the thumbnail is drawn over its top half. */
+     bottom, blurred, so a haze shows under the thumbnail. The design's export is its background, stretched to the box
+     it gives the blurred bar (7px around it, 7.29% past each side); the thumbnail is drawn over its top half. */
   .thumbShadow {
     position: absolute;
     top: calc(188px - 14px);
     left: calc(var(--dcl-space-12) - (100% - 24px) * 0.0729);
     width: calc((100% - 24px) * 1.1458);
-    max-width: none;
     height: 21px;
+    background-size: 100% 100%;
     /* The card clips it at its sides, as the design's card does (6.36% of this box less 12px is what passes them). */
     clip-path: inset(0 calc(6.36% - 12px));
     pointer-events: none;
