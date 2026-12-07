@@ -671,7 +671,12 @@ pub fn build_segment_event_batch_item(
 
     let mut properties = serde_json::to_value(common)?;
     // Warehouse routing comes from the engine even when the HUD supplies event properties.
-    let routing_fields = ["deployment", "environment", "is_local_scene"];
+    let routing_fields = [
+        "deployment",
+        "environment",
+        "is_local_scene",
+        "renderer_version",
+    ];
     for (key, value) in event_properties.as_object().unwrap() {
         if !routing_fields
             .iter()
@@ -909,6 +914,7 @@ mod tests {
                     ("deployment".into(), "other".into()),
                     ("environment".into(), "prod".into()),
                     ("is_local_scene".into(), true.into()),
+                    ("renderer_version".into(), "spoofed".into()),
                 ]),
                 timestamp: "2026-07-02T13:38:08.243Z".into(),
             },
@@ -916,6 +922,7 @@ mod tests {
         assert_eq!(page["properties"]["deployment"], "dcl_dev");
         assert_eq!(page["properties"]["environment"], "dev");
         assert_eq!(page["properties"]["is_local_scene"], false);
+        assert_eq!(page["properties"]["renderer_version"], "build");
     }
 
     #[test]

@@ -12870,7 +12870,7 @@
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
-      "sha256": "4d786230468f5ea2323c8a53e829933e132396de791b546338d935543bf998cb"
+      "sha256": "c864841323d3cc86375aab1c7421e460e171181bda268953f3a43370f7c090a0"
     },
     {
       "path": "library/explorer-core/lib/bugReport.ts",
@@ -13022,7 +13022,7 @@
     },
     {
       "path": "library/explorer-core/test/analytics.test.ts",
-      "sha256": "036758076cd3b022ea0c8ad13a66f764fde3a15051a220faf32b368fd70fee3e"
+      "sha256": "9ce049e5e020046ac5e3185d31f4b3ec3768747e440c664b257ad27420c4d6ac"
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",

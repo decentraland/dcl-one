@@ -32,9 +32,10 @@ The hosted web engine on the exact `dcl.dev` hostname adds `deployment: "dcl_dev
 eligible ordinary events and aggregate commerce receipts. Their environment remains `dev`.
 Native runs, forced development builds, and launches in the editor, in preview, or toward a
 local realm have no deployment label. A hosted session also omits the label on events queued
-in a local scene and on page events restored from a different session. The Analytics debug
-section shows the current environment and deployment. The label uses the existing consent,
-queue and Segment delivery path.
+in a local scene. Only page events carrying the current engine session get a label. Events
+restored from the saved page queue omit it even if a sign-in redirect reused the same session.
+The Analytics debug section shows the current environment and deployment. The label uses the
+existing consent, queue and Segment delivery path.
 
 Nothing leaves before the user has accepted the terms (`AppConfig::terms_accepted()`, set on the
 welcome page). Events queue meanwhile (2000, the oldest dropped) and go out on the first tick

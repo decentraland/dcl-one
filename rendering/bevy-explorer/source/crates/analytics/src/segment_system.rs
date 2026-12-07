@@ -44,14 +44,12 @@ impl Plugin for SegmentMetricPlugin {
             actions: &[("Flush queued events", "/debug_analytics flush")],
             inputs: &[],
         })
+        // Realm resolution and preview changes run in PostUpdate. Capture the next frame's
+        // classification before the Update producers can enqueue an event.
+        .add_systems(PreUpdate, mark_local_scene)
         .add_systems(
             Update,
-            (
-                subscribe_analytics_listeners,
-                mark_local_scene,
-                send_segment_metric_event,
-            )
-                .chain(),
+            (subscribe_analytics_listeners, send_segment_metric_event).chain(),
         );
     }
 }
@@ -927,6 +925,52 @@ pub(crate) mod tests {
         assert_eq!(batch[1]["properties"]["deployment"], "dcl_dev");
     }
 
+    #[test]
+    fn update_events_use_the_local_realm_resolved_in_the_previous_frame() {
+        let mut app = App::new();
+        let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
+        config.common.environment = "dev".into();
+        config.common.dcl_dev_deployment = true;
+        app.insert_resource(config)
+            .init_resource::<AppConfig>()
+            .init_resource::<Time>()
+            .init_resource::<PreviewMode>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<bevy_console::ConsoleConfiguration>()
+            .add_event::<bevy_console::ConsoleCommandEntered>()
+            .add_event::<bevy_console::PrintConsoleLine>()
+            .add_event::<SystemApi>()
+            .add_plugins(SegmentMetricPlugin)
+            .add_systems(
+                PostUpdate,
+                |mut realm: ResMut<CurrentRealm>, mut resolved: Local<bool>| {
+                    if !*resolved {
+                        realm.about_url = "http://127.0.0.1:8000/about".into();
+                        *resolved = true;
+                    }
+                },
+            )
+            .add_systems(
+                Update,
+                (|mut metrics: ResMut<SegmentMetricsEvents>, config: Res<SegmentConfig>| {
+                    first_move(&mut metrics, config.common());
+                })
+                // Producers do not order themselves against the local-scene reader.
+                .before(mark_local_scene),
+            );
+
+        app.update();
+        app.update();
+        let batch = batch_items(
+            &mut app.world_mut().resource_mut::<SegmentMetricsEvents>(),
+            Utc::now(),
+        );
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0]["properties"]["deployment"], "dcl_dev");
+        assert_eq!(batch[1]["properties"]["is_local_scene"], true);
+        assert!(batch[1]["properties"].get("deployment").is_none());
+    }
+
     // After a sign-out the events are nobody's again, as before the sign-in.
     #[test]
     fn the_signed_out_wallet_is_not_on_later_events() {
@@ -1010,7 +1054,7 @@ pub(crate) mod tests {
                 None,
                 true,
             ))
-            .add_systems(Update, mark_local_scene);
+            .add_systems(PreUpdate, mark_local_scene);
         let local = |app: &App| {
             app.world()
                 .resource::<SegmentConfig>()
