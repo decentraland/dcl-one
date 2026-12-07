@@ -1551,6 +1551,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     child. Either state plays one clip: it starts on the one the slide blend leads, turns to
     Slide once the blend reaches 0.6 and back to the fall loop below 0.4, so a contact with the
     face that comes and goes keeps one clip, where Unity moves the weights each frame.
+  - The slide blend is set to 0 once it falls to 0.01 or less, and only then. Unity sets any
+    value of 0.01 or less to 0, on the way up too, so at frames of 1/700 s or shorter its
+    blend never leaves 0 and the slide never plays.
   - While a jump rises the avatar is on no steep face for the animation, though the capsule
     may still touch the face it leaves: a jump from a face the avatar was stuck on starts in the
     air. In Unity a jump ends the ground contact that its steep face needs.
@@ -1693,12 +1696,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   down the face, so past the face's edge the avatar leaves it along the face. The move into the
   face is cut whole, as unity-explorer's character controller does not climb a face steeper
   than its slope limit: a move up the face stops at it, and collide-and-slide does not turn it
-  into a climb. Each tick the slide takes the speed the avatar moved at short of what the reply
-  moves it at, so a move up, down or along the face gives the slide no speed. A fall that
-  reaches the face carries its speed onto it, as does a slide that leaves a face and reaches one
-  again within 0.14 s (the coyote time), before the ground, a jump or the glider: the speed
-  keeps its size and turns down the face. After a longer fall the next face starts from the fall
-  speed, since the air move keeps none of the slide's horizontal speed.
+  into a climb. The exception is a reply that rises, as a jump off the face does: the move
+  into the face is not cut, so a jump with a move into a 47° face goes higher than one in open
+  air. Each tick the slide takes the speed the avatar moved at short of what the
+  reply moves it at, so a move up, down or along the face gives the slide no speed. When the
+  engine takes the move over on a face, the slide goes on from the speed the avatar moved at
+  down the face and the move from the rest, so the reply that follows sends the slide once. A
+  fall that reaches the face carries its speed onto it, as does a slide that leaves a face and
+  reaches one again within 0.14 s (the coyote time), before the ground, a jump or the glider:
+  the speed keeps its size and turns down the face. After a longer fall the next face starts
+  from the fall speed, since the air move keeps none of the slide's horizontal speed.
   On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
   there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
