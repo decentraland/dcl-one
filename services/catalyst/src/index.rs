@@ -142,7 +142,9 @@ pub(crate) mod tests {
         let rendered = recorder.handle().render();
         assert!(
             rendered.contains("# HELP catalyst_trade_listing_drain_seconds ")
-                && rendered.contains("catalyst_trade_listing_drain_seconds_bucket{network=\"matic\",le=\"0.25\"} 1")
+                && rendered.contains(
+                    "catalyst_trade_listing_drain_seconds_bucket{network=\"matic\",le=\"0.25\"} 1"
+                )
                 && rendered.contains("# HELP catalyst_trade_listing_drain_failures_total "),
             "{rendered}"
         );

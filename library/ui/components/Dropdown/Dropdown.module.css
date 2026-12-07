@@ -235,8 +235,49 @@
     transform: rotate(180deg);
   }
 
+  /* Figma's dropdown-trigger, theme Semi-transparent (the Shop's results bar): 48px, White 5% in a 2px White 40
+     border at radius/md, space/8 by space/12 insets, body/md in text/primary and a 24px chevron; its list opens
+     space/8 under it. The White 5% fill has no token. */
+  /* The trigger hugs its value: the bar sizes it (at least its design's 140px), not the field's default 344px. */
+  .root[data-variant='semiTransparent'] {
+    width: auto;
+  }
+
+  .root[data-variant='semiTransparent'] .control {
+    height: 48px;
+    padding: var(--dcl-space-8) var(--dcl-space-12);
+    border: 2px solid var(--dcl-transparencies-white-40);
+    border-radius: var(--dcl-radius-md);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--dcl-text-primary);
+    font-weight: 400;
+    font-size: var(--dcl-font-size-body-md);
+    line-height: 1.5;
+  }
+
+  @media (hover: hover) {
+    .root[data-variant='semiTransparent'] .control:hover:not(:disabled) {
+      background: var(--dcl-bg-hover);
+    }
+  }
+
+  .root[data-variant='semiTransparent'] .value[data-placeholder] {
+    color: var(--dcl-text-primary);
+  }
+
+  .chevron {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+  }
+
+  .control[aria-expanded='true'] .chevron {
+    transform: rotate(180deg);
+  }
+
   /* At least the field's width; a label longer than a narrow field widens the list instead of breaking mid-word. */
-  .root[data-variant='dark'] .list {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .list {
     top: 100%;
     width: max-content;
     min-width: 100%;
@@ -252,12 +293,16 @@
     scrollbar-color: var(--dcl-transparencies-white-20) transparent;
   }
 
-  .root[data-variant='dark'] .list[data-side='top'] {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .list[data-side='top'] {
     top: auto;
     bottom: 100%;
   }
 
-  .root[data-variant='dark'] .option {
+  .root[data-variant='semiTransparent'] .list {
+    top: calc(100% + var(--dcl-space-8));
+  }
+
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option {
     min-height: 36px;
     padding: 6px var(--dcl-space-16);
     border-radius: 0;
@@ -268,30 +313,30 @@
 
   /* A finger gets the reference's 48px rows. */
   @media (max-width: 767px), (pointer: coarse) {
-    .root[data-variant='dark'] .option {
+    .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option {
       min-height: 48px;
     }
   }
 
-  .root[data-variant='dark'] .option[data-active] {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option[data-active] {
     background: var(--dcl-transparencies-white-10);
   }
 
-  .root[data-variant='dark'] .option[aria-selected='true'] {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option[aria-selected='true'] {
     background: color-mix(in srgb, var(--dcl-brand-ruby) 16%, transparent);
   }
 
-  .root[data-variant='dark'] .option[aria-selected='true'][data-active] {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .option[aria-selected='true'][data-active] {
     background: color-mix(in srgb, var(--dcl-brand-ruby) 28%, transparent);
   }
 
-  .root[data-variant='dark'] .check {
+  .root:is([data-variant='dark'], [data-variant='semiTransparent']) .check {
     display: none;
   }
 
   /* Forced colours drop the ruby fill, so the dark list shows the check again. */
   @media (forced-colors: active) {
-    .root[data-variant='dark'] .check {
+    .root:is([data-variant='dark'], [data-variant='semiTransparent']) .check {
       display: block;
     }
   }

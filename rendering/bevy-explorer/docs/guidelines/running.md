@@ -84,6 +84,16 @@ certificates are checked against the operating system's trust store.
 Native scene Fetch ignores automatic proxy settings, including proxy environment variables.
 It requires a direct connection on networks that mandate an HTTP proxy.
 
+On web, a scene's Fetch and WebSocket go through the same permission, the same limits (five
+requests and thirty-two sockets a scene, the caps on what a socket buffers and receives, and on
+a scene server the request deadline and response size) and the same `wss://` rule. The browser
+resolves names and makes the connections, so the address rule covers what a URL itself says:
+an address written in it, or `localhost`, is refused where native would refuse it. A name
+that resolves to a private address, and an address a redirect leads to, are left to the
+browser's own local-network protection. A request carries no cookies and no referrer. The
+client follows redirects; a scene server fails a request that is redirected. None of this
+applies to a page opened with `sceneJs`, which runs scenes outside the scene container.
+
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.
 
@@ -478,6 +488,9 @@ State, in every build:
   `filteredOutboundCrdt` and `invalidMessages` cover the engine's message policy across channels;
   `binaryPayloadLimit` is 13,269 bytes on egress. Counters are cumulative since startup, and
   filtering counts packets whose CRDT records changed.
+- `/scene_profile [seconds]`: the functions the script of the scene the player stands in
+  spent its time in, the Scene Script Profile debug section's reading
+  ([what it measures](scene-container.md#where-a-scenes-script-time-goes)).
 - `/item_purchase_state`: the scene item purchase (`openExplorerUi` with `EU_ITEM_PURCHASE`) as
   JSON, the Scene item purchase debug section's source: `hudListeners` (HUDs subscribed to
   requests; with none, a request is answered `REJECTED_FEATURE_DISABLED`), `active` (the request
