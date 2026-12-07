@@ -69,7 +69,6 @@
 /tooling/migration/ @decentraland/apis
 /tooling/tests/migration_*.py @decentraland/apis
 /tooling/tests/test_migration.py @decentraland/apis
-/tooling/tests/test_generated_files.py @decentraland/apis
 
 # creator-sdk
 /apps/dcl-scene-cli/ @decentraland/client
