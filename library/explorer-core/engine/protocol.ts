@@ -133,7 +133,9 @@ export interface ChatBubbleTextRequest {
 
 /** Reload a scene: the one under the player (the `/reload` chat command), or `scene`, a live scene's
  *  hash such as a preview's scene id (the texture optimization toast's Reload). The scene runs the
- *  engine's `reload <hash>`, which drops the live scene as a preview file save does. */
+ *  engine's `reload <hash>`, which drops the live scene as a preview file save does. Outside a
+ *  preview, the scene under the player also puts the player back on its spawn point once it has
+ *  loaded again; a reload by `scene` moves nobody. */
 export interface ReloadSceneRequest {
   kind: 'reloadScene'
   scene?: string
@@ -1088,6 +1090,14 @@ export interface LobbyStageReadyMessage {
   kind: 'lobbyStageReady'
 }
 
+/** The lobby stage looks this session offers (scene → page), by `LOBBY_STAGE_PRESETS` id, the
+ *  default one first. Sent once the engine has read its feature flags, and again with each hello
+ *  and each report of the lobby's region. A stored choice that is not among them shows the first. */
+export interface LobbyStagePresetsMessage {
+  kind: 'lobbyStagePresets'
+  ids: string[]
+}
+
 /** The sign-in stage (its background and the new account's avatar podium) has been drawn (scene →
  *  page), so the page's own background can fade out. */
 export interface SigninStageReadyMessage {
@@ -1426,7 +1436,8 @@ export interface EngineViewportRequest {
   /** Avatar preview region only: the box (same units) the page shows the preview in; the scene draws none
    *  of the preview outside it. Absent: all of `rect`. */
   clip?: { x: number; y: number; width: number; height: number }
-  /** A `LOBBY_STAGE_PRESETS` id; lobby region only. */
+  /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id or `NO_STAGE_CHOICE`; lobby region only.
+   *  The scene shows it while the session offers it, else the session's default look. */
   stagePreset?: string
   /** Lobby region only: the pages that borrow the stage leave the avatar still. */
   idleEmotes?: boolean
@@ -2974,6 +2985,7 @@ export type SceneToPage =
   | RealmInfoMessage
   | SceneInfoMessage
   | LobbyStageReadyMessage
+  | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
   | PassportPreviewStateMessage
