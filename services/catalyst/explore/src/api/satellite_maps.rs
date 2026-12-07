@@ -11,6 +11,7 @@
 //! The upstream is `SATELLITE_MAPS_UPSTREAM_URL` (the public CDN by default); blank, or with the asset-bundle CDN
 //! cache off (`AB_CDN_ENABLED`), every tile answers 404.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::shared::routing::get;
@@ -19,6 +20,7 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::Shared;
 use crate::filecache::{Served, Source, Supply};
@@ -64,21 +66,71 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// A KTX2 tile's JPEG, or why it has none.
+type Transcoder = fn(&[u8]) -> Result<Vec<u8>, &'static str>;
+
 pub struct Tiles {
     supply: Supply<String>,
-    upstream_reads: tokio::sync::Semaphore,
-    transcodes: tokio::sync::Semaphore,
+    upstream_reads: Arc<Semaphore>,
+    transcodes: Arc<Semaphore>,
+    transcoder: Transcoder,
 }
 
 impl Tiles {
     /// Over the asset-bundle CDN's file cache: its budget, eviction and maintenance cover these tiles too.
-    pub fn new(store: std::sync::Arc<crate::filecache::FileCache>) -> Self {
+    pub fn new(store: Arc<crate::filecache::FileCache>) -> Self {
+        Self::with(store, UPSTREAM_IN_FLIGHT, TRANSCODES_IN_FLIGHT, tile_jpeg)
+    }
+
+    fn with(
+        store: Arc<crate::filecache::FileCache>,
+        reads: usize,
+        transcodes: usize,
+        transcoder: Transcoder,
+    ) -> Self {
         Self {
             supply: Supply::new(store, MEM_CACHE_BYTES),
-            upstream_reads: tokio::sync::Semaphore::new(UPSTREAM_IN_FLIGHT),
-            transcodes: tokio::sync::Semaphore::new(TRANSCODES_IN_FLIGHT),
+            upstream_reads: Arc::new(Semaphore::new(reads)),
+            transcodes: Arc::new(Semaphore::new(transcodes)),
+            transcoder,
         }
     }
+
+    /// Reads a tile's KTX2 with `read` under an upstream slot, then transcodes it under a transcode slot.
+    ///
+    /// - The transcode slot is taken before the upstream slot is let go, so a read body waits for a transcode only
+    ///   while it holds an upstream slot: at most `UPSTREAM_IN_FLIGHT` bodies wait, and no new read starts meanwhile.
+    /// - The transcode slot moves into the blocking task, so it stays taken until the transcode ends, even when the
+    ///   request that started it goes away.
+    async fn read_and_transcode<F, Fut>(&self, read: F) -> anyhow::Result<Option<Vec<u8>>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<Option<Vec<u8>>>>,
+    {
+        let upstream = acquire(&self.upstream_reads, "upstream").await?;
+        let Some(ktx2) = read().await? else {
+            return Ok(None);
+        };
+        let transcode = acquire(&self.transcodes, "transcode").await?;
+        drop(upstream);
+        let transcoder = self.transcoder;
+        let jpeg = tokio::task::spawn_blocking(move || {
+            let _slot = transcode;
+            transcoder(&ktx2)
+        })
+        .await
+        .context("the transcode task failed")?
+        .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(Some(jpeg))
+    }
+}
+
+/// A slot of `limit`, or [`Busy`] when none frees within [`SLOT_WAIT`].
+async fn acquire(limit: &Arc<Semaphore>, what: &str) -> anyhow::Result<OwnedSemaphorePermit> {
+    let Ok(slot) = tokio::time::timeout(SLOT_WAIT, limit.clone().acquire_owned()).await else {
+        return Err(Busy.into());
+    };
+    slot.with_context(|| format!("satellite map {what} limit closed"))
 }
 
 pub fn routes() -> Router<Shared> {
@@ -283,39 +335,41 @@ async fn fetch_and_transcode(state: &Shared, tile: &TileId) -> anyhow::Result<Op
     );
     let target = state.settings.guarded_url(&url)?;
     let shown = super::mirror::shown(&url);
-    let cache = &state.satellite_maps;
-    let ktx2 = {
-        let Ok(slot) = tokio::time::timeout(SLOT_WAIT, cache.upstream_reads.acquire()).await else {
-            return Err(Busy.into());
-        };
-        let _slot = slot.context("satellite map upstream limit closed")?;
-        let resp = state
-            .http
-            .get(target)
-            .timeout(UPSTREAM_TIMEOUT)
-            .send()
-            .await
-            .with_context(|| format!("{shown}: request failed"))?;
-        let status = resp.status();
-        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN {
-            return Ok(None);
+    let read = {
+        let shown = shown.clone();
+        move || async move {
+            let resp = state
+                .http
+                .get(target)
+                .timeout(UPSTREAM_TIMEOUT)
+                .send()
+                .await
+                .with_context(|| format!("{shown}: request failed"))?;
+            let status = resp.status();
+            if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::FORBIDDEN
+            {
+                return Ok(None);
+            }
+            if !status.is_success() {
+                anyhow::bail!("{shown} answered {status}");
+            }
+            let body = crate::http::read_body_capped(resp, BODY_CAP)
+                .await
+                .with_context(|| format!("{shown}: reading the body"))?;
+            Ok(Some(body))
         }
-        if !status.is_success() {
-            anyhow::bail!("{shown} answered {status}");
-        }
-        crate::http::read_body_capped(resp, BODY_CAP)
-            .await
-            .with_context(|| format!("{shown}: reading the body"))?
     };
-    let Ok(slot) = tokio::time::timeout(SLOT_WAIT, cache.transcodes.acquire()).await else {
-        return Err(Busy.into());
-    };
-    let _slot = slot.context("satellite map transcode limit closed")?;
-    let jpeg = tokio::task::spawn_blocking(move || tile_jpeg(&ktx2))
+    state
+        .satellite_maps
+        .read_and_transcode(read)
         .await
-        .context("the transcode task failed")?
-        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
-    Ok(Some(jpeg))
+        .map_err(|e| {
+            if e.is::<Busy>() {
+                e
+            } else {
+                e.context(shown.clone())
+            }
+        })
 }
 
 async fn tile(State(state): State<Shared>, Path(path): Path<String>) -> Response {
@@ -424,6 +478,131 @@ mod tests {
             assert_eq!(tile_id(bad), None, "{bad}");
         }
         assert!(tile_id(&format!("sections/3%2C3/{}/5/12%2C12.jpg", "a".repeat(65))).is_none());
+    }
+
+    /// A transcoder that waits for the test to let it finish, counting the transcodes that have started.
+    mod gate {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        pub static STARTED: AtomicUsize = AtomicUsize::new(0);
+        static OPEN: Mutex<bool> = Mutex::new(false);
+        static TURN: Condvar = Condvar::new();
+
+        pub fn held(_: &[u8]) -> Result<Vec<u8>, &'static str> {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            let mut open = OPEN.lock().unwrap();
+            while !*open {
+                open = TURN.wait(open).unwrap();
+            }
+            Ok(vec![0xFF, 0xD8, 0xFF])
+        }
+
+        pub fn open() {
+            *OPEN.lock().unwrap() = true;
+            TURN.notify_all();
+        }
+
+        pub fn started() -> usize {
+            STARTED.load(Ordering::SeqCst)
+        }
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// The transcode slot stays taken until the transcode ends, even when its request goes away; a read body waits for a
+    /// transcode slot holding its upstream slot, so a read beyond the upstream slots never starts meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transcode_slots_outlive_their_requests_and_bodies_wait_on_their_upstream_slots() {
+        // a failing assertion still lets the held transcodes end, or the runtime would wait on them forever
+        struct OpenOnExit;
+        impl Drop for OpenOnExit {
+            fn drop(&mut self) {
+                gate::open();
+            }
+        }
+        let _open_on_exit = OpenOnExit;
+        let dir = std::env::temp_dir().join(format!("satellite-maps-slots-{}", std::process::id()));
+        let store = Arc::new(crate::filecache::FileCache::new(dir.clone(), u64::MAX));
+        store.init().unwrap();
+        let tiles = Arc::new(Tiles::with(store, 2, 1, gate::held));
+        let body = || async { Ok(Some(vec![1u8, 2, 3])) };
+
+        // A takes the one transcode slot; its request is then cancelled
+        let a = tokio::spawn({
+            let tiles = tiles.clone();
+            async move { tiles.read_and_transcode(body).await }
+        });
+        until("A's transcode", || gate::started() == 1).await;
+        a.abort();
+        assert!(a.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            tiles.transcodes.available_permits(),
+            0,
+            "the cancelled request's transcode still holds its slot"
+        );
+        assert_eq!(
+            tiles.upstream_reads.available_permits(),
+            2,
+            "A let its upstream slot go once it had a transcode slot"
+        );
+
+        // B and C read their bodies and wait for the transcode slot, each holding an upstream slot
+        let waiting: Vec<_> = (0..2)
+            .map(|_| {
+                let tiles = tiles.clone();
+                tokio::spawn(async move { tiles.read_and_transcode(body).await })
+            })
+            .collect();
+        until("B and C on their upstream slots", || {
+            tiles.upstream_reads.available_permits() == 0
+        })
+        .await;
+        // D cannot start its read: no upstream slot is free
+        let read_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = tokio::spawn({
+            let (tiles, read_started) = (tiles.clone(), read_started.clone());
+            async move {
+                tiles
+                    .read_and_transcode(move || async move {
+                        read_started.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(Some(vec![4u8]))
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !read_started.load(std::sync::atomic::Ordering::SeqCst),
+            "no read beyond the upstream slots starts"
+        );
+        assert_eq!(
+            gate::started(),
+            1,
+            "nothing else transcodes while A's transcode runs"
+        );
+
+        // A's transcode ends: the slot frees, and B, C and D each transcode in turn
+        gate::open();
+        until("the transcode slot back", || {
+            tiles.transcodes.available_permits() == 1
+                && tiles.upstream_reads.available_permits() == 2
+                && gate::started() == 4
+        })
+        .await;
+        for task in waiting {
+            assert!(task.await.unwrap().unwrap().is_some());
+        }
+        assert!(d.await.unwrap().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

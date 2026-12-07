@@ -73,8 +73,9 @@ let
       (root + /library/dcl-scene-authoring)
       (root + /library/dcl-scene-build)
       (root + /library/protocol/proto)
-      # A path dependency of the node's crates: its manifest has to load.
+      # Path dependencies of the node's crates: their manifests have to load.
       (root + /library/vendor/rusty_enet)
+      (root + /rendering/bevy-explorer/source/vendor/basisu)
       (root + /.cargo/config.toml)
     ];
   };
