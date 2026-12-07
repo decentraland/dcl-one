@@ -55,9 +55,12 @@ in-app purchases cannot be clawed back by a later Apple refund
   ```
 
   `TARGET_DATABASE_URL` names the initialized destination database. The copy reads
-  upstream only, holds one picture at a time (at most 1 MiB), checks its SHA-256
-  and declared size, and stops on invalid bytes. Rerunning checks every source
-  picture again, repairs missing or corrupt files, and safely repeats inventory
+  upstream only, reads at most 16 pictures per query (at most 16 MiB of picture
+  bytes before hex encoding), checks each SHA-256 and declared size, and stops
+  on invalid bytes with the source key and declared and actual sizes. Each
+  picture is capped at 1 MiB. Inventory writes follow each batch of durable files.
+  Rerunning checks every source picture again, repairs missing or corrupt files,
+  and safely repeats inventory
   writes. `--verify` needs no source connection: it checks both the inventory and
   imported thumbnail rows for missing or corrupt files. Outfit imports also run
   this verification. Stop upstream writers for the final pass and keep storage GC

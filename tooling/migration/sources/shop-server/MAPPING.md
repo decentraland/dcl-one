@@ -30,10 +30,13 @@ instant as a `timestamptz`.
   the sha256 hex, `hash` = the cid, `size`). A thumbnail that is missing
   there, or recorded with a different size, stops the batch. Conflicts are
   no-ops because the rows are content-addressed. The copy walks the source's
-  hash primary key, reading one picture per query and transferring at most 1 MiB
-  of picture data. It verifies SHA-256 and declared size before writing; invalid
-  rows stop the copy without an inventory entry. Each durable file precedes its
-  inventory write, so an interrupted run can be repeated. Reruns compare the
+  hash primary key in batches of up to 16 rows, transferring at most 16 MiB of
+  picture data before hex encoding, with a 1 MiB cap per picture. It verifies
+  SHA-256 and declared size before writing; invalid rows stop the copy with
+  their key (truncated to 80 characters) and declared and actual sizes, without
+  an inventory entry for that row. Each batch's durable files precede its one
+  inventory transaction, including the valid prefix when a later row fails,
+  so an interrupted run can be repeated. Reruns compare the
   stored bytes and repair missing or corrupt files. `blobs shop-server --verify`
   hashes the inventory's and imported rows' files using only the target database.
   Imports of either outfit step run the same check. Keep storage GC off between

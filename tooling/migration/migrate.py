@@ -1886,8 +1886,11 @@ def cmd_event_posters(args):
                or (counts['missing'] > 0 and not args.allow_missing))
 
 
+SHOP_PICTURE_BATCH_ROWS = 16  # At most 16 MiB of picture bytes before hex encoding.
+
+
 def cmd_shop_pictures(args, sources):
-    """Walk immutable thumbnail rows by hash, keeping at most one 1 MiB picture in memory."""
+    """Walk immutable thumbnail rows by hash in bounded batches."""
     if args.from_dir or args.from_s3 or args.from_url or args.refresh:
         raise MigrationError('Shop pictures are read from SHOP_SERVER_DATABASE_URL; file and URL sources do not apply')
     target_url = database_url(args.target_env)
@@ -1903,23 +1906,32 @@ def cmd_shop_pictures(args, sources):
     while True:
         predicate = '' if cursor is None else f'WHERE hash > {literal(cursor)}'
         # Do not transfer oversized bytea values, even if the source metadata claims a smaller size.
-        rows = psql(source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size, "
+        rows = psql(source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size, octet_length(bytes), "
                     "CASE WHEN octet_length(bytes) BETWEEN 1 AND 1048576 THEN encode(bytes, 'hex') ELSE '' END "
-                    f'FROM outfit_thumbnails {predicate} ORDER BY hash LIMIT 1;\n', read_only=True).splitlines()
+                    f'FROM outfit_thumbnails {predicate} ORDER BY hash LIMIT {SHOP_PICTURE_BATCH_ROWS};\n',
+                    read_only=True).splitlines()
         if not rows:
             break
-        key_hex, size_text, data_hex = rows[0].split('\t')
-        key = bytes.fromhex(key_hex).decode()
-        data = bytes.fromhex(data_hex)
-        if (not re.fullmatch(r'[0-9a-f]{64}', key) or not data or len(data) != int(size_text)
-                or hashlib.sha256(data).hexdigest() != key):
-            raise MigrationError('shop-server: thumbnail bytes do not match their SHA-256 or size (or exceed 1 MiB); copy stopped')
-        cid = blobs.hash_bytes_v1(data)
-        status = blobs._store_bytes(store, cid, data)
-        # Publish inventory only after the durable file; a restart safely repeats either write.
-        record_blobs(target_url, 'shop-server', [(key, cid, len(data))], [])
-        counts[status] += 1
-        cursor = key
+        stored = []
+        try:
+            for row in rows:
+                key_hex, size_text, actual_text, data_hex = row.split('\t')
+                key = bytes.fromhex(key_hex).decode()
+                data = bytes.fromhex(data_hex)
+                if (not re.fullmatch(r'[0-9a-f]{64}', key) or not data or len(data) != int(size_text)
+                        or hashlib.sha256(data).hexdigest() != key):
+                    label = repr(key[:80]) + ('...' if len(key) > 80 else '')
+                    raise MigrationError(f'shop-server: thumbnail {label}: declared size {size_text}, '
+                                         f'actual size {actual_text}; bytes do not match their SHA-256 or size '
+                                         '(or exceed 1 MiB); copy stopped')
+                cid = blobs.hash_bytes_v1(data)
+                status = blobs._store_bytes(store, cid, data)
+                stored.append((key, cid, len(data)))
+                counts[status] += 1
+                cursor = key
+        finally:
+            # Files precede inventory; retain the durable prefix even if a later row fails.
+            record_blobs(target_url, 'shop-server', stored, [])
     log(f'shop-server: copied {counts["copied"]}, already there {counts["present"]}')
     return verify_blobs('shop-server', store, target_url, log)
 

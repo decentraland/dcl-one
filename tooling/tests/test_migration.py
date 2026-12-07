@@ -1482,11 +1482,19 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(copy()[0], 0)  # Empty source is a valid no-op.
         for data, size, key in [(b'', 0, '0' * 64), (b'x', 2, hashlib.sha256(b'x').hexdigest()),
                                 (b'x', 1, '0' * 64), (b'x', 1, '../invalid'),
-                                (b'x' * (1048576 + 1), 1, '0' * 64)]:
+                                (b'x' * (1048576 + 1), 1, '0' * 64),
+                                (b'x' * (1048576 + 1), 1048576 + 1,
+                                 hashlib.sha256(b'x' * (1048576 + 1)).hexdigest()),
+                                (b'x', 1, 'bad\n' * 100)]:
             with self.subTest(size=size, key=key):
                 self.sql(src, "TRUNCATE outfit_thumbnails; INSERT INTO outfit_thumbnails(hash, size, bytes) "
                              f"VALUES ({migrate.literal(key)}, {size}, decode('{data.hex()}', 'hex'));")
-                self.assertEqual(copy()[0], 1)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(copy()[0], 1)
+                self.assertIn(repr(key[:80]), errors.getvalue())
+                self.assertIn(f'declared size {size}, actual size {len(data)}', errors.getvalue())
+                self.assertLess(len(errors.getvalue()), 600)
                 self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 0)
         data = b'valid picture bytes'
         key = hashlib.sha256(data).hexdigest()
@@ -1499,6 +1507,28 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         self.assertEqual(code, 0, out)
         self.assertIn('already there 1', out)
         self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 1)
+
+    def test_shop_pictures_batch_inventory_and_accept_exact_size_limit(self):
+        src, tgt, node = self.shop_pictures()
+        pictures = [b'x' * 1048576] + [f'picture {i}'.encode() for i in range(17)]
+        values = ','.join(f"('{hashlib.sha256(data).hexdigest()}', {len(data)}, decode('{data.hex()}', 'hex'))"
+                          for data in pictures)
+        self.sql(src, f'INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES {values};')
+        record = migrate.record_blobs
+        def record_after_files(target_url, source, stored, missing):
+            for _, cid, size in stored:
+                self.assertEqual(blobs.Store(node).intact(cid), size)
+            return record(target_url, source, stored, missing)
+        with unittest.mock.patch.object(migrate, 'record_blobs', side_effect=record_after_files) as writes, \
+                unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            code, out = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([len(call.args[2]) for call in writes.call_args_list], [16, 2])
+        reads = [call for call in queries.call_args_list if 'FROM outfit_thumbnails ' in call.args[1]]
+        self.assertEqual(len(reads), 3)  # Two data batches, then the empty end of the keyset walk.
+        self.assertTrue(all(call.kwargs.get('read_only') for call in reads))
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 18)
+        self.assertEqual(blobs.Store(node).path(blobs.hash_bytes_v1(pictures[0])).read_bytes(), pictures[0])
 
     # ── worlds-content-server: blobs, quota blocks, limits ──
 
