@@ -16,6 +16,8 @@ use serde::Deserialize;
 
 use crate::Wallet;
 
+pub const STORAGE_HOSTS: [&str; 2] = ["storage.decentraland.org", "storage.decentraland.zone"];
+
 #[derive(Deserialize)]
 struct DelegationEnvelope {
     v: u32,

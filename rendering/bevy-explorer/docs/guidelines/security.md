@@ -218,32 +218,35 @@ before `signedFetch` sends a request. Bodyless calls retain their existing compa
 signature binds the normalized request path. Callers using `getHeaders` must send the same method,
 URL and body they supplied for signing.
 
-On a native server whose storage service is not `storage.decentraland.org` or `.zone`, the
-engine and the scene runtime apply one route (`common::storage_route`) to a scene's requests to
-those hosts. The scene runtime applies it in `dcl_js::request_policy` for fetch and signed fetch,
-and in `dcl_js::socket_policy` for WebSockets, so the scene container and the V8 runtime route the
-same way. A fetch goes to the storage service's origin with its path and query, or is refused,
-and a WebSocket is refused. The engine and the scene runtime each route a signed fetch's URL the
-same way, so the URL signed is the URL sent. The signature covers the final path, the address
-checks and the Fetch permission see the final URL, and a storage delegation is attached only at
-exactly the storage service's scheme, host and port. The scene's `Response.url` stays the URL it requested. The web scene
-server sends its scenes' requests from the browser and routes none of them.
-
-The storage service may be an in-cluster service over plain HTTP
-(`http://<name>.<namespace>.svc.cluster.local[:port]`, see [running](running.md) and the
-[decision](../../../../docs/adr/2026-12-07-in-cluster-storage-service.md)); its requests travel
-over plain HTTP inside the cluster network. Only a request the route rewrote to it uses that
-service's own client (`dcl_js::in_cluster`): redirects off, its own connections, and a resolver
-that answers only for that host and only when every address is private (RFC 1918 or IPv6
-unique-local). Loopback, link-local, shared, IPv4-mapped and public answers are refused before
-the request and again at connect. Every other request, including one the scene addresses to the
-in-cluster URL itself, uses the public-only client, and in the V8 runtime a scene's own
-`createHttpClient` client never carries a rewritten request. The error text the scene receives
-names the URL it requested. The delegation goes over plain HTTP only on a request the route
-rewrote. Clients and servers on the hardcoded hosts delegate over https only.
-
 A service that relies on a signed body must require `hashPayload` and compare it
 with the SHA-256 of the bytes it receives before it processes the request.
+
+## Scene storage
+
+`~system/SceneStorage.request` takes a method, a storage route path (`/values...`,
+`/players...` or `/env...`), a query and a body, and no host. Only a server holding the scene's
+storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
+configured storage service, prefixed by that service's base path, signed with the delegation over
+the exact path sent, with its own client. That client follows no redirects, stops after 15
+seconds and accepts at most 10 MiB of response. A storage request, and a scene's `signedFetch`
+while the engine signs or sends it, holds one of the scene's five request slots, shared with its
+fetches, from before the engine gets it until the answer; more wait for a slot. The engine also
+refuses a scene's storage requests past 16 in flight.
+Anywhere else the answer is `SSE_UNAVAILABLE`. The path is checked segment by segment and is sent
+exactly as the scene gave it, still percent-encoded.
+
+Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
+`signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
+(default port, no credentials) goes through the same path, with its scheme and host dropped, and
+its response is the `signedFetch` result. A path outside the storage routes is answered 404.
+Clients sign and send every signed fetch as before. The V8 debugging runtime signs through the
+signing request only, so a server run with `--v8` does not reach storage through those hosts.
+This path can be removed once those scenes are rebuilt.
+
+Scenes reach storage only through the engine: `~system/SceneStorage`, and on a server this
+compatibility path. No signing request is signed with the storage delegation, whatever its host,
+the configured storage service included: `getHeaders`, a `signedFetch` the engine does not send
+itself and the V8 debugging runtime's signing are signed as for any other host.
 
 ## Reviewing the scene sandbox
 

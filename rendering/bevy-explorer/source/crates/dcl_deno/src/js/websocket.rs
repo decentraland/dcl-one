@@ -31,8 +31,8 @@ pub(super) use self::transport::WsNet;
 #[cfg(test)]
 pub(super) use self::transport::WsResolver;
 use self::transport::{
-    close_frame, connect, pump, queue, Backlog, ConnectError, Connected, Inbound, Outbound,
-    SlotGuard, CLOSE_ABNORMAL, INBOUND_QUEUE,
+    close_frame, connect, parse_target, pump, queue, Backlog, ConnectError, Connected, Inbound,
+    Outbound, SlotGuard, CLOSE_ABNORMAL, INBOUND_QUEUE,
 };
 
 const KIND_TEXT: u16 = 0;
@@ -152,7 +152,7 @@ fn op_ws_create(
 
 fn create(state: &mut OpState, url: &str, protocols: &str) -> Result<ResourceId, AnyError> {
     let allow_private = super::fetch::allow_private_network(state);
-    let target = dcl_js::socket_policy::scene_target(state, url, protocols)?;
+    let target = parse_target(url, protocols, allow_private)?;
     let net = state.try_borrow::<WsNet>().cloned().unwrap_or_default();
     let slot = take_slot(state)?;
 

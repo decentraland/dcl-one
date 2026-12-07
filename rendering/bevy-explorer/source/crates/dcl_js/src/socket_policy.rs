@@ -20,7 +20,7 @@ use dcl_types::{RpcCalls, SceneResourceCounters};
 use futures_lite::{stream, StreamExt};
 
 use crate::{
-    request_policy::{allow_private_network, storage_route_inputs},
+    request_policy::allow_private_network,
     web_socket::{refused, Connection, Outgoing, SocketControl, SocketEvents, WebSocketClient},
     State,
 };
@@ -164,35 +164,6 @@ pub fn parse_target(
     })
 }
 
-/// A scene's socket to `url` as the storage route takes it: on a native server whose storage
-/// service is another origin, a socket to a hardcoded storage host is refused, since only a
-/// fetch is rerouted.
-fn refuse_storage_socket(state: &impl State, url: &str) -> Result<(), anyhow::Error> {
-    use common::storage_route::{route_with, Route};
-    let (storage, server) = storage_route_inputs(state);
-    let Ok(parsed) = url::Url::parse(url) else {
-        // `parse_target` refuses it
-        return Ok(());
-    };
-    match route_with(storage.as_deref(), server, &parsed) {
-        Route::Unchanged => Ok(()),
-        Route::Refused(why) => anyhow::bail!("storage request refused: {why}"),
-        Route::Rewritten(_) => {
-            anyhow::bail!("storage request refused: a WebSocket is not rerouted")
-        }
-    }
-}
-
-/// The socket a scene asks for, once [`refuse_storage_socket`] and [`parse_target`] allow it.
-pub fn scene_target(
-    state: &impl State,
-    url: &str,
-    protocols: &str,
-) -> Result<WsTarget, anyhow::Error> {
-    refuse_storage_socket(state, url)?;
-    parse_target(url, protocols, allow_private_network(state))
-}
-
 // RFC 9110 tchar
 fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
@@ -228,7 +199,8 @@ pub fn client<S: State + 'static>(
             .upgrade()
             .ok_or_else(|| "the scene has ended".to_owned())
             .and_then(|scene| {
-                scene_target(&*scene.borrow(), &url, &protocols.join(", "))
+                let allow_private = allow_private_network(&*scene.borrow());
+                parse_target(&url, &protocols.join(", "), allow_private)
                     .map(|target| target.origin)
                     .map_err(|error| error.to_string())
             });

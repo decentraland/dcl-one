@@ -16,8 +16,8 @@ use http::{
 
 // The scene's allowance, which is the same on either platform.
 pub use crate::request_policy::{
-    allow_private_network, count_finished, count_refused, count_started, outstanding_calls,
-    permitted, route_request, server_body_cap, RoutedRequest,
+    allow_private_network, count_finished, count_started, is_storage_url, outstanding_calls,
+    permitted, server_body_cap,
 };
 
 /// A scene's request as the scene client sends it: the method and headers checked, the ones a
