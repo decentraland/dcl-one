@@ -14,6 +14,7 @@ import { useCollectionName, useCreatorNames } from "../components/filterNames";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
 import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
@@ -153,7 +154,9 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
             category={category}
             subCategory={subCategory}
             onCategory={pickCategory}
-            landsHref={`${SHOP_BASE}/lands`}
+            // The LAND page is a Marketplace page (its route's MarketplaceGate) and, as the Shop's LAND tab, not offered in
+            // the iOS web view: its row only where both let the visitor through.
+            landsHref={marketplace && !isIapMode() ? `${SHOP_BASE}/lands` : undefined}
             linkComponent={ChromeLink}
             onSub={(v) => setFilters({ subCategory: v })}
             priceMin={priceMin}

@@ -10,6 +10,7 @@ import { marketplaceOn } from "../../market/testing-flags";
 import { catalogClient, catalogTransport, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "../fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
+import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
 import Items from "./Items";
 
 beforeEach(() => {
@@ -192,17 +193,34 @@ describe("the collectibles grid", () => {
     expect(screen.queryByRole("combobox", { name: "Collection" })).toBeNull();
   });
 
-  it("lists the categories under Shop All with Lands, and the browsed category pressed again shows every category", async () => {
+  it("lists the categories under Shop All, and the browsed category pressed again shows every category", async () => {
     items("/shop/items?category=wearable");
     await screen.findAllByTestId("card");
     expect(screen.getByRole("button", { name: /^Shop All/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("link", { name: "Lands" })).toHaveAttribute("href", "/shop/lands");
+    // Without the Marketplace the LAND page sends the visitor to the Overview: no Lands row leads there.
+    expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
     const wearables = screen.getByRole("button", { name: "Wearables" });
     expect(wearables).toHaveAttribute("aria-pressed", "true");
     expect(wearables).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(wearables);
     await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("category=wearable"));
     expect(screen.getByRole("button", { name: "Wearables" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("offers the Lands row with the Marketplace, and not in the app's web view, as the Shop's LAND tab", async () => {
+    const view = items("/shop/items", { marketplace: true });
+    await screen.findAllByTestId("card");
+    expect(await screen.findByRole("link", { name: "Lands" })).toHaveAttribute("href", "/shop/lands");
+    view.unmount();
+    window.history.replaceState({}, "", "/?view=mobile-iap");
+    resetIapModeCache();
+    onTestFinished(() => {
+      window.history.replaceState({}, "", "/");
+      resetIapModeCache();
+    });
+    items("/shop/items", { marketplace: true });
+    await screen.findAllByTestId("card");
+    expect(screen.queryByRole("link", { name: "Lands" })).toBeNull();
   });
 
   it("starts the Marketplace's filters folded, and opens one already in use", async () => {
