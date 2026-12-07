@@ -157,6 +157,35 @@ describe('ShopNamesFilters, as the page feeds the applied range back', () => {
     expect(min).toHaveValue('5')
   })
 
+  it('follows a later move to the range it sent once the page stored the range in another form', () => {
+    function Normalizing() {
+      const [range, setRange] = useState({ minPrice: '', maxPrice: '' })
+      return (
+        <>
+          <ShopNamesFilters
+            hrefs={HREFS}
+            minPrice={range.minPrice}
+            maxPrice={range.maxPrice}
+            onPrice={(next) => setRange({ ...next, minPrice: next.minPrice ? `${next.minPrice}.00` : '' })}
+            priceProblem={() => null}
+            onSale
+            onOnSale={vi.fn()}
+          />
+          <button type="button" onClick={() => setRange({ minPrice: '5', maxPrice: '' })}>
+            Back to 5
+          </button>
+        </>
+      )
+    }
+    render(<Normalizing />)
+    const min = screen.getByRole('textbox', { name: 'Minimum price in MANA' })
+    fireEvent.change(min, { target: { value: '5' } })
+    fireEvent.submit(screen.getByRole('form', { name: 'Price in MANA' }))
+    expect(min).toHaveValue('5.00')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to 5' }))
+    expect(min).toHaveValue('5')
+  })
+
   it('applies a handle left without letting go once, not twice', () => {
     const onPrice = vi.fn()
     render(<Page onPrice={onPrice} />)
