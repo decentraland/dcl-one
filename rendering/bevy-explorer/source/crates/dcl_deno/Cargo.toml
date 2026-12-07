@@ -56,4 +56,5 @@ hyper = { version = "0.14.26", features = [
 libc = { workspace = true }
 
 [dev-dependencies]
+dcl_js = { workspace = true, features = ["test-utils"] }
 sha2 = { workspace = true }

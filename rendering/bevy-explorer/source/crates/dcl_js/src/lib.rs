@@ -37,6 +37,8 @@ pub mod fetch_transport;
 pub mod guest_api;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod in_cluster;
+#[cfg(all(any(test, feature = "test-utils"), not(target_arch = "wasm32")))]
+pub mod test_support;
 /// The messages of the scene host's own services (`proto/`), which a guest's runtime calls and
 /// a scene does not.
 pub mod host_proto {

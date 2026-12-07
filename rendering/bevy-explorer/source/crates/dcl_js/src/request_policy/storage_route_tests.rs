@@ -14,32 +14,11 @@ use crate::{
     request_policy::client,
     socket_policy,
     test_state::TestState,
+    test_support::engine_signs,
     State,
 };
 
 const STORAGE: &str = "https://storage.example";
-
-/// What the engine answers a scene asking it to sign `uri`, through the check
-/// `restricted_actions` signs with: the URI it signs and the headers, with the storage scope
-/// when the storage delegation signs it; or why it refuses.
-pub(crate) fn engine_signs(
-    context: &CrdtContext,
-    uri: &str,
-) -> Result<(String, Vec<(String, String)>), String> {
-    let (storage, server) = context
-        .storage_route
-        .as_ref()
-        .map_or((None, false), |route| (route.service.as_deref(), true));
-    let (url, rewritten) =
-        common::storage_route::signed_fetch_target(uri, None, context.preview, storage, server)?;
-    let mut headers = vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())];
-    if storage.is_some_and(|storage| {
-        common::storage_route::is_storage_request_with(storage, server, &url, rewritten)
-    }) {
-        headers.push(("x-authoritative-scope".to_owned(), "scope".to_owned()));
-    }
-    Ok((url.to_string(), headers))
-}
 
 /// What reached the engine and the network.
 #[derive(Default)]

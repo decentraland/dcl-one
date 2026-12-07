@@ -12,6 +12,8 @@ workspace = true
 span_scene_loop = []
 # the scene state as V8's host keeps it (dcl_deno)
 deno = ["dep:deno_core"]
+# test helpers other crates' tests share (`test_support`)
+test-utils = []
 
 [dependencies]
 common = { workspace = true }

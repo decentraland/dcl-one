@@ -21,6 +21,7 @@ use crate::{
     http::{HttpResponse, Redirect},
     request_policy::{client, StorageNetwork},
     test_state::TestState,
+    test_support::{engine_signs, scope, DialLoopback},
 };
 
 const HOST: &str = "gateway-storage.catalyst.svc.cluster.local";
@@ -36,22 +37,6 @@ fn target(answer: &[&str]) -> InClusterTarget {
             let answer = answer.clone();
             Box::pin(async move { Ok(answer) })
         }),
-    }
-}
-
-/// The real resolver, its checked answer then dialled at loopback, where the test listener is.
-struct DialLoopback(InClusterResolver);
-
-impl Resolve for DialLoopback {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let checked = self.0.resolve(name);
-        Box::pin(async move {
-            let addrs = checked.await?.map(|mut addr| {
-                addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
-                addr
-            });
-            Ok(Box::new(addrs.collect::<Vec<_>>().into_iter()) as reqwest::dns::Addrs)
-        })
     }
 }
 
@@ -248,10 +233,8 @@ impl Scene {
                         tokio::task::spawn_blocking(move || response.send(true));
                     }
                     RpcCall::SignRequest(request) => {
-                        let signed = crate::request_policy::storage_route_tests::engine_signs(
-                            self.state.borrow().borrow::<CrdtContext>(),
-                            &request.uri,
-                        );
+                        let signed =
+                            engine_signs(self.state.borrow().borrow::<CrdtContext>(), &request.uri);
                         if let Ok(signed) = &signed {
                             self.signed.borrow_mut().push(signed.clone());
                         }
@@ -338,10 +321,6 @@ async fn a_rerouted_signed_fetch_reaches_the_in_cluster_service_over_http() {
         (counters.storage_requests, counters.storage_completed),
         (1, 1)
     );
-}
-
-fn scope() -> (String, String) {
-    ("x-authoritative-scope".to_owned(), "scope".to_owned())
 }
 
 #[tokio::test]

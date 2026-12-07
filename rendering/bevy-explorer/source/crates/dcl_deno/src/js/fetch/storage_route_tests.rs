@@ -1,5 +1,6 @@
 use super::*;
 use common::{rpc::RpcCall, sync::MutexExt};
+use dcl_js::test_support::{engine_signs, scope, DialLoopback};
 use dcl_types::RpcCalls;
 use dcl_types::SceneId;
 use deno_core::{ascii_str, JsRuntime};
@@ -565,45 +566,6 @@ async fn a_direct_private_request_on_an_in_cluster_server_is_refused() {
     assert!(looked_up.lock_ignore_poison().is_empty());
 }
 
-/// What the engine answers a scene asking it to sign `uri`, through the check
-/// `restricted_actions` signs with: the URI it signs and the headers, with the storage scope
-/// when the storage delegation signs it; or why it refuses.
-fn engine_signs(
-    context: &CrdtContext,
-    uri: &str,
-) -> Result<(String, Vec<(String, String)>), String> {
-    let (storage, server) = context
-        .storage_route
-        .as_ref()
-        .map_or((None, false), |route| (route.service.as_deref(), true));
-    let (url, rewritten) =
-        common::storage_route::signed_fetch_target(uri, None, context.preview, storage, server)?;
-    let mut headers = vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())];
-    if storage.is_some_and(|storage| {
-        common::storage_route::is_storage_request_with(storage, server, &url, rewritten)
-    }) {
-        headers.push(("x-authoritative-scope".to_owned(), "scope".to_owned()));
-    }
-    Ok((url.to_string(), headers))
-}
-
-/// The real in-cluster resolver, its checked answer then dialled at loopback, where the test
-/// listener is.
-struct DialLoopback(in_cluster::InClusterResolver);
-
-impl reqwest::dns::Resolve for DialLoopback {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let checked = self.0.resolve(name);
-        Box::pin(async move {
-            let addrs = checked.await?.map(|mut addr| {
-                addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
-                addr
-            });
-            Ok(Box::new(addrs.collect::<Vec<_>>().into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
 /// A plain HTTP server on loopback that records the head of each request and answers `ok`.
 async fn plain_listener() -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -633,12 +595,17 @@ async fn plain_listener() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, received)
 }
 
-/// A scene's `signedFetch` of `url` in `runtime`, every permission granted and the engine
-/// signing as it does. Returns the outcome and what the engine signed.
-async fn signed_fetch_in(
-    runtime: &mut JsRuntime,
-    url: &str,
-) -> (String, Vec<(String, Vec<(String, String)>)>) {
+/// What a signed fetch reached: its outcome, the origins the Fetch permission was asked for, and
+/// what the engine signed.
+struct SignedOutcome {
+    outcome: String,
+    asked: Vec<String>,
+    signed: Vec<(String, Vec<(String, String)>)>,
+}
+
+/// A scene's `signedFetch` of `url` in `runtime`, the Fetch permission granted when `grant` and
+/// the engine signing as it does. A denied request ends before any lookup.
+async fn signed_fetch_in(runtime: &mut JsRuntime, url: &str, grant: bool) -> SignedOutcome {
     runtime
         .execute_script(
             "<test>",
@@ -651,16 +618,21 @@ async fn signed_fetch_in(
         .unwrap();
     let op_state = runtime.op_state();
     let signed = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::new(Mutex::new(Vec::new()));
     let answer = {
         let signed = signed.clone();
+        let asked = asked.clone();
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 let calls = std::mem::take(&mut **op_state.borrow_mut().borrow_mut::<RpcCalls>());
                 for call in calls {
                     match call {
-                        RpcCall::RequestGenericPermission { response, .. } => {
-                            tokio::task::spawn_blocking(move || response.send(true));
+                        RpcCall::RequestGenericPermission {
+                            message, response, ..
+                        } => {
+                            asked.lock_ignore_poison().extend(message);
+                            tokio::task::spawn_blocking(move || response.send(grant));
                         }
                         RpcCall::SignRequest(request) => {
                             let answer = engine_signs(
@@ -687,13 +659,13 @@ async fn signed_fetch_in(
         ) => r.expect("signed fetch did not settle").unwrap(),
         _ = answer => unreachable!(),
     }
-    let outcome = global_string(runtime, "__outcome");
+    let asked = asked.lock_ignore_poison().clone();
     let signed = signed.lock_ignore_poison().clone();
-    (outcome, signed)
-}
-
-fn scope() -> (String, String) {
-    ("x-authoritative-scope".to_owned(), "scope".to_owned())
+    SignedOutcome {
+        outcome: global_string(runtime, "__outcome"),
+        asked,
+        signed,
+    }
 }
 
 /// A server runtime whose storage service is the in-cluster service on `port`, resolved to a
@@ -720,9 +692,12 @@ fn in_cluster_runtime(preview: bool, port: u16) -> JsRuntime {
 async fn a_rerouted_signed_fetch_reaches_the_in_cluster_service_with_the_delegation() {
     let (port, received) = plain_listener().await;
     let mut runtime = in_cluster_runtime(false, port);
-    let (outcome, signed) = signed_fetch_in(
+    let SignedOutcome {
+        outcome, signed, ..
+    } = signed_fetch_in(
         &mut runtime,
         "https://storage.decentraland.org/values/k?x=1",
+        true,
     )
     .await;
     assert_eq!(outcome, "status 200 ok");
@@ -758,21 +733,35 @@ async fn a_rerouted_signed_fetch_reaches_the_in_cluster_service_with_the_delegat
 #[tokio::test]
 async fn in_preview_only_a_rerouted_signed_fetch_carries_the_delegation() {
     let (port, received) = plain_listener().await;
-    // addressed to the internal service itself: signed without the delegation, and never sent
-    // through the in-cluster client
+    // addressed to the internal service itself: signed without the delegation, and asked for as
+    // a request to that origin, not a rewrite. Denied, it ends before any lookup.
     let mut runtime = in_cluster_runtime(true, port);
     let direct = format!("http://{INTERNAL_HOST}:{port}/values/k");
-    let (outcome, signed) = signed_fetch_in(&mut runtime, &direct).await;
-    assert!(outcome.starts_with("error "), "{outcome}");
+    let SignedOutcome {
+        outcome,
+        asked,
+        signed,
+    } = signed_fetch_in(&mut runtime, &direct, false).await;
+    assert!(outcome.contains("User denied fetch request"), "{outcome}");
+    assert_eq!(asked, [format!("http://{INTERNAL_HOST}:{port}")]);
     assert_eq!(signed.len(), 1);
     assert_eq!(signed[0].0, direct);
     assert!(!signed[0].1.contains(&scope()));
     assert!(received.lock_ignore_poison().is_empty());
+    // the direct URL keeps the public-only transport
+    let (built, _) = build(true, Some(INTERNAL), &format!("{INTERNAL}/values/k"));
+    assert_eq!(built.unwrap().in_cluster, None);
 
     // rewritten by the route: with the delegation, to the in-cluster service
     let mut runtime = in_cluster_runtime(true, port);
-    let (outcome, signed) =
-        signed_fetch_in(&mut runtime, "https://storage.decentraland.org/values/k").await;
+    let SignedOutcome {
+        outcome, signed, ..
+    } = signed_fetch_in(
+        &mut runtime,
+        "https://storage.decentraland.org/values/k",
+        true,
+    )
+    .await;
     assert_eq!(outcome, "status 200 ok");
     assert!(signed[0].1.contains(&scope()));
     assert_eq!(received.lock_ignore_poison().len(), 1);
