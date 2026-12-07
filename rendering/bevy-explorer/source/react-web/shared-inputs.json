@@ -12180,7 +12180,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeTravel.test.ts",
-      "sha256": "ec2a46d9958cf36f5d28f48d6b662df5c66d5535c7a1c39eccbe5893da5c1b59"
+      "sha256": "103345c76feed8bb0c7dd8f80524407c4cc692718acf0e30685736c328d50660"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeVoice.test.ts",

@@ -1,4 +1,4 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 
 // The world domain's travel handlers (bridge-scene/src/domains/world): what the page's teleport and
 // changeRealm ask of the scene API's teleportTo, and the travelResult each is answered with; and
@@ -30,6 +30,13 @@ function bridge(): { sent: Sent[]; on: Map<string, (msg?: unknown) => void> } {
 }
 
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve))
+
+// each test's console output and engine API are its own
+afterEach(() => {
+  vi.restoreAllMocks()
+  delete BevyApi.consoleCommand
+  delete BevyApi.liveSceneInfo
+})
 
 describe("the bridge's travel handlers", () => {
   beforeEach(() => {
@@ -172,7 +179,9 @@ describe("the bridge's reload handler", () => {
     const b = bridge()
     b.on.get('reloadScene')?.({ kind: 'reloadScene' })
     await settled()
-    expect(consoleCommand).toHaveBeenCalledWith('reload', ['bafy-here'])
     expect(chatLines(b.sent)).toEqual(['Reloading Here…'])
+    // the reload ran and the teleport was asked for; its refusal is not a failed reload
+    expect(calls).toEqual(['reload bafy-here'])
+    expect(teleportTo).toHaveBeenCalledWith({ worldCoordinates: { x: 7, y: 11 } })
   })
 })
