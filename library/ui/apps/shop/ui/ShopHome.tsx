@@ -66,7 +66,16 @@ export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
   return (
     <div className={styles.home}>
       {outfits != null && outfits.length > 0 && (
-        <Rail variant="shop" perPage={4} gap={20} bleed={HOVER_ROOM} bleedTop={OUTFIT_RISE + HOVER_ROOM} className={styles.outfits}>
+        <Rail
+          variant="shop"
+          perPage={4}
+          gap={20}
+          bleed={HOVER_ROOM}
+          bleedTop={OUTFIT_RISE + HOVER_ROOM}
+          className={styles.outfits}
+          dotsLabel="Outfits pages"
+          pageLabel={(page) => `Outfits page ${page}`}
+        >
           {outfits.map((o) => {
             const offer = outfitOffer?.(o)
             return (

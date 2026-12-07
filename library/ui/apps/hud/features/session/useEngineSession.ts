@@ -22,6 +22,7 @@ import type { FatalError } from '@explorer-core/features/error/fatalError'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
+import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './loadingTips'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
@@ -58,7 +59,7 @@ import { risingIds, rowKeys } from '@explorer-core/features/chat/lineIds'
 import { communityChannel, communityIdOf } from '@explorer-core/engine/communityChannel'
 import { mentionName, mentionsName } from '@explorer-core/engine/mention'
 import { PREF, getPref, setPref } from '@explorer-core/lib/prefs'
-import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
+import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
 import { PARCEL_METERS, isGenesisSatelliteView } from '@explorer-core/features/map/atlas'
 import { EDITOR_BUILD } from '@explorer-core/features/editorHost/config'
 import { editorEntry } from '@explorer-core/features/editorHost/source'
@@ -112,6 +113,7 @@ import type {
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
+  FeatureFlagsMessage,
   SignedPlace,
   HoverAction,
   MinimapRotation,
@@ -1092,7 +1094,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage | FeatureFlagsMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1279,6 +1281,9 @@ export interface EngineSession {
   /** The realm a HUD-requested travel is heading to, until the engine reports the outcome. The
    *  loader shows meanwhile. */
   travellingTo: string | null
+  /** The loading screen's tips the feature flags list; null until the engine answers, and when
+   *  the flags list none (the built-in tips show). */
+  loadingTips: LoadingTipAudiences | null
   /** Fatal engine error → full-screen error popup. 'launch' = boot panic (fatal), 'runtime' =
    *  post-launch crash bridged from the engine watchdog (dismissable). null when healthy. */
   fatalError: FatalError | null
@@ -1336,8 +1341,12 @@ export interface EngineSession {
   voiceChat: VoiceChatSession
   /** Trigger a sidebar nav action in the scene (open menu/popup, emotes, mic). */
   nav: (action: NavAction, options?: { preAuth?: true }) => void
-  /** `preset` is a LOBBY_STAGE_PRESETS id; `idleEmotes` applies to the lobby page alone. */
-  lobbyStage: { preset: string; set: (options: { preset?: string; idleEmotes?: boolean }) => void }
+  /** `offered` lists the LOBBY_STAGE_PRESETS ids this session offers, the default one first, as the
+   *  system scene last said (remembered from the session before until it says); empty when it never has.
+   *  `preset` is the one on show: the stored choice while it is offered, else the default; null
+   *  while nothing is known to be offered. `set` stores a choice; `idleEmotes` applies to the lobby
+   *  page alone. */
+  lobbyStage: { preset: string | null; offered: readonly string[]; set: (options: { preset?: string; idleEmotes?: boolean }) => void }
   /** Open an `https:` url in the user's browser through the engine; resolves whether it opened. */
   openExternalUrl: (url: string) => Promise<boolean>
   /** One deep-zoom satellite detail tile for the map, as base64 JPEG bytes; null when the engine
@@ -1488,6 +1497,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [lobby, setLobby] = useState(false)
   const lobbyRef = useRef(false)
   const [lobbyStageReady, setLobbyStageReady] = useState(false)
+  // What the engine last offered, remembered across sessions for the stand-in drawn before it answers.
+  const [lobbyStageOffered, setLobbyStageOffered] = useState<string[]>(() => {
+    try {
+      return knownStagePresets(JSON.parse(getPref(PREF.lobbyStageOffered) ?? '[]'))
+    } catch {
+      return []
+    }
+  })
   const [communitiesLoaded, setCommunitiesLoaded] = useState(false)
   const [signinStageReady, setSigninStageReady] = useState(false)
   const [avatarPreviewReady, setAvatarPreviewReady] = useState(false)
@@ -2821,6 +2838,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setLobbyStageReady(true)
           setAvatarLoaded(true)
           break
+        case 'lobbyStagePresets': {
+          const ids = knownStagePresets(msg.ids)
+          if (ids.length === 0) break
+          if (getPref(PREF.lobbyStageOffered) !== JSON.stringify(ids)) setPref(PREF.lobbyStageOffered, JSON.stringify(ids))
+          setLobbyStageOffered((current) => (current.length === ids.length && current.every((id, i) => id === ids[i]) ? current : ids))
+          break
+        }
         case 'signinStageReady':
           setSigninStageReady(true)
           break
@@ -2984,7 +3008,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
-        case 'giftingPage': {
+        case 'giftingPage':
+        case 'featureFlags': {
           const resolve = bridgePendingRef.current.get(msg.requestId)
           bridgePendingRef.current.delete(msg.requestId)
           resolve?.(msg)
@@ -3897,6 +3922,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     },
     [bridgeCall]
   )
+  // The tips the feature flags list, asked once the bridge scene can answer. The engine answers once
+  // its flags are read, so the first loading screen may show the built-in tips.
+  const [loadingTips, setLoadingTips] = useState<LoadingTipAudiences | null>(null)
+  useEffect(() => {
+    if (!bridgeAnswered) return
+    let live = true
+    const names = [LOADING_TIPS_FLAG]
+    void bridgeCall('featureFlags', (requestId) => ({ kind: 'getFeatureFlags', requestId, names })).then((msg) => {
+      const tips = flaggedTips(msg?.flags?.find((flag) => flag.name === LOADING_TIPS_FLAG))
+      if (live && tips != null) setLoadingTips(tips)
+    })
+    return () => {
+      live = false
+    }
+  }, [bridgeAnswered, bridgeCall])
   const loadGalleryWearables = useCallback(
     async (urns: string[]): Promise<Wearable[] | null> => {
       const msg = await bridgeCall('galleryWearables', (requestId) => ({ kind: 'getGalleryWearables', requestId, urns }))
@@ -5049,9 +5089,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // Where the Backpack's avatar shows through, so the lobby under its modal can open the same hole.
   const [avatarPreviewRect, setAvatarPreviewRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
-  const [lobbyStagePresetState, setLobbyStagePresetState] = useState(() => lobbyStagePreset(getPref(PREF.lobbyStagePreset)).id as string)
+  // The player's own choice, kept as stored even while it is not on offer.
+  const [lobbyStageStored, setLobbyStageStored] = useState(() => getPref(PREF.lobbyStagePreset))
+  const lobbyStagePresetState = useMemo(() => chosenStagePreset(lobbyStageStored, lobbyStageOffered), [lobbyStageStored, lobbyStageOffered])
   // Sent with every report of the lobby's region.
-  const lobbyStageOptions = useRef({ preset: lobbyStagePreset(getPref(PREF.lobbyStagePreset)).id as string, idleEmotes: false })
+  const lobbyStageOptions = useRef({ preset: getPref(PREF.lobbyStagePreset) ?? undefined, idleEmotes: false })
   const lastLobbyReport = useRef<{ rect: { x: number; y: number; width: number; height: number } | null; dpr?: number } | null>(null)
   const setEngineViewport = useCallback(
     (
@@ -5098,7 +5140,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       const { preset, idleEmotes } = lobbyStageOptions.current
       driverRef.current?.send({ kind: 'engineViewport', region: 'lobby', rect: last.rect, dpr: last.dpr, stagePreset: preset, idleEmotes })
     }
-    setLobbyStagePresetState(lobbyStageOptions.current.preset)
+    if (options.preset != null) setLobbyStageStored(options.preset)
   }, [])
 
   const setInteractableArea = useCallback((area: InteractableArea) => {
@@ -5938,6 +5980,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     dismissTravelError,
     platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel, confirmed: banConfirmed, recheck: recheckPlatformBan },
     travellingTo,
+    loadingTips,
     fatalError,
     reload: () => location.reload(),
     dismissFatal: () => {
@@ -6088,7 +6131,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     openExternalUrl,
     fetchSatelliteTile,
     setEngineViewport,
-    lobbyStage: { preset: lobbyStagePresetState, set: setLobbyStage },
+    lobbyStage: { preset: lobbyStagePresetState, offered: lobbyStageOffered, set: setLobbyStage },
     setInteractableArea,
     logout,
     menuOpen,

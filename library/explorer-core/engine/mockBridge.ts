@@ -37,6 +37,7 @@ import {
   type Wearable
 } from './protocol'
 import { applyProfileEdit } from './profileEdit'
+import { LOBBY_STAGE_PRESETS } from './lobbyStage'
 import { mentionName } from './mention'
 import { CHAT_REACTIONS_SETTING } from '../features/chat/reactions'
 import { mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
@@ -762,6 +763,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const reply = (msg: SceneToPage): void => {
     ch.postMessage({ to: 'page', msg } satisfies Envelope)
   }
+  // No feature flags in mock mode: every look is on offer.
+  const tellLobbyStagePresets = (): void => reply({ kind: 'lobbyStagePresets', ids: LOBBY_STAGE_PRESETS.map((p) => p.id) })
 
   let mockBeforePreview: Set<string> | null = null
   // A saved outfit's work takes a moment, as the scene's does, so the slot's busy state shows.
@@ -1192,6 +1195,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'hello') {
       reply({ kind: 'bridgeReady' })
       if (playerSpawned) reply({ kind: 'event', name: 'playerReady' })
+      // here too: a session that opens on a destination never reports the lobby's region
+      tellLobbyStagePresets()
       return
     }
 
@@ -1527,6 +1532,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'engineViewport') {
       // No engine in mock mode — nothing to render into the cutout.
       if (msg.region === 'avatarPreview' && msg.rect != null) reply({ kind: 'avatarPreviewReady' })
+      if (msg.region === 'lobby' && msg.rect != null) tellLobbyStagePresets()
       return
     }
     if (msg.kind === 'passportPreview') {

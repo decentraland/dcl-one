@@ -73,7 +73,10 @@ use scene_runner::{
     permissions::Permission,
     realm_base_url_and_name,
     renderer_context::RendererSceneContext,
-    update_world::gltf_container::{GltfDefinition, GltfProcessed},
+    update_world::{
+        gltf_container::{GltfDefinition, GltfProcessed},
+        material::texture_image_settings,
+    },
     ContainingScene, OutOfWorld, SceneEntity,
 };
 use serde::Serialize;
@@ -82,7 +85,7 @@ use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
 use user_input::avatar_movement::{
-    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, MAX_SCENE_SPEED,
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlacedByScene, MAX_SCENE_SPEED,
 };
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
@@ -242,6 +245,8 @@ fn cancel_active_move(
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
         release_timed_move(dynamics, movement_control);
+        // the move left the player wherever it had got to
+        commands.entity(entity).try_insert(PlacedByScene);
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
@@ -475,7 +480,7 @@ fn apply_player_move(
                 });
             } else {
                 player_transform.translation = world_target;
-                movement_control.deliberate_penetration = true;
+                commands.entity(player_entity).try_insert(PlacedByScene);
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
                 teleport_events.write(PlayerTeleported {
@@ -589,7 +594,11 @@ pub fn update_player_move(
                     debug!("player interpolation cancelled by scene movement controller: {v}");
                     active.response.send(false);
                     release_timed_move(&mut dynamics, &mut movement_control);
-                    commands.entity(entity).remove::<ActivePlayerMove>();
+                    // the move left the player wherever it had got to
+                    commands
+                        .entity(entity)
+                        .try_insert(PlacedByScene)
+                        .remove::<ActivePlayerMove>();
                     return;
                 }
             }
@@ -601,14 +610,16 @@ pub fn update_player_move(
                 debug!("player interpolation complete");
                 active.response.send(true);
                 release_timed_move(&mut dynamics, &mut movement_control);
-                movement_control.deliberate_penetration = true;
                 if let Some(rotation) = arrival_rotation {
                     transform.rotation = *rotation;
                 }
                 // Hold the facing the move leaves against the controller's ticks sent before
                 // now, as a teleport's facing is held: one of them may predate the move.
                 movement_control.accept_movement_after = time.elapsed_secs_f64();
-                commands.entity(entity).remove::<ActivePlayerMove>();
+                commands
+                    .entity(entity)
+                    .try_insert(PlacedByScene)
+                    .remove::<ActivePlayerMove>();
             } else {
                 // The suppression leaves the avatar's velocity to this move: its horizontal
                 // travel, which is what other clients are sent. A rise is no jump, so it adds
@@ -2235,7 +2246,10 @@ pub fn handle_texture_size(
             response.send(Err("Scene not found".to_owned()));
             continue;
         };
-        let h_image = ipfas.load_content_file::<Image>(src, scene_hash).unwrap();
+        // as a material with the default texture settings loads it, to share that image
+        let h_image = ipfas
+            .load_image_variant(src, scene_hash, texture_image_settings(None, None, true))
+            .unwrap();
         pending.push((h_image, response.clone()));
     }
 

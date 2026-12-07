@@ -141,6 +141,7 @@ function EventActions({
   const share = (
     <Tooltip
       anchor={copyAnchor}
+      surface="dark-bold"
       label={copyFeedback.status}
       open={Boolean(copyFeedback.status)}
       trigger="manual"
