@@ -9,6 +9,15 @@ function panel(list: AppNotification[]): NotificationsState {
 }
 
 describe('NotificationsPanel rendering', () => {
+  it('shows the empty state inside the shared panel region, under its header, with no Mark all read', () => {
+    render(<NotificationsPanel notifications={panel([])} />)
+    const region = screen.getByRole('region', { name: 'Notifications' })
+    expect(region).toHaveTextContent('You’re all caught up.')
+    expect(screen.getByRole('heading', { name: 'Notifications' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mark all read' })).not.toBeInTheDocument()
+    expect(region.querySelectorAll('li, button')).toHaveLength(0)
+  })
+
   it('shows the friend name + action (not the raw "Social Service …" type)', () => {
     const list: AppNotification[] = [
       {
