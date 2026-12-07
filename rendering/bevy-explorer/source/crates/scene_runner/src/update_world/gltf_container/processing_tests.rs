@@ -37,6 +37,7 @@ fn app() -> App {
         .register_type::<InheritedVisibility>()
         .register_type::<ViewVisibility>()
         .register_type::<Name>()
+        .add_systems(Update, update_gltf_masks)
         .add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system))
         .add_observer(on_gltf_container_removed);
     app
@@ -1054,4 +1055,279 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
 
     assert_drawable_without_joints(&app, drawn.handle().id());
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+/// Processes the models of `root` with `container` as `update_gltf` leaves it: holding the value
+/// its model was loaded for.
+fn process_loaded(app: &mut App, root: Entity, container: Entity) {
+    give_context(app, root);
+    let definition = app.world().get::<GltfDefinition>(container).unwrap();
+    let loaded_for = GltfSource(definition.0.clone());
+    app.world_mut().entity_mut(container).insert(loaded_for);
+    app.update();
+}
+
+/// The collider of the spawned node named `name`, as its mask and index.
+fn collider_of<T: ColliderType>(app: &mut App, name: &str) -> Option<(u32, u32)> {
+    let node = node(app, name);
+    app.world()
+        .get::<MeshCollider<T>>(node)
+        .map(|collider| (collider.collision_mask, collider.index))
+}
+
+/// Whether `update_gltf` would keep the container's model: it holds the value it has now.
+fn keeps_its_model(app: &App, container: Entity) -> bool {
+    let container = app.world().entity(container);
+    container.get::<GltfSource>().unwrap().0 == container.get::<GltfDefinition>().unwrap().0
+}
+
+const POINTER: u32 = ColliderLayer::ClPointer as u32;
+const PHYSICS: u32 = ColliderLayer::ClPhysics as u32;
+
+#[test]
+fn a_change_of_the_masks_alone_keeps_the_model_and_changes_its_collider() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "rock", triangle());
+    set_container_masks(&mut app, container, Some(POINTER), None);
+    process_loaded(&mut app, root, container);
+    animated(&mut app, container);
+    let primitive = node(&mut app, PRIMITIVE);
+    let instance = app.world().get::<GltfReady>(container).unwrap().0;
+    assert_eq!(
+        collider_of::<CtCollider>(&mut app, PRIMITIVE),
+        Some((POINTER, 1))
+    );
+
+    set_container_masks(&mut app, container, Some(POINTER | PHYSICS), None);
+    app.update();
+
+    assert_eq!(
+        collider_of::<CtCollider>(&mut app, PRIMITIVE),
+        Some((POINTER | PHYSICS, 1))
+    );
+    assert!(keeps_its_model(&app, container));
+    assert_eq!(node(&mut app, PRIMITIVE), primitive);
+    assert_eq!(app.world().get::<GltfReady>(container).unwrap().0, instance);
+    assert!(is_processed(&app, container));
+    assert!(app.world().get::<AnimationPlayer>(container).is_some());
+    assert!(app.world().get::<Mesh3d>(primitive).is_some());
+}
+
+#[test]
+fn a_visible_mesh_gets_a_collider_with_a_mask_and_loses_it_without() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "rock", triangle());
+    process_loaded(&mut app, root, container);
+    assert_eq!(collider_of::<CtCollider>(&mut app, PRIMITIVE), None);
+
+    set_container_masks(&mut app, container, Some(PHYSICS), None);
+    app.update();
+    assert_eq!(
+        collider_of::<CtCollider>(&mut app, PRIMITIVE),
+        Some((PHYSICS, 1))
+    );
+
+    set_container_masks(&mut app, container, Some(0), None);
+    app.update();
+    assert_eq!(collider_of::<CtCollider>(&mut app, PRIMITIVE), None);
+
+    set_container_masks(&mut app, container, None, None);
+    app.update();
+    assert_eq!(collider_of::<CtCollider>(&mut app, PRIMITIVE), None);
+    assert!(keeps_its_model(&app, container));
+}
+
+#[test]
+fn a_collider_mesh_masked_off_at_load_collides_once_its_mask_allows() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    let primitive = node(&mut app, PRIMITIVE);
+    let mesh = app.world().get::<Mesh3d>(primitive).unwrap().id();
+    set_container_masks(&mut app, container, None, Some(0));
+    process_loaded(&mut app, root, container);
+    assert_eq!(collider_of::<CtCollider>(&mut app, PRIMITIVE), None);
+    // a collider mesh is not drawn, so its node no longer names the mesh
+    assert!(app.world().get::<Mesh3d>(primitive).is_none());
+
+    set_container_masks(&mut app, container, None, None);
+    app.update();
+
+    let collider = app.world().get::<MeshCollider<CtCollider>>(primitive);
+    let collider = collider.expect("a collider");
+    assert_eq!(collider.collision_mask, PHYSICS | POINTER);
+    assert_eq!(collider.mesh_name.as_deref(), Some("floor_collider"));
+    let MeshColliderShape::Shape(_, shape_mesh) = &collider.shape else {
+        panic!("a glTF node's collider has its mesh's shape");
+    };
+    assert_eq!(shape_mesh.id(), mesh);
+    assert!(app.world().get::<Mesh3d>(primitive).is_none());
+}
+
+#[test]
+fn a_trigger_follows_the_mask_of_invisible_meshes() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "zone_trigger", triangle());
+    set_container_masks(&mut app, container, None, Some(512));
+    process_loaded(&mut app, root, container);
+    assert_eq!(
+        collider_of::<CtTrigger>(&mut app, PRIMITIVE),
+        Some((512, 1))
+    );
+
+    set_container_masks(&mut app, container, None, Some(256));
+    app.update();
+    assert_eq!(
+        collider_of::<CtTrigger>(&mut app, PRIMITIVE),
+        Some((256, 1))
+    );
+    assert_eq!(collider_of::<CtCollider>(&mut app, PRIMITIVE), None);
+
+    set_container_masks(&mut app, container, None, Some(0));
+    app.update();
+    assert_eq!(collider_of::<CtTrigger>(&mut app, PRIMITIVE), None);
+}
+
+#[test]
+fn a_mask_in_the_extras_still_beats_a_changed_container_mask() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    set_container_masks(&mut app, container, None, Some(512));
+    give_extras(&mut app, "floor_collider", r#"{"dcl_collider_mask":256}"#);
+    process_loaded(&mut app, root, container);
+
+    set_container_masks(&mut app, container, None, Some(1024));
+    app.update();
+
+    assert_eq!(
+        collider_of::<CtCollider>(&mut app, PRIMITIVE),
+        Some((256, 1))
+    );
+    assert!(keeps_its_model(&app, container));
+}
+
+#[test]
+fn changed_masks_hand_out_the_collider_indices_of_a_first_load() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    // two primitives of one collider node: their colliders share its name and count up
+    let (container, _) = spawn_container(&mut app, root, &["hull_collider", "a", "b"]);
+    app.update();
+    for name in ["a", "b"] {
+        let mesh = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(triangle());
+        let primitive = node(&mut app, name);
+        app.world_mut().entity_mut(primitive).insert(Mesh3d(mesh));
+    }
+    give_extras(&mut app, "b", r#"{"dcl_collider_mask":256}"#);
+    set_container_masks(&mut app, container, None, Some(0));
+    process_loaded(&mut app, root, container);
+    assert_eq!(collider_of::<CtCollider>(&mut app, "a"), None);
+    assert_eq!(collider_of::<CtCollider>(&mut app, "b"), Some((256, 1)));
+
+    set_container_masks(&mut app, container, None, Some(512));
+    app.update();
+
+    assert_eq!(collider_of::<CtCollider>(&mut app, "a"), Some((512, 1)));
+    assert_eq!(collider_of::<CtCollider>(&mut app, "b"), Some((256, 2)));
+}
+
+/// The container's masks changed while `update_gltf_masks` cannot follow them: the value the
+/// model was loaded for stays, so `update_gltf` loads the model again, and no collider changes.
+fn assert_left_to_a_reload(app: &mut App, container: Entity, collider: Option<(u32, u32)>) {
+    app.update();
+    assert!(!keeps_its_model(app, container));
+    assert_eq!(collider_of::<CtCollider>(app, PRIMITIVE), collider);
+}
+
+#[test]
+fn another_file_with_other_masks_is_loaded() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "rock", triangle());
+    set_container_masks(&mut app, container, Some(POINTER), None);
+    process_loaded(&mut app, root, container);
+
+    set_container_masks(&mut app, container, Some(PHYSICS), None);
+    let mut definition = app.world_mut().get_mut::<GltfDefinition>(container);
+    definition.as_mut().unwrap().0.src = "another.glb".to_owned();
+
+    assert_left_to_a_reload(&mut app, container, Some((POINTER, 1)));
+}
+
+#[test]
+fn masks_changed_before_the_model_is_processed_load_it_again() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "rock", triangle());
+    let loaded_for = GltfSource(PbGltfContainer::default());
+    app.world_mut().entity_mut(container).insert(loaded_for);
+
+    // no context yet: the model is spawned and waits to be processed
+    set_container_masks(&mut app, container, Some(PHYSICS), None);
+
+    assert_left_to_a_reload(&mut app, container, None);
+    assert!(!is_processed(&app, container));
+}
+
+#[test]
+fn masks_changed_while_a_replacement_loads_restart_its_load() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "rock", triangle());
+    set_container_masks(&mut app, container, Some(POINTER), None);
+    process_loaded(&mut app, root, container);
+    // as `update_gltf` leaves a container whose next model loads: the old one shown, the
+    // container unprocessed
+    app.world_mut()
+        .entity_mut(container)
+        .remove::<(GltfLoaded, GltfProcessed)>();
+
+    set_container_masks(&mut app, container, Some(PHYSICS), None);
+
+    assert_left_to_a_reload(&mut app, container, Some((POINTER, 1)));
+}
+
+#[test]
+fn masks_changed_on_a_model_with_a_linked_node_load_it_again() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "rock", triangle());
+    set_container_masks(&mut app, container, Some(POINTER), None);
+    process_loaded(&mut app, root, container);
+    // a scene entity linked to the node (`GltfNode`) has its collider from then on
+    let primitive = node(&mut app, PRIMITIVE);
+    let scene_entity = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .entity_mut(primitive)
+        .insert(RendererNodeLink(scene_entity));
+
+    set_container_masks(&mut app, container, Some(PHYSICS), None);
+
+    assert_left_to_a_reload(&mut app, container, Some((POINTER, 1)));
+}
+
+#[test]
+fn a_stand_ins_part_does_not_follow_its_masks() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    app.world_mut()
+        .entity_mut(container)
+        .insert(GltfPart::Colliders);
+    process_loaded(&mut app, root, container);
+    assert_eq!(
+        collider_of::<CtCollider>(&mut app, PRIMITIVE),
+        Some((PHYSICS | POINTER, 1))
+    );
+
+    set_container_masks(&mut app, container, None, Some(512));
+
+    assert_left_to_a_reload(&mut app, container, Some((PHYSICS | POINTER, 1)));
 }

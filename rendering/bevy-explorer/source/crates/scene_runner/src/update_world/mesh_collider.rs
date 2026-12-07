@@ -1940,7 +1940,7 @@ pub(crate) fn update_colliders<T: ColliderType>(
             &MeshCollider<T>,
             &ContainerEntity,
             &GlobalTransform,
-            Has<HasCollider<T>>,
+            Option<&HasCollider<T>>,
         ),
         Or<(Changed<MeshCollider<T>>, Without<HasCollider<T>>)>,
     >,
@@ -1966,7 +1966,7 @@ pub(crate) fn update_colliders<T: ColliderType>(
         if waits_for_reveal(
             ent,
             container,
-            has_collider,
+            has_collider.is_some(),
             gltfs_in_progress.contains(container.container),
         ) {
             continue;
@@ -2044,6 +2044,11 @@ pub(crate) fn update_colliders<T: ColliderType>(
             continue;
         };
 
+        // a collider that changed its id leaves the old one: a glTF node's index, which follows
+        // the colliders its container's masks give the nodes before it
+        if let Some(HasCollider(old_id, _)) = has_collider.filter(|old| old.0 != collider_id) {
+            scene_data.remove_collider_of(old_id, ent);
+        }
         scene_data.set_collider(&collider_id, collider, Some(ent));
         // Input runs before the next PostUpdate transform sync. Publishing a new
         // or replaced shape at identity would cause spurious intersections there.
