@@ -2325,7 +2325,19 @@ Both NAME probes bitmap-scanned every NFT the creator holds; the sample's top ho
 
 The 13 creators of the last rows hold about 3,700 NFTs each, which the owner probe reads until the index exists.
 
-With the index valid, the probe reads only the creator's NAMEs, and the cost grows linearly with how many it holds. One creator of the 13-creator page held 200, 10,000 and 50,000 NAMEs in turn. Its profile name was unclaimed, so every one was read. The page took 2.5–3.0 ms, 12.3–13.3 ms and 46–50 ms, with the custom and the generic plan alike, 5 runs each. The deployment's figures follow the deploy.
+With the index valid, the probe reads only the creator's NAMEs, and the cost grows linearly with how many it holds. One creator of the 13-creator page held 200, 10,000 and 50,000 NAMEs in turn. Its profile name was unclaimed, so every one was read. The page took 2.5–3.0 ms, 12.3–13.3 ms and 46–50 ms, with the custom and the generic plan alike, 5 runs each.
+
+**On the development deployment, after the fix (2026-12-07).** PostgreSQL 18.6. It holds 44,808 NAMEs. The most held by any creator with approved items is 3,114, and the next is 182. `EXPLAIN (ANALYZE, BUFFERS)` on real pages:
+
+| Statement | Plan | Page | Buffers | Execution |
+| --- | --- | --- | ---: | ---: |
+| label probe (before) | custom | 3 creators | 211,815 | 3,486 ms |
+| owner probe (now) | custom | 3 creators | 238 | 2.7 ms |
+| owner probe (now) | generic | 3 creators | 213 | 2.5 ms |
+| owner probe (now) | custom | 47 creators | 2,645 | 36.9 ms |
+| owner probe (now) | generic | 47 creators | 2,645 | 35.2 ms |
+
+The label probe's plan was a pass over the whole `nft_named_owner_idx` per creator, with no index condition. Each pass filtered out about 31,900 entries in 1.16 s, and its generic plan has the same shape. The owner probe looks each creator up with `Index Cond: (owner = x.address)`, at about 0.5 ms a probe. In its first 30 minutes the serve process counted every feed, trending and top-creators page as `answer="seek"`, and counted no seek failure. By `pg_stat_statements`, the statement averaged 19.6 ms over its first 50 calls (at most 119.6 ms).
 
 **Series.** The serve process counts how each page's profiles were answered:
 - `catalyst_shop_ranked_profiles_total{caller,answer}` counts one answer per nonempty page.

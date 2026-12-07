@@ -8587,7 +8587,9 @@ repeat). Once `nft_named_owner_idx` was valid, the planner gave that correlated
 label comparison its default estimate and passed over the whole NAME index once
 per creator instead, so every seek missed its 500 ms. That index holds NAMEs
 only, so the probe by owner reads just the creator's NAMEs: a page with a
-creator holding 50,000 of them takes about 50 ms.
+creator holding 50,000 of them takes about 50 ms. On the development
+deployment the most any creator holds is 3,114, and a page of 47 creators
+takes about 36 ms.
 
 The default estimate is not specific to one database. PostgreSQL keeps no
 statistics for a partial expression index such as `nft_ens_label_idx`, so
