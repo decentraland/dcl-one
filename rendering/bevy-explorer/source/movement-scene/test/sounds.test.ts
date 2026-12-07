@@ -407,13 +407,16 @@ test('a slide that starts on a mark is silent until its next one, and a report e
     times.forEach((t, k) => heard.push(tick(report(SLIDE, t), undefined, k + 1)))
     return heard.map((n, k) => (n > 0 ? [k] : [])).filter((k) => k.length > 0)
   }
-  const [frame0, frame10, frame20] = SLIDE_MARKS
+  const [frame0, frame10, frame20, frame30] = SLIDE_MARKS
   // from the clip's start, at 0 or with no start published: the mark at frame 0 is behind it
   for (const start of [frame0, undefined]) assert.deepEqual(slide(start, [DT, 2 * DT, 3 * DT]), [], `from ${start}`)
   // from frame 10's mark, silent until frame 20's
   assert.deepEqual(slide(frame10, [frame10 + DT, frame10 + 2 * DT, frame20, frame20 + DT]), [[3]])
   // reports that land exactly on frame 10's mark and then leave it: heard on the first, not again on the next
   assert.deepEqual(slide(frame10 - 2 * DT, [frame10 - DT, frame10, frame10 + DT, frame10 + 2 * DT]), [[2]])
+  // a report that loops back to exactly 0 lands on frame 0's mark: heard on it, not again on the next
+  assert.equal(sinceMarkCrossed(0.6, 0, CHARACTER_ANIMATOR.clips[SLIDE].length, SLIDE_MARKS), 0)
+  assert.deepEqual(slide(frame30, [0.6, 0, DT, 2 * DT]), [[2]])
 })
 
 test('a fall that starts with the slide leading plays the slide from the start: silent as it starts, four to a loop', () => {
