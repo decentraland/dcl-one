@@ -482,7 +482,15 @@ async fn world_manifest(
             }
         }
     }
-    read(State(state), OriginalUri(original_uri), method, uri, headers, body).await
+    read(
+        State(state),
+        OriginalUri(original_uri),
+        method,
+        uri,
+        headers,
+        body,
+    )
+    .await
 }
 
 /// Whether the Registry accepts `name` (`^[a-zA-Z0-9-]+(\.dcl)?\.eth$`); any
@@ -492,7 +500,10 @@ fn is_world_name(name: &str) -> bool {
         return false;
     };
     let label = label.strip_suffix(".dcl").unwrap_or(label);
-    !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    !label.is_empty()
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// A parcel or spawn as `x,y` integers.

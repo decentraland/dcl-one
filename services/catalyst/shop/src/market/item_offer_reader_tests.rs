@@ -128,12 +128,18 @@ impl Fx {
                 super::super::queries::build_unified_items_live_sql(&f, rate(), feed),
             )
             .await;
-            assert_eq!(today, oracle, "{label}: today's read and the oracle on `{query}`");
+            assert_eq!(
+                today, oracle,
+                "{label}: today's read and the oracle on `{query}`"
+            );
             if let Gate::Serve { live } = gate {
                 let b = build_unified_items_offers_sql(&f, rate(), feed, live)
                     .expect("a read of no legacy resales");
                 let got = page(tx, b).await;
-                assert_eq!(got, today, "{label}: the gated read on `{query}`, live {live:?}");
+                assert_eq!(
+                    got, today,
+                    "{label}: the gated read on `{query}`, live {live:?}"
+                );
             }
             if query.is_empty() {
                 first = today.0;
@@ -176,9 +182,13 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     fx.item("ethereum", BOTH, 0, CREATOR, true).await;
     fx.item("ethereum", ETH, 0, CREATOR, true).await;
     fx.item("ethereum", ETH, 1, CREATOR, true).await;
-    let poly = |i: i64| format!("network = 'matic' AND contract_address = '{POLY}' AND item_id = {i}");
-    fx.sql(&format!("UPDATE shop.items SET rarity = 'epic' WHERE {}", poly(4)))
-        .await;
+    let poly =
+        |i: i64| format!("network = 'matic' AND contract_address = '{POLY}' AND item_id = {i}");
+    fx.sql(&format!(
+        "UPDATE shop.items SET rarity = 'epic' WHERE {}",
+        poly(4)
+    ))
+    .await;
     fx.sql(&format!(
         "UPDATE shop.items SET item_type = 'smart_wearable_v1' WHERE {}",
         poly(3)
@@ -202,8 +212,11 @@ async fn seed(fx: &Fx) -> (Trade, String, Trade) {
     let mana = fx
         .item_order("matic", POLY, 1, CREATOR, 1, "8000000000000000000")
         .await;
-    fx.sql(&format!("UPDATE shop.items SET available = 0 WHERE {}", poly(5)))
-        .await;
+    fx.sql(&format!(
+        "UPDATE shop.items SET available = 0 WHERE {}",
+        poly(5)
+    ))
+    .await;
     fx.item_order("matic", POLY, 5, CREATOR, 2, USD).await;
     fx.item_order("matic", POLY, 6, OTHER, 2, USD).await;
     let late = fx
@@ -414,8 +427,11 @@ async fn the_gated_read_is_todays_read() {
     fx.settle().await;
     let token = fx.token(0, 1).await;
     fx.own_nft("matic", BOTH, &token, HOLDER).await;
-    fx.served("a token of a crowded item", vec![live_key("matic", BOTH, 0)])
-        .await;
+    fx.served(
+        "a token of a crowded item",
+        vec![live_key("matic", BOTH, 0)],
+    )
+    .await;
     fx.settle().await;
 
     // More keys than a read takes live.
@@ -440,7 +456,8 @@ async fn the_gated_read_is_todays_read() {
     fx.settle().await;
     fx.served("seventeen legs, settled", vec![]).await;
     fx.rename("matic", POLY, 7, "Crowded").await;
-    fx.sent_live("seventeen legs of a live key", "over_rows").await;
+    fx.sent_live("seventeen legs of a live key", "over_rows")
+        .await;
     fx.settle().await;
 
     // A read clocked before the cutoff.
@@ -521,8 +538,13 @@ async fn a_collection_change_is_owed_to_the_refresh() {
     ))
     .await;
     fx.rename("matic", POLY, 0, "Between").await;
-    fx.requests_agree(&mut tx, "a writer between the gate and the read", &gate, feed)
-        .await;
+    fx.requests_agree(
+        &mut tx,
+        "a writer between the gate and the read",
+        &gate,
+        feed,
+    )
+    .await;
     drop(tx);
     fx.sent_live("after the writer", "owed_collection").await;
     fx.settle().await;
@@ -587,7 +609,9 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     );
     assert_eq!(
         fx.gate_over(&item_entry).await,
-        Gate::Serve { live: vec![live_key("matic", POLY, 5)] },
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 5)]
+        },
         "an item entry"
     );
 
@@ -605,8 +629,15 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     ))
     .await;
     assert_eq!(
-        fx.gate_over(&journal_row("trade", "matic", Some(moved), None, None, None))
-            .await,
+        fx.gate_over(&journal_row(
+            "trade",
+            "matic",
+            Some(moved),
+            None,
+            None,
+            None
+        ))
+        .await,
         Gate::Serve {
             live: vec![live_key("matic", POLY, 0), live_key("matic", POLY, 7)]
         },
@@ -628,9 +659,18 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
     ))
     .await;
     assert_eq!(
-        fx.gate_over(&journal_row("asset", "matic", None, Some(asset), None, None))
-            .await,
-        Gate::Serve { live: vec![live_key("matic", BOTH, 0)] },
+        fx.gate_over(&journal_row(
+            "asset",
+            "matic",
+            None,
+            Some(asset),
+            None,
+            None
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", BOTH, 0)]
+        },
         "an asset entry"
     );
 
@@ -641,12 +681,23 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
              AND token_num = {held}"
         ))
         .await;
-    fx.sql(&format!("DELETE FROM shop.trade_listing_legs WHERE trade_id = '{backed}'"))
-        .await;
+    fx.sql(&format!(
+        "DELETE FROM shop.trade_listing_legs WHERE trade_id = '{backed}'"
+    ))
+    .await;
     assert_eq!(
-        fx.gate_over(&journal_row("nft", "matic", None, None, Some(POLY), Some(&held)))
-            .await,
-        Gate::Serve { live: vec![live_key("matic", POLY, 3)] },
+        fx.gate_over(&journal_row(
+            "nft",
+            "matic",
+            None,
+            None,
+            Some(POLY),
+            Some(&held)
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 3)]
+        },
         "an nft entry of a stored offer"
     );
 
@@ -658,9 +709,18 @@ async fn each_mapping_arm_names_the_keys_only_it_can() {
         trade_listing::drain(&fx.pool, net).await.unwrap();
     }
     assert_eq!(
-        fx.gate_over(&journal_row("nft", "matic", None, None, Some(POLY), Some(&fresh)))
-            .await,
-        Gate::Serve { live: vec![live_key("matic", POLY, 2)] },
+        fx.gate_over(&journal_row(
+            "nft",
+            "matic",
+            None,
+            None,
+            Some(POLY),
+            Some(&fresh)
+        ))
+        .await,
+        Gate::Serve {
+            live: vec![live_key("matic", POLY, 2)]
+        },
         "an nft entry of a leg"
     );
     fx.drop().await;
@@ -797,8 +857,11 @@ fn whole_network_reads(label: &str, reads: &[LegsRead]) -> Vec<String> {
         .iter()
         .filter(|r| {
             r.kind == "Seq Scan"
-                || (["trade_listing_legs_read_item", "trade_listing_legs_read_token"]
-                    .contains(&r.index.as_str())
+                || ([
+                    "trade_listing_legs_read_item",
+                    "trade_listing_legs_read_token",
+                ]
+                .contains(&r.index.as_str())
                     && !r.cond.contains("contract_address_sent"))
         })
         .map(|r| format!("{label}: a whole-network read: {r:?}"))
@@ -878,14 +941,24 @@ async fn the_gate_and_the_live_keys_read_the_accepted_legs_through_their_index()
         // The `nft` mapping and the `rows` count, each on the accepted legs'
         // index with the network, contract, item and expiry as its keys.
         if accepted_reads.len() < 2 {
-            wrong.push(format!("{label}: the accepted legs' index read {} times: {reads:#?}", accepted_reads.len()));
+            wrong.push(format!(
+                "{label}: the accepted legs' index read {} times: {reads:#?}",
+                accepted_reads.len()
+            ));
         }
         for r in &accepted_reads {
-            if !["lower(network)", "contract_address_sent", "item_id", "expires_at"]
-                .iter()
-                .all(|k| r.cond.contains(k))
+            if ![
+                "lower(network)",
+                "contract_address_sent",
+                "item_id",
+                "expires_at",
+            ]
+            .iter()
+            .all(|k| r.cond.contains(k))
             {
-                wrong.push(format!("{label}: not keyed on the network, contract, item and expiry: {r:?}"));
+                wrong.push(format!(
+                    "{label}: not keyed on the network, contract, item and expiry: {r:?}"
+                ));
             }
             if r.rows + r.removed > limit(item_offer::MAP_ROWS) {
                 wrong.push(format!("{label}: read past MAP_ROWS + 1 legs: {r:?}"));
@@ -893,8 +966,14 @@ async fn the_gate_and_the_live_keys_read_the_accepted_legs_through_their_index()
         }
         // The other legs reads are the named trades' probes, by asset or by
         // token.
-        for r in reads.iter().filter(|r| r.index != "trade_listing_legs_offer_item") {
-            if !["asset_id", "token_num"].iter().any(|probe| r.cond.contains(probe)) {
+        for r in reads
+            .iter()
+            .filter(|r| r.index != "trade_listing_legs_offer_item")
+        {
+            if !["asset_id", "token_num"]
+                .iter()
+                .any(|probe| r.cond.contains(probe))
+            {
                 wrong.push(format!("{label}: another legs read: {r:?}"));
             }
         }
@@ -960,11 +1039,18 @@ async fn the_gate_and_the_live_keys_read_the_accepted_legs_through_their_index()
                     .iter()
                     .all(|k| r.cond.contains(k))
         }) {
-            wrong.push(format!("{label}: the live key's legs aren't read on the accepted legs' index: {reads:#?}"));
+            wrong.push(format!(
+                "{label}: the live key's legs aren't read on the accepted legs' index: {reads:#?}"
+            ));
         }
-        for r in reads.iter().filter(|r| r.index == "trade_listing_legs_offer_item") {
+        for r in reads
+            .iter()
+            .filter(|r| r.index == "trade_listing_legs_offer_item")
+        {
             if r.rows + r.removed > limit(item_offer::DIRTY_ROWS) {
-                wrong.push(format!("{label}: the live key read past its accepted legs: {r:?}"));
+                wrong.push(format!(
+                    "{label}: the live key read past its accepted legs: {r:?}"
+                ));
             }
         }
     }
