@@ -57,6 +57,8 @@ use bevy::{
         Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore, RegisterDiagnostic,
     },
     ecs::system::SystemParam,
+    gltf::GltfImageSettings,
+    image::{ImageLoaderSettings, ImageSampler},
     platform::collections::HashMap,
     prelude::*,
     reflect::TypePath,
@@ -401,6 +403,27 @@ impl IpfsAssetServer<'_, '_> {
         settings: impl Fn(&mut S) + Send + Sync + 'static,
     ) -> Result<Handle<T>, anyhow::Error> {
         self.load_content_file_variant(file_path, content_hash, "", settings)
+    }
+
+    /// Loads an image file with `settings`, on the asset path of their
+    /// [`image_variant`](ipfs_path::image_variant): the path is named from the value the load
+    /// applies, so no two sets of settings share one.
+    pub fn load_image_variant(
+        &self,
+        file_path: &str,
+        content_hash: &str,
+        settings: GltfImageSettings,
+    ) -> Result<Handle<Image>, anyhow::Error> {
+        self.load_content_file_variant(
+            file_path,
+            content_hash,
+            &ipfs_path::image_variant(&settings),
+            move |s: &mut ImageLoaderSettings| {
+                s.is_srgb = settings.is_srgb;
+                s.sampler = ImageSampler::Descriptor(settings.sampler.clone());
+                s.asset_usage = settings.asset_usage;
+            },
+        )
     }
 
     /// As `load_content_file_with_settings`, on an asset path of its own when `variant` is not

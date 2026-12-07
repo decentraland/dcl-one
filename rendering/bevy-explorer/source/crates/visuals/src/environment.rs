@@ -2,7 +2,8 @@
 //! the clock.
 
 use bevy::{
-    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    gltf::GltfImageSettings,
+    image::{ImageAddressMode, ImageSamplerDescriptor},
     prelude::*,
     render::render_asset::RenderAssetUsages,
 };
@@ -20,7 +21,7 @@ use dcl_component::{
     SceneComponentId,
 };
 use dcl_types::interface::ComponentPosition;
-use ipfs::{ipfs_path::image_variant, IpfsAssetServer};
+use ipfs::IpfsAssetServer;
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::{
@@ -187,18 +188,17 @@ fn load_sky_panoramas(
     }
     for (entity, skybox, context) in &skyboxes {
         let handle = skybox.texture.as_deref().and_then(|src| {
-            let sampler = ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::ClampToEdge,
-                ..ImageSamplerDescriptor::linear()
-            };
-            ipfs.load_content_file_variant::<Image, ImageLoaderSettings>(
+            ipfs.load_image_variant(
                 src,
                 &context.hash,
-                &image_variant(&sampler, true, RenderAssetUsages::RENDER_WORLD),
-                move |settings| {
-                    settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                    settings.sampler = ImageSampler::Descriptor(sampler.clone());
+                GltfImageSettings {
+                    is_srgb: true,
+                    sampler: ImageSamplerDescriptor {
+                        address_mode_u: ImageAddressMode::Repeat,
+                        address_mode_v: ImageAddressMode::ClampToEdge,
+                        ..ImageSamplerDescriptor::linear()
+                    },
+                    asset_usage: RenderAssetUsages::RENDER_WORLD,
                 },
             )
             .ok()
@@ -335,6 +335,7 @@ fn environment_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::image::ImageSampler;
     use dcl_component::proto_components::{
         common::{Color4, ColorKey},
         sdk::components::pb_skybox,

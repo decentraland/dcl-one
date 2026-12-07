@@ -7,10 +7,8 @@ use std::{
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
-    image::{
-        ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
-        ImageSamplerDescriptor,
-    },
+    gltf::GltfImageSettings,
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     math::Affine2,
     pbr::NotShadowCaster,
     platform::collections::HashMap,
@@ -19,10 +17,7 @@ use bevy::{
 };
 use common::{structs::AppConfig, util::AsH160};
 use comms::profile::ProfileManager;
-use ipfs::{
-    ipfs_path::{image_variant, IpfsPath},
-    IpfsAssetServer,
-};
+use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
 use crate::{
     gltf_resolver::GltfMaterialResolver,
@@ -374,6 +369,41 @@ pub struct ResolvedTexture {
     pub uv_transform: Option<Affine2>,
 }
 
+pub fn texture_image_settings(
+    wrap_mode: Option<i32>,
+    filter_mode: Option<i32>,
+    is_srgb: bool,
+) -> GltfImageSettings {
+    let filter_mode = match filter_mode
+        .and_then(TextureFilterMode::from_i32)
+        .unwrap_or(TextureFilterMode::TfmBilinear)
+    {
+        TextureFilterMode::TfmPoint => ImageFilterMode::Nearest,
+        TextureFilterMode::TfmBilinear => ImageFilterMode::Linear,
+        TextureFilterMode::TfmTrilinear => ImageFilterMode::Linear,
+    };
+    let wrap_mode = match wrap_mode
+        .and_then(TextureWrapMode::from_i32)
+        .unwrap_or(TextureWrapMode::TwmClamp)
+    {
+        TextureWrapMode::TwmRepeat => ImageAddressMode::Repeat,
+        TextureWrapMode::TwmClamp => ImageAddressMode::ClampToEdge,
+        TextureWrapMode::TwmMirror => ImageAddressMode::MirrorRepeat,
+    };
+    GltfImageSettings {
+        is_srgb,
+        sampler: ImageSamplerDescriptor {
+            address_mode_u: wrap_mode,
+            address_mode_v: wrap_mode,
+            mag_filter: filter_mode,
+            min_filter: filter_mode,
+            mipmap_filter: filter_mode,
+            ..default()
+        },
+        asset_usage: RenderAssetUsages::RENDER_WORLD,
+    }
+}
+
 impl TextureResolver<'_, '_> {
     pub fn resolve_texture(
         &mut self,
@@ -395,48 +425,13 @@ impl TextureResolver<'_, '_> {
                 if texture.src.is_empty() {
                     return Err(TextureResolveError::NoTexture);
                 }
-                let filter_mode = texture
-                    .filter_mode
-                    .and_then(TextureFilterMode::from_i32)
-                    .unwrap_or(TextureFilterMode::TfmBilinear);
-                let filter_mode = match filter_mode {
-                    TextureFilterMode::TfmPoint => ImageFilterMode::Nearest,
-                    TextureFilterMode::TfmBilinear => ImageFilterMode::Linear,
-                    TextureFilterMode::TfmTrilinear => ImageFilterMode::Linear,
-                };
-
-                let wrap_mode = texture
-                    .wrap_mode
-                    .and_then(TextureWrapMode::from_i32)
-                    .unwrap_or(TextureWrapMode::TwmClamp);
-                let wrap_mode = match wrap_mode {
-                    TextureWrapMode::TwmRepeat => ImageAddressMode::Repeat,
-                    TextureWrapMode::TwmClamp => ImageAddressMode::ClampToEdge,
-                    TextureWrapMode::TwmMirror => ImageAddressMode::MirrorRepeat,
-                };
-                let sampler = ImageSamplerDescriptor {
-                    address_mode_u: wrap_mode,
-                    address_mode_v: wrap_mode,
-                    address_mode_w: wrap_mode,
-                    mag_filter: filter_mode,
-                    min_filter: filter_mode,
-                    mipmap_filter: filter_mode,
-                    ..default()
-                };
-
-                // always under a variant, so no other loader of the file shares this asset path
                 Ok(ResolvedTexture {
                     image: self
                         .ipfas
-                        .load_content_file_variant::<Image, _>(
+                        .load_image_variant(
                             &texture.src,
                             &scene.hash,
-                            &image_variant(&sampler, is_srgb, RenderAssetUsages::RENDER_WORLD),
-                            move |s: &mut ImageLoaderSettings| {
-                                s.is_srgb = is_srgb;
-                                s.sampler = ImageSampler::Descriptor(sampler.clone());
-                                s.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                            },
+                            texture_image_settings(texture.wrap_mode, texture.filter_mode, is_srgb),
                         )
                         .unwrap(),
                     source_entity: None,

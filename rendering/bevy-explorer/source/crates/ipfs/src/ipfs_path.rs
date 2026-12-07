@@ -45,7 +45,7 @@ use multihash_codetable::MultihashDigest;
 use bevy::{
     asset::RenderAssetUsages,
     gltf::GltfImageSettings,
-    image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor},
+    image::{ImageAddressMode, ImageFilterMode},
     log::error,
 };
 use urn::Urn;
@@ -447,16 +447,26 @@ pub enum IpfsKey {
     Part,
 }
 
-/// The [`IpfsKey::Variant`] of an image loaded with `sampler` in the given colour space for
-/// `usage`: its wrap along u and v, its magnification, minification and mip filters, `s` for
-/// sRGB or `l` for linear data, then `m` for the main world and `r` for the render world (`0`
-/// for neither), as in `rc-lln-s-r`. Loads with equal settings share one asset, and no two
-/// loads with different ones do.
-pub fn image_variant(
-    sampler: &ImageSamplerDescriptor,
-    is_srgb: bool,
-    usage: RenderAssetUsages,
-) -> String {
+/// The [`IpfsKey::Variant`] of an image loaded with `settings`: its wrap along u and v, its
+/// magnification, minification and mip filters, `s` for sRGB or `l` for linear data, then `m`
+/// for the main world and `r` for the render world (`0` for neither), as in `rc-lln-s-r`.
+/// Loads that agree on these share one asset and loads that differ in one do not. The
+/// sampler's other fields are not named and must be at their defaults.
+pub fn image_variant(settings: &GltfImageSettings) -> String {
+    let GltfImageSettings {
+        is_srgb,
+        sampler,
+        asset_usage: usage,
+    } = settings;
+    common::dcl_assert!(
+        matches!(sampler.address_mode_w, ImageAddressMode::ClampToEdge)
+            && sampler.lod_min_clamp == 0.0
+            && sampler.lod_max_clamp == 32.0
+            && sampler.compare.is_none()
+            && sampler.anisotropy_clamp == 1
+            && sampler.border_color.is_none(),
+        "an image variant does not name this sampler setting: {sampler:?}"
+    );
     let wrap = |mode: ImageAddressMode| match mode {
         ImageAddressMode::ClampToEdge => 'c',
         ImageAddressMode::Repeat => 'r',
@@ -475,7 +485,7 @@ pub fn image_variant(
         filter(sampler.min_filter),
         filter(sampler.mipmap_filter),
         '-',
-        if is_srgb { 's' } else { 'l' },
+        if *is_srgb { 's' } else { 'l' },
         '-',
     ]
     .into_iter()
@@ -502,7 +512,7 @@ pub fn gltf_image_path(path: PathBuf, settings: &GltfImageSettings) -> PathBuf {
     if ipfs_path.content_path().is_none() || ipfs_path.is_collider_texture() {
         return path;
     }
-    let variant = image_variant(&settings.sampler, settings.is_srgb, settings.asset_usage);
+    let variant = image_variant(settings);
     PathBuf::from(&ipfs_path.with_keyvalue(IpfsKey::Variant, variant))
 }
 
@@ -1078,28 +1088,35 @@ mod tests {
     }
 
     #[test]
-    fn an_image_variant_names_every_setting() {
+    fn an_image_variant_names_its_settings() {
+        let variant = |sampler: &ImageSamplerDescriptor, is_srgb, asset_usage| {
+            image_variant(&GltfImageSettings {
+                is_srgb,
+                sampler: sampler.clone(),
+                asset_usage,
+            })
+        };
         let render = RenderAssetUsages::RENDER_WORLD;
         let clamped = ImageSamplerDescriptor::linear();
-        assert_eq!(image_variant(&clamped, true, render), "cc-lll-s-r");
-        assert_eq!(image_variant(&clamped, false, render), "cc-lll-l-r");
+        assert_eq!(variant(&clamped, true, render), "cc-lll-s-r");
+        assert_eq!(variant(&clamped, false, render), "cc-lll-l-r");
         assert_eq!(
-            image_variant(&clamped, true, RenderAssetUsages::all()),
+            variant(&clamped, true, RenderAssetUsages::all()),
             "cc-lll-s-mr"
         );
         assert_eq!(
-            image_variant(&clamped, true, RenderAssetUsages::MAIN_WORLD),
+            variant(&clamped, true, RenderAssetUsages::MAIN_WORLD),
             "cc-lll-s-m"
         );
         assert_eq!(
-            image_variant(&clamped, true, RenderAssetUsages::empty()),
+            variant(&clamped, true, RenderAssetUsages::empty()),
             "cc-lll-s-0"
         );
         let panorama = ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             ..ImageSamplerDescriptor::linear()
         };
-        assert_eq!(image_variant(&panorama, true, render), "rc-lll-s-r");
+        assert_eq!(variant(&panorama, true, render), "rc-lll-s-r");
         let blocky = ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::MirrorRepeat,
             address_mode_v: ImageAddressMode::MirrorRepeat,
@@ -1108,7 +1125,17 @@ mod tests {
             mipmap_filter: ImageFilterMode::Nearest,
             ..Default::default()
         };
-        assert_eq!(image_variant(&blocky, true, render), "mm-nln-s-r");
+        assert_eq!(variant(&blocky, true, render), "mm-nln-s-r");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "does not name this sampler setting")]
+    fn an_image_variant_refuses_a_setting_it_does_not_name() {
+        image_variant(&gltf_settings(ImageSamplerDescriptor {
+            address_mode_w: ImageAddressMode::Repeat,
+            ..ImageSamplerDescriptor::linear()
+        }));
     }
 
     fn gltf_settings(sampler: ImageSamplerDescriptor) -> GltfImageSettings {
