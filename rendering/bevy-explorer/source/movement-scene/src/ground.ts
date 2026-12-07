@@ -147,7 +147,8 @@ function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
 export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined, face?: Vector3): number {
     if (capsule === undefined || capsule.length >= PLAYER_COLLIDER_RADIUS + GROUNDED_HEIGHT) return 0;
     const ny = cosFromVertical(capsule.normal);
-    if (ny <= 0 || ny >= GROUNDED_ANGLE_Y_LEN) return 0;
+    // not a steep face: walkable, an overhang, or a hit with no normal (NaN)
+    if (!(ny > 0 && ny < GROUNDED_ANGLE_Y_LEN)) return 0;
     const same = face !== undefined
         && Vector3.dot(capsule.normal, face) >= SAME_FACE_COS * (Vector3.length(capsule.normal) || 1);
     const edge = ray !== undefined ? cosFromVertical(ray.normal) >= GROUNDED_ANGLE_Y_LEN

@@ -11,7 +11,7 @@ import { grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayNormal } from '.
 import { disableOrientation, GaitKey, glidingSpeed, jogSpeed, keyGait, sprintSpeed, walkSpeed } from './parameters';
 import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
-import { slope } from './slope';
+import { noSlope, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
 import { oneStep, stepsFor, tickAdvance } from './clock';
 import { settings } from './settings';
@@ -236,7 +236,8 @@ export function updateHorizontalVelocity() {
   stunEnd = stunEndTime();
 
   if (horizontalResync) {
-    state.vx = prevActualVelocity.x; state.vz = prevActualVelocity.z;
+    const move = resyncMove(prevActualVelocity, slope);
+    state.vx = move.x; state.vz = move.z;
     state.ax = state.vx * right.x + state.vz * right.z;
     state.az = state.vx * fwd.x + state.vz * fwd.z;
     state.adx = 0; state.adz = 0; state.ex = 0; state.ez = 0;
@@ -249,13 +250,10 @@ export function updateHorizontalVelocity() {
   if (leftEdge) prevInput.grounded = false;
   advance(state, prevInput, tickAdvance);
 
-  // on a steep face, unless the reply lifts the avatar off it
-  const face = slope.angle > 0 && velocity.y <= 0 ? slope.normal : null;
   const out = replyVelocity(state.vx, state.vz, state.ex, state.ez,
-    input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, face);
-  const slide = slideVelocity();
-  velocity.x = out.x + slide.x;
-  velocity.z = out.z + slide.z;
+    input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, slope, velocity.y, slideVelocity());
+  velocity.x = out.x;
+  velocity.z = out.z;
   moveSpeed = out.moveSpeed;
 
   copyInput(input, prevInput);
@@ -267,22 +265,50 @@ export function updateHorizontalVelocity() {
 
 export type SteepAhead = { x: number, z: number, distance: number };
 export type WallContact = { x: number, z: number };
+export type HorizontalVelocity = { x: number, z: number };
 const reply = { x: 0, z: 0, moveSpeed: 0 };
 const cut = { x: 0, z: 0 };
+const resynced = { x: 0, z: 0 };
+const NO_SLOPE = noSlope();
+const NO_SLIDE: HorizontalVelocity = { x: 0, z: 0 };
 
 // The reply's horizontal velocity from the move velocity (vx, vz) and the scene's pushes (ex, ez), and the speed of the
 // move alone, which the animation's movement blend reads. Both are cut by a steep slope ahead and a wall on the ground,
-// and by the steep face the avatar rests on, of normal `face`.
+// and by the steep face `slope` the avatar rests on (src/slope.ts), unless the reply's vertical speed `vy` lifts it off
+// the face: while a jump rises, the move into the face is not cut. The reply adds the slide's horizontal velocity down
+// the face, `slide` (slideVelocity), which the move's speed leaves out.
 export function replyVelocity(
   vx: number, vz: number, ex: number, ez: number, steep: SteepAhead | null, wall: WallContact | null,
-  face: Vector3 | null = null,
+  slope: Slope = NO_SLOPE, vy = 0, slide: HorizontalVelocity = NO_SLIDE,
 ): { x: number, z: number, moveSpeed: number } {
+  const face = slope.angle > 0 && vy <= 0 ? slope.normal : null;
   cutMove(vx + ex, vz + ez, steep, wall, face);
-  reply.x = cut.x;
-  reply.z = cut.z;
+  reply.x = cut.x + slide.x;
+  reply.z = cut.z + slide.z;
   cutMove(vx, vz, steep, wall, face);
   reply.moveSpeed = Math.hypot(cut.x, cut.z);
   return reply;
+}
+
+// The move velocity the horizontal model goes on from after the engine took the move over (horizontalResync): the
+// horizontal velocity the avatar moved at, `actual`, less, on the steep face `slope`, the slide's part of it. The
+// vertical model takes the slide's speed from `actual.y` (resyncVertical, slideResync), and the reply adds its
+// horizontal velocity down the face again (slideVelocity), so the move keeps none of it. The slide's part is the
+// horizontal speed down the face that goes with `actual.y` along the face, up to what `actual` moves down the face.
+export function resyncMove(actual: Vector3, slope: Slope): HorizontalVelocity {
+  resynced.x = actual.x;
+  resynced.z = actual.z;
+  const n = slope.normal;
+  const h = Math.hypot(n.x, n.z);
+  if (slope.angle > 0 && actual.y < 0 && h > 1e-6) {
+    const down = (actual.x * n.x + actual.z * n.z) / h;
+    const slid = Math.min(down, -actual.y * n.y / h);
+    if (slid > 0) {
+      resynced.x -= slid * n.x / h;
+      resynced.z -= slid * n.z / h;
+    }
+  }
+  return resynced;
 }
 
 function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallContact | null, face: Vector3 | null) {
@@ -304,6 +330,7 @@ function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallConta
     if (into > 0) { x *= 1 - into; z *= 1 - into; }
   }
   // On a steep face, the move into the face is cut whole: collide-and-slide would turn it into a climb up the face.
+  // `face` is null while a jump rises (replyVelocity).
   if (face !== null) {
     const h = Math.hypot(face.x, face.z);
     const into = h > 1e-6 ? -(x * face.x + z * face.z) / h : 0;

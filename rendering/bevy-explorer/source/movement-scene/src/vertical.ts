@@ -15,7 +15,7 @@ import { movementAxis } from './horizontal';
 import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landingStunTime, maxAirJumps, maxGroundJumps, sprintJumpHeight, sprintSpeed } from './parameters';
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
 import { GlideProp } from './glide-prop';
-import { noSlope, Slope, slope, updateSlope } from './slope';
+import { intoFace, noSlope, Slope, slope, updateSlope } from './slope';
 
 const G = -GRAVITY.y;
 
@@ -540,7 +540,7 @@ export function resyncVertical(s: VState, actualVy: number) {
 // launches the avatar or an air jump holds the height, which leaves the face; their steady force up, like gravity, acts
 // along the face (ownMove). A jump that leaves the face takes the part of the tick's push that arrives at once after
 // its steps, as a jump off the ground takes the push. On a steep face the reply also sends the slide's horizontal
-// velocity (s.sx, s.sz: slopeReply), and s.slid what it moves the avatar at with no move of its own (expectSlide).
+// velocity (s.sx, s.sz: slopeReply).
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
   noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
@@ -560,9 +560,7 @@ export function verticalTick(
     else takePush(s, push, false);
     latePush = s.ve - ve;
   }
-  const reply = slopeReply(s, slope, replyOwnSpeed(s), replyPushSpeed(s)) + latePush;
-  expectSlide(s, slope, s.sx, reply, s.sz);
-  return reply;
+  return slopeReply(s, slope, replyOwnSpeed(s), replyPushSpeed(s)) + latePush;
 }
 
 // ---------------------------------------------------------------- a steep face (src/slope.ts)
@@ -631,17 +629,15 @@ function slopeReply(s: VState, slope: Slope, own: number, push: number): number 
 }
 
 // Records in s.slid the vertical speed that a reply of (`x`, `y`, `z`) on a steep face moves the avatar at, less the
-// stuck press: collide-and-slide takes off the part of a velocity into the face along the face's normal, and moves the
-// avatar at all of one along the face or away from it. The press runs along the face. verticalTick records its own
-// reply, with no move; the scene then records the whole velocity it publishes (recordSlideReply).
+// stuck press: collide-and-slide takes off the part of the reply into the face (intoFace). The press runs along the
+// face. The scene records the whole velocity it publishes (recordSlideReply).
 export function expectSlide(s: VState, slope: Slope, x: number, y: number, z: number) {
   if (slope.angle === 0) {
     s.slid = NaN;
     return;
   }
   const n = slope.normal;
-  const into = Math.min(0, x * n.x + y * n.y + z * n.z);
-  s.slid = y + s.press * sinOf(slope) - into * n.y;
+  s.slid = y + s.press * sinOf(slope) - intoFace(x, y, z, n) * n.y;
 }
 
 // Adds a tick's vertical push to the pushes' speed. On the ground, the ground stops the fall first, as the tick's ground

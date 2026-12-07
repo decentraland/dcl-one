@@ -18,6 +18,14 @@ export function nextSlopeFacingX(s: Slope, angle: number, speed: number, normal?
   nextSlope(s, angle, speed, normal ?? Vector3.create(Math.sin(a), Math.cos(a), 0), asked)
 }
 
+// The slope as the scene finds it after ticks on a face of `angle` degrees that faces +x: sliding, or stuck.
+export function on(angle: number, stuck = false): Slope {
+  const s = noSlope()
+  nextSlopeFacingX(s, angle, 5)
+  nextSlopeFacingX(s, angle, stuck ? 0 : 5)
+  return s
+}
+
 export class Player {
   readonly s: VState = initialVState()
   private held = false

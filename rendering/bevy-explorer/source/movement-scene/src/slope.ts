@@ -32,10 +32,16 @@ export function nextSlope(s: Slope, angle: number, speed: number, normal: Vector
   s.slidePose = angle >= SLIDE_ANGLE;
 }
 
-// The speed a velocity `v` moves the avatar at against a face of unit normal `n`, as collide-and-slide moves it: all of
-// it along the face or away from it, off the part into the face.
+// The part of a velocity (`x`, `y`, `z`) into a face of unit normal `n`, along the normal (0 or less), which
+// collide-and-slide takes off it: it moves the avatar at all of one along the face or away from it.
+export function intoFace(x: number, y: number, z: number, n: Vector3): number {
+  return Math.min(0, x * n.x + y * n.y + z * n.z);
+}
+
+// The speed a velocity `v` moves the avatar at against a face of unit normal `n`, as collide-and-slide moves it, off
+// the part into the face (intoFace).
 export function alongFace(v: Vector3, n: Vector3): number {
-  const into = Math.min(0, v.x * n.x + v.y * n.y + v.z * n.z);
+  const into = intoFace(v.x, v.y, v.z, n);
   return Math.hypot(v.x - into * n.x, v.y - into * n.y, v.z - into * n.z);
 }
 

@@ -11,8 +11,8 @@ import { GRAVITY, SLIDE_ANGLE, STUCK_PRESS_SPEED } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { initParameters } from '../src/parameters'
 import { noSlope, Slope } from '../src/slope'
-import { animationVerticalSpeed, initialVState, slideResync, verticalTick } from '../src/vertical'
-import { nextSlopeFacingX } from './player'
+import { animationVerticalSpeed, expectSlide, initialVState, slideResync, verticalTick } from '../src/vertical'
+import { nextSlopeFacingX, on } from './player'
 
 const ANIM = 'assets/animations/'
 const DT = 1 / 60
@@ -22,14 +22,6 @@ const G = -GRAVITY.y
 // at since the last tick, whether the model stands on the ground, the vertical speed (m/s) the animation reads, and
 // whether a jump rises.
 type Tick = { angle: number; speed?: number; grounded: boolean; vy: number; rising?: boolean }
-
-// The slope after ticks on a face of `angle` degrees: sliding, or stuck.
-function on(angle: number, stuck = false): Slope {
-  const s = noSlope()
-  nextSlopeFacingX(s, angle, 5)
-  nextSlopeFacingX(s, angle, stuck ? 0 : 5)
-  return s
-}
 
 // The animation parameters and the base layer fed the slope as the scene feeds them each tick, at `gait` and
 // `horizontalSpeed` (m/s). `fall`: the clip a fall state plays on the tick, as the scene picks it; `played`, the
@@ -82,6 +74,17 @@ test('the slide blend moves 7 per second toward 1 while the avatar slides and ba
   assert.ok(Math.abs(nextSlideBlend(1, false, 0.1) - 0.3) < 1e-9)
   assert.equal(nextSlideBlend(0.1, false, 0.013), 0, 'what is left at 0.01 or less is 0')
   assert.ok(nextSlideBlend(0.1, false, 0.0128) > 0.01)
+})
+
+test('the slide blend rises from 0 at any tick rate, and only a blend falling to 0.01 or less is 0', () => {
+  for (const fps of [30, 60, 144, 700, 1000, 2000]) {
+    let blend = nextSlideBlend(0, true, 1 / fps)
+    assert.ok(blend > 0, `${fps} ticks a second: ${blend} after a tick`)
+    for (let i = 1; i < Math.ceil(fps / 7) + 1; i++) blend = nextSlideBlend(blend, true, 1 / fps)
+    assert.equal(blend, 1, `${fps} ticks a second: full after 1/7 s`)
+  }
+  assert.equal(nextSlideBlend(0.005, true, 0), 0.005, 'sliding, a blend at 0.01 or less stays')
+  assert.equal(nextSlideBlend(0.015, false, 1 / 1000), 0, 'falling, it is 0')
 })
 
 test('the animation slides on the faces the slope sets the slide pose on, stuck there or not, unless a jump rises', () => {
@@ -148,6 +151,7 @@ test('on a steep face the animation reads the vertical speed the avatar slides a
     nextSlopeFacingX(face, angle, 5)
     slideResync(s, face, actual)
     const reply = verticalTick(s, 0, false, false, false, false, false, DT, DT, face)
+    expectSlide(s, face, s.sx, reply, s.sz)
     actual = reply
     const vy = animationVerticalSpeed(reply, s, face)
     assert.ok(Math.abs(vy - actual) <= G * DT, `tick ${i}: ${vy} m/s read, ${actual} m/s moved`)
@@ -326,9 +330,9 @@ test('the slide and the long fall loop, of other lengths, take over from each ot
   assert.ok(Math.abs(a.fall!.playbackTime! - toLoop) < 1e-9, `${a.fall!.playbackTime} s into the long fall loop`)
 })
 
-// The fall states as they were before the slide: Down plays the fall loops' tree and Long Fall its loop, picked by the
-// animator, and Down goes on to Long Fall whatever the slide blend.
-const NO_SLIDE: AnimatorController = (() => {
+// The fall states with no slide in them: Down plays the fall loops' tree and Long Fall its loop, picked by the animator,
+// and Down goes on to Long Fall whatever the slide blend.
+const FALLS_WITHOUT_SLIDE: AnimatorController = (() => {
   const { Down, 'Long Fall': longFall } = CHARACTER_ANIMATOR.states
   return {
     ...CHARACTER_ANIMATOR,
@@ -344,7 +348,7 @@ const NO_SLIDE: AnimatorController = (() => {
   }
 })()
 
-test('with no steep face the fall states play, time and leave as they did before the slide', () => {
+test('with no steep face the fall states play, time and leave as fall states without the slide do', () => {
   const model = (o: Partial<ModelState>): ModelState => ({
     gait: 'jog', horizontalSpeed: 8, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
     jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
@@ -378,12 +382,12 @@ test('with no steep face the fall states play, time and leave as they did before
   for (const run of runs) {
     const parameters = new AnimationParameters(() => 0)
     const animator = new Animator(CHARACTER_ANIMATOR)
-    const before = new Animator(NO_SLIDE)
+    const plain = new Animator(FALLS_WITHOUT_SLIDE)
     run.forEach((m, i) => {
       const { params } = parameters.update(m, DT)
       assert.equal(params.SlideBlend, 0)
       const pose = animator.update(params, DT)
-      const was = before.update(params, DT)
+      const was = plain.update(params, DT)
       const fall = pose.scene === 'fall' ? parameters.fallClip(pose.state, pose.entered, params, undefined, DT) : undefined
       const at = `tick ${i} in ${pose.state}`
       assert.deepEqual(

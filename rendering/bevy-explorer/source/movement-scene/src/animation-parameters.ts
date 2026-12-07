@@ -22,7 +22,8 @@ export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested e
 // The slide blend eases toward 1 while the slide pose is the slope's target (src/slope.ts), and back to 0, at
 // SLIDE_BLEND_RATE per second.
 const SLIDE_BLEND_RATE = 7;
-// A slide blend of SLIDE_BLEND_SNAP or less is 0.
+// A slide blend that falls to SLIDE_BLEND_SNAP or less is 0. Only on the way down: rising, frames of
+// SLIDE_BLEND_SNAP / SLIDE_BLEND_RATE (1/700 s) or shorter would hold it at 0.
 const SLIDE_BLEND_SNAP = 0.01;
 // The cross-fade (s) between a fall state's loop and the slide: the time the slide blend takes over its whole range.
 export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
@@ -253,11 +254,11 @@ function fallTree(state: string): Tree {
   throw new Error(`${state}: not a fall state`);
 }
 
-// The slide blend after `dt` s: toward 1 while sliding, else toward 0, at SLIDE_BLEND_RATE per second; SLIDE_BLEND_SNAP
-// or less is 0.
+// The slide blend after `dt` s: toward 1 while sliding, else toward 0, at SLIDE_BLEND_RATE per second; on the way
+// down SLIDE_BLEND_SNAP or less is 0.
 export function nextSlideBlend(blend: number, sliding: boolean, dt: number): number {
   const next = moveTowards(blend, sliding ? 1 : 0, SLIDE_BLEND_RATE * dt);
-  return next > SLIDE_BLEND_SNAP ? next : 0;
+  return !sliding && next <= SLIDE_BLEND_SNAP ? 0 : next;
 }
 
 // The animation's IsGrounded: on the ground and not on a steep slope, or stuck on one, where the model stands as on the
