@@ -250,7 +250,7 @@ server is always orchestrated, and a local run keeps the allocators' default tun
 | `MIMALLOC_PURGE_DELAY` | Milliseconds before the sidecar's mimalloc returns freed pages to the OS; mimalloc's own default is 10 | `0` | `--orchestrated` | set the variable |
 | `MALLOC_ARENA_MAX` | glibc's own variable, set for the sidecar: V8 allocates its native memory with glibc malloc, whatever the Rust allocator is. With fewer arenas than scene threads, the threads wait on each other's allocations | one per scene thread (`--scene-threads`, 16 when absent), and no fewer than 2 | `--orchestrated`; glibc reads it on linux-gnu | set the variable, which glibc then also reads in the engine, where it stands in place of the engine's own limit. A value glibc ignores, one that is not a positive whole number, leaves both processes on glibc's 8 per core |
 | `DCL_SCENE_MALLOC_TRIM_SECS` | Seconds between the sidecar's own `malloc_trim` calls, from the same thread helper; 0 = never, and a value that is not a whole number of seconds is reported and also means never | `10` | `--orchestrated`; the sidecar reads it on linux-gnu | set the variable |
-| `DCL_HEADLESS_SCENE_HOST_ALLOCATOR` | `0` leaves the sidecar's `MALLOC_ARENA_MAX` and `DCL_SCENE_MALLOC_TRIM_SECS` unset | on | `--orchestrated` | set it to `0` |
+| `DCL_HEADLESS_SCENE_HOST_ALLOCATOR` | With `0` the engine sets neither `MALLOC_ARENA_MAX` nor `DCL_SCENE_MALLOC_TRIM_SECS` for the sidecar | on | `--orchestrated` | set it to `0` |
 
 A memory or CPU profile from the desktop client, or from a headless run on macOS, does not
 match the linux server: the allocator, the arenas and the trim differ.

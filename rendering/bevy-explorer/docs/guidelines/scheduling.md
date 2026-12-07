@@ -279,7 +279,7 @@ Each of these is on unless its `DCL_HEADLESS_<name>` variable is `0`
 | `BATCH_DISPATCH` | Sending to every free scene in a pass: one scene per pass again | every native run without a renderer. The server a web page runs has no environment, so it always batches |
 | `BLOCKING_REPLY_WAIT` | Ending the wait for replies on a reply: the native loop polls again | every native build, the client included |
 | `SINGLE_THREADED` | The single-threaded executor for the main schedules and the ones Bevy runs inside them (state transitions, the fixed timestep, transform propagation): Bevy's multi-threaded one runs them | `--server-mode` and `--orchestrated` |
-| `SCENE_HOST_ALLOCATOR` | The arena limit and the periodic trim of the JS sidecar's native memory ([runtime settings](platforms.md#runtime-settings)) | `--orchestrated` |
+| `SCENE_HOST_ALLOCATOR` | The arena limit and the periodic trim of the JS sidecar's native memory ([runtime settings](platforms.md#runtime-settings)) | `--orchestrated`, linux-gnu |
 
 ## Content request scheduling
 
