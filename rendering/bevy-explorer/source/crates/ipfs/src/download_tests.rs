@@ -286,6 +286,7 @@ async fn a_broken_body_or_connection_is_asked_for_again_after_a_growing_wait() {
                         headers_timeout: LIMIT,
                         idle_timeout: LIMIT,
                         max_attempts: 4,
+                        max_body: None,
                     },
                     None,
                     move |delay| {
