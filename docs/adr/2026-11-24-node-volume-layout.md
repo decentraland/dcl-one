@@ -65,7 +65,7 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Player-report attachments. Authoritative. | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
 | Asset bundles, their manifests and LOD outputs | `<AB_CDN_CACHE_DIR>/store/<upstream key>`, a per-pod read-through cache (code default `/var/lib/catalyst/ab-cdn`, image `/data/ab-cdn`) | `ASSET_BUNDLES_DIR=/shared/asset-bundles`, keyed `<producer key>`; `AB_CDN_CACHE_DIR` is unset | Every replica serves the same bytes for a key. Keeping the producer's keys lets conversion move into the node without migrating the files. |
 | Completed imposter archives | `<BVIMPOSTERS_STORE_ROOT>/store/<level>/<x>,<y>.<crc>.zip` (code default `/var/lib/catalyst/bvimposters`, image `/data/imposters`) | `IMPOSTERS_DIR=/shared/imposters`, keyed `realms/<encoded-realm>/<level>/<x>,<y>.<crc>.zip`; `BVIMPOSTERS_STORE_ROOT` is unset | Every replica serves the same archive for a tile of a realm. Realms can hold different tiles at the same coordinates, and the CRC changes when the tile's scenes change. |
-| Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | `/shared/imposters/.quarantined/<key>`, with the quarantine recorded on the key's publication row | Setting an archive aside is a rename within one filesystem, under the same row lock that publishers take. |
+| Imposter archives set aside by the operator | `<BVIMPOSTERS_STORE_ROOT>/quarantined/` | `/shared/imposters/.quarantined/<key>.<sha256>`, with the quarantine recorded on the key's publication row | Setting an archive aside is a rename within one filesystem, under the same row lock that publishers take. |
 | Imposter bake queue and bake failures | `bake/wanted` and `bake/inflight` markers and `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` | PostgreSQL | A miss on any replica must reach the baker, and a tile that keeps failing must stay refused after the baker moves. |
 | Incoming entity, world scene and item video uploads | `<STORAGE_ROOT_FOLDER>/tmp/{content-uploads,worlds-uploads,item-videos}`; only `content-uploads` honours `UPLOAD_SPOOL_FOLDER` | `/local/scratch/entity-uploads`, `/local/scratch/world-scene-uploads`, `/local/scratch/item-video-uploads` | A request owns only its incomplete parts. An accepted resumable batch is already in `/shared/content` with its pending receipt before it is acknowledged. |
 | Peer snapshot download in progress | `peer-snapshot.<token>.<seq>.tmp` in the CID's content shard | `/local/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
@@ -170,7 +170,8 @@ MLS payload with its owner before assigning it to a restricted tree.
   copy to a unique name under the mount's `.staging/` directory, sync, and
   rename into place under the publication ledger below. Only the newer copy
   of a rewritten key may replace the old one. Each publisher sweeps its own
-  `.staging/` directory. CID garbage collection has no deletion authority on
+  `.staging/` directory. Sweeps and removal jobs leave `.quarantined/` to the
+  quarantine commands. CID garbage collection has no deletion authority on
   these mounts.
 - **Publication ledger.** PostgreSQL decides which bytes an immutable key on
   the bundle and imposter mounts holds: S3 Files refuses hard links, so the
@@ -189,8 +190,9 @@ MLS payload with its owner before assigning it to a restricted tree.
     refilled, a file that differs from its record is replaced, and a healthy
     file with other bytes is kept and reported as a conflict.
   - Quarantine locks the row, records the quarantined digest, the reason and
-    the time, and renames the file to `.quarantined/<key>` on the same mount
-    in one transaction. While the row is quarantined, a publish, refill or
+    the time, and renames the file to `.quarantined/<key>.<sha256>` on the
+    same mount in one transaction, so a later quarantine of the same key keeps
+    the earlier file. While the row is quarantined, a publish, refill or
     read-through that offers the quarantined digest is refused and the key
     answers as missing. Bytes with another digest, such as a fresh bake,
     replace it and end the quarantine. A release clears the state.
