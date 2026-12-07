@@ -40,5 +40,4 @@
     composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
     color: var(--dcl-text-secondary-on-brand);
   }
-
 }
