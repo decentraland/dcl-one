@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-/// Read-only, and only where they exist. A symlink grants its target.
+/// Read-only paths for the Ubuntu-based headless image, where they exist.
+/// For a symlink, the rule grants access to the target.
 const READ_ONLY: &[&str] = &[
     // libraries the resolver and OpenSSL load after startup
     "/lib",
@@ -21,30 +22,23 @@ const READ_ONLY: &[&str] = &[
     "/usr/lib64",
     "/usr/local/lib",
     "/etc/ld.so.cache",
-    // OpenSSL configuration and CA certificates, per distribution; not the private key directories
-    // beside them
+    // Ubuntu's OpenSSL configuration, CA bundle and certificate-link targets
     "/etc/ssl/certs",
     "/etc/ssl/cert.pem",
     "/etc/ssl/openssl.cnf",
     "/etc/ssl/openssl.cnf.d",
-    "/etc/pki/tls/certs",
-    "/etc/pki/tls/cert.pem",
-    "/etc/pki/tls/openssl.cnf",
-    "/etc/pki/ca-trust",
-    "/etc/ca-certificates",
     "/usr/share/ca-certificates",
     "/usr/local/share/ca-certificates",
-    // name resolution
+    // the container runtime supplies resolv.conf
     "/etc/resolv.conf",
     "/etc/hosts",
     "/etc/nsswitch.conf",
     "/etc/gai.conf",
     "/etc/host.conf",
-    "/run/systemd/resolve",
     // the local time zone scenes see in Date
     "/etc/localtime",
     "/usr/share/zoneinfo",
-    // CPU count and quota, V8's memory strategy, randomness
+    // CPU count and quota, kernel memory configuration, randomness
     "/sys/devices/system/cpu",
     "/sys/fs/cgroup",
     "/proc/sys/vm/overcommit_memory",

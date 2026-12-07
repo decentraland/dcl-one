@@ -1,9 +1,14 @@
-//! The sandbox the scene host applies to itself on Linux, before it reads a scene.
+//! The Linux process policy for the managed headless image's Wasmtime scene host.
 //!
-//! - Landlock limits the filesystem to reading the system libraries, the TLS and resolver
-//!   configuration, the time zone data, this process's own `/proc` entry, the CPU count and
-//!   quota files, `/proc/sys/vm/overcommit_memory` and `/dev/urandom`; `/dev/null` is the only
-//!   writable path. Where the kernel supports it,
+//! The host applies the policy before it reads a scene. The image fixes the userspace paths
+//! under this policy. The container runtime supplies the resolver file and the node supplies
+//! the Landlock and seccomp support.
+//!
+//! - Landlock allows reads of system libraries, TLS and resolver configuration, time zone data,
+//!   this process's own `/proc` entry, CPU count and quota files, the kernel's memory overcommit
+//!   setting and `/dev/urandom`. `/dev/null` is the only writable path. Engine-owned files and
+//!   the supervisor's control pipes are outside the allowlist. The runtime keeps its already
+//!   open engine IPC connection. Where the kernel supports it,
 //!   signals and abstract Unix sockets are also scoped to the sandbox.
 //! - seccomp denies starting programs, reaching other processes (ptrace, memory access, pidfds,
 //!   signals, signal ownership, limits, scheduling and memory policy of another pid, System V
@@ -11,7 +16,7 @@
 //!   over IPv4 and IPv6 and route netlink,
 //!   and kernel interfaces a scene runtime never needs. Threads, futexes and executable memory for
 //!   the JIT stay allowed.
-//!   seccomp is a deny list: the runtime's own syscalls change with glibc, V8 and tokio, so the
+//!   seccomp is a deny list: the runtime's own syscalls change with glibc, Wasmtime and Tokio, so the
 //!   filter names what must not happen and allows the rest. Syscalls newer than the last one it was
 //!   reviewed against answer ENOSYS until someone reviews them.
 //!
