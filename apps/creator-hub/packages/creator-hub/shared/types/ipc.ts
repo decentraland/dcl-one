@@ -238,6 +238,7 @@ export interface Ipc {
     verifier: string,
   ) => Promise<{ status: number; body: string }>;
   'electron.openExternal': (url: string) => Promise<void>;
+  'electron.relaunch': () => void;
   'electron.openDeepLink': (url: string) => Promise<boolean>;
   'electron.logDeployment': (entry: DeploymentLogEntry) => Promise<void>;
   'electron.logRendererError': (entry: RendererErrorLogEntry) => Promise<void>;

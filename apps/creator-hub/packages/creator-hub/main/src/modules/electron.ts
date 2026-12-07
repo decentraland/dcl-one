@@ -79,6 +79,13 @@ const isOpenable = ({ protocol, hostname }: URL) =>
   EXTERNAL_SCHEMES.has(protocol) || (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname));
 
 /** Opens an https, mailto, `decentraland://` or loopback http link with the OS; rejects any other. */
+/** Restarts the app: quitting runs the before-quit cleanup, whose exit then starts it again. */
+export function relaunch() {
+  log.info('[App] Relaunch requested');
+  app.relaunch();
+  app.quit();
+}
+
 export async function openExternal(url: string) {
   if (!URL.canParse(url) || !isOpenable(new URL(url))) {
     throw new Error('Refused to open a link outside the allowed schemes');

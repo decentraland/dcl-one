@@ -60,6 +60,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
   handle('electron.showOpenDialog', (_event, opts) => electron.showOpenDialog(opts));
   handle('electron.showSaveDialog', (_event, opts) => electron.showSaveDialog(opts));
   handle('electron.openExternal', (_event, url) => electron.openExternal(url));
+  handle('electron.relaunch', () => electron.relaunch());
   handle('electron.fetchAuthIdentity', (_event, url, id, verifier) =>
     electron.fetchAuthIdentity(url, id, verifier),
   );
