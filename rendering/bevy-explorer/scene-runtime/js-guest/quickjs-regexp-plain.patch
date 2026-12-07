@@ -1,0 +1,195 @@
+--- a/quickjs/quickjs.c
++++ b/quickjs/quickjs.c
+@@ -50972,21 +50972,37 @@
+             goto exception;
+         rp = JS_VALUE_GET_STRING(rep_val);
+     }
+-
+-    flags = JS_GetProperty(ctx, rx, JS_ATOM_flags);
+-    if (JS_IsException(flags))
+-        goto exception;
+-    flags = JS_ToStringFree(ctx, flags);
+-    if (JS_IsException(flags))
+-        goto exception;
+-    p = JS_VALUE_GET_STRING(flags);
+ 
+     fullUnicode = 0;
+-    is_global = (-1 != string_indexof_char(p, 'g', 0));
++    {
++        /* dcl: an unmodified RegExp's flags are those of its program: read there, and not
++           through the `flags` getter, which reads eight properties and makes a string */
++        JSRegExp *re = js_get_regexp(ctx, rx, false);
++        int standard = re ? js_is_standard_regexp(ctx, rx) : 0;
++        if (standard < 0)
++            goto exception;
++        if (standard) {
++            int re_flags = lre_get_flags(str8(re->bytecode));
++            is_global = (re_flags & LRE_FLAG_GLOBAL) != 0;
++            if (is_global)
++                fullUnicode = (re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
++        } else {
++            flags = JS_GetProperty(ctx, rx, JS_ATOM_flags);
++            if (JS_IsException(flags))
++                goto exception;
++            flags = JS_ToStringFree(ctx, flags);
++            if (JS_IsException(flags))
++                goto exception;
++            p = JS_VALUE_GET_STRING(flags);
++            is_global = (-1 != string_indexof_char(p, 'g', 0));
++            if (is_global) {
++                // 'v' flag implies full Unicode, like 'u'
++                fullUnicode = (string_indexof_char(p, 'u', 0) >= 0 ||
++                               string_indexof_char(p, 'v', 0) >= 0);
++            }
++        }
++    }
+     if (is_global) {
+-        // 'v' flag implies full Unicode, like 'u'
+-        fullUnicode = (string_indexof_char(p, 'u', 0) >= 0 ||
+-                       string_indexof_char(p, 'v', 0) >= 0);
+         if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
+             goto exception;
+     }
+@@ -51208,6 +51224,132 @@
+     ctor = JS_SpeciesConstructor(ctx, rx, ctx->regexp_ctor);
+     if (JS_IsException(ctor))
+         goto exception;
++    /* dcl: an unmodified RegExp is searched with its own program from each position: the
++       matches a sticky copy of it finds when it is run at every index, in the same order,
++       without compiling that copy for the call (a scene splits a path on every tick). Not with a limit that is not a number (its
++       conversion could change the regexp), nor with the unicode flags (an index advances by
++       code point there) or the sticky one (the program then matches at one index only). */
++    if (js_same_value(ctx, ctor, ctx->regexp_ctor) &&
++        (JS_IsUndefined(argv[1]) || JS_IsNumber(argv[1]))) {
++        /* asked of a RegExp only: it reads two of its properties */
++        JSRegExp *re = js_get_regexp(ctx, rx, false);
++        int standard = re ? js_is_standard_regexp(ctx, rx) : 0;
++        if (standard < 0)
++            goto exception;
++        if (standard) {
++            uint8_t *re_bytecode = str8(re->bytecode);
++            int re_flags = lre_get_flags(re_bytecode);
++            if (!(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS | LRE_FLAG_STICKY))) {
++                int capture_count = lre_get_capture_count(re_bytecode);
++                int alloc_count = lre_get_alloc_count(re_bytecode);
++                uint8_t **capture = NULL, *str_buf;
++                uint32_t start;
++                int shift, rc, fast = 1;
++
++                A = JS_NewArray(ctx);
++                if (JS_IsException(A))
++                    goto exception;
++                lengthA = 0;
++                lim = 0xffffffff;
++                if (!JS_IsUndefined(argv[1])) {
++                    if (JS_ToUint32(ctx, &lim, argv[1]) < 0)
++                        goto exception;
++                    if (lim == 0)
++                        goto done;
++                }
++                if (alloc_count > 0) {
++                    capture = js_malloc(ctx, sizeof(capture[0]) * alloc_count);
++                    if (!capture)
++                        goto exception;
++                }
++                strp = JS_VALUE_GET_STRING(str);
++                size = strp->len;
++                shift = strp->is_wide_char;
++                str_buf = str8(strp);
++                p = q = 0;
++                for (;;) {
++                    if (size != 0 && q >= size)
++                        break;
++                    rc = lre_exec(capture, re_bytecode, str_buf, q, size, shift, ctx);
++                    if (rc < 0) {
++                        switch(rc) {
++                        case LRE_RET_TIMEOUT:
++                            JS_ThrowInterrupted(ctx);
++                            break;
++                        case LRE_RET_MEMORY_ERROR:
++                            JS_ThrowInternalError(ctx, "out of memory in regexp execution");
++                            break;
++                        default:
++                            JS_ThrowInternalError(ctx, "corrupted bytecode in regexp execution");
++                            break;
++                        }
++                        fast = -1;
++                        break;
++                    }
++                    if (size == 0) {
++                        /* the empty string: no part where the regexp matches it */
++                        if (rc == 1)
++                            fast = 2;
++                        break;
++                    }
++                    if (rc != 1)
++                        break;
++                    start = (capture[0] - str_buf) >> shift;
++                    e = (capture[1] - str_buf) >> shift;
++                    /* a match is looked for at the indices before the end only */
++                    if (start >= size)
++                        break;
++                    if (e == p) {
++                        q = start + 1;
++                        continue;
++                    }
++                    sub = js_sub_string(ctx, strp, p, start);
++                    if (JS_IsException(sub) ||
++                        JS_DefinePropertyValueInt64(ctx, A, lengthA++, sub,
++                                                    JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
++                        fast = -1;
++                        break;
++                    }
++                    if (lengthA == lim) {
++                        fast = 2;
++                        break;
++                    }
++                    p = e;
++                    for(i = 1; i < capture_count; i++) {
++                        if (capture[2 * i] == NULL || capture[2 * i + 1] == NULL) {
++                            sub = JS_UNDEFINED;
++                        } else {
++                            sub = js_sub_string(ctx, strp,
++                                                (capture[2 * i] - str_buf) >> shift,
++                                                (capture[2 * i + 1] - str_buf) >> shift);
++                            if (JS_IsException(sub)) {
++                                fast = -1;
++                                break;
++                            }
++                        }
++                        if (JS_DefinePropertyValueInt64(ctx, A, lengthA++, sub,
++                                                        JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
++                            fast = -1;
++                            break;
++                        }
++                        if (lengthA == lim) {
++                            fast = 2;
++                            break;
++                        }
++                    }
++                    if (fast != 1)
++                        break;
++                    q = p;
++                }
++                js_free(ctx, capture);
++                if (fast < 0)
++                    goto exception;
++                if (fast == 2)
++                    goto done;
++                goto add_tail;
++            }
++        }
++    }
+     flags = JS_ToStringFree(ctx, JS_GetProperty(ctx, rx, JS_ATOM_flags));
+     if (JS_IsException(flags))
+         goto exception;
+@@ -51294,6 +51436,9 @@
+         }
+     }
+ add_tail:
++    /* dcl: the search above comes here too, and reads the string itself */
++    strp = JS_VALUE_GET_STRING(str);
++    size = strp->len;
+     if (p > size)
+         p = size;
+     sub = js_sub_string(ctx, strp, p, size);
