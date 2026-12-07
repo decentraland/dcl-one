@@ -859,9 +859,11 @@ impl PulseServer {
     /// rect is what keeps the cell set independent of rect order. No test can hold that ordering:
     /// a rect behind a world-covering union only ever contributes cells the union already holds,
     /// so moving `add_covering_cells` after the `continue` stays invisible in a single world.
-    /// With `enforce_budget` false both charges, per realm and per
-    /// rect area, are waived and every other rule still applies; the AoI size ceiling, the
-    /// presize clamp and the world-coverage stop are then what bound the expansion.
+    /// With `enforce_budget` false both charges, per realm and per rect area, are waived and every
+    /// other rule still applies. For a trusted IP or the authoritative host, the AoI size ceiling,
+    /// the presize clamp and the world-coverage stop then bound the expansion. A granted update
+    /// arrives clipped, and its pieces may encode far past that ceiling: its caller's check that
+    /// the AoI's overlap with the grant is at most the grant's area bounds it instead.
     fn build_listener(
         &self,
         aoi: &[SceneListenerAoi],
