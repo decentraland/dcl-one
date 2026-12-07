@@ -266,8 +266,8 @@ reads its first command.
   `decentraland.org` host, and the controller warns at startup. `storage=` must be an origin,
   since storage delegations authorize an origin: an https origin, or the in-cluster
   `http://<name>.<namespace>.svc.cluster.local[:port]`, where name and namespace are lowercase
-  DNS labels and the port is 1-65535. The storage service is then reached over plain HTTP inside
-  the cluster network. Short service names (`name.namespace`, `name.namespace.svc`), a trailing
+  DNS labels and the port is 1-65535 with no leading zero. The storage service is then reached
+  over plain HTTP inside the cluster network. Short service names (`name.namespace`, `name.namespace.svc`), a trailing
   dot, IP addresses, http to any other host, and any path, credentials, query or fragment are
   refused at startup. An explicit `storage=` is used as given, with or without `base-domain`.
 

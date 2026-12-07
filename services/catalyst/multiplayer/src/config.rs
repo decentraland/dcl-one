@@ -407,7 +407,7 @@ fn dns_label(label: &str) -> bool {
 }
 
 /// `http://<name>.<namespace>.svc.cluster.local[:port][/]`, read from the raw value: a cluster
-/// service name, an optional port 1-65535 and nothing else.
+/// service name, an optional port 1-65535 without a leading zero and nothing else.
 fn in_cluster_http_origin(raw: &str) -> bool {
     let Some(rest) = raw.strip_prefix("http://") else {
         return false;
@@ -418,7 +418,7 @@ fn in_cluster_http_origin(raw: &str) -> bool {
         None => (authority, None),
     };
     let port_ok = port.is_none_or(|p| {
-        !p.is_empty()
+        !p.starts_with('0')
             && p.bytes().all(|b| b.is_ascii_digit())
             && p.parse::<u16>().is_ok_and(|p| p > 0)
     });
@@ -630,6 +630,7 @@ pub(crate) mod tests {
             "http://gateway-storage.catalyst.svc.cluster.local:8081/",
             "http://gateway-storage.catalyst.svc.cluster.local",
             "http://a.b.svc.cluster.local:65535",
+            "http://a.b.svc.cluster.local:80",
             "http://s3.ns-1.svc.cluster.local:1",
         ] {
             assert!(ok(good), "{good}");
@@ -670,6 +671,8 @@ pub(crate) mod tests {
             "http://gateway-storage.catalyst.svc.cluster.local:65536",
             "http://gateway-storage.catalyst.svc.cluster.local:",
             "http://gateway-storage.catalyst.svc.cluster.local:+8081",
+            "http://gateway-storage.catalyst.svc.cluster.local:08081",
+            "http://gateway-storage.catalyst.svc.cluster.local:00",
             // path, credentials, query, fragment
             "http://gateway-storage.catalyst.svc.cluster.local:8081/world-storage",
             "http://gateway-storage.catalyst.svc.cluster.local:8081//",
