@@ -41,7 +41,8 @@ struct RoomLifetime(Option<Box<dyn FnOnce() + Send + Sync>>);
 
 // R14 exception: a connection result discarded by an aborted task has no other hook. The native
 // close is spawned on the runtime handle taken when the room connected, so it needs no runtime on
-// the dropping thread.
+// the dropping thread. On web, `dispose` takes one lock and sends the page a command, which R14
+// allows.
 impl Drop for RoomLifetime {
     fn drop(&mut self) {
         if let Some(close) = self.0.take() {

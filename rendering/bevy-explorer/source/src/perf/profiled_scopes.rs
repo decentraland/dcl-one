@@ -650,23 +650,30 @@ mod tests {
         use bevy::log::tracing_subscriber::{layer::SubscriberExt, registry};
 
         let _shared = SHARED_PROFILER_TEST_LOCK.lock_ignore_poison();
+        // Other tests' threads end at their own pace, so this follows its own thread's slot.
         let record_on_a_thread = || {
             std::thread::spawn(|| {
                 with_default(registry().with(profiled_scopes_layer()), || {
                     let _span = info_span!("on_an_ended_thread").entered();
                 });
+                THREAD_FRAME.with(|frame| Arc::clone(&frame.0))
             })
             .join()
-            .unwrap();
+            .unwrap()
+        };
+        let listed = |slot: &Arc<ThreadFrameSlot>| {
+            lock_thread_frames()
+                .iter()
+                .any(|listed| Arc::ptr_eq(listed, slot))
         };
         let mut table = ProfiledScopesTable::new();
         table.set_recording_enabled(true);
-        let slots = lock_thread_frames().len();
 
-        record_on_a_thread();
-        assert_eq!(lock_thread_frames().len(), slots + 1);
+        let slot = record_on_a_thread();
+        assert!(slot.ended.load(Ordering::Acquire));
+        assert!(listed(&slot));
         table.fold_frame_accumulations(take_current_frame_accumulations());
-        assert_eq!(lock_thread_frames().len(), slots);
+        assert!(!listed(&slot));
         let rows = table.top_scope_summaries(10, ProfiledScopeSortMetric::CallCount);
         let calls: Vec<(&str, u32)> = rows
             .iter()
@@ -675,9 +682,9 @@ mod tests {
         assert_eq!(calls, [("on_an_ended_thread", 1)]);
         assert!(current_frame_accumulations_are_empty());
 
-        record_on_a_thread();
+        let slot = record_on_a_thread();
         table.reset();
-        assert_eq!(lock_thread_frames().len(), slots);
+        assert!(!listed(&slot));
         assert!(current_frame_accumulations_are_empty());
         table.set_recording_enabled(false);
     }

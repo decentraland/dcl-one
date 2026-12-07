@@ -100,7 +100,7 @@ impl InspectorServer {
 // scene's own thread; the server ends on the shutdown signal once its open connections close.
 impl Drop for InspectorServer {
     fn drop(&mut self) {
-        // A server that failed to bind (the port is fixed) has already ended with a panic.
+        // The server's thread may have ended already; a drop must not panic.
         if let Some(shutdown_server_tx) = self.shutdown_server_tx.take() {
             let _ = shutdown_server_tx.send(());
         }

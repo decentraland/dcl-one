@@ -555,8 +555,8 @@ struct CacheTemp {
     published: bool,
 }
 
-// R14 exception: removes the staging file this download created. A cancelled download is dropped
-// mid-await, so this is the only code of it that still runs, on the download's own task.
+// R14 exception: removes the staging file `cache_bytes` created. A cancelled caller is dropped
+// mid-await, so this is the only code of it that still runs, on the caller's own task.
 impl Drop for CacheTemp {
     fn drop(&mut self) {
         if !self.published {
