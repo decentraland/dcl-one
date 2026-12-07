@@ -396,15 +396,15 @@ export class GliderRibbons implements Wind {
       const ends = streak.phase === 'growing' ? streak.until + streak.half : streak.until;
       if (!gliding && streak.phase !== 'waiting' && ends - now > GLIDER_RIBBONS.close) this.thin(streak, now, GLIDER_RIBBONS.close);
     }
-    if (!(gliding && horizontalSpeed > GLIDER_WIND_SPEED)) {
+    if (!gliding) {
       this.due = 0;
       this.last = undefined;
       return;
     }
-    // the first streak starts with the wind
+    // the first streak starts with the wind; the rate runs on through the glide, and its speed only holds the starts back
     this.due += this.last === undefined ? 1 : GLIDER_RIBBONS.rate * (now - this.last);
     this.last = now;
-    for (; this.due >= 1; this.due -= 1) {
+    for (; this.due >= 1 && horizontalSpeed > GLIDER_WIND_SPEED; this.due -= 1) {
       const streak = this.streaks.find((s) => s.phase === 'waiting');
       if (streak === undefined) break;
       this.start(streak, now);

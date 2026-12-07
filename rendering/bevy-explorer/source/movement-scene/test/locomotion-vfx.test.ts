@@ -740,7 +740,7 @@ test("the glider's ribbons: three streaks a second while the avatar glides faste
   ribbons.init()
   const started = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
   ribbons.update(1, false, 8)
-  ribbons.update(1.1, true, 1)
+  for (let t = 1.1; t < 1.99; t += 0.05) ribbons.update(t, true, 1)
   assert.equal(started(), 0, 'not gliding, or not fast enough')
   ribbons.update(2, true, 6)
   assert.equal(started(), 1, 'the first starts with the wind')
@@ -749,6 +749,21 @@ test("the glider's ribbons: three streaks a second while the avatar glides faste
   ribbons.update(2.95, true, 0.5)
   ribbons.update(3, true, 0.5)
   assert.equal(started(), 3, 'too slow for the wind: no more start, those started live on')
+})
+
+test('a glide whose speed dips under 1 m/s on every other tick starts no more than three streaks a second', () => {
+  const ribbons = new GliderRibbons(seeded(3))
+  ribbons.init()
+  let started = 0
+  let before = ribbons.streaks.map(({ phase }) => phase)
+  for (let i = 0; i < 120; i++) {
+    ribbons.update(1 + i / 60, true, i % 2 === 0 ? 0.99 : 1.01)
+    started += ribbons.streaks.filter((s, k) => s.phase === 'growing' && before[k] !== 'growing').length
+    before = ribbons.streaks.map(({ phase }) => phase)
+  }
+  // the first with the wind, then three a second
+  assert.ok(started <= 1 + GLIDER_RIBBONS.rate * 2, `${started} streaks started in 2 s`)
+  assert.ok(started >= GLIDER_RIBBONS.rate * 2 - 1, `${started} streaks started in 2 s: the dips lose none of the rate`)
 })
 
 test('a steady glide starts three streaks a second, none dropped, and shows three or four at once, never more than the pool', () => {
