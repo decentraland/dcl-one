@@ -145,6 +145,9 @@ pub(crate) fn update_avatar_modifier_area(
             && pointers.admitted_hash(vec3_to_parcel(player_position), &bans)
                 == Err(NoParcelScene::Refused);
         modifiers.hide = refused;
+        if refused {
+            modifiers.hide_avatar_reason = AvatarHiddenBy::Other;
+        }
 
         let player_id = format!(
             "{:#x}",
@@ -288,11 +291,15 @@ pub(crate) fn update_avatar_modifier_area(
                         .0
                         .modifiers
                         .contains(&(AvatarModifierType::AmtHideAvatars as i32));
-                    if hides_avatar
-                        && !refused
-                        && !modifiers.hide_avatar_scenes.contains(&scene_ent.root)
-                    {
-                        modifiers.hide_avatar_scenes.push(scene_ent.root);
+                    if hides_avatar {
+                        // the first scene's areas alone, until a second scene's or a refusal
+                        modifiers.hide_avatar_reason = match modifiers.hide_avatar_reason {
+                            AvatarHiddenBy::Nothing => AvatarHiddenBy::AreasOf(scene_ent.root),
+                            AvatarHiddenBy::AreasOf(scene) if scene == scene_ent.root => {
+                                AvatarHiddenBy::AreasOf(scene)
+                            }
+                            _ => AvatarHiddenBy::Other,
+                        };
                     }
                     modifiers.hide |= hides_avatar;
                     modifiers.hide_profile |= area
@@ -897,12 +904,11 @@ mod tests {
         scene
     }
 
-    fn hide_avatar_scenes(app: &App, player: Entity) -> Vec<Entity> {
+    fn hide_avatar_reason(app: &App, player: Entity) -> AvatarHiddenBy {
         app.world()
             .get::<PlayerModifiers>(player)
             .unwrap()
-            .hide_avatar_scenes
-            .clone()
+            .hide_avatar_reason
     }
 
     fn hidden_by(app: &App, player: Entity) -> AvatarHiddenBy {
@@ -939,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn the_scenes_whose_areas_hide_an_avatar_are_listed_unless_the_place_refuses() {
+    fn the_areas_of_one_scene_alone_are_the_reason_unless_the_place_refuses() {
         let (mut app, local, remote) = app_with_a_remote_player();
         let banned = live_scene(&mut app, "banned", IVec2::ZERO);
         let other = live_scene(&mut app, "other", IVec2::new(1, 0));
@@ -951,15 +957,19 @@ mod tests {
 
         assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Nothing);
         hide_avatars_from(&mut app, other);
-        assert_eq!(hide_avatar_scenes(&app, local), [other]);
-        assert_eq!(hide_avatar_scenes(&app, remote), [other]);
+        assert_eq!(
+            hide_avatar_reason(&app, local),
+            AvatarHiddenBy::AreasOf(other)
+        );
+        assert_eq!(
+            hide_avatar_reason(&app, remote),
+            AvatarHiddenBy::AreasOf(other)
+        );
         assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::AreasOf(other));
 
         hide_avatars_from(&mut app, banned);
         for player in [local, remote] {
-            let scenes = hide_avatar_scenes(&app, player);
-            assert_eq!(scenes.len(), 2);
-            assert!(scenes.contains(&banned) && scenes.contains(&other));
+            assert_eq!(hide_avatar_reason(&app, player), AvatarHiddenBy::Other);
         }
         assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
 
@@ -967,9 +977,9 @@ mod tests {
         // the refusal, by no scene's area
         admission(&mut app, true);
         assert!(hidden(&app, remote));
-        assert!(hide_avatar_scenes(&app, remote).is_empty());
+        assert_eq!(hide_avatar_reason(&app, remote), AvatarHiddenBy::Other);
         assert_eq!(hidden_by(&app, remote), AvatarHiddenBy::Other);
-        assert_eq!(hide_avatar_scenes(&app, local).len(), 2);
+        assert_eq!(hide_avatar_reason(&app, local), AvatarHiddenBy::Other);
     }
 
     /// The two systems on a player standing in the parcel scene, a step from the neighbour's

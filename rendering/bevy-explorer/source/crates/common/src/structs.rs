@@ -115,9 +115,10 @@ pub struct PlayerModifiers {
     pub areas: Vec<ActiveAvatarArea>,
     /// The scenes whose areas hide the primary player's avatar, passport or nametag now.
     pub hide_scenes: Vec<Entity>,
-    /// The scenes whose areas hide this player's avatar now, for any player. Empty while the
-    /// player stands on a place that refuses the local player.
-    pub hide_avatar_scenes: Vec<Entity>,
+    /// What hides this player's avatar now, as far as the areas and the place see, for any
+    /// player: the areas of one scene alone, or `Other` for the areas of more than one scene or a
+    /// place that refuses the local player.
+    pub hide_avatar_reason: AvatarHiddenBy,
     /// The scenes whose areas or input modifiers change or block the primary player's movement now.
     pub locomotion_scenes: Vec<Entity>,
 }
@@ -131,8 +132,7 @@ pub enum AvatarHiddenBy {
     Nothing,
     /// The avatar modifier areas of this scene alone.
     AreasOf(Entity),
-    /// Anything else: being out of world, a block or ban, no Pulse transport, a place that
-    /// refuses the local player, or the areas of more than one scene.
+    /// Any reason other than the areas of one scene.
     Other,
 }
 
@@ -143,7 +143,7 @@ impl AvatarHiddenBy {
             Self::Other
         } else if !modifiers.hide {
             Self::Nothing
-        } else if let [scene] = modifiers.hide_avatar_scenes[..] {
+        } else if let Self::AreasOf(scene) = modifiers.hide_avatar_reason {
             Self::AreasOf(scene)
         } else {
             Self::Other

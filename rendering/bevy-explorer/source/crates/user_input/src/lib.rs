@@ -241,7 +241,7 @@ mod tests {
         let scene = Entity::from_raw(1);
         let own_area = || PlayerModifiers {
             hide: true,
-            hide_avatar_scenes: vec![scene],
+            hide_avatar_reason: AvatarHiddenBy::AreasOf(scene),
             ..Default::default()
         };
         assert_eq!(hidden_by(own_area(), false), AvatarHiddenBy::AreasOf(scene));

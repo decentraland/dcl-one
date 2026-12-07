@@ -96,10 +96,7 @@ fn visibility_component_on_insert(
         // `visibility_component_on_replace` drops as well: drop it, so the descendants inherit
         // from the parent again
         if has_visibility_source {
-            entity_commands.try_remove::<Propagate<AncestorVisibility>>();
-            if let Some(child_of) = maybe_child_of {
-                entity_commands.try_insert(child_of.clone());
-            }
+            hand_back_to_parent(&mut entity_commands, maybe_child_of);
         }
     }
 }
@@ -118,14 +115,9 @@ fn visibility_component_on_replace(
 
     *visibility = Visibility::Inherited;
 
-    commands.entity(entity).try_remove::<(
-        Propagate<AncestorVisibility>,
-        PropagateOver<AncestorVisibility>,
-    )>();
-
-    if let Some(child_of) = maybe_child_of {
-        commands.entity(entity).try_insert(child_of.clone());
-    }
+    let mut entity_commands = commands.entity(entity);
+    entity_commands.try_remove::<PropagateOver<AncestorVisibility>>();
+    hand_back_to_parent(&mut entity_commands, maybe_child_of);
 }
 
 /// Undoes what the sync did to a detached attachment: restores the visibility it overwrote, and
@@ -159,6 +151,12 @@ fn attach_sync_on_remove(
         return;
     }
 
+    hand_back_to_parent(&mut entity_commands, maybe_child_of);
+}
+
+/// Ends the visibility the entity passes to its descendants, so they inherit from its parent
+/// again: re-inserting `ChildOf` makes the propagation hand them the parent's value.
+fn hand_back_to_parent(entity_commands: &mut EntityCommands, maybe_child_of: Option<&ChildOf>) {
     entity_commands.try_remove::<Propagate<AncestorVisibility>>();
     if let Some(child_of) = maybe_child_of {
         entity_commands.try_insert(child_of.clone());
