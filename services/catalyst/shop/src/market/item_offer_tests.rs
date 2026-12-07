@@ -1976,3 +1976,6 @@ fn the_decision_is_pinned_to_its_version() {
         )
     );
 }
+
+#[path = "item_offer_reader_tests.rs"]
+mod reader;

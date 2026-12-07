@@ -12103,7 +12103,7 @@ Version 4 adds the mint time: step `0125_shop_land_listing_minted_at` (`ALTER TA
 
 ### The item offers: what the grouped item reads will read
 
-The grouped item reads (the catalogue grid, the home rails) verify every open trade of the catalogue per request: 16 to 35 buffers per offer, past a second cold. A job of its own keeps the offers decided instead, so that a read will pay about 0.05 buffers per stored offer and take the winners, the count and the page from all of them on its own snapshot. No reader serves them yet; the grouped reads read live.
+The grouped item reads (the catalogue grid, the home rails) verify every open trade of the catalogue per request: 16 to 35 buffers per offer, past a second cold. A job of its own keeps the offers decided instead, so that a read pays about 0.05 buffers per stored offer and takes the winners, the count and the page from all of them on its own snapshot. A grouped read serves from them when its gate passes on that snapshot, and reads live otherwise (below, "The reader").
 
 **What is stored** (`shop.item_offer`, published with `shop.item_offer_state`):
 - One row per offer today's grouped read could serve: native and legacy item orders, NFT orders received in USD-pegged MANA, and CollectionStore items (`acquisition = 'store'`). Legacy MANA resales are not stored: only `includeLegacySecondary=true`, which no client sends, reads them.
@@ -12149,11 +12149,41 @@ The decision names a leg's network as `lower(l.network)`, this index's leading e
 
 A failure rolls everything back, the consumed entries included. An entry committed after step 1 stays for the next pass.
 
-A full build is the decision over every key: on dcl.dev the comparable live grouped read touched about 86,000 buffers, 0.3 s hot and 3.7 s cold. Its publication adds two hash anti joins of the stored offers against the candidates, each reading the table once. At 20,005 synthetic offers that is 636 buffers each: 29 to 34 ms for the delete and 36 to 75 ms for the insert check (METRICS.md, "Item offers"). A full build runs on deploy, after a legs rebuild or a cancellation, and in the background.
+A full build is the decision over every key: on dcl.dev the comparable live grouped read touched about 86,000 buffers, 0.3 s hot and 3.7 s cold. Its publication adds two hash anti joins of the stored offers against the candidates, the delete's and the insert check's, and the insert repeats its check: the table is read three times. At 20,005 synthetic offers that is 636 buffers each: 29 to 34 ms for the delete and 36 to 75 ms for the insert check (METRICS.md, "Item offers"). A full build runs on deploy, after a legs rebuild or a cancellation, and in the background.
 
-**Known limit.** Every grouped read that serves from the offers will scan all of them: about 0.05 buffers per stored offer, 230 today. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which will cost a read up to four random touches of its token's checks. Revisit the design when the heap passes 2,000 pages, or the stored NFT offers pass 16 (0 today; about 25 would take the worst admitted read past a second cold). `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both.
+**The reader** (`shop::item_offers_read`), behind `ITEM_OFFER_READS` (`serve` or `off`, read once at startup; off by default, on in tests). A grouped item read (`groupBy=item`) runs one gate statement on its catalogue snapshot (repeatable read, read only; `item_offer::gate`), then its read on the same snapshot. The gate's clauses, in order; the first that fails sends the read live, as today's statement, and names its path in `catalyst_shop_item_offer_reads_total{path}`:
+- `state`: the offers were built by this `VERSION`, fingerprint and served chains;
+- `trade_events`: each network's trade-event log is caught up on its cursor, so no event past the fold needs reading;
+- `legs_state`: both networks' listing legs serve (the legs' own gate), so the drains copy what they consume and the live keys read through the legs;
+- `over_journal`: more than 64 visible rows over the item journal and the legs journal together, or more than 8 distinct entries among them. One change writes several rows: a new trade journals its trade and its assets on both networks' legs journal, and the drain copies them into the item journal. A `trade` or `asset` entry maps the same whatever network journaled it, so it counts once: a new trade is three entries;
+- `owed_rebuild`, `owed_collection`: a `rebuild` or a `collection` entry among them;
+- `over_keys`: the entries map to more than 4 item keys;
+- `over_rows`: those keys' open legs rows the accepted legs' index holds, plus the journaled trades, are more than 16;
+- `clock`: the read's clock is before the offers' `cutoff`.
+
+A read with `includeLegacySecondary=true` reads MANA resales, which the offers don't store; it reads live without a gate (`legacy_secondary`), as every read does while the switch is off (`off`).
+
+The gate maps the entries as the refresh does (above), at the state's `cutoff`, with two differences. It maps no `collection` entry: one owes the read instead. And each read of an `nft` entry takes at most 9 rows: the token's stored NFT offers, and its item's open accepted legs on `trade_listing_legs_offer_item`. If either read reaches 9 rows, the token's item is mapped whether or not one of them sells it.
+
+The read is the same statement as today's grouped read, with every key's rows taken from one of two sources, disjoint by key:
+- **The keys the gate named:** read live, as the lookup by key reads them (`build_items_by_keys_sql`). They use the listing legs' composition whatever `TRADE_LISTING_LEGS_READS` says, since the gate proved both networks' legs current, and the legs arm repeats the accepted legs' index predicate verbatim.
+- **Every other key:** its stored offers, through the clauses the decision leaves to the reader:
+  - expiry and `effective_since` at the read's clock;
+  - the trades floor;
+  - the verdict's height within its network's trade-events cursor, published at the read's clock;
+  - for an NFT order, its backing over the stored copy of its token.
+
+Then come today's winner, `listing_count`, filters, coupons, sort, total and page. The winner and the count are per item, so on any snapshot the gate passes, the page is today's. A test checks that for every sort, filter and a page past the first, against today's statement and a legs-free oracle, through every clause.
+
+**A collection's change owes the read** until the refresh, which runs every second, consumes it. A `collection` entry's keys are its contract's stored item orders and open accepted legs: up to 29 open on one dcl.dev contract, more than the 4 keys a read takes live. Mapping it would bound the gate by a planner's choice of index: on dcl.dev the refresh's `collection` mapping reads `trade_listing_legs_read_token`, every leg of the contract (3,142 on the busiest). Owing makes the cost a rate instead: a live read for the second or two after a change to a collection's minters, chain or testnet flag. Those changes were 0 in 153 s on dcl.dev (2026-12). If `owed_collection` passes 0.5% of grouped reads over a day, map each `collection` entry in a statement of its own, with scalar binds, instead.
+
+**The `nft` mapping's bound rests on a plan.** Its legs read is `trade_listing_legs_offer_item`, keyed on the network, contract, item and expiry. A plan test pins it under custom and generic plans, on an item with 3,000 MANA resales: at most 9 rows read. `trade_listing_legs_read_item` shares its first three key columns. If the planner flips to it, an `nft` entry reads its item's legs instead of 9: still bounded, by the item's legs and at most 8 entries a read, but not by 9. ANALYZE can't steer this choice. The planner takes an expression's statistics only from non-partial indexes, so the partial index's `lower(network)` has none of its own: it borrows `trade_listing_legs_read_token`'s and `_read_item`'s, 2 distinct values.
+
+**Known limit.** Every grouped read that serves from the offers scans all of them: about 0.05 buffers per stored offer, 230 today. `catalyst_shop_item_offer_heap_pages` exports the heap's size and `catalyst_shop_item_offer_nft_offers` the stored NFT offers, each of which will cost a read up to four random touches of its token's checks. Revisit the design when the heap passes 2,000 pages, or the stored NFT offers pass 16 (0 today; about 25 would take the worst admitted read past a second cold). `CatalystItemOfferHeapLarge` and `CatalystItemOfferNftOffersHigh` alert on both, from the instance that holds the refresh's lease.
 
 **Migration.** New objects only, in the object pass: the sequence, the three tables, the trigger functions, the triggers and the partial legs index. The legs' predicate version moves to 3, so each network's legs rebuild once after deploy; LAND's gate reads the same version, so the LAND page and the map read live until its legs and offers rebuild too. The first refresh after deploy builds every key. A version-2 legs drain still running during a rollout consumes without copying into this journal; it stands down while a version-3 drain has passed in the last 10 minutes.
+
+The reader adds no object. `ITEM_OFFER_READS` is off by default, so a deploy changes no read until the switch is set and the process restarts.
 
 Version 2 of the decision reads the legs by `lower(l.network)` (above). Its statement and fingerprint change, so the first version-2 refresh builds every key once; a version-1 refresh still running during a rollout stands down while a version-2 refresh has run in the last 10 minutes.
 
