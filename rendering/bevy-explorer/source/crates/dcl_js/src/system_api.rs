@@ -1032,7 +1032,7 @@ pub async fn op_read_shop_request_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<ShopRequest>, anyhow::Error> {
-    Ok(read_stream(state, rid).await)
+    read_stream(state, rid).await
 }
 
 pub fn op_set_shop_request_refused(state: Rc<RefCell<impl State>>, id: u32, reason: ShopRefusal) {
@@ -1156,7 +1156,7 @@ pub async fn op_read_scene_ban_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<SceneBanNotice>, anyhow::Error> {
-    Ok(read_stream(state, rid).await)
+    read_stream(state, rid).await
 }
 
 pub fn op_set_world_password(state: Rc<RefCell<impl State>>, password: Option<String>) {
