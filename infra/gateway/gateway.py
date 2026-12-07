@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 # The worlds service's wire caps (worlds `MAX_UPLOAD_WIRE_SIZE_BYTES`,
 # `MAX_SETTINGS_UPLOAD_WIRE_BYTES`); a worlds test pins them.
@@ -170,11 +171,19 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     # still bound a single address.
     read_rate = count(env.get("GATEWAY_READ_RATE", "100"), "GATEWAY_READ_RATE")
     read_burst = count(env.get("GATEWAY_READ_BURST", "300"), "GATEWAY_READ_BURST")
+    apis = [upstream(value) for value in words(env.get("GATEWAY_APIS_UPSTREAMS", "apis:5210"))]
+    # One process holds the state of the primary's routes; a second server would spread them.
+    primary = [upstream(value) for value in words(env.get("GATEWAY_PRIMARY_UPSTREAMS", ""))]
+    if len(primary) > 1:
+        raise ValueError("GATEWAY_PRIMARY_UPSTREAMS names one upstream")
     return {
         "domain": domain, "hosts": aliases, "resolvers": " ".join(resolvers),
         "read_rate": read_rate, "read_burst": read_burst,
-        "apis": [upstream(value) for value in words(env.get("GATEWAY_APIS_UPSTREAMS", "apis:5210"))],
+        "apis": apis,
         "sites": [upstream(value) for value in words(env.get("GATEWAY_SITES_UPSTREAMS", "sites:5212"))],
+        # The scene insights API, its own deployment; unset, its prefix is not routed.
+        "scene_insights": [upstream(value) for value in words(env.get("GATEWAY_SCENE_INSIGHTS_UPSTREAMS", ""))],
+        "primary": primary,
         "admins": networks(env.get("GATEWAY_ADMIN_CIDRS", "")),
         "trusted": trusted,
         "storage_trusted": storage_trusted,
@@ -193,7 +202,7 @@ BADGES_MOUNTS = ("assets", "badges", "categories", "status", "users")
 # prefixed like the rest of credits-server's paths, since the node serves them
 # at the same subpaths of its /credits mount. CREDITS_SERVER_PATHS match only
 # the bare path (the pack list, the pack purchase): the node's own /packs/...
-# and /checkout/{id} keep their already-prefixed form. CREDITS_SERVER_MOUNTS
+# keep their already-prefixed form. CREDITS_SERVER_MOUNTS
 # take any tail (the orders, the credit authorizations, the publication fee).
 # The app-store purchases are prefixed for parity; the node does not serve
 # them yet. Any other /credits/... path is taken as already prefixed: Stripe
@@ -201,6 +210,11 @@ BADGES_MOUNTS = ("assets", "badges", "categories", "status", "users")
 # its mount's /webhook.
 CREDITS_SERVER_PATHS = ("checkout", "packs")
 CREDITS_SERVER_MOUNTS = ("authorize", "authorize-publication", "iap", "orders")
+
+
+# The scene insights API's prefix, and its host (`<prefix>.<domain>`, rewritten under it): the
+# name the `sdk-commands scene-insights --target` default uses.
+SCENE_INSIGHTS_PREFIX = "/multiplayer-scenes-insights-service"
 
 
 # Sites pages under a prefix that an API alias serves (root-aliases.nix): Sites has the
@@ -246,16 +260,26 @@ def render(table, cfg, mime):
     real_ip = "\n".join(f"set_real_ip_from {net};" for net in cfg["trusted"])
     blocked = "|".join(re.escape(path.lstrip("/")) for path in table["internal"])
     upstreams = ""
-    for name in ("apis", "sites"):
+    for name in ("apis", "sites", "scene_insights", "primary"):
+        if not cfg.get(name):
+            continue
         servers = "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg[name])
         upstreams += f"upstream {name} {{ zone {name} 64k; {servers} keepalive 32; }}\n"
 
+    # The API replicas by client address, for routes whose state lives in one process: an
+    # Engine.IO session, and the Social sockets' cap and subscription budget per account.
     # Hash across resolved peers. Consistent hashing groups replicas sharing a DNS name.
     # Changing the replica set can remap an active polling session during scaling or rollout.
     socket_servers = "\n".join(
         f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg["apis"])
-    upstreams += ("upstream auth_socket { zone auth_socket 64k; hash $binary_remote_addr; "
+    upstreams += ("upstream apis_by_client { zone apis_by_client 64k; hash $binary_remote_addr; "
                   + socket_servers + " }\n")
+
+    # The routes whose state one `serve` process holds for the node (the primary, the one
+    # with FLEET_JOBS_ENABLED): the connector sockets and the Cast presenter's sessions.
+    # Without GATEWAY_PRIMARY_UPSTREAMS they take the API upstream, which is right while
+    # the node runs one API process.
+    primary = "primary" if cfg.get("primary") else "apis"
 
     names = set()
 
@@ -371,8 +395,20 @@ def render(table, cfg, mime):
     # A Cast presentation (`cast-presenter-service.<domain>/presentations` arrives
     # rewritten under its prefix): one PDF in the body, which the app reads only after
     # nginx buffers it, so concurrent uploads are capped as on the deploy routes.
-    locations += location('~ "^/cast-presenter-service/presentations/*$"', proxy("apis",
+    locations += location('~ "^/cast-presenter-service/presentations/*$"', proxy(primary,
         f"client_max_body_size {CAST_PRESENTATION_CAP}; client_body_timeout 300s; {uploads}"))
+    # The rest of the Cast presenter (a session's state, its slide pictures) and the
+    # connector sockets, on the same process.
+    locations += pair("/cast-presenter-service", primary)
+    # The connector socket also answers under the two connector hosts' prefixes; their
+    # other routes read no socket and stay on every process.
+    locations += pair("/ws", primary)
+    for socket_path in ("/archipelago-ea-ws-connector/ws", "/archipelago-ea-stats/ws"):
+        locations += pair(socket_path, primary, True)
+    # The scene insights API, with its prefix stripped: it serves /v1/... and checks each
+    # request's signature over that path, which is the path the CLI signs on either form.
+    if cfg.get("scene_insights"):
+        locations += location("^~ " + SCENE_INSIGHTS_PREFIX + "/", proxy("scene_insights/"))
     # A camera reel photo upload, on its prefix and its host (rewritten under it). The app
     # reads the signature after nginx buffers the body, so concurrent uploads are capped as
     # on the deploy routes.
@@ -404,7 +440,11 @@ def render(table, cfg, mime):
         f"client_max_body_size {BUILDER_VIDEO_CAP}; proxy_request_buffering off; "
         f"client_body_timeout {BUILDER_VIDEO_IDLE}; proxy_send_timeout {BUILDER_VIDEO_IDLE}; {uploads}"))
     locations += location('~ "^/explorer/0x[0-9a-fA-F]{40}/(wearables|emotes)$"', proxy("apis"))
-    locations += pair("/auth-api/socket.io", "auth_socket", True)
+    locations += pair("/auth-api/socket.io", "apis_by_client", True)
+    # One client address reaches one API process for the Social sockets (the RPC socket and
+    # /social-rpc/v1/stream), so that process's cap of sockets per account, its displacement
+    # of the oldest and its subscription budget are that client's, as with one process.
+    locations += pair("/social-rpc", "apis_by_client")
     # Keep the Sites .data regex after every API regex.
     locations += location(r"~ \.data$", proxy("sites"))
     for prefix in prefixes:
@@ -674,6 +714,19 @@ def check_table(table):
         raise ValueError(f"root-aliases.nix has no {CAMERA_REEL_ALIAS} alias")
 
 
+def primary_warning(cfg):
+    """What to tell the operator when several API servers are named and no primary is.
+
+    One name that resolves to several processes looks like one server here, so the
+    absence of a warning does not prove the node runs one API process.
+    """
+    if len(cfg["apis"]) > 1 and not cfg["primary"]:
+        return ("warning: GATEWAY_APIS_UPSTREAMS names several servers and GATEWAY_PRIMARY_UPSTREAMS "
+                "is unset: /ws, the connector sockets and /cast-presenter-service are spread over "
+                "them, and only the primary serve process answers those routes")
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--table", required=True, type=Path)
@@ -684,9 +737,13 @@ def main():
     try:
         table = json.loads(args.table.read_text())
         check_table(table)
-        text = render(table, settings(os.environ), args.mime)
+        cfg = settings(os.environ)
+        text = render(table, cfg, args.mime)
     except ValueError as error:
         parser.error(str(error))
+    warning = primary_warning(cfg)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
     folder = Path("/tmp/gateway")
     folder.mkdir(mode=0o700, exist_ok=True)
     conf = folder / "nginx.conf"

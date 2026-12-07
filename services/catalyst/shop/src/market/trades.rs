@@ -1573,15 +1573,12 @@ pub async fn get_trade(State(state): State<SharedState>, Path(id): Path<String>)
 }
 
 /// The mirror's pass marker and row counts: the freshness a client or an
-/// operator can read (`completedAt` is the last complete pass).
+/// operator can read (`completedAt` is the last complete pass). The counts
+/// are the sums `shop.trades`' statement triggers keep
+/// ([`super::trades_count`]), a small table, not a scan of every trade.
 pub async fn get_mirror_status(State(state): State<SharedState>) -> Response {
     let configured = state.settings.trades_sync_upstream_url.is_some();
-    let counts: Result<(i64, i64), sqlx::Error> = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE mirrored_from IS NOT NULL), count(*) FILTER (WHERE mirrored_from IS NULL) \
-         FROM shop.trades",
-    )
-    .fetch_one(&state.pool)
-    .await;
+    let counts = super::trades_count::read(&state.pool).await;
     let (mirrored, local) = match counts {
         Ok(c) => c,
         Err(e) => return market_error(e),

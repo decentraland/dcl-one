@@ -944,7 +944,6 @@ mod tests {
             2,
             crate::sync_deployer::SyncValidation::Content(Arc::new(
                 crate::validator::Sources::new(
-                    pool.clone(),
                     storage.clone(),
                     crate::http::Outbound::for_tests(),
                     eip1654,
@@ -1464,7 +1463,6 @@ mod tests {
             1,
             crate::sync_deployer::SyncValidation::Content(Arc::new(
                 crate::validator::Sources::new(
-                    pool.clone(),
                     storage,
                     crate::http::Outbound::for_tests(),
                     None,

@@ -1,11 +1,12 @@
 import { EmptyState, Spinner } from '@dcl/one-ui'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
 import { ReelGrid, type ReelGridLayout, type ReelGridMenu } from './ReelGrid'
 import { useReelList } from './useReelList'
+import { track } from '@explorer-core/lib/analytics'
 import { useOwnReelActions } from './useOwnReelActions'
 import type { GalleryState, ProfileState, TravelOutcome } from '../session/useEngineSession'
 import type { PhotoPlace } from './reelActions'
@@ -21,8 +22,7 @@ const GALLERY_LAYOUT: ReelGridLayout = {
   paddingTop: 30,
   paddingBottom: 30,
   paddingLeft: 30,
-  monthSpacing: 20,
-  optionButtonHeight: 41
+  monthSpacing: 20
 }
 const COMPACT_GALLERY_LAYOUT: ReelGridLayout = { ...GALLERY_LAYOUT, columns: 5, tileWidth: 292, tileHeight: 219 }
 
@@ -45,6 +45,11 @@ export function GalleryPage({
   compact?: { onTravel: () => void }
 }): React.JSX.Element | null {
   const active = gallery.open || compact != null
+  const reportedOpen = useRef(false)
+  useEffect(() => {
+    if (active && !reportedOpen.current) track('open_camera_reel')
+    reportedOpen.current = active
+  }, [active])
   const [index, setIndex] = useState<number | null>(null)
   // The page stays mounted while closed, so each open resets it and reads the reel from the top:
   // photos taken since the last open show up.

@@ -18,6 +18,7 @@ import {
   FieldError,
   FieldLabel,
   SubmitField,
+  RangeSlider,
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
@@ -707,6 +708,20 @@ export const formEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'RangeSlider',
+    group: 'Forms',
+    summary:
+      "Figma's slider-range-bar: two handles over one track, the range between them in action/primary.",
+    components: ['RangeSlider'],
+    examples: [
+      {
+        id: 'range',
+        title: 'A range, and disabled',
+        render: () => <RangeSliderExample />
+      }
+    ]
+  },
+  {
     name: 'SubmitField',
     group: 'Forms',
     summary: 'A light text field with its submit button inside it.',
@@ -845,6 +860,31 @@ function DateFieldExample({
         disabled={disabled}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
+    </div>
+  )
+}
+
+function RangeSliderExample() {
+  const [range, setRange] = useState({ low: 20, high: 70 })
+  return (
+    <div className={layout.narrow}>
+      <div className={layout.stack}>
+        <RangeSlider
+          low={range.low}
+          high={range.high}
+          lowLabel="Minimum"
+          highLabel="Maximum"
+          onChange={(handle, value) => setRange((current) => ({ ...current, [handle]: value }))}
+        />
+        <RangeSlider
+          low={20}
+          high={70}
+          disabled
+          lowLabel="Minimum, disabled"
+          highLabel="Maximum, disabled"
+          onChange={() => {}}
+        />
+      </div>
     </div>
   )
 }

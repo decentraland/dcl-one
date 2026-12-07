@@ -50,8 +50,10 @@ export const ENDPOINTS = {
   collections: mk("GET", "/v1/collections"),
   contracts: mk("GET", "/v1/contracts"),
   owners: mk("GET", "/v1/owners"),
+  topOwners: mk("GET", "/v1/owners/top"),
   sales: mk("GET", "/v1/sales"),
   salesSummary: mk("GET", "/v1/sales/summary"),
+  salesRoyalties: mk("GET", "/v1/sales/royalties"),
   manaUsdRates: mk("GET", "/v1/rates/mana-usd"),
   activity: mk("GET", "/v1/activity", "signed"),
   prices: mk("GET", "/v1/prices"),
@@ -128,12 +130,6 @@ export const ENDPOINTS = {
   iapQuote: e("POST", "/v1/iap/quote", "/credits/credits/iap/quote", "signed"),
   iapRegister: e("POST", "/v1/iap/register", "/credits/credits/iap/register", "signed"),
   iapVerify: e("POST", "/v1/iap/verify", "/credits/credits/iap/verify", "signed"),
-
-  cart: e("GET", "/v1/cart", "/credits/cart", "signed"),
-  addCartItem: e("POST", "/v1/cart/items", "/credits/cart/items", "signed"),
-  removeCartItem: e("DELETE", "/v1/cart/items/{collection}/{itemId}", "/credits/cart/items/{collection}/{itemId}", "signed"),
-  createCheckout: e("POST", "/v1/checkouts", "/credits/checkout", "signed"),
-  checkout: e("GET", "/v1/checkouts/{id}", "/credits/checkout/{id}", "signed"),
 
   outfits: e("GET", "/v1/outfits", null),
   outfitsAll: e("GET", "/v1/outfits/all", null, "signed"),

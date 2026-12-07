@@ -657,6 +657,8 @@ CREATE TABLE worlds.forward_outbox (
 -- The worker's claim, as content.forward_outbox_due_idx.
 CREATE INDEX forward_outbox_due_idx ON worlds.forward_outbox USING btree (target, next_attempt_at, id)
     WHERE status IN ('queued', 'sending');
+CREATE INDEX forward_outbox_retention_idx ON worlds.forward_outbox (updated_at, id)
+    WHERE status NOT IN ('queued', 'sending');
 -- ==== end section: forwarding ====
 
 -- ==== section: world-limits ====

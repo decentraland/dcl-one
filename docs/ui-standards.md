@@ -12,6 +12,7 @@ guessing. The first standard defined here is styling.
   - [Files and imports](#files-and-imports)
   - [Design tokens](#design-tokens)
   - [Global CSS boundary](#global-css-boundary)
+  - [Rendering in every host](#rendering-in-every-host)
   - [Variants and state](#variants-and-state)
   - [Runtime values](#runtime-values)
   - [Composition](#composition)
@@ -55,6 +56,7 @@ The current contributor guides reflect the standards in production. This documen
 - Write ordinary CSS. No preprocessor or CSS-in-JS syntax.
 - Do not introduce Emotion, styled-components, MUI `styled`, or another
   CSS-in-JS layer for new styling.
+- The modules the `@dcl/one-ui` entry (`library/ui/index.ts`) reaches import other library modules by relative path, never from `@dcl/one-ui`: the entry re-exports them, so such an import would load the entry from inside itself, a circular import. A type-only import (`import type`) is erased at compile time and may name the entry. The modules it reaches include `library/ui/components`, `library/ui/foundations`, the Sites UI that `library/ui/apps/sites/index.ts` re-exports and the web Shop UI that `library/ui/apps/shop/index.ts` exports. The Explorer HUD (`library/ui/apps/hud`) and the in-world Shop modules the entry does not reach (`InWorldShop.tsx`, `ShopItems.tsx` and the `library/ui/apps/shop/ui` files only they import) are built by their hosts and import shared components from `@dcl/one-ui` like any consumer ([ADR](adr/2026-12-04-shared-ui-internal-imports.md)). The web My Store UI (`library/ui/apps/shop/store`, imported by Sites as `@dcl/one-ui/apps/shop/store`) is library code outside the entry and also imports by relative path.
 
 Start a shared component from the reusable template at
 `library/ui/templates/component/`. Copy and rename the files into the new
@@ -88,7 +90,7 @@ Use shared design tokens through CSS custom properties, for example
 context and theme rather than hardcoding values or copying them from another
 surface. CSS Modules scope class names, not custom properties: ensure the
 required token scope is available wherever the component renders, including
-portals.
+portals. A custom property the host does not define makes the declaration invalid at computed-value time unless `var()` gives a fallback, and the property then takes its inherited or initial value, not a lower-priority rule's.
 
 ### Global CSS boundary
 
@@ -111,6 +113,15 @@ Component selectors belong in modules. Avoid:
 
 When a legacy global class has to keep working, keep it deliberately, write
 down which consumer depends on it, and verify that consumer after the change.
+
+### Rendering in every host
+
+A shared component renders in each host that consumes it, and the hosts differ by component: Sites, the web Shop, the Explorer HUD (in `react-web` and in the `/play` host) and the gallery. [`docs/ui-components.md`](ui-components.md) lists each component's consumers. Each host loads its own reset, layers and tokens, so a component that looks right on the page under test can still break in another host:
+
+- **Cascade layers.** Shared CSS declares `@layer dcl.reset, dcl.foundations, dcl.components;`. For normal declarations, a rule outside any layer beats all three, so an unintended unlayered rule in a host's stylesheet, such as a reset or a page class, overrides the component there; `!important` declarations reverse that order. Move the rule into the right layer instead of raising the component's specificity.
+- **SVG ids.** `url(#id)` references in `fill`, `clip-path` and `mask` resolve to the first element with that id in the document. With a fixed id, a second copy of the component, hidden ones included, can use the wrong definition or draw nothing. Make ids unique per instance with `useId()`, as `DclLogo` does.
+- **SVG size in flex.** An inline SVG sized only with `width` and `height` attributes can shrink to nothing in a flex container. Set its CSS `width` and `height`, and `flex-shrink: 0` where it must keep its size.
+- **Narrow widths.** The gallery build check (`library/ui/gallery/scripts/check-build.mjs`) opens the runtime component pages and the HUD Showcase at 1280px and 375px, and each foundations page once. It fails when a page overflows the viewport by more than 1px, a picture paints more than 1px outside its slot (4px for an absolutely or fixed positioned picture), or two lines of in-flow text overlap by more than 20% of the smaller one. It does not measure other paint outside a box, such as a focus ring or a shadow (see [Verification](#verification)).
 
 ### Variants and state
 
@@ -148,10 +159,10 @@ values to pass arbitrary colours or palette values from props.
 - Do not add a component file to the kit that may only shrink, `library/ui/apps/sites/shared` (the `--kit-ceiling` kit). In the paths that follow the library-first rule (below), added code does not import a Creator Hub atom, through an alias or through a relative path into `apps/creator-hub/packages/creator-hub/renderer/src/atoms`; code that already imports one keeps it until that component migrates.
 - Which rule a path follows. A file that fits two groups follows the later one:
   - **Library first** (every rule of this section): `apps/sites`, `library/ui/components`, `library/ui/apps/sites`, and the web Shop (`apps/sites/src/features/shop` and `library/ui/apps/shop` outside the in-world Shop's files).
-  - **Explorer HUD kit, for now**: `library/ui/apps/hud`, `rendering/bevy-explorer/source/react-web`, its `/play` host `apps/bevy-explorer/src/play`, and the in-world Shop (`library/ui/apps/shop/ui`, `InWorldShop.tsx`, `ShopItems.tsx` and the modules only they and `/play` import). They build from `library/ui/apps/hud/design` and the HUD's tokens, under `rendering/bevy-explorer/source/react-web/AGENTS.md` and its `review.md`. The Explorer's own build cannot resolve the `@dcl/one-ui` entry yet; the `/play` host can, and the same HUD code runs in both.
+  - **Explorer HUD kit, for now**: `library/ui/apps/hud`, `rendering/bevy-explorer/source/react-web`, its `/play` host `apps/bevy-explorer/src/play`, and the in-world Shop (`library/ui/apps/shop/ui`, `InWorldShop.tsx`, `ShopItems.tsx` and the modules only they and `/play` import). They build from `library/ui/apps/hud/design` and the HUD's tokens, under `rendering/bevy-explorer/source/react-web/AGENTS.md` and its `review.md`. The Explorer's own build and the `/play` host both resolve the `@dcl/one-ui` entry ([ADR](adr/2026-11-24-explorer-hud-shared-entry.md)), and the same HUD code runs in both.
   - **Creator Hub atoms, for now**: Creator Hub and the inspector (`apps/creator-hub`). They run React 18, which the `@dcl/one-ui` entry does not support, and build from the atoms in `apps/creator-hub/packages/creator-hub/renderer/src/atoms` (the renderer imports them as `/@/atoms/…`, the inspector through its `@atoms` alias) and the inspector's own `components/ui`, which keep receiving the components those two need. Their `@dcl/one-ui` imports for the renderer and inspector resolve through an alias that exposes `Tooltip` and `ParcelAtlas`.
   - The [single-source ADR](adr/2026-11-24-library-ui-single-source.md) records what keeps the last two groups on their kits, and each joins the first group in the change that makes the entry importable there. Until then, a component added to one of those kits for a need a shared component already covers says why in its PR.
-- Put components shared by multiple apps or the Bevy HUD in `library/ui/components`; the HUD imports them once the Explorer's build resolves the entry.
+- Put components shared by multiple apps or the Bevy HUD in `library/ui/components`; the HUD imports them from `@dcl/one-ui`.
 - Once `library/ui` is implemented, put components and styles used by one app
   only in `library/ui/apps/<app>/`; until then they stay in the app. See
   [App-specific UI](#app-specific-ui).
@@ -181,6 +192,7 @@ Each exception covers only its stated scope.
 | `chip-selected-contrast` | Snow (#fcfcfc) label on #ff7439 (`--dcl-brand-orange`): 2.62:1 at 16px/600, below 4.5:1 (AA) and 3:1 (large text). | The Explorer HUD's selected filter chip, the same pair as the selected TitleBar section. | The selected Chip, both variants. | A Figma palette change for that state. |
 | `countbadge-contrast` | Snow (#fcfcfc) digits on #ff2d55 (`--dcl-brand-ruby`): 3.6:1 at 11px/700 (`sm`, `xs`) and 11.5px/700 (`md`), below 4.5:1 (AA). | The Explorer HUD's count pill, as its navigation and tabs draw it. | CountBadge, every size. | A Figma palette change for the count, or a larger count. |
 | `tag-category-ruby-contrast` | Snow (#fcfcfc) capitals on #ff2d55 (`--dcl-brand-ruby`): 3.6:1 at 16px/700, below 4.5:1 (AA). | The Sites blog's article category pill, as the blog drew it before it moved to the shared Tag. | Tag `variant="category"` with `tone="ruby"`: the blog article's and related cards' Announcements and About Decentraland pills. | A palette change for that pill, or black capitals as the `updates` and `orange` tones have. |
+| `eventcard-reminder-on-contrast` (pending Design sign-off) | On the Remind Me purple surface (#b02eeb), the measured white-60 host text is 2.55:1 and white on the white-10 time tag is 4.15:1, below the 4.5:1 threshold for normal text. Plain white measures 4.73:1 on the flat base. | Retain the Figma reminder-on palette as requested by the feature owner on 2026-12-03. Design sign-off is pending. | The large (day), non-live EventCard with the reminder on in Sites All Events, including its time tag and reminder control. | A contrast-compliant palette for this Figma state. |
 | `wearablecard-action-pointer` | WearableCard's EQUIP or UNEQUIP action is a `role="button"` span inside the card's `<button>`: it shows on hover only and takes no focus, and Enter and Space press the card, which selects the item. The Explorer HUD's Backpack has no other keyboard path to equip. | The Backpack tile as the Explorer HUD drew it before it moved to the shared library, kept by that move. | WearableCard's action, on every tile but a `pick` one: the Backpack's wearables and emotes. | A keyboard path to equip, [tracked in #2263](https://github.com/decentraland/dcl-one/issues/2263#issuecomment-7203687377). |
 | `equippeditemcard-hover-link` | Without `pinShop`, EquippedItemCard's link to the sale is `visibility: hidden` until the card is hovered, so a keyboard or touch user cannot reach it. | The passport tile as the Explorer HUD drew it before it moved to the shared library, kept by that move; a link hidden only by opacity would take a keyboard user's focus to something they cannot see. | EquippedItemCard with `shopUrl` and without `pinShop`: the passport's equipped items and the Explore panel's Shop page. | Showing the link on focus within the card too, [tracked in #2263](https://github.com/decentraland/dcl-one/issues/2263#issuecomment-7203687377). |
 
@@ -205,6 +217,7 @@ migration. Do not rewrite unrelated components or tokens in the same change.
   portals and server-rendered layouts where applicable.
 - Compare visual behavior before and after a change; unit tests alone do not
   prove visual parity.
+- For a change to shared CSS or a shared component, look at it in each consuming host and at a narrow width. The gallery's layout check does not measure paint outside the component's box (focus rings, shadows); where no targeted test covers it, check it in the browser.
 - `make check` and CI run `tooling/ui_standards.py` on changed files. It flags
   new CSS-in-JS imports (including an Emotion `@jsxImportSource` pragma), and a
   new plain `.css` file with the same name as a component next to it. An app's
@@ -238,8 +251,10 @@ A review of a change to web UI, by a person or an agent, checks each point and r
 - No new component that duplicates one `@dcl/one-ui` exports. Compare the added components with [`docs/ui-components.md`](ui-components.md).
 - A new shared component lives in `library/ui/components`, is exported from `library/ui/index.ts`, and has tests, a gallery page and a row in `docs/ui-components.md`.
 - Shared components are imported from `@dcl/one-ui`. Consumers may also import public stylesheets, host-specific in-world Shop and HUD modules, and the file/specifier pairs in `SHARED_IMPORT_KEPT` in `tooling/ui_standards.py`. The Shop web preview entry has four allowed importers: ItemPreview, AvatarStage, LivePromo and the AvatarStage test. No consumer, including the HUD, may import its internal modules or stylesheets. The guard excludes imports within `library/ui`.
+- A module the `@dcl/one-ui` entry reaches imports other library modules by relative path, never from `@dcl/one-ui`, except a type-only import ([Files and imports](#files-and-imports)); no guard checks this yet.
 - A component more than one surface needs, missing from both the shared library and the Figma library, has a linked issue that asks design for it. App-specific UI in `library/ui/apps/<app>/` needs none.
 - Colours, spacing, radii and type sizes come from `--dcl-*` tokens where one has the value.
+- A change to shared CSS or a shared component ([Rendering in every host](#rendering-in-every-host)) adds no unlayered host rule that overrides a shared component unintentionally, no fixed SVG id, no inline SVG that is a flex item and must keep its size without CSS `width`, `height` and `flex-shrink: 0`, and no token missing from a consuming host without a `var()` fallback. The PR shows the component in each consuming host it changes.
 
 ## App-specific UI
 

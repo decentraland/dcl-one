@@ -41,6 +41,17 @@
   backdrop-filter: saturate(1.8) blur(20px);
   pointer-events: none;
 }
+/* Under a section sub nav (the Shop's, Create's) the bar keeps its light scrim at every width so the violet field shows
+   through, and deepens once the page scrolls, as decentraland.org's Shop and Create bars do. */
+:global([data-site-layout]:has([data-section-subnav])) .root {
+  --sites-top-bar-bg: var(--dcl-bg-navbar);
+}
+:global(body[data-page-scrolled] [data-site-layout]:has([data-section-subnav])) .root {
+  --sites-top-bar-bg: rgba(22, 21, 24, 0.8);
+}
+:global([data-site-layout]:has([data-section-subnav])) .root::before {
+  transition: background 0.25s ease;
+}
 .root[data-transparent]::before {
   background: var(--dcl-transparencies-black-20);
   box-shadow: none;

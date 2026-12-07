@@ -678,6 +678,17 @@ pub fn cache_put<T>(cache: &TtlCache<T>, key: String, value: T, ttl: Duration) {
     );
 }
 
+/// The last committed change to a served projection. A missing row is the
+/// initial generation, including existing data when the trigger was installed.
+pub async fn projection_revision(pool: &sqlx::PgPool, name: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name=$1),0)",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

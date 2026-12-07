@@ -27,6 +27,11 @@ export type EmptyStateProps = Omit<ComponentPropsWithoutRef<'div'>, 'children' |
   variant?: 'inline' | 'screen' | 'card'
   /** `error` enlarges the title and moves the actions 40px away. */
   tone?: 'error'
+  /**
+   * `lg` is the design system's empty state (Figma empty-state): the icon in a 96px wash, the title in heading/3, the
+   * subtitle in body/md, a 48px action, 16px apart, centred in its area a little above the middle.
+   */
+  size?: 'lg'
   /** The space above the actions. A number is in pixels. */
   actionsGap?: number | string
 }
@@ -69,6 +74,7 @@ export function EmptyState({
   actions,
   variant,
   tone,
+  size,
   actionsGap,
   className,
   style,
@@ -89,12 +95,14 @@ export function EmptyState({
         appearance === 'shop' && styles.shop,
         variant != null && styles[variant],
         tone === 'error' && styles.error,
+        size === 'lg' && styles.lg,
         className
       ]
         .filter(Boolean)
         .join(' ')}
       data-variant={variant}
       data-tone={tone}
+      data-size={size}
       style={merged}
       {...rest}
     >

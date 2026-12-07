@@ -89,9 +89,9 @@ describe('sidebar parity', () => {
     [true, true, 'speaking', true],
     [false, false, 'off', false]
   ])('voice button shows the nearby-voice state (hearing %s, mic %s)', async (hearing, enabled, state, dot) => {
-    if (!hearing) localStorage.setItem('nearbyVoiceDisabled', 'true')
     const s = fakeSession()
     s.mic = { ...s.mic, available: true, enabled }
+    s.settings = { ...s.settings, list: [{ name: 'Hear Nearby Voice', category: 'audio', description: '', minValue: 0, maxValue: 2, namedVariants: [], value: hearing ? 1 : 0, default: 1, stepSize: 1, disabled: false }] }
     await renderSettled(<Sidebar session={s} />)
     const button = screen.getByRole('button', { name: 'Nearby Voice' })
     expect(button).toHaveAttribute('data-voice', state)

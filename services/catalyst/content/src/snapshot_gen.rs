@@ -717,49 +717,160 @@ const WINDOW_SQL: &str = concat!(
 "#
 );
 
+/// Leg 1 of the outdated probe: an active deployment of the window that
+/// landed after the generation (the old `snapshot_is_outdated`, inclusive
+/// window, strict `>`). `$1`, `$2`: the window; `$3`: the generation time.
+/// Planned per call (`persistent(false)`): with the values, the planner walks
+/// `deployments_local_timestamp_lower_entity_id_idx` from the generation time,
+/// so the cost is the rows landed since that window's own generation (12,697
+/// for a window generated four days earlier on the development deployment), and
+/// a window regenerated seldom pays more. The generic plan a cached statement
+/// falls back to scans the window's active rows instead.
+pub const OUTDATED_LATE_ARRIVAL_SQL: &str = "SELECT EXISTS (
+         SELECT 1 FROM content.deployments
+         WHERE deleter_deployment IS NULL
+           AND entity_timestamp BETWEEN $1 AND $2
+           AND local_timestamp > $3)";
+
+/// Leg 2, first read: every pointer of a scene this node tombstoned after the
+/// generation (`$1`), one row, NULL when there is none. Each tombstone's own
+/// deployment is a correlated subquery on `deployments_entity_id_key`, so the
+/// read is driven from `local_entities_tombstoned_idx` whatever the planner
+/// estimates for `content.local_entities` (a table autovacuum never analyzes
+/// at its size): with no recent tombstone it reads no `content.deployments`
+/// page. A tombstone without a deployment row adds nothing; NULL elements are
+/// left out (array overlap never matches through one).
+pub const OUTDATED_TOMBSTONED_POINTERS_SQL: &str = "SELECT array_agg(DISTINCT p)
+         FROM content.local_entities le
+         CROSS JOIN LATERAL unnest((
+             SELECT t.entity_pointers FROM content.deployments t
+             WHERE t.entity_id = le.entity_id)) AS p
+         WHERE le.tombstoned_at > $1
+           AND p IS NOT NULL";
+
+/// Leg 2, second read: whether a deployment of the window (`$1`, `$2`) shares a
+/// pointer with those scenes (`$3`, bound as `text[]`). See
+/// [`snapshot_is_outdated`] for why the array is a bound value and why the CTE
+/// is `MATERIALIZED`.
+pub const OUTDATED_POINTER_PROBE_SQL: &str = "WITH hits AS MATERIALIZED (
+         SELECT 1 FROM content.deployments d
+         WHERE d.entity_pointers && $3
+           AND d.entity_timestamp BETWEEN $1 AND $2)
+     SELECT EXISTS (SELECT 1 FROM hits)";
+
+/// What [`probe_outdated`] answered and whether it read the window for leg 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutdatedProbe {
+    pub outdated: bool,
+    /// The pointer probe ran: false when leg 1 answered or no scene was
+    /// tombstoned since the generation.
+    pub window_probed: bool,
+}
+
 /// Whether an active deployment in the window landed after `generation_ms`
 /// (the old `snapshot_is_outdated`, inclusive window, strict `>`), or a
 /// local unpublish since then touched it: a scene tombstoned after the
 /// generation shares a pointer with a deployment of the window (the scene
 /// itself, which the windows leave out once tombstoned), or the row is
 /// stamped at the epoch (the deleter repair's mark before the `outdated`
-/// column; a pass checks that column before calling this). The
-/// second leg reads the tombstones since the generation
-/// (`local_entities_tombstoned_idx`, a handful) and the GIN pointer index. Planned
-/// per call (`persistent(false)`): with the values, the planner walks
-/// `deployments_local_timestamp_lower_entity_id_idx` from the generation
-/// time (the rows landed since, a handful) and filters the window; the
-/// generic plan a cached statement falls back to after five calls scans the
-/// whole window's range of the `entity_timestamp` index instead (161,758
-/// rows and 19,715 buffers against 3 in `METRICS.md`, "Snapshot generator").
+/// column; a pass checks that column before calling this).
+///
+/// Up to three reads, each planned per call (`persistent(false)`), in the
+/// order of [`OUTDATED_LATE_ARRIVAL_SQL`], [`OUTDATED_TOMBSTONED_POINTERS_SQL`]
+/// and [`OUTDATED_POINTER_PROBE_SQL`]; each stops the probe when it answers.
+/// A pass calls this once per saved window, so a window that is not outdated
+/// and has no recent tombstone costs leg 1 and an index read of
+/// `content.local_entities`.
+///
+/// Leg 2 was one statement joining the tombstones to the window on `&&`. The
+/// planner drove it from the window, because `content.local_entities` is
+/// near empty and, without statistics, priced at hundreds of rows, while an
+/// EXISTS with no recent tombstone cannot stop early: each call read every
+/// deployment of the window (27k buffers for a month window, a sequential
+/// scan of the table for a year window, about 19k disk reads per call on the
+/// development deployment). Now the tombstones are read first and the window
+/// only with their pointers, bound as a value: a custom plan prices `&&`
+/// against the column's element statistics and takes
+/// `deployments_entity_pointers_index`. A parameter there (a correlated
+/// probe, or a generic plan, which a named statement may switch to after five
+/// calls) gets the default selectivity instead, which is why the reads stay
+/// unnamed. The probe is a `MATERIALIZED` CTE because a plain EXISTS is
+/// planned for its first row: with many pointers (one large scene) the planner
+/// expects an early match and picks a sequential or window scan, which reads
+/// to the end when nothing matches, the usual answer. Planned for all its rows, the CTE takes the
+/// pointer index, or for many pointers a bitmap AND of it with the window's
+/// timestamp index, and the EXISTS still stops at the first row.
+///
+/// Costs (`METRICS.md`, "Snapshot outdated probe"): with recent tombstones the
+/// probe reads the pointers' posting lists and the heap rows of their whole
+/// deployment history (no `deleter_deployment` filter), the window applied
+/// after; every scan of the pointer index also reads its pending list, up to
+/// `gin_pending_list_limit` (4 MB, 512 pages, by default) whatever the window.
+/// For a large array the planner's estimate keeps it within one window scan,
+/// the cost of the old statement. The reads take their own snapshots: a
+/// tombstone committed between them is found at the next pass, since its
+/// `tombstoned_at` stays after the generation until the window is rebuilt.
 pub async fn snapshot_is_outdated(
     pool: &PgPool,
     window: &TimeRange,
     generation_ms: Timestamp,
 ) -> Result<bool, GenerationError> {
+    Ok(probe_outdated(pool, window, generation_ms).await?.outdated)
+}
+
+/// [`snapshot_is_outdated`], with whether the pointer probe ran.
+pub async fn probe_outdated(
+    pool: &PgPool,
+    window: &TimeRange,
+    generation_ms: Timestamp,
+) -> Result<OutdatedProbe, GenerationError> {
     // Rows the deleter repair marked before `content.snapshots.outdated` existed.
     if generation_ms == 0 {
-        return Ok(true);
+        return Ok(OutdatedProbe {
+            outdated: true,
+            window_probed: false,
+        });
     }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM content.deployments
-             WHERE deleter_deployment IS NULL
-               AND entity_timestamp BETWEEN $1 AND $2
-               AND local_timestamp > $3)
-          OR EXISTS (
-             SELECT 1 FROM content.local_entities le
-             JOIN content.deployments t ON t.entity_id = le.entity_id
-             JOIN content.deployments d ON d.entity_pointers && t.entity_pointers
-             WHERE le.tombstoned_at > $3
-               AND d.entity_timestamp BETWEEN $1 AND $2)",
-    )
-    .persistent(false)
-    .bind(naive(window.init_timestamp)?)
-    .bind(naive(window.end_timestamp)?)
-    .bind(naive(generation_ms)?)
-    .fetch_one(pool)
-    .await?)
+    let (init, end, generation) = (
+        naive(window.init_timestamp)?,
+        naive(window.end_timestamp)?,
+        naive(generation_ms)?,
+    );
+    let late: bool = sqlx::query_scalar(OUTDATED_LATE_ARRIVAL_SQL)
+        .persistent(false)
+        .bind(init)
+        .bind(end)
+        .bind(generation)
+        .fetch_one(pool)
+        .await?;
+    if late {
+        return Ok(OutdatedProbe {
+            outdated: true,
+            window_probed: false,
+        });
+    }
+    let pointers: Option<Vec<String>> = sqlx::query_scalar(OUTDATED_TOMBSTONED_POINTERS_SQL)
+        .persistent(false)
+        .bind(generation)
+        .fetch_one(pool)
+        .await?;
+    let Some(pointers) = pointers.filter(|p| !p.is_empty()) else {
+        return Ok(OutdatedProbe {
+            outdated: false,
+            window_probed: false,
+        });
+    };
+    let shared: bool = sqlx::query_scalar(OUTDATED_POINTER_PROBE_SQL)
+        .persistent(false)
+        .bind(init)
+        .bind(end)
+        .bind(&pointers)
+        .fetch_one(pool)
+        .await?;
+    Ok(OutdatedProbe {
+        outdated: shared,
+        window_probed: true,
+    })
 }
 
 /// Upstream's inactive-entities check (`snapshotHasInactiveEntities`): a row

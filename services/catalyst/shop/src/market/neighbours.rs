@@ -23,8 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use futures::TryStreamExt;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{Connection, PgConnection, PgPool, Row};
 
 use super::MarketplaceState;
 use super::casts::{self, OutOfRange};
@@ -222,7 +223,6 @@ struct TopKHeaps {
     neighbors: Vec<usize>,
     supports: Vec<u32>,
     sizes: Vec<usize>,
-    item_count: usize,
     k: usize,
 }
 
@@ -233,7 +233,6 @@ impl TopKHeaps {
             neighbors: vec![0; item_count * k],
             supports: vec![0; item_count * k],
             sizes: vec![0; item_count],
-            item_count,
             k,
         }
     }
@@ -261,28 +260,25 @@ impl TopKHeaps {
     }
 
     fn drain(self) -> Vec<NeighborRow> {
-        let mut rows: Vec<NeighborRow> = Vec::new();
-        for anchor in 0..self.item_count {
-            let size = self.sizes[anchor];
+        let mut rows = Vec::with_capacity(self.sizes.iter().sum());
+        for (anchor, &size) in self.sizes.iter().enumerate() {
             if size == 0 {
                 continue;
             }
             let base = anchor * self.k;
-            let mut slice: Vec<NeighborRow> = (0..size)
-                .map(|i| NeighborRow {
-                    item: anchor,
-                    neighbor: self.neighbors[base + i],
-                    sim: self.sims[base + i],
-                    support: self.supports[base + i],
-                })
-                .collect();
-            slice.sort_by(|a, b| {
+            let start = rows.len();
+            rows.extend((0..size).map(|i| NeighborRow {
+                item: anchor,
+                neighbor: self.neighbors[base + i],
+                sim: self.sims[base + i],
+                support: self.supports[base + i],
+            }));
+            rows[start..].sort_unstable_by(|a, b| {
                 b.sim
                     .partial_cmp(&a.sim)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.neighbor.cmp(&b.neighbor))
             });
-            rows.extend(slice);
         }
         rows
     }
@@ -379,15 +375,8 @@ impl MatrixBuilder {
             }
             self.wallet = Some(wallet.to_string());
         }
-        self.scratch.clear();
-        for (i, part) in [network, contract, item].into_iter().enumerate() {
-            if i > 0 {
-                self.scratch.push('\0');
-            }
-            self.scratch.push_str(part);
-        }
-        let id = match self.index.get(self.scratch.as_str()) {
-            Some(id) => *id,
+        let id = match self.lookup_item(network, contract, item) {
+            Some(id) => id,
             None => {
                 let id = casts::len_i32(self.keys.len())?;
                 self.index.insert(self.scratch.clone(), id);
@@ -398,6 +387,18 @@ impl MatrixBuilder {
         };
         self.items.push(id);
         Ok(())
+    }
+
+    /// Leave the encoded key in scratch so push can insert it on a miss.
+    fn lookup_item(&mut self, network: &str, contract: &str, item: &str) -> Option<i32> {
+        self.scratch.clear();
+        for (i, part) in [network, contract, item].into_iter().enumerate() {
+            if i > 0 {
+                self.scratch.push('\0');
+            }
+            self.scratch.push_str(part);
+        }
+        self.index.get(self.scratch.as_str()).copied()
     }
 
     pub fn pairs(&self) -> usize {
@@ -445,6 +446,8 @@ pub fn build_matrix(
 /// The longest the holdings scan may stream before the rebuild gives up (the
 /// old loader's scan deadline; the statement's own timeout bounds the SQL).
 pub const HOLDINGS_SCAN_DEADLINE: Duration = Duration::from_secs(900);
+/// Wall-clock budget for reading and matching all candidate rows.
+const CANDIDATE_SCAN_DEADLINE: Duration = Duration::from_secs(900);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RebuildOutcome {
@@ -514,6 +517,9 @@ pub async fn rebuild_from_fenced(
         });
     }
     let mut guard = pool.acquire().await?;
+    // A cancelled lock acquisition can have reached PostgreSQL. Never return
+    // this session to the pool while a rebuild lock could still be held.
+    guard.close_on_drop();
     let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
         .bind(REBUILD_SESSION_LOCK_KEY)
         .fetch_one(&mut *guard)
@@ -524,26 +530,20 @@ pub async fn rebuild_from_fenced(
             ..Default::default()
         });
     }
-    let outcome = rebuild_locked(pool, fence, networks, matic_block, ethereum_block).await;
-    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(REBUILD_SESSION_LOCK_KEY)
-        .execute(&mut *guard)
-        .await;
-    outcome
+    rebuild_locked(&mut guard, fence, networks, matic_block, ethereum_block).await
 }
 
 async fn rebuild_locked(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     fence: Option<&crate::jobs::Fence>,
     networks: &[String],
     matic_block: Option<i64>,
     ethereum_block: Option<i64>,
 ) -> anyhow::Result<RebuildOutcome> {
-    let builder = {
-        use futures::TryStreamExt;
+    let mut builder = {
         let started = std::time::Instant::now();
         let mut builder = MatrixBuilder::new();
-        let mut tx = pool.begin().await?;
+        let mut tx = conn.begin().await?;
         sqlx::query("SET LOCAL statement_timeout = '900s'")
             .execute(&mut *tx)
             .await?;
@@ -574,15 +574,30 @@ async fn rebuild_locked(
         tx.commit().await?;
         builder
     };
-    let candidates: std::collections::HashSet<ItemKey> = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|r| (r.get("network"), r.get("contract_address"), r.get("item_id")))
-        .collect();
+    let mut is_candidate = vec![false; builder.keys.len()];
+    tokio::time::timeout(CANDIDATE_SCAN_DEADLINE, async {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql("SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = '900s'")
+            .execute(&mut *tx)
+            .await?;
+        let mut candidates = sqlx::query("SELECT network, contract_address, item_id::text AS item_id FROM shop.items WHERE search_is_collection_approved AND emote_outcome_type IS NULL")
+            .fetch(&mut *tx);
+        while let Some(row) = candidates.try_next().await? {
+            if let Some(id) = builder.lookup_item(
+                row.try_get("network")?,
+                row.try_get("contract_address")?,
+                row.try_get("item_id")?,
+            ) {
+                is_candidate[ix(id)] = true;
+            }
+        }
+        drop(candidates);
+        tx.commit().await
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the item-neighbours candidate scan timed out"))??;
     let (neighbours, keys, wallets) = tokio::task::spawn_blocking(move || {
         let (matrix, keys) = builder.finish();
-        let is_candidate: Vec<bool> = keys.iter().map(|k| candidates.contains(k)).collect();
         (
             build_co_ownership_neighbors(&matrix, &is_candidate, CoOwnershipOptions::default()),
             keys,
@@ -590,38 +605,7 @@ async fn rebuild_locked(
         )
     })
     .await?;
-    type Columns = (
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<String>,
-        Vec<f32>,
-        Vec<i32>,
-        Vec<i16>,
-    );
-    let mut cols: Columns = Default::default();
-    let mut rank: HashMap<usize, i16> = HashMap::new();
-    for row in &neighbours {
-        let r = rank.entry(row.item).or_insert(0);
-        *r += 1;
-        let (a, b) = (&keys[row.item], &keys[row.neighbor]);
-        cols.0.push(a.0.clone());
-        cols.1.push(a.1.clone());
-        cols.2.push(a.2.clone());
-        cols.3.push(b.0.clone());
-        cols.4.push(b.1.clone());
-        cols.5.push(b.2.clone());
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "a similarity in (0, 1], stored as real"
-        )]
-        cols.6.push((row.sim.min(1.0)) as f32);
-        cols.7.push(casts::to_i32(row.support)?);
-        cols.8.push(*r);
-    }
-    let mut tx = pool.begin().await?;
+    let mut tx = conn.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '900s'")
         .execute(&mut *tx)
         .await?;
@@ -632,21 +616,48 @@ async fn rebuild_locked(
     sqlx::query("DELETE FROM shop.item_neighbors")
         .execute(&mut *tx)
         .await?;
-    for start in (0..cols.0.len()).step_by(5_000) {
-        let end = (start + 5_000).min(cols.0.len());
+    let mut rank: HashMap<usize, i16> = HashMap::new();
+    for chunk in neighbours.chunks(5000) {
+        let mut item_networks = Vec::with_capacity(chunk.len());
+        let mut contracts = Vec::with_capacity(chunk.len());
+        let mut items = Vec::with_capacity(chunk.len());
+        let mut neighbour_networks = Vec::with_capacity(chunk.len());
+        let mut neighbour_contracts = Vec::with_capacity(chunk.len());
+        let mut neighbour_items = Vec::with_capacity(chunk.len());
+        let mut similarities = Vec::with_capacity(chunk.len());
+        let mut supports = Vec::with_capacity(chunk.len());
+        let mut ranks = Vec::with_capacity(chunk.len());
+        for row in chunk {
+            let r = rank.entry(row.item).or_insert(0);
+            *r += 1;
+            let (a, b) = (&keys[row.item], &keys[row.neighbor]);
+            item_networks.push(a.0.as_str());
+            contracts.push(a.1.as_str());
+            items.push(a.2.as_str());
+            neighbour_networks.push(b.0.as_str());
+            neighbour_contracts.push(b.1.as_str());
+            neighbour_items.push(b.2.as_str());
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a similarity in (0, 1], stored as real"
+            )]
+            similarities.push((row.sim.min(1.0)) as f32);
+            supports.push(casts::to_i32(row.support)?);
+            ranks.push(*r);
+        }
         sqlx::query(
             "INSERT INTO shop.item_neighbors (network, contract_address, item_id, neighbor_network, neighbor_contract_address, neighbor_item_id, sim, support, rank) \
              SELECT a, b, c::numeric, d, e, f::numeric, g, h, i FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::real[], $8::int[], $9::smallint[]) AS u(a, b, c, d, e, f, g, h, i)",
         )
-        .bind(&cols.0[start..end])
-        .bind(&cols.1[start..end])
-        .bind(&cols.2[start..end])
-        .bind(&cols.3[start..end])
-        .bind(&cols.4[start..end])
-        .bind(&cols.5[start..end])
-        .bind(&cols.6[start..end])
-        .bind(&cols.7[start..end])
-        .bind(&cols.8[start..end])
+        .bind(&item_networks[..])
+        .bind(&contracts[..])
+        .bind(&items[..])
+        .bind(&neighbour_networks[..])
+        .bind(&neighbour_contracts[..])
+        .bind(&neighbour_items[..])
+        .bind(&similarities[..])
+        .bind(&supports[..])
+        .bind(&ranks[..])
         .execute(&mut *tx)
         .await?;
     }
@@ -993,6 +1004,30 @@ mod tests {
     }
 
     #[test]
+    fn drain_orders_retained_neighbours_by_anchor_score_and_neighbour_id() {
+        let mut heaps = TopKHeaps::new(6, 3);
+        heaps.offer(4, 2, 0.25, 3);
+        heaps.offer(0, 5, 0.75, 4);
+        heaps.offer(0, 4, 0.25, 3);
+        heaps.offer(0, 3, 0.75, 5);
+        heaps.offer(0, 1, 1.0, 6);
+        let actual: Vec<_> = heaps
+            .drain()
+            .into_iter()
+            .map(|r| (r.item, r.neighbor, r.sim, r.support))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (0, 1, 1.0, 6),
+                (0, 3, 0.75, 5),
+                (0, 5, 0.75, 4),
+                (4, 2, 0.25, 3)
+            ]
+        );
+    }
+
+    #[test]
     fn each_anchor_keeps_at_most_k_neighbours_strongest_first() {
         let wallets: Vec<Vec<usize>> = (1..6).map(|item| vec![0, item, item + 5]).collect();
         let borrowed: Vec<&[usize]> = wallets.iter().map(|w| w.as_slice()).collect();
@@ -1022,6 +1057,18 @@ mod tests {
     }
 
     #[test]
+    fn candidate_lookup_matches_the_full_held_item_key_without_adding_items() {
+        let mut builder = MatrixBuilder::new();
+        builder.push("a", "matic", "0xc", "12").unwrap();
+        builder.push("a", "matic", "0xc1", "2").unwrap();
+        assert_eq!(builder.lookup_item("matic", "0xc", "12"), Some(0));
+        assert_eq!(builder.lookup_item("matic", "0xc1", "2"), Some(1));
+        assert_eq!(builder.lookup_item("ethereum", "0xc", "12"), None);
+        assert_eq!(builder.lookup_item("matic", "0xc", "3"), None);
+        assert_eq!(builder.keys.len(), 2);
+    }
+
+    #[test]
     fn the_matrix_groups_consecutive_wallet_rows() {
         let k = |i: &str| ("matic".to_string(), "0xc".to_string(), i.to_string());
         let rows = vec![
@@ -1037,6 +1084,61 @@ mod tests {
         );
         assert_eq!(m.items, vec![0, 1, 1]);
         assert!((m.weights[0] - damp(2)).abs() < 1e-6 && (m.weights[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn a_single_connection_can_rebuild_and_cancellation_releases_its_lock() {
+        let Some(db) = crate::test_db::OwnDatabase::create("neighbor_guard").await else {
+            return;
+        };
+        let worker = db.another_pool(1).await;
+        let run = || {
+            let pool = worker.clone();
+            tokio::spawn(async move { rebuild_from(&pool, &["matic".into()], Some(1), None).await })
+        };
+        let wait = Duration::from_secs(10);
+        assert!(
+            tokio::time::timeout(wait, run())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .skipped
+                .is_none()
+        );
+        let mut blocker = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SWAP_LOCK_KEY)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let task = run();
+        tokio::time::timeout(wait, async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND database =
+                     (SELECT oid FROM pg_database WHERE datname = current_database()) AND objid::bigint = $1 AND NOT granted)"
+                ).bind(SWAP_LOCK_KEY).fetch_one(&db.pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        blocker.rollback().await.unwrap();
+        tokio::time::timeout(wait, async {
+            let mut fresh = db.pool.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(REBUILD_SESSION_LOCK_KEY)
+                .execute(&mut *fresh)
+                .await
+                .unwrap();
+            fresh.commit().await.unwrap();
+        })
+        .await
+        .expect("aborting a rebuild must release its session lock");
+        worker.close().await;
+        db.drop().await;
     }
 
     /// A rebuild still computing after another process took the lease read

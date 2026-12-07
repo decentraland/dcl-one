@@ -155,7 +155,8 @@ pub fn assemble(
         .add_plugins(MeshPlugin)
         .add_plugins(
             GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .add_plugins(AnimationPlugin)
         .add_plugins(InputPlugin)

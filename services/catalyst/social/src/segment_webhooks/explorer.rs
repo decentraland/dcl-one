@@ -223,43 +223,75 @@ fn parse_client_event(event: &Value, settings: &Settings) -> Option<Parsed> {
 /// writes and the anonymous-id denylist: every check refuses only when forced.
 fn validate_context(event: &Value, context: &Value, address: &str, settings: &Settings) -> bool {
     let soft = || !settings.force_context_validation;
-    if text(context, "dcl_renderer_type") != Some("Desktop") {
-        tracing::warn!(renderer = ?context.get("dcl_renderer_type"), "Invalid renderer type");
-        return soft();
-    }
-    match event.get("userId") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(user_id))
-            if user_id.is_empty() || user_id.eq_ignore_ascii_case(address) => {}
-        other => {
-            tracing::warn!(user_id = ?other, address, "User ID mismatch with eth address");
+    let bevy = match text(context, "dcl_renderer_type") {
+        Some("Desktop") => false,
+        Some("dao-bevy-web" | "dao-bevy-windows" | "dao-bevy-macos" | "dao-bevy-linux") => true,
+        _ => {
+            tracing::warn!("Unknown explorer renderer");
             return soft();
         }
+    };
+    // Bevy's userId identifies the installation. Before recording state, forward() checks
+    // that the wallet delegated to the ephemeral key. The delegation does not sign this event.
+    let valid_user = if bevy {
+        text(event, "userId").is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+    } else {
+        match event.get("userId") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(id)) => id.is_empty() || id.eq_ignore_ascii_case(address),
+            _ => false,
+        }
+    };
+    if !valid_user {
+        tracing::warn!("Unexpected explorer userId for renderer");
+        return soft();
     }
     if text(event, "type") != Some("track") {
-        tracing::warn!(kind = ?event.get("type"), "Invalid event type");
+        tracing::warn!("Invalid event type");
         return soft();
     }
     if !is_eth_address(address) {
-        tracing::warn!(address, "Invalid Ethereum address format");
+        tracing::warn!("Invalid Ethereum address format");
         return soft();
     }
     if !chain_shape_is_valid(context, address) {
         tracing::warn!(address, "Invalid auth_chain structure or signer");
         return soft();
     }
-    if let Some(expected) = settings.expected_realm.as_deref() {
-        let realm = text(context, "realm").map(str::to_lowercase);
-        let url_matches = settings
-            .expected_realm_url
-            .as_deref()
-            .is_none_or(|url| text(context, "realm_url") == Some(url));
-        if realm.as_deref() != Some(&expected.to_lowercase()) || !url_matches {
-            tracing::warn!(realm = ?context.get("realm"), "Unknown realm");
-            return soft();
-        }
+    if let Some(reason) = settings.expected_realm.as_deref().and_then(|expected| {
+        realm_context_mismatch(
+            context,
+            bevy,
+            expected,
+            settings.expected_realm_url.as_deref(),
+        )
+    }) {
+        tracing::warn!(reason, "Unexpected explorer realm");
+        return soft();
     }
     true
+}
+
+fn realm_context_mismatch(
+    context: &Value,
+    bevy: bool,
+    expected: &str,
+    expected_url: Option<&str>,
+) -> Option<&'static str> {
+    let realm = text(context, if bevy { "realm_name" } else { "realm" });
+    if !realm.is_some_and(|name| name.eq_ignore_ascii_case(expected)) {
+        return Some("name_mismatch");
+    }
+
+    let url_matches = expected_url.is_none_or(|url| {
+        if bevy {
+            text(context, "realm")
+                .is_some_and(|root| root.trim_end_matches('/') == url.trim_end_matches('/'))
+        } else {
+            text(context, "realm_url") == Some(url)
+        }
+    });
+    (!url_matches).then_some("url_mismatch")
 }
 
 /// The notifier's shape check, narrowed to the chain [`auth_chain_is_valid`]
@@ -282,11 +314,10 @@ fn chain_shape_is_valid(context: &Value, address: &str) -> bool {
         && text(&links[1], "signature").is_some_and(|s| s.starts_with("0x"))
 }
 
-/// The notifier's `validateAuthChain` (a valid chain owned by `address`)
-/// plus the signatures and expiry, for the explorer's login chain alone:
-/// `[SIGNER, ECDSA_EPHEMERAL]`, the owner's signature reaching the ephemeral
-/// key. A chain ending in a signed entity proves nothing about the sender:
-/// content servers publish one with every profile and scene deployment.
+/// Check the wallet owner's signature and expiry on the Explorer login delegation
+/// (`[SIGNER, ECDSA_EPHEMERAL]`). The signature authorizes the ephemeral key for the login.
+/// It does not bind that authorization to this event. Entity chains are excluded because
+/// content servers publish them with profile and scene deployments.
 fn auth_chain_is_valid(chain: Option<&AuthChain>, address: &str) -> bool {
     let Some(chain) = chain else {
         return false;
@@ -310,6 +341,40 @@ fn auth_chain_is_valid(chain: Option<&AuthChain>, address: &str) -> bool {
 mod tests {
     use super::*;
     use crate::auth::Wallet;
+
+    #[test]
+    fn strict_context_understands_bevy_visitor_identity_and_realm_fields() {
+        let (owner, mut context) = signed_context();
+        let settings = Settings {
+            force_context_validation: true,
+            expected_realm: Some("main".into()),
+            expected_realm_url: Some("https://realm.example".into()),
+            ..Default::default()
+        };
+        context["dcl_renderer_type"] = json!("dao-bevy-web");
+        context["realm_name"] = json!("main");
+        context["realm"] = json!("https://realm.example/");
+        let event = json!({"userId": "f83d3fbb-79be-46c3-85ce-bc05b4dc4a32", "type": "track"});
+        assert!(validate_context(&event, &context, &owner, &settings));
+        context["realm_name"] = json!("another");
+        assert_eq!(
+            realm_context_mismatch(&context, true, "main", Some("https://realm.example")),
+            Some("name_mismatch")
+        );
+        assert!(!validate_context(&event, &context, &owner, &settings));
+        context["realm_name"] = json!("main");
+        context["realm"] = json!("https://other.example/");
+        assert_eq!(
+            realm_context_mismatch(&context, true, "main", Some("https://realm.example")),
+            Some("url_mismatch")
+        );
+        assert!(!validate_context(&event, &context, &owner, &settings));
+        context["realm"] = json!("https://realm.example/");
+        let malformed = json!({"userId": "different-wallet", "type": "track"});
+        assert!(!validate_context(&malformed, &context, &owner, &settings));
+        context["dcl_renderer_type"] = json!("unknown");
+        assert!(!validate_context(&event, &context, &owner, &settings));
+    }
 
     /// An onboarding store over a database of its own; `None` skips without
     /// `CATALYST_TEST_DATABASE_URL`.

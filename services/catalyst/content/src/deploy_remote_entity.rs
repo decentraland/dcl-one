@@ -702,7 +702,7 @@ async fn download_entity(
         client,
         storage,
         servers,
-        content_semaphore,
+        ..
     } = source;
     let budget = deployer.inflight_bytes();
     download_file(
@@ -757,8 +757,6 @@ async fn download_entity(
         });
     }
 
-    let mut tasks: tokio::task::JoinSet<Result<(), SyncError>> = tokio::task::JoinSet::new();
-
     let refs: Vec<&str> = files
         .content
         .iter()
@@ -766,53 +764,66 @@ async fn download_entity(
         .chain(snapshot_hashes.iter().copied())
         .collect();
     let present = storage.exist_multiple(&refs).await?;
+    download_missing_files(source, budget, present, &snapshot_hashes).await?;
+    Ok((entity_data, files))
+}
+
+async fn download_missing_files(
+    source: &ContentSource<'_>,
+    budget: &Arc<ByteBudget>,
+    present: std::collections::HashMap<String, bool>,
+    snapshot_hashes: &HashSet<&str>,
+) -> Result<(), SyncError> {
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut first_error = None;
     for (hash, exists) in present {
         if exists {
             continue;
         }
-
-        let client = (*client).clone();
-        let storage = storage.clone();
-        let servers = servers.clone();
-        let sem = content_semaphore.clone();
+        // Only the producer waits for capacity. Reap completed tasks while admitting new
+        // downloads so neither waiting tasks nor finished handles grow with the file list.
+        let permit = source.content_semaphore.clone().acquire_owned().await;
+        while let Some(result) = tasks.try_join_next() {
+            record_download_result(result, &mut first_error);
+        }
+        let Ok(permit) = permit else {
+            first_error.get_or_insert(SyncError::Stopped);
+            break;
+        };
+        let client = source.client.clone();
+        let storage = source.storage.clone();
+        let servers = source.servers.clone();
         let budget = budget.clone();
-        let render = snapshot_hashes.contains(hash.as_str());
-
+        let policy = if snapshot_hashes.contains(hash.as_str()) {
+            DownloadPolicy::BestEffort
+        } else {
+            DownloadPolicy::Required
+        };
         tasks.spawn(async move {
-            let _permit = sem.acquire().await.map_err(|_| SyncError::Stopped)?;
-            let policy = if render {
-                DownloadPolicy::BestEffort
-            } else {
-                DownloadPolicy::Required
-            };
+            let _permit = permit;
             download_file(&client, &storage, &hash, &servers, Some(&budget), policy)
                 .await
                 .map(drop)
         });
     }
-
-    let mut first_error: Option<SyncError> = None;
     while let Some(result) = tasks.join_next().await {
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                // Missing peers leave the deployment unevaluated even if another file failed.
-                if first_error.is_none() || matches!(e, SyncError::NoServers) {
-                    first_error = Some(e);
-                }
-            }
-            Err(e) => {
-                if first_error.is_none() {
-                    first_error = Some(SyncError::Other(format!("task join error: {}", e)));
-                }
-            }
-        }
+        record_download_result(result, &mut first_error);
     }
+    first_error.map_or(Ok(()), Err)
+}
 
-    if let Some(e) = first_error {
-        return Err(e);
+fn record_download_result(
+    result: Result<Result<(), SyncError>, tokio::task::JoinError>,
+    first_error: &mut Option<SyncError>,
+) {
+    let result =
+        result.unwrap_or_else(|error| Err(SyncError::Other(format!("task join error: {error}"))));
+    // Missing peers leave the deployment unevaluated even if another file failed.
+    if let Err(error) = result
+        && (first_error.is_none() || matches!(error, SyncError::NoServers))
+    {
+        *first_error = Some(error);
     }
-    Ok((entity_data, files))
 }
 
 /// The renders of `entity_id` the store holds, each touched first: a render already stored may
@@ -1682,6 +1693,64 @@ mod tests {
             },
         )
         .await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn missing_file_tasks_are_bounded_by_shared_capacity_and_cancel_with_the_entity() {
+        let (storage, tmp) = temp_storage("bounded-files").await;
+        let _tmp = RemoveOnDrop(tmp);
+        let source = ContentSource {
+            client: &crate::sync::test_sync_client(reqwest::Client::new()),
+            storage,
+            servers: DownloadPeers::fixed(&[]),
+            content_semaphore: Arc::new(Semaphore::new(3)),
+        };
+        let budget = Arc::new(ByteBudget::new(1024));
+        let snapshots = HashSet::new();
+        let missing = || {
+            (0..100u32)
+                .map(|i| (hash_bytes_v1(&i.to_le_bytes()), false))
+                .collect()
+        };
+        let occupied = source.content_semaphore.acquire().await.unwrap();
+        let runtime = tokio::runtime::Handle::current().metrics();
+        let baseline = runtime.num_alive_tasks();
+
+        // The current-thread runtime cannot run the two admitted children during this poll.
+        let mut downloads = Box::pin(download_missing_files(
+            &source,
+            &budget,
+            missing(),
+            &snapshots,
+        ));
+        assert!(futures::poll!(&mut downloads).is_pending());
+        assert_eq!(runtime.num_alive_tasks() - baseline, 2);
+        assert_eq!(source.content_semaphore.available_permits(), 0);
+        drop(downloads);
+        assert!(
+            crate::shared::test_wait::until(
+                async || source.content_semaphore.available_permits() == 2
+            )
+            .await
+        );
+        drop(occupied);
+
+        let result = download_missing_files(&source, &budget, missing(), &snapshots).await;
+        assert!(matches!(result, Err(SyncError::NoServers)), "{result:?}");
+        assert_eq!(source.content_semaphore.available_permits(), 3);
+        assert_eq!(budget.in_use(), 0);
+    }
+
+    #[test]
+    fn no_servers_precedes_other_download_failures_across_completion_batches() {
+        let mut first = None;
+        record_download_result(Ok(Err(SyncError::Stopped)), &mut first);
+        record_download_result(Ok(Err(SyncError::NoServers)), &mut first);
+        record_download_result(
+            Ok(Err(SyncError::Storage("unavailable".into()))),
+            &mut first,
+        );
+        assert!(matches!(first, Some(SyncError::NoServers)));
     }
 
     /// A render is best-effort, but a stopped sync still fails the attempt.

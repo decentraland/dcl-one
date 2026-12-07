@@ -23,7 +23,7 @@ function RailTab({ conversation, active, onSelect, onClose }: { conversation: Co
   const { name, picture, color } = usePartner(conversation.address)
   const { base } = splitName(name)
   return (
-    <Tooltip appearance="hud" label={base} side="left" variant="rail">
+    <Tooltip appearance="hud" surface="dark-bold" label={base} side="left" variant="rail">
       <div className={`${styles.railTab} ${active ? styles.railActive : ''} ${conversation.online ? '' : styles.railOff}`.trim()}>
         <button type="button" className={styles.railBtn} aria-label={`Chat with ${base}`} aria-pressed={active} onClick={onSelect}>
           <Avatar src={picture} name={name} color={color} size={32} status={conversation.online ? 'online' : 'offline'} dotPosition="top" />
@@ -45,7 +45,7 @@ function CommunityRailTab({ community, active, stream, onSelect, onClose }: { co
   // the button's label hides what is inside it: the stream mark is its description instead
   const streamMark = useId()
   return (
-    <Tooltip appearance="hud" label={community.name} side="left" variant="rail">
+    <Tooltip appearance="hud" surface="dark-bold" label={community.name} side="left" variant="rail">
       <div className={`${styles.railTab} ${active ? styles.railActive : ''}`.trim()}>
         <button type="button" className={styles.railBtn} aria-label={`Chat in ${community.name}`} aria-describedby={stream != null ? streamMark : undefined} aria-pressed={active} onClick={onSelect}>
           <Avatar src={community.thumbnail || undefined} name={community.name} size={32} />
@@ -85,7 +85,7 @@ export function ConversationRail({ chat, onClose }: { chat: ChatState; onClose: 
           <MaskIcon src={closeIcon} size={10} />
         </ControlButton>
       </div>
-      <Tooltip appearance="hud" label="Nearby" side="left" variant="rail">
+      <Tooltip appearance="hud" surface="dark-bold" label="Nearby" side="left" variant="rail">
         <button
           type="button"
           className={`${styles.railBtn} ${styles.railNearby} ${chat.channel === 'Nearby' ? styles.railActive : ''}`.trim()}

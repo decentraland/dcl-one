@@ -14,9 +14,9 @@ describe('NavCreditsBalance', () => {
     })
   })
 
-  describe('when showing a Shop balance without a purchase link', () => {
+  describe('when showing a balance without a purchase link', () => {
     it('should expose its amount as text', () => {
-      render(<NavCreditsBalance as="span" variant="shop" label="0" />)
+      render(<NavCreditsBalance as="span" label="0" />)
       expect(screen.getByText('0')).toBeVisible()
       expect(screen.queryByRole('link')).toBeNull()
     })

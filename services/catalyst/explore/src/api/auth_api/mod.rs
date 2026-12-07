@@ -105,12 +105,11 @@ async fn record_request_telemetry(req: Request, next: Next) -> Response {
 }
 
 /// Prunes expired requests and identities and aged tombstones on an
-/// interval instead of on every POST: one periodic job on every replica.
-/// Each pass is a set of idempotent `DELETE`s by expiry, so replicas
-/// sweeping the same rows at once delete each row once.
+/// interval under the fleet lease. Every eligible owner can clean all shared
+/// rows, including deletion attempts created by a Magic-enabled API replica.
 pub fn spawn_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
     let state = std::sync::Arc::downgrade(state);
-    jobs.spawn_periodic(
+    jobs.spawn_periodic_leased(
         "auth-api-identity-sweep",
         crate::jobs::PeriodicCfg::every(IDENTITY_SWEEP_INTERVAL).after_first_interval(),
         move |_ctx| {
@@ -132,9 +131,7 @@ pub fn spawn_identity_sweeper(state: &AppState, jobs: &crate::jobs::Jobs) {
                     sweep_expired_identities(&mut conn, now).await?;
                     sweep_identity_tombstones(&mut conn, now).await?;
                     sweep_expired_requests(&mut conn, now).await?;
-                    if state.settings.magic_deletion.is_some() {
-                        accounts::sweep_attempts(&mut conn).await?;
-                    }
+                    accounts::sweep_attempts(&mut conn).await?;
                 }
                 Ok(())
             }
@@ -2276,12 +2273,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_fleet_owner_sweeps_shared_auth_rows_without_magic_credentials() {
+        use crate::jobs::{JobState, Jobs, LeaseSettings};
+        use std::time::Duration;
+
+        let sweep_report = |jobs: &Jobs| {
+            jobs.report()
+                .into_iter()
+                .find(|job| job.name == "auth-api-identity-sweep")
+                .expect("registered Auth sweeper")
+        };
+        let Some((db, api)) = replica().await else {
+            return;
+        };
+        let owner = other_replica(&db).await;
+        assert!(owner.settings.magic_deletion.is_none());
+        sqlx::query(
+            "INSERT INTO explore_api.magic_deletion_attempts(token_key, address_key, requested_at)
+             VALUES ('old', 'wallet', now() - interval '2 days'), ('new', 'wallet', now())",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let api_jobs = Jobs::with_leases(api.pool.clone(), LeaseSettings::default())
+            .with_fleet_jobs(false)
+            .with_first_pass_now(true);
+        spawn_identity_sweeper(&api, &api_jobs);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sweep_report(&api_jobs).state != JobState::StoodDown {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let owner_jobs = Jobs::with_leases(owner.pool.clone(), LeaseSettings::default())
+            .with_first_pass_now(true);
+        spawn_identity_sweeper(&owner, &owner_jobs);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while sweep_report(&owner_jobs).passes == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(sweep_report(&owner_jobs).last_error.is_none());
+        let remaining: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT token_key FROM explore_api.magic_deletion_attempts")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, vec![b"new".to_vec()]);
+        assert_eq!(sweep_report(&api_jobs).passes, 0);
+        assert!(owner_jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        assert!(api_jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+        db.teardown().await;
+    }
+
+    #[tokio::test]
     async fn socket_io_pushes_validation_and_outcome_written_by_another_replica() {
         use tower::ServiceExt;
 
         let Some((db, socket_state)) = replica().await else {
             return;
         };
+        let jobs = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        socket_state.auth_sockets.spawn(&socket_state, &jobs);
         let socket_router = crate::api::router(socket_state.clone());
         let http_router = crate::api::router(other_replica(&db).await);
         let endpoint = "/auth-api/socket.io/?EIO=4&transport=polling";
@@ -2344,7 +2400,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        socket_state.auth_sockets.push(&socket_state).await.unwrap();
         let push = exchange("GET", session.clone(), String::new()).await;
         let event: Value = serde_json::from_str(push.strip_prefix("42").unwrap()).unwrap();
         assert_eq!(
@@ -2356,7 +2411,6 @@ mod tests {
         let outcome = serde_json::to_vec(&json!({ "sender": sender, "result": null })).unwrap();
         let (status, _) = call(&http_router, json_post(&format!("{path}/outcome"), outcome)).await;
         assert_eq!(status, StatusCode::OK);
-        socket_state.auth_sockets.push(&socket_state).await.unwrap();
         let push = exchange("GET", session, String::new()).await;
         let event: Value = serde_json::from_str(push.strip_prefix("42").unwrap()).unwrap();
         assert_eq!(
@@ -2365,6 +2419,11 @@ mod tests {
         );
         let (status, _) = call(&http_router, get_req(&format!("/auth-api/requests/{id}"))).await;
         assert_eq!(status, StatusCode::GONE);
+        assert!(
+            jobs.shutdown(std::time::Duration::from_secs(5))
+                .await
+                .is_empty()
+        );
         db.teardown().await;
     }
 

@@ -13,6 +13,7 @@ import { debounce } from '/shared/utils';
 import { GITHUB_RELEASES_URL } from '/shared/urls';
 
 import { t } from '/@/modules/store/translation/utils';
+import { IS_NON_PRODUCTION_BUILD } from '/@/modules/buildMode';
 import { useSettings } from '/@/hooks/useSettings';
 import { useWorkspace } from '/@/hooks/useWorkspace';
 import { useEditor } from '/@/hooks/useEditor';
@@ -45,10 +46,15 @@ const SETTINGS_TABS: Array<{ label: string; value: SettingsTab }> = [
     label: t('modal.app_settings.tabs.ai.label'),
     value: SettingsTab.AI,
   },
-  {
-    label: t('modal.app_settings.tabs.experimental.label'),
-    value: SettingsTab.EXPERIMENTAL,
-  },
+  // Holds only development-build options, so a production release leaves it out.
+  ...(IS_NON_PRODUCTION_BUILD
+    ? [
+        {
+          label: t('modal.app_settings.tabs.experimental.label'),
+          value: SettingsTab.EXPERIMENTAL,
+        },
+      ]
+    : []),
   {
     label: t('modal.app_settings.tabs.about.label'),
     value: SettingsTab.ABOUT,

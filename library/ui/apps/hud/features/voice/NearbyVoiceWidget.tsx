@@ -19,6 +19,7 @@ export function NearbyVoiceWidget({
   volume,
   onVolumeChange,
   speaking,
+  keyHeld,
   talking,
   micAvailable,
   blocked,
@@ -35,6 +36,8 @@ export function NearbyVoiceWidget({
   onVolumeChange: (volume: number) => void
   /** The mic is open. */
   speaking: boolean
+  /** A press of the talk key is holding the mic open: its release closes it. */
+  keyHeld: boolean
   /** Voice is being picked up right now. */
   talking: boolean
   micAvailable: boolean
@@ -118,7 +121,7 @@ export function NearbyVoiceWidget({
               'No microphone available'
             ) : talkKey == null ? null : speaking ? (
               <>
-                Press <span className={styles.key}>[{talkKey}]</span> to stop speaking
+                {keyHeld ? 'Release' : 'Press'} <span className={styles.key}>[{talkKey}]</span> to stop speaking
               </>
             ) : (
               <>

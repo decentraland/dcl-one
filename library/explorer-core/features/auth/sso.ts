@@ -113,6 +113,26 @@ export function getStoredLogin(): StoredLogin | null {
   return best
 }
 
+/**
+ * The stored sign-in of exactly `address`: its `single-sign-on-*` entry, or the guest's while it hasn't signed out, or
+ * null. What signs as that account, whichever other sign-in this browser holds or expires later (getStoredLogin picks
+ * the freshest of them all). One about to expire counts as none, as getStoredLogin treats it; it is not removed here.
+ */
+export function getStoredLoginFor(address: string): StoredLogin | null {
+  const owner = address.toLowerCase()
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (!key || !key.startsWith(SSO_PREFIX + '0x') || key.slice(SSO_PREFIX.length).toLowerCase() !== owner) continue
+    const login = (() => {
+      const identity = readIdentity(key.slice(SSO_PREFIX.length))
+      return identity ? { address: key.slice(SSO_PREFIX.length), identity } : null
+    })()
+    if (login && !loginExpiresSoon(login)) return login
+  }
+  const guest = localStorage.getItem(GUEST_SIGNED_OUT_KEY) == null ? getStoredGuestLogin() : null
+  return guest != null && guest.address === owner && !loginExpiresSoon(guest) ? guest : null
+}
+
 export function loginExpiresSoon(login: StoredLogin, now: number = Date.now()): boolean {
   return expirationMs(login.identity) - now <= RELOGIN_MARGIN_MS
 }

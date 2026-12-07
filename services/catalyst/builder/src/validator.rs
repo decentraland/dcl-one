@@ -667,11 +667,18 @@ pub async fn sweep(state: &State) -> anyhow::Result<()> {
         now - UNSETTLED_FOR,
     )
     .await?;
-    let deleted = sqlx::query("DELETE FROM builder.validation_requests WHERE settled_at <= $1")
-        .bind(now - KEPT_FOR)
-        .execute(pool)
-        .await?
-        .rows_affected();
+    // Retention runs after the verdict transitions. Bound the rows locked per pass
+    // when a worker resumes after a long outage.
+    let deleted = sqlx::query(
+        "DELETE FROM builder.validation_requests WHERE id IN (
+            SELECT id FROM builder.validation_requests WHERE settled_at <= $1
+            ORDER BY settled_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+         )",
+    )
+    .bind(now - KEPT_FOR)
+    .execute(pool)
+    .await?
+    .rows_affected();
     sqlx::query("DELETE FROM builder.validator_seen_signatures WHERE expires_at < $1")
         .bind(now)
         .execute(pool)

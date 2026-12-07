@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::access::Ban;
+use crate::gatekeeper::moderation::maintenance::drain_removed_places;
 use crate::gatekeeper::moderation::test_support::StubBanStatus;
 use crate::gatekeeper::streaming::cast::{
     build_stream_links, is_valid_presenter_identity, shown_name, watcher_wallet,
@@ -3782,7 +3784,7 @@ async fn removing_a_place_removes_the_publishers_of_its_key() {
         .execute(&pool)
         .await
         .unwrap();
-    let cleaned = crate::gatekeeper::moderation::maintenance::run_once(&h.state).await;
+    let cleaned = drain_removed_places(&h.state, &CancellationToken::new()).await;
     assert!(cleaned.is_ok(), "{cleaned:?}");
 
     assert_revoked(&h, &key, &scene.room, &streamer).await;
@@ -4194,7 +4196,7 @@ async fn a_genesis_redeploy_keeps_the_bans_and_admins_until_the_place_is_removed
         .execute(&pool)
         .await
         .unwrap();
-    let cleaned = crate::gatekeeper::moderation::maintenance::run_once(&h.state).await;
+    let cleaned = drain_removed_places(&h.state, &CancellationToken::new()).await;
     assert!(cleaned.is_ok(), "{cleaned:?}");
     let (bans, admins): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM social.scene_bans WHERE place_id = $1), \
@@ -4898,6 +4900,10 @@ async fn a_platform_banned_admin_cannot_read_or_change_presenters() {
 async fn extended_holders_manage_stream_access_and_cast_presenters() {
     use crate::gatekeeper::streaming::NOT_AUTHORIZED_TO_STREAM_MSG;
     use crate::gatekeeper::streaming::cast::{NOT_PRESENTER_ADMIN_MSG, NOT_STREAM_LINK_ADMIN_MSG};
+    // A 500 or 503 from the presenter routes names its cause only in the
+    // log, so a failure prints the warnings logged until then.
+    let (logs, _capture) = crate::test_logs::LogBuffer::capture(tracing::Level::WARN);
+    let _print = logs.print_on_panic();
     // Own database: a revocation whose delivery fails leaves a cleanup row another test's drain would pick up.
     let Some(database) =
         crate::db::scratch::OwnedDatabase::new("castholders", crate::db::scratch::Schema::Full, 8)
@@ -4991,6 +4997,10 @@ async fn extended_holders_manage_stream_access_and_cast_presenters() {
         outsider("PUT", access, NOT_AUTHORIZED_TO_STREAM_MSG).await;
         let (status, body) = h.signed(KEY, "PUT", access, &metadata, None).await;
         assert_eq!(status, StatusCode::OK, "{role} reset: {body}");
+        // The reset leaves the replaced key's cleanup to a task of its own,
+        // and that cleanup edits this room's presenters too: a presenter
+        // edit while it runs can find the room's stored state changed.
+        settled(&pool, &room_name).await;
 
         let link = "/cast/generate-stream-link";
         outsider("GET", link, NOT_STREAM_LINK_ADMIN_MSG).await;

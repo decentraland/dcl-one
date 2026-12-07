@@ -258,16 +258,21 @@ export default function SitesTopBar({
             ? "error"
             : "ready"
       }
-      rows={(rows ?? []).slice(0, 10).map((row) => ({
-        id: row.id,
-        title: notificationTitle(row),
-        description: notificationBody(row),
-        category: categoryForType(row.type),
-        ...notificationMedia(row.type, row.metadata, notificationImage(row)),
-        href: notificationLink(row) ?? undefined,
-        time: relativeTime(row.timestamp, Date.now()),
-        unread: !row.read,
-      }))}
+      rows={(rows ?? []).slice(0, 10).map((row) => {
+        const image = notificationImage(row);
+        return {
+          id: row.id,
+          type: row.type,
+          title: notificationTitle(row),
+          description: notificationBody(row),
+          category: categoryForType(row.type),
+          ...notificationMedia(row.type, row.metadata, image),
+          eventImage: image && /^https:\/\//i.test(image) ? image : undefined,
+          href: notificationLink(row) ?? undefined,
+          time: relativeTime(row.timestamp, Date.now()),
+          unread: !row.read,
+        };
+      })}
       Link={NavigationLink}
     />
   ) : null;

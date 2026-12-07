@@ -77,7 +77,7 @@ use axum::http::HeaderMap;
 use sqlx::PgPool;
 
 use crate::auth::eip1654::Eip1654Validator;
-use crate::comms::limits::RateLimiter;
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::storage::Storage;
 use crate::{Address, CommunityId};
 
@@ -183,9 +183,10 @@ pub struct State {
     analytics: std::sync::OnceLock<crate::analytics::Analytics>,
     compliance: std::sync::OnceLock<Result<compliance::Adapter, String>>,
     /// `POST /v1/friends/{peer}/messages`: 60 sends per signer per minute,
-    /// the old service's `RateLimiter::new(60, 60s)`; past it the route
-    /// answers 429 before touching the database.
-    pub dm_limiter: RateLimiter,
+    /// the old service's `RateLimiter::new(60, 60s)`, one budget for the
+    /// node. Each admitted send charges the shared bucket in the database;
+    /// a signer past this process's own budget gets 429 without that write.
+    pub dm_limiter: FleetLimiter,
     /// The comms module's voice-room kick, attached once comms is up.
     pub voice: std::sync::OnceLock<Arc<dyn VoiceEviction>>,
     /// The worlds module's re-admission on a membership exit, attached in `serve`.
@@ -290,7 +291,11 @@ impl State {
         referral: Arc<referral::Referral>,
     ) -> Self {
         let profiles = ProfilesCache::new(pool.clone(), settings.faces.clone());
-        let dm_limiter = RateLimiter::new(DM_SENDS_PER_MINUTE, std::time::Duration::from_secs(60));
+        let dm_limiter = FleetLimiter::new(
+            "social.dm_sends",
+            DM_SENDS_PER_MINUTE,
+            std::time::Duration::from_secs(60),
+        );
         Self {
             pool,
             storage,

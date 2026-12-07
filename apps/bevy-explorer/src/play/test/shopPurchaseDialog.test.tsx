@@ -28,6 +28,52 @@ function show(view: ShopPurchaseStep) {
 }
 
 describe('the purchase dialog', () => {
+  it('a mainnet NAME: Choose your payment method with Ethereum MANA at its fixed price, then BUY NAME', () => {
+    vi.useFakeTimers()
+    const wei = 10n ** 18n
+    const handlers = show({ step: 'method', items: [name], credits: { price: 94, balance: 700, pays: true }, mana: { price: 100n * wei, balance: 250n * wei, pays: true, network: 'ethereum' } })
+    expect(screen.getByRole('heading', { name: 'Choose your payment method' })).toBeVisible()
+    expect(screen.getByText('Ethereum MANA')).toBeVisible()
+    // A fixed price: no rate to Credits.
+    expect(screen.queryByText(/1 Credit =/)).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /Ethereum MANA/ }))
+    act(() => void vi.advanceTimersByTime(ARM_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Buy name' }))
+    expect(handlers.onPay).toHaveBeenCalledWith('mana')
+    vi.useRealTimers()
+  })
+
+  it('a mainnet NAME on its way: its phase, step, spinner and own words, its links, and CLOSE alone', () => {
+    const hash = '0x' + 'ab'.repeat(32)
+    const handlers = { onClose: vi.fn(), onCheckAgain: vi.fn() }
+    render(<ShopPurchaseDialog view={{ step: 'namePending', nameTransaction: { step: 'approve', hash, name: 'Mojito', buyer: '0x' + '11'.repeat(20), total: 2 } }} txUrl={h => `https://etherscan.io/tx/${h}`} {...handlers} />)
+    expect(screen.getByRole('heading', { name: 'Approving MANA' })).toBeVisible()
+    expect(screen.getByText('Step 1 of 2')).toBeVisible()
+    expect(screen.getByRole('status', { name: 'Approving MANA' })).toBeInTheDocument()
+    expect(screen.getByText(/takes about 15 minutes/)).toBeVisible()
+    expect(screen.queryByText(/0x1111/)).toBeNull()
+    expect(screen.getByRole('link', { name: 'View on Etherscan' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+    expect(handlers.onCheckAgain).toHaveBeenCalledOnce()
+    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual(['Check now', 'Close'])
+  })
+
+  it('a mainnet NAME approved: CANCEL ends this checkout, CONTINUE registers it', () => {
+    vi.useFakeTimers()
+    const onEndCheckout = vi.fn()
+    const handlers = { onClose: vi.fn(), onConfirm: vi.fn(), onEndCheckout }
+    render(<ShopPurchaseDialog view={{ step: 'nameApproved', name: 'Mojito', buyer: '0x' + '11'.repeat(20) }} {...handlers} />)
+    expect(screen.getByRole('heading', { name: 'MANA approved' })).toBeVisible()
+    expect(screen.getByText(/the 100 MANA payment and the network fee in ETH/)).toBeVisible()
+    act(() => void vi.advanceTimersByTime(ARM_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(onEndCheckout).toHaveBeenCalledOnce()
+    expect(handlers.onConfirm).toHaveBeenCalledOnce()
+    expect(handlers.onClose).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
   it('Buy Item: the balance, the item and its price, then CANCEL or BUY ITEM', () => {
     vi.useFakeTimers()
     const h = show({ step: 'confirm', items: [item], balance: 700 })

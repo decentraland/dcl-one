@@ -76,6 +76,31 @@ describe('createSceneRunBridge', () => {
     });
   });
 
+  describe('when a listener watches the stopped state', () => {
+    it('should report each change once, and nothing for a Pause', () => {
+      const changes: boolean[] = [];
+      bridge.onStoppedChange(stopped => changes.push(stopped));
+      bridge.setRunning(true); // Play
+      bridge.setRunning(false); // Pause
+      bridge.setRunning(true);
+      bridge.reset(); // Stop
+      bridge.reset();
+      bridge.markRunPending(); // a Play waiting on the reset
+      bridge.setRunning(true);
+      bridge.setRunning(false);
+      bridge.markRestarted(); // a layout reboot of a paused scene
+      expect(changes).toEqual([false, true, false, true]);
+    });
+
+    it('should stop reporting once unsubscribed', () => {
+      const changes: boolean[] = [];
+      const off = bridge.onStoppedChange(stopped => changes.push(stopped));
+      off();
+      bridge.setRunning(true);
+      expect(changes).toEqual([]);
+    });
+  });
+
   it('should post reset-scene when reset (Stop)', () => {
     bridge.reset();
     expect(posted).toEqual([{ to: 'scene', msg: { kind: 'reset-scene' } }]);

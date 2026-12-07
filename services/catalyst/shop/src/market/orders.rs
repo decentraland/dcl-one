@@ -1259,6 +1259,8 @@ pub async fn legacy_leg(
         None => vec![graph::Network::Ethereum, graph::Network::Matic],
     };
     let where_ = legacy_where(f, now_ms);
+    // Only an `open` or unfiltered status carries the expiry filter.
+    let any_expiry = !matches!(f.status.as_deref(), Some("open") | None);
     let (order_by, direction) = legacy_order_by(f.sort_by);
     let mut rows = Vec::new();
     let mut total = 0;
@@ -1290,13 +1292,76 @@ pub async fn legacy_leg(
         )
         .await
         .map_err(|e| readers::upstream_failed("/v1/orders", &e))?;
-        rows.extend(got.iter().map(|o| {
-            let order = order_from_graph(o, Network::from(network));
-            let token = order.token_id.clone().unwrap_or_default();
-            keyed(order, token)
-        }));
+        rows.extend(
+            got.iter()
+                .map(|o| order_from_graph(o, Network::from(network)))
+                .filter(|order| any_expiry || readers::unexpired_at(order.expires_at, now_ms))
+                .map(|order| {
+                    let token = order.token_id.clone().unwrap_or_default();
+                    keyed(order, token)
+                }),
+        );
     }
     Ok((rows, total))
+}
+
+/// Rows one batched open-orders request asks a subgraph for across its
+/// contracts, which keeps its answer inside the client's body cap.
+const OPEN_BATCH_ROWS: i64 = 5_000;
+
+/// Each contract's `first` cheapest open legacy orders on both collections
+/// subgraphs. A contract is one aliased `orders` field of a request, so a
+/// network takes one request per [`OPEN_BATCH_ROWS`] rows asked for,
+/// memoized like a page.
+async fn legacy_open_cheapest(
+    state: &MarketplaceState,
+    contracts: &[String],
+    first: i64,
+    now_ms: i64,
+) -> Result<HashMap<String, Vec<Keyed>>, Response> {
+    let per_request = usize::try_from(OPEN_BATCH_ROWS / first).map_or(1, |n| n.max(1));
+    let mut per = HashMap::<String, Vec<Keyed>>::new();
+    for network in [graph::Network::Ethereum, graph::Network::Matic] {
+        let Some(url) = network.url(&state.index) else {
+            continue;
+        };
+        for batch in contracts.chunks(per_request) {
+            let mut vars = json!({ "first": first });
+            let (mut declared, mut fields) = (String::new(), String::new());
+            for (i, contract) in batch.iter().enumerate() {
+                let f = OrderFilters {
+                    contract_address: Some(contract.clone()),
+                    status: Some("open".into()),
+                    ..Default::default()
+                };
+                vars[format!("w{i}")] = legacy_where(&f, now_ms);
+                declared.push_str(&format!(", $w{i}: Order_filter"));
+                fields.push_str(&format!(
+                    " c{i}: orders(first: $first, orderBy: price, orderDirection: asc, where: $w{i}) {{ {ORDER_FIELDS} }}"
+                ));
+            }
+            let document = format!("query OpenOrders($first: Int!{declared}) {{{fields} }}");
+            let key = format!("open-orders:{}:{vars}", network.db_name());
+            let data = readers::cached(state, Ttl::S30, key, || async {
+                readers::query(state, url, &document, vars).await
+            })
+            .await
+            .map_err(|e| readers::upstream_failed("/v1/orders", &e))?;
+            for (i, contract) in batch.iter().enumerate() {
+                per.entry(contract.clone()).or_default().extend(
+                    readers::rows(&data, &format!("c{i}"))
+                        .iter()
+                        .map(|o| order_from_graph(o, Network::from(network)))
+                        .filter(|order| readers::unexpired_at(order.expires_at, now_ms))
+                        .map(|order| {
+                            let token = order.token_id.clone().unwrap_or_default();
+                            keyed(order, token)
+                        }),
+                );
+            }
+        }
+    }
+    Ok(per)
 }
 
 fn numeric_cmp(a: &str, b: &str) -> std::cmp::Ordering {
@@ -1515,7 +1580,7 @@ pub async fn open_orders_by_items(
     let contracts: Vec<String> = items
         .iter()
         .map(|(c, _)| c.to_ascii_lowercase())
-        .collect::<HashSet<_>>()
+        .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
     let wanted: HashSet<(String, String)> = items
@@ -1547,22 +1612,15 @@ pub async fn open_orders_by_items(
             .await
             .map_err(read_error)?;
         drop(tx);
-        for contract in &contracts {
-            let f = OrderFilters {
-                contract_address: Some(contract.clone()),
-                status: Some("open".into()),
-                sort_by: Some(OrderSortBy::Cheapest),
-                ..Default::default()
-            };
-            let (mut rows, _) = legacy_leg(
-                state,
-                &f,
-                per_contract.min(graph::THE_GRAPH_PAGE_SIZE),
-                now.timestamp_millis(),
-            )
-            .await?;
-            rows.extend(per.remove(contract).unwrap_or_default());
-            per.insert(contract.clone(), rows);
+        let legacy = legacy_open_cheapest(
+            state,
+            &contracts,
+            per_contract.min(graph::THE_GRAPH_PAGE_SIZE),
+            now.timestamp_millis(),
+        )
+        .await?;
+        for (contract, rows) in legacy {
+            per.entry(contract).or_default().extend(rows);
         }
         per
     };
@@ -1910,14 +1968,17 @@ mod tests {
             ("sortBy", "cheapest"),
         ]))
         .unwrap();
-        let w = legacy_where(&f, 1_000);
+        // The expiry cutoff is the start of the instant's 30-second window.
+        let w = legacy_where(&f, 61_500);
+        assert_eq!(w, legacy_where(&f, 89_999));
+        assert_ne!(w, legacy_where(&f, 90_000));
         assert_eq!(w["nftAddress"], "0xabc");
         assert_eq!(w["item"], "0xabc-12");
         assert_eq!(
             w["and"][0]["or"],
             json!([
-                {"expiresAt_gt":"1","expiresAt_lt":"100000000000"},
-                {"expiresAt_gt":"1000","expiresAt_gte":"100000000000"}
+                {"expiresAt_gt":"60","expiresAt_lt":"100000000000"},
+                {"expiresAt_gt":"60000","expiresAt_gte":"100000000000"}
             ])
         );
         assert_eq!(legacy_order_by(f.sort_by), ("price", "asc"));

@@ -507,7 +507,7 @@ class WorkflowTest(unittest.TestCase):
         nix = set(re.findall(r'nodejs-slim_(\d+)', (ROOT / 'infra/packages/ui-gallery.nix').read_text()))
         self.assertEqual(nix, {ci})
         sites = (ROOT / 'infra/packages/sites.nix').read_text()
-        self.assertIn(f'import ./ui-gallery.nix {{ inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm nodejs-slim_{ci}; }}', sites)
+        self.assertIn(f'import ./ui-gallery.nix {{ inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm-fleet pnpm_12 nodejs-slim_{ci}; }}', sites)
 
     def test_every_build_that_can_publish_requires_the_receipt_before_its_smoke_test(self):
         images = (ROOT / '.github/workflows/apis-sites-images.yml').read_text()

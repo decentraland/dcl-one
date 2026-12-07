@@ -15,7 +15,7 @@ use crate::{
     update_scene::pointer_results::UiPointerTarget,
     update_world::{
         fonts::{SceneFontServer, TextFontFamily},
-        text_shape::{make_text_section, UnrecognisedTags},
+        text_shape::make_text_section,
     },
     SceneEntity,
 };
@@ -136,7 +136,6 @@ pub fn set_ui_text(
     children: Query<&Children>,
     prev_texts: Query<&UiTextMarker>,
     mut node_style: Query<&mut Node>,
-    mut unrecognized_tags: ResMut<UnrecognisedTags>,
     mut scene_fonts: SceneFontServer,
     scenes: Query<&RendererSceneContext>,
 ) {
@@ -194,7 +193,6 @@ pub fn set_ui_text(
             &mut scene_fonts,
             ui_text.h_align,
             ui_text.wrapping,
-            &mut unrecognized_tags,
         );
         if !scene_fonts.family_ready(&family) {
             ent_cmds

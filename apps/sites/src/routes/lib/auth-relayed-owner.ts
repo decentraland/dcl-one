@@ -111,7 +111,7 @@ export function ownSubmission(
 
   // No page shows the owner: a failed delivery is tried again a bounded number of times, and then the lock goes.
   const whileUnshown = () => {
-    if (listeners.size > 0 || delivery !== "failed" || retryTimer !== null) return;
+    if (ended || listeners.size > 0 || delivery !== "failed" || retryTimer !== null) return;
     if (retries >= retryDelaysMs.length) {
       finish();
       return;
@@ -145,6 +145,9 @@ export function ownSubmission(
     view,
     subscribe: (listener) => {
       listeners.add(listener);
+      // Shown again: the reader tells the app from the page.
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = null;
       return () => {
         listeners.delete(listener);
         whileUnshown();

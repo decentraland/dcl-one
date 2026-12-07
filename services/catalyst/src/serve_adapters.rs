@@ -125,6 +125,103 @@ fn land_market_error(
     }
 }
 
+/// Shop's LAND market rows as the map's.
+fn market_snapshot(m: shop::market::land_map::LandMarket) -> explore::api::map::LandMarketSnapshot {
+    use explore::api::map::build;
+    use shop::market::land_map;
+    // Every field named on both sides: one added to either fails to build.
+    let land_map::LandMarket {
+        orders,
+        trades,
+        rentals,
+        data,
+    } = m;
+    build::LandMarketSnapshot {
+        orders: orders
+            .into_iter()
+            .map(|o| {
+                let land_map::LandOrder {
+                    contract_address,
+                    token_id,
+                    open,
+                    seller,
+                    price,
+                    expires_at_ms,
+                    created_at,
+                    updated_at,
+                } = o;
+                build::LandOrder {
+                    contract_address,
+                    token_id,
+                    open,
+                    seller,
+                    price,
+                    expires_at_ms,
+                    created_at,
+                    updated_at,
+                }
+            })
+            .collect(),
+        trades: trades
+            .into_iter()
+            .map(|t| {
+                let land_map::LandTrade {
+                    id,
+                    contract_address,
+                    token_id,
+                    signer,
+                    price,
+                    created_at_ms,
+                } = t;
+                build::LandTrade {
+                    id,
+                    contract_address,
+                    token_id,
+                    signer,
+                    price,
+                    created_at_ms,
+                }
+            })
+            .collect(),
+        rentals: rentals
+            .into_iter()
+            .map(|r| {
+                let land_map::LandRental {
+                    contract_address,
+                    token_id,
+                    expiration_ms,
+                    updated_at_ms,
+                    periods,
+                } = r;
+                build::LandRental {
+                    contract_address,
+                    token_id,
+                    expiration_ms,
+                    updated_at_ms,
+                    periods,
+                }
+            })
+            .collect(),
+        data: data
+            .into_iter()
+            .map(|d| {
+                let land_map::LandData {
+                    contract_address,
+                    token_id,
+                    name,
+                    updated_at,
+                } = d;
+                build::LandData {
+                    contract_address,
+                    token_id,
+                    name,
+                    updated_at,
+                }
+            })
+            .collect(),
+    }
+}
+
 /// Shop's LAND and Estate orders, trades, names and rentals as the map
 /// grid's [`explore::api::map::LandMarket`].
 pub(super) struct ShopLandMarket(pub(super) Arc<shop::market::MarketplaceState>);
@@ -141,102 +238,70 @@ impl explore::api::map::LandMarket for ShopLandMarket {
         'a,
         Result<explore::api::map::LandMarketSnapshot, explore::api::map::LandMarketError>,
     > {
+        use shop::market::land_map;
+        Box::pin(async move {
+            land_map::land_market(&self.0, conn, chain_id, land, estate, now)
+                .await
+                .map(market_snapshot)
+                .map_err(land_market_error)
+        })
+    }
+
+    fn snapshot_since<'a>(
+        &'a self,
+        conn: &'a mut sqlx::PgConnection,
+        chain_id: i64,
+        land: &'a str,
+        estate: &'a str,
+        now: chrono::DateTime<chrono::Utc>,
+        held: Option<explore::api::map::build::MarketGeneration>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<explore::api::map::build::LandMarketRead, explore::api::map::LandMarketError>,
+    > {
         use explore::api::map::build;
         use shop::market::land_map;
         Box::pin(async move {
-            let m = land_map::land_market(&self.0, conn, chain_id, land, estate, now)
-                .await
-                .map_err(land_market_error)?;
-            // Every field named on both sides: one added to either fails to build.
-            let land_map::LandMarket {
+            let held = held.map(|g| {
+                let build::MarketGeneration {
+                    rewrites,
+                    orders,
+                    data,
+                } = g;
+                land_map::LandMarketGeneration {
+                    rewrites,
+                    orders,
+                    data,
+                }
+            });
+            let land_map::LandMarketDelta {
+                complete,
+                rows,
+                generation,
+            } = land_map::land_market_since(
+                &self.0,
+                conn,
+                chain_id,
+                land,
+                estate,
+                now,
+                held.as_ref(),
+            )
+            .await
+            .map_err(land_market_error)?;
+            let land_map::LandMarketGeneration {
+                rewrites,
                 orders,
-                trades,
-                rentals,
                 data,
-            } = m;
-            Ok(build::LandMarketSnapshot {
-                orders: orders
-                    .into_iter()
-                    .map(|o| {
-                        let land_map::LandOrder {
-                            contract_address,
-                            token_id,
-                            open,
-                            seller,
-                            price,
-                            expires_at_ms,
-                            created_at,
-                            updated_at,
-                        } = o;
-                        build::LandOrder {
-                            contract_address,
-                            token_id,
-                            open,
-                            seller,
-                            price,
-                            expires_at_ms,
-                            created_at,
-                            updated_at,
-                        }
-                    })
-                    .collect(),
-                trades: trades
-                    .into_iter()
-                    .map(|t| {
-                        let land_map::LandTrade {
-                            id,
-                            contract_address,
-                            token_id,
-                            signer,
-                            price,
-                            created_at_ms,
-                        } = t;
-                        build::LandTrade {
-                            id,
-                            contract_address,
-                            token_id,
-                            signer,
-                            price,
-                            created_at_ms,
-                        }
-                    })
-                    .collect(),
-                rentals: rentals
-                    .into_iter()
-                    .map(|r| {
-                        let land_map::LandRental {
-                            contract_address,
-                            token_id,
-                            expiration_ms,
-                            updated_at_ms,
-                            periods,
-                        } = r;
-                        build::LandRental {
-                            contract_address,
-                            token_id,
-                            expiration_ms,
-                            updated_at_ms,
-                            periods,
-                        }
-                    })
-                    .collect(),
-                data: data
-                    .into_iter()
-                    .map(|d| {
-                        let land_map::LandData {
-                            contract_address,
-                            token_id,
-                            name,
-                            updated_at,
-                        } = d;
-                        build::LandData {
-                            contract_address,
-                            token_id,
-                            name,
-                            updated_at,
-                        }
-                    })
-                    .collect(),
+            } = generation;
+            Ok(build::LandMarketRead {
+                complete,
+                rows: market_snapshot(rows),
+                generation: Some(build::MarketGeneration {
+                    rewrites,
+                    orders,
+                    data,
+                }),
             })
         })
     }

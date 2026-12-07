@@ -9,9 +9,10 @@ export type ChipProps = {
   selected?: boolean
   /**
    * `light` is an off-white box, 42px high, for a breadcrumb of filters. `dark` is a translucent
-   * 40px pill for a row of categories over a dark page.
+   * 40px pill for a row of categories over a dark page. `filter` is Figma's filter-chip: an active
+   * filter in a web results bar, a small translucent pill in sentence case, removed whole.
    */
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'filter'
   onClick?: () => void
   /** Adds a clear button after the label. Its outline and glyph are drawn for a `selected` chip. */
   onClear?: () => void
@@ -44,7 +45,7 @@ export function Chip({
   clearOnly = false,
   clearIcon = cross
 }: ChipProps) {
-  const classes = [styles.root, variant === 'dark' && styles.dark, selected && styles.selected]
+  const classes = [styles.root, variant === 'dark' && styles.dark, variant === 'filter' && styles.filter, selected && styles.selected]
     .filter(Boolean)
     .join(' ')
   if (clearOnly) {

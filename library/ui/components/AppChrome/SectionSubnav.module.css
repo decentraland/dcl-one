@@ -1,0 +1,23 @@
+/* The Shop's and Create's violet field. The page field hands it to the site layout's root, whose own background reads
+   --site-layout-background, so the field wins whatever order the stylesheets load in. */
+:global([data-site-layout]):has(.page),
+.field {
+  --section-field: radial-gradient(61.64% 109.58% at 50% 54.49%, var(--dcl-background-web-light) 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, var(--dcl-background-web-dark) 100%) fixed var(--dcl-background-web-dark);
+}
+:global([data-site-layout]):has(.page) {
+  --site-layout-background: var(--section-field);
+}
+.field {
+  background: var(--section-field);
+}
+
+.wash {
+  background: var(--dcl-transparencies-black-20);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.3);
+  transition: background 0.25s ease;
+}
+.wash[data-scrolled] {
+  background: var(--dcl-transparencies-black-60);
+}

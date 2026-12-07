@@ -110,7 +110,8 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
             })
             .set(
                 bevy::gltf::GltfPlugin::default()
-                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                    .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                    .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
             )
             .add_before::<AssetPlugin>(IpfsIoPlugin {
                 preview: false,

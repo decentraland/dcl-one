@@ -15,8 +15,7 @@ const LAYOUT: ReelGridLayout = {
   paddingTop: 30,
   paddingBottom: 30,
   paddingLeft: 30,
-  monthSpacing: 20,
-  optionButtonHeight: 41
+  monthSpacing: 20
 }
 const FEB = '1707000000'
 const JAN = '1704600000'

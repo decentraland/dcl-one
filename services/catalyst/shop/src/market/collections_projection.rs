@@ -149,16 +149,18 @@ pub async fn owned(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<bool>
 
 /// Folds `net`'s log to `upto` into its catalogue rows, taking them from the
 /// mirror if it is the first projection, in one transaction fenced by
-/// `owner`. The walk projects through [`project_in`], inside the transaction
-/// that publishes the fold.
+/// `owner`. `chain` is the chain the walk reads, which dates the rows it
+/// writes ([`write`]). The walk projects through [`project_in`], inside the
+/// transaction that publishes the fold.
 pub async fn project(
     pool: &PgPool,
     owner: &Owner,
     net: ChainNet,
+    chain: i64,
     upto: i64,
 ) -> anyhow::Result<Projected> {
     let mut tx = pool.begin().await?;
-    let out = project_in(&mut tx, net, upto).await?;
+    let out = project_in(&mut tx, net, chain, upto).await?;
     owner.check(&mut tx).await?;
     tx.commit().await?;
     Ok(out)
@@ -171,6 +173,7 @@ pub async fn project(
 pub async fn project_in(
     conn: &mut PgConnection,
     net: ChainNet,
+    chain: i64,
     upto: i64,
 ) -> anyhow::Result<Projected> {
     lock(&mut *conn, net, true).await?;
@@ -191,8 +194,10 @@ pub async fn project_in(
         (ChainNet::Ethereum, through) => {
             super::collections_v1::project_in(&mut *conn, through, upto).await?
         }
-        (_, Some(through)) if through <= upto => advance(&mut *conn, net, through, upto).await?,
-        _ => rebuild(&mut *conn, net, upto).await?,
+        (_, Some(through)) if through <= upto => {
+            advance(&mut *conn, net, chain, through, upto).await?
+        }
+        _ => rebuild(&mut *conn, net, chain, upto).await?,
     };
     sqlx::query(
         "UPDATE shop.collection_projection SET owned_at = COALESCE(owned_at, timezone('UTC', now())), \
@@ -204,6 +209,7 @@ pub async fn project_in(
     .bind(crate::market::casts::len_i32(out.waiting)?)
     .execute(&mut *conn)
     .await?;
+    super::creator_rail::publish(conn, net, super::creator_rail::Writer::Catalogue).await?;
     Ok(out)
 }
 
@@ -216,6 +222,39 @@ pub async fn project_in(
 /// the network again. It does nothing, and answers false, when the index does
 /// not own the network.
 pub async fn hand_back(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
+    // Deleting the network's catalogue rows claims the store-sale Issue
+    // fence without waiting (`shop.claim_store_sale_issue_fence`): a hand-back
+    // that meets another holder, or a serialization failure, runs its whole
+    // transaction again, a bounded number of times.
+    let mut attempt = 0;
+    loop {
+        match hand_back_once(pool, net).await {
+            Err(error) if attempt < HAND_BACK_RETRIES && fence_conflict(&error) => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100 * u64::from(attempt)))
+                    .await;
+            }
+            out => return out,
+        }
+    }
+}
+
+/// The whole-transaction retries of [`hand_back`].
+const HAND_BACK_RETRIES: u32 = 5;
+
+/// A fence held by another writer (lock_not_available) or a serialization
+/// failure: the transaction may run again.
+fn fence_conflict(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.code())
+            .is_some_and(|code| code == "55P03" || code == "40001")
+    })
+}
+
+async fn hand_back_once(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
     let mut tx = pool.begin().await?;
     lock(&mut tx, net, true).await?;
     // Only while the index owns it: a repeated hand-back (one whose commit
@@ -240,6 +279,7 @@ pub async fn hand_back(pool: &PgPool, net: ChainNet) -> anyhow::Result<bool> {
             .execute(&mut *tx)
             .await?;
     }
+    super::creator_rail::publish(&mut tx, net, super::creator_rail::Writer::Catalogue).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -258,13 +298,18 @@ pub async fn invalidate(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<
 }
 
 /// Every walked collection from its creation; the network's rows replaced.
-async fn rebuild(conn: &mut PgConnection, net: ChainNet, upto: i64) -> anyhow::Result<Projected> {
+async fn rebuild(
+    conn: &mut PgConnection,
+    net: ChainNet,
+    chain: i64,
+    upto: i64,
+) -> anyhow::Result<Projected> {
     let folded = replay(conn, net, None, upto).await?;
     sqlx::query("DELETE FROM shop.collections WHERE network = $1")
         .bind(net.db_name())
         .execute(&mut *conn)
         .await?;
-    write(conn, net, &folded.rows, None).await?;
+    write(conn, net, chain, &folded.rows, None).await?;
     Ok(Projected {
         rebuilt: true,
         collections: folded.rows.len(),
@@ -436,6 +481,7 @@ async fn replay(
 async fn advance(
     conn: &mut PgConnection,
     net: ChainNet,
+    chain: i64,
     through: i64,
     upto: i64,
 ) -> anyhow::Result<Projected> {
@@ -504,7 +550,7 @@ async fn advance(
         .iter()
         .map(|(c, _)| c.contract_address.as_str())
         .collect();
-    write(conn, net, &written, Some(&contracts)).await?;
+    write(conn, net, chain, &written, Some(&contracts)).await?;
     Ok(out)
 }
 
@@ -643,16 +689,21 @@ fn item_record(contract: &str, i: &ItemRow) -> Value {
 
 /// Replace the items of the given contracts, or the whole network on rebuild.
 /// Retained keys use UPDATE so readers tracking item type see only real changes.
+/// Rows carry the walked chain: off the network's mainnet chain the walk is the
+/// testnet proof the readers ask for, as a pinned mirror pass is
+/// ([`super::mirrors`]).
 pub(super) async fn write(
     conn: &mut PgConnection,
     net: ChainNet,
+    chain: i64,
     rows: &[(CollectionRow, Vec<ItemRow>)],
     contracts: Option<&[&str]>,
 ) -> anyhow::Result<()> {
     if rows.is_empty() && contracts.is_some() {
         return Ok(());
     }
-    let chain_id = net.chain_id_i32();
+    let chain_id = crate::market::casts::to_i32(chain)?;
+    let verified = chain != net.chain_id();
     let mirrored_at = now_utc();
     let collections: Vec<Value> = rows.iter().map(|(c, _)| collection_record(c)).collect();
     for chunk in collections.chunks(ROWS_PER_STATEMENT) {
@@ -660,16 +711,17 @@ pub(super) async fn write(
             "INSERT INTO shop.collections \
                  (network, contract_address, chain_id, name, symbol, creator, owner, urn, is_completed, is_approved, \
                   is_editable, items_count, minters, managers, search_is_store_minter, search_text, created_at, \
-                  updated_at, reviewed_at, first_listed_at, mirrored_at) \
+                  updated_at, reviewed_at, first_listed_at, mirrored_at, testnet_verified) \
              SELECT $1, r.contract_address, $2, r.name, r.symbol, r.creator, r.owner, r.urn, r.is_completed, \
                     r.is_approved, r.is_editable, r.items_count, r.minters, r.managers, r.search_is_store_minter, \
-                    r.search_text, r.created_at, r.updated_at, r.reviewed_at, r.first_listed_at, $3 \
+                    r.search_text, r.created_at, r.updated_at, r.reviewed_at, r.first_listed_at, $3, $5 \
              FROM jsonb_to_recordset($4) AS r(contract_address text, name text, symbol text, creator text, \
                   owner text, urn text, is_completed boolean, is_approved boolean, is_editable boolean, \
                   items_count integer, minters text[], managers text[], search_is_store_minter boolean, \
                   search_text text, created_at bigint, updated_at bigint, reviewed_at bigint, first_listed_at bigint) \
              ON CONFLICT (network, contract_address) DO UPDATE SET \
-                 chain_id = EXCLUDED.chain_id, name = EXCLUDED.name, symbol = EXCLUDED.symbol, \
+                 testnet_verified = EXCLUDED.testnet_verified, chain_id = EXCLUDED.chain_id, \
+                 name = EXCLUDED.name, symbol = EXCLUDED.symbol, \
                  creator = EXCLUDED.creator, owner = EXCLUDED.owner, urn = EXCLUDED.urn, \
                  is_completed = EXCLUDED.is_completed, is_approved = EXCLUDED.is_approved, \
                  is_editable = EXCLUDED.is_editable, items_count = EXCLUDED.items_count, \
@@ -683,6 +735,7 @@ pub(super) async fn write(
         .bind(chain_id)
         .bind(mirrored_at)
         .bind(Value::Array(chunk.to_vec()))
+        .bind(verified)
         .execute(&mut *conn)
         .await?;
     }
@@ -727,6 +780,7 @@ pub(super) async fn write(
             .bind(chain_id)
             .bind(mirrored_at)
             .bind(Value::Array(chunk.to_vec()))
+            .bind(verified)
             .execute(&mut *conn)
             .await?;
     }
@@ -756,7 +810,8 @@ mod tests {
         logs.iter()
             .filter_map(|l| {
                 let block = chain_walk::log_position(l).0;
-                collections_index::decode_log(l, 1_600_000_000 + block).unwrap()
+                collections_index::decode_log(collections_index::POLYGON, l, 1_600_000_000 + block)
+                    .unwrap()
             })
             .collect()
     }
@@ -815,7 +870,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(collections_index::POLYGON, true);
         let owner = chain_walk::test_owner(&pool, &ix, &IndexSettings::default()).await;
         Some((pool, owner))
     }
@@ -860,7 +915,9 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        let out = project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             out,
             Projected {
@@ -897,6 +954,103 @@ mod tests {
         );
     }
 
+    /// Whether `e`'s chain holds lock_not_available: a fence another writer
+    /// holds.
+    fn fence_held(e: &anyhow::Error) -> bool {
+        e.chain().any(|c| {
+            c.downcast_ref::<sqlx::Error>()
+                .and_then(|e| e.as_database_error())
+                .and_then(|d| d.code())
+                .is_some_and(|code| code == "55P03")
+        })
+    }
+
+    async fn matic_rows(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT contract_address::text FROM shop.collections WHERE network = 'matic' ORDER BY 1",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// The publication's projection writes a catalogue row on matic/137,
+    /// which claims the store-sale Issue fence without waiting: while another
+    /// writer holds it the projection fails at once and writes nothing; the
+    /// next one, from the same block, projects.
+    #[tokio::test]
+    async fn a_projection_retries_past_a_held_store_fence() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        let ownership = || async {
+            sqlx::query_as::<_, (bool, Option<i64>)>(
+                "SELECT owned_at IS NOT NULL, projected_through FROM shop.collection_projection WHERE network = 'matic'",
+            )
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        };
+        let before = (ownership().await, matic_rows(&pool).await);
+        assert_eq!(before.1, vec![MIRRORED_ONLY.to_string()]);
+        let mut held = pool.begin().await.unwrap();
+        sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let err = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap_err();
+        assert!(fence_held(&err), "{err:#}");
+        assert_eq!((ownership().await, matic_rows(&pool).await), before);
+        held.commit().await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        assert_eq!(marker(&pool).await, (true, Some(97_895_000)));
+        assert_eq!(matic_rows(&pool).await, vec![CREATED.to_string()]);
+    }
+
+    /// A hand-back deletes the network's catalogue rows, which claims the
+    /// store-sale Issue fence without waiting. Met by another holder, it runs
+    /// its whole transaction again: a holder that commits within its retries
+    /// lets it through; one that holds past them makes it fail, with the
+    /// rows and the ownership as they were.
+    #[tokio::test]
+    async fn a_hand_back_retries_past_a_held_store_fence() {
+        let Some((pool, owner)) = setup(true).await else {
+            return;
+        };
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
+        let claim = || async {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+                .execute(&mut *held)
+                .await
+                .unwrap();
+            held
+        };
+        // Held past every retry: the hand-back fails and changes nothing.
+        let held = claim().await;
+        let err = hand_back(&pool, NET).await.unwrap_err();
+        assert!(fence_held(&err), "{err:#}");
+        assert_eq!(marker(&pool).await, (true, Some(97_895_000)));
+        assert_eq!(matic_rows(&pool).await, vec![CREATED.to_string()]);
+        held.commit().await.unwrap();
+        // Released while it retries: the hand-back goes through.
+        let held = claim().await;
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            held.commit().await.unwrap();
+        };
+        let (handed, ()) = tokio::join!(hand_back(&pool, NET), release);
+        assert!(handed.unwrap());
+        assert_eq!(marker(&pool).await, (false, None));
+        assert!(matic_rows(&pool).await.is_empty());
+    }
+
     /// Once the index owns the network, a rebuild writes each item's
     /// on-chain content hash, the one its newest `AddItem` or `RescueItem`
     /// logged, so a minted item still reads as published unchanged.
@@ -905,12 +1059,14 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         let mut conn = pool.acquire().await.unwrap();
         invalidate(&mut conn, NET).await.unwrap();
         drop(conn);
         assert!(
-            project(&pool, &owner, NET, 97_895_000)
+            project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
                 .await
                 .unwrap()
                 .rebuilt
@@ -933,6 +1089,39 @@ mod tests {
         assert_eq!(written, logged);
     }
 
+    /// The walked chain dates the projected rows, not the network's mainnet
+    /// one: an Amoy fold writes chain 80002 and the testnet proof the walk
+    /// is, so a Sepolia node's catalogue reads what it published.
+    #[tokio::test]
+    async fn an_amoy_fold_projects_rows_the_sepolia_catalogue_reads() {
+        let Some((pool, _owner)) = setup(true).await else {
+            return;
+        };
+        let ix = CollectionsIndex::on(collections_index::AMOY, true);
+        let mut tx = pool.begin().await.unwrap();
+        chain_walk::ChainIndex::publish(&ix, &mut tx, 97_895_000)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let rows = |table: &'static str, chain: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM shop.{table} c WHERE {}",
+                    crate::market::catalogue::membership_sql("c", NET, chain)
+                )))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let amoy = NET.testnet_chain_id();
+        assert_eq!(rows("collections", amoy).await, 1);
+        assert_eq!(rows("items", amoy).await, 2);
+        assert_eq!(rows("collections", NET.chain_id()).await, 0);
+        assert_eq!(rows("items", NET.chain_id()).await, 0);
+    }
+
     /// Once the index owns the network, a mirror page for it is not
     /// written; another network's still is.
     #[tokio::test]
@@ -940,7 +1129,9 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         let before = catalogue(&pool).await;
         let page = [mirrors::collections::fixture(
             CREATED,
@@ -982,9 +1173,13 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        let first = project(&pool, &owner, NET, 97_751_000).await.unwrap();
+        let first = project(&pool, &owner, NET, NET.chain_id(), 97_751_000)
+            .await
+            .unwrap();
         assert!(first.rebuilt);
-        let second = project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let second = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             second,
             Projected {
@@ -1001,7 +1196,9 @@ mod tests {
         invalidate(&mut conn, NET).await.unwrap();
         drop(conn);
         assert_eq!(marker(&pool).await, (true, None));
-        let rebuilt = project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let rebuilt = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert!(rebuilt.rebuilt);
         assert_eq!(catalogue(&pool).await, resumed);
     }
@@ -1013,7 +1210,9 @@ mod tests {
         let Some((pool, owner)) = setup(false).await else {
             return;
         };
-        let out = project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!((out.collections, out.waiting), (0, 1));
         assert_eq!(catalogue(&pool).await, (vec![], vec![]));
         assert_eq!(
@@ -1030,14 +1229,18 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let out = project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             (out.collections, out.waiting),
             (0, 1),
             "a read not proven on the walked branch is not taken"
         );
         proven(&pool, &[seed()]).await;
-        let out = project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             (out.rebuilt, out.collections, out.replayed, out.waiting),
             (false, 1, 1, 0)
@@ -1075,7 +1278,7 @@ mod tests {
     }
 
     async fn rewind_to(pool: &PgPool, to: i64) {
-        let ix = CollectionsIndex::projecting(true);
+        let ix = CollectionsIndex::on(collections_index::POLYGON, true);
         let mut tx = pool.begin().await.unwrap();
         crate::market::chain_walk::ChainIndex::rewind(&ix, &mut tx, to)
             .await
@@ -1096,7 +1299,9 @@ mod tests {
             ..seed()
         };
         proven(&pool, &[read_after_approval]).await;
-        project(&pool, &owner, NET, 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert!(approved(&pool).await);
         // The branch past 97,720,000, the approval at 97,732,808 with it, is gone.
         rewind_to(&pool, 97_720_000).await;
@@ -1107,7 +1312,9 @@ mod tests {
             ..seed()
         };
         proven(&pool, &[new_branch]).await;
-        let out = project(&pool, &owner, NET, 97_721_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_721_000)
+            .await
+            .unwrap();
         assert!(out.rebuilt);
         assert!(
             !approved(&pool).await,
@@ -1180,7 +1387,9 @@ mod tests {
             .unwrap();
         let projecting = {
             let (pool, owner) = (pool.clone(), owner.clone());
-            tokio::spawn(async move { project(&pool, &owner, NET, 97_895_000).await })
+            tokio::spawn(
+                async move { project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await },
+            )
         };
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(

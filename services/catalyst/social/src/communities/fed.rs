@@ -72,10 +72,10 @@ use super::standing::{
 };
 use super::write_support::refusal_response;
 use super::{SharedState, State as CommunitiesState, validate};
-use crate::comms::limits::{RateLimitDecision, RateLimiter};
 use crate::fed::{FedError, Signed, TypedMessage};
 use crate::identity::{can_act_on_member, can_delete_post, can_like_post};
 use crate::jobs::{Jobs, PeriodicCfg};
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::{
     Address, AuthorityNotEstablished, CommunityId, CommunityPermission, CommunityRole,
     CommunityStanding,
@@ -99,13 +99,13 @@ const MAX_CHANGES: i64 = 5000;
 const SNAPSHOT_COMMUNITIES: i64 = 1000;
 const GC_CHUNK: i64 = 1000;
 
-/// The old `RateLimiter::new(60, 60 s)`, per signer, process-wide.
-static LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(60, Duration::from_secs(60)));
+/// Federation calls per signer: 60 a minute, one budget for the node.
+static LIMITER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.fed_calls", 60, Duration::from_secs(60)));
 
-/// Content uploads per signer.
-static CONTENT_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(30, Duration::from_secs(600)));
+/// Content uploads per signer, one budget for the node.
+static CONTENT_LIMITER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("social.fed_content", 30, Duration::from_secs(600)));
 
 fn ec(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
@@ -514,7 +514,7 @@ async fn preflight<T: TypedMessage + DeserializeOwned>(
             other => err_json(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
         }));
     }
-    if LIMITER.check(signer.as_str()) == RateLimitDecision::Deny {
+    if !LIMITER.allow(&ctx.state.pool, signer.as_str()).await {
         return Err(Box::new(err_json(
             StatusCode::TOO_MANY_REQUESTS,
             "rate limit exceeded",

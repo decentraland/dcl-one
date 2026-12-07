@@ -47,7 +47,6 @@ pub mod moderation_hooks;
 pub mod node_assets;
 pub mod opensea;
 pub mod places;
-pub mod rate;
 pub mod sanitize;
 pub mod schema_functions;
 pub mod validate;

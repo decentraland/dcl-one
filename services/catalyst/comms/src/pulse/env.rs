@@ -63,7 +63,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "AUTHORITATIVE_SERVER_ADDRESS",
-        "authoritative scene host wallet (catalyst secrets init writes one); Pulse alone accepts a comma-separated list here. Each listed wallet can exceed the parcel budget on authenticated listener handshakes and updates for encoded AoIs up to 4096 bytes; a malformed value fails startup",
+        "authoritative scene host wallet (catalyst secrets init writes one); Pulse alone accepts a comma-separated list here. Each listed wallet can exceed the parcel budget on authenticated listener handshakes and updates for encoded AoIs up to 4096 bytes. The same wallets are the only signers of scene-listener grants; a malformed value fails startup",
     ),
     (
         "PULSE_BANS_URL",
@@ -116,7 +116,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_SCENE_LISTENER_WALLETS",
-        "comma-separated wallets allowed to open a scene listener, in addition to AUTHORITATIVE_SERVER_ADDRESS; with neither set every listener handshake is refused",
+        "comma-separated wallets allowed to open a scene listener, in addition to AUTHORITATIVE_SERVER_ADDRESS; any other listener needs a grant signed by AUTHORITATIVE_SERVER_ADDRESS, and with neither set every listener handshake is refused",
     ),
     (
         "PULSE_IP_LIMITER_ENABLED",
@@ -561,7 +561,7 @@ fn listener_wallets_from(
     Ok(wallets)
 }
 
-/// The scene-listener allow-list `run_from_env` gives the server.
+/// The scene-listener allow-list, exempt hosts and grant signers `run_from_env` gives the server.
 pub(crate) fn apply_scene_listener_env(
     server: &mut PulseServer,
     env: &dyn Fn(&str) -> Option<String>,
@@ -575,6 +575,8 @@ pub(crate) fn apply_scene_listener_env(
         );
     }
     server.scene_listener_wallets = Some(listeners);
+    // the host key also signs scene-listener grants
+    server.scene_listener_grant_signers.clone_from(&hosts);
     server.authoritative_listener_wallets = hosts;
     Ok(())
 }
@@ -1287,6 +1289,31 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_authoritative_server_signs_listener_grants() {
+        let host = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+        let extra = "0x1111111111111111111111111111111111111111";
+        let signers = |pairs: Vec<(&'static str, &'static str)>| {
+            let mut srv = PulseServer::new();
+            apply_scene_listener_env(&mut srv, &|key| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            })
+            .unwrap();
+            srv.scene_listener_grant_signers
+        };
+        assert!(signers(vec![]).is_empty(), "no host, no grant");
+        assert_eq!(
+            signers(vec![
+                ("PULSE_SCENE_LISTENER_WALLETS", extra),
+                ("AUTHORITATIVE_SERVER_ADDRESS", host),
+            ]),
+            std::collections::HashSet::from([host.to_ascii_lowercase()])
+        );
     }
 
     #[test]

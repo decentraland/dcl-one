@@ -162,7 +162,7 @@ export function main(): void {
     }
     // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
-      setSpawnAreas(msg.areas);
+      setSpawnAreas(msg.areas, msg.shown);
       return;
     }
     if (msg.kind === 'set-broken-assets') {

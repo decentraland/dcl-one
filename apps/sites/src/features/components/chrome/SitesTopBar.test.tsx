@@ -155,6 +155,11 @@ describe("Sites native chrome integration", () => {
       fireEvent.click(screen.getByRole("button", { name: "Descubrir" }));
       expect(screen.getByRole("link", { name: "Eventos" }).getAttribute("aria-current")).toBe("page");
     });
+
+    it("should localize the creator documentation link under Create", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Crear" }));
+      expect(screen.getByRole("link", { name: "Documentación para creadores" }).getAttribute("href")).toBe("/docs/creator/");
+    });
   });
 
   describe("when the visitor is signed out", () => {
@@ -987,15 +992,32 @@ describe("when the notifications include a community event and a sale", () => {
     sale = screen.getByText("item_sold").closest("li")!;
   });
 
-  it("should show standalone artwork for the community event", () => {
+  it("should show the event's own image in the event entry", () => {
+    expect(event.querySelector("[data-event-entry]")?.getAttribute("data-event-entry")).toBe("web");
     expect(event.querySelectorAll("img")).toHaveLength(1);
-    expect(event.querySelector("img")?.getAttribute("src")).not.toBe("https://example.org/item.png");
+    expect(event.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
 
   it("should show a badged thumbnail for the sale", () => {
     expect(sale.querySelectorAll("img")).toHaveLength(2);
     expect(sale.querySelector("img")?.getAttribute("src")).toBe("https://example.org/item.png");
   });
+});
+
+describe("when an event notification's image is not served over HTTPS", () => {
+  it.each(["http://example.org/event.png", "javascript:alert(1)", "/event.png"])(
+    "should draw the calendar instead of %s",
+    async (image) => {
+      const fetchNotifications = vi.fn().mockResolvedValue({
+        notifications: [{ id: "e", type: "events_started", timestamp: Date.now(), metadata: { title: "Event", image } }],
+      });
+      render(<Host auth={{ ...baseAuth, signedIn: true, account: "0xa", fetchNotifications }} />);
+      fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+      const event = (await screen.findByText("Event")).closest("li")!;
+      expect(event.querySelector("[data-event-entry]")).not.toBeNull();
+      expect(event.querySelector("img")).toBeNull();
+    },
+  );
 });
 
 describe("when a background refresh of cached notifications fails", () => {

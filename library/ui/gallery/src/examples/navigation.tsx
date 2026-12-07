@@ -15,6 +15,8 @@ import {
   NavNotificationsButton,
   NavProfileButton,
   SearchBar,
+  SectionSubnav,
+  sectionField,
   ShopCart,
   Tabs,
   TabsBar,
@@ -303,6 +305,24 @@ function RouteTabsBarDemo({
   )
 }
 
+function SectionSubnavDemo({ washed }: { washed: boolean }) {
+  const [activeId, setActiveId] = useState('collections')
+  return (
+    <div className={`${layout.sectionField} ${sectionField}`} onClick={stay}>
+      <SectionSubnav pageField={false} washed={washed}>
+        <TabsBar
+          mode="navigation"
+          page="create"
+          label="Section tabs"
+          items={routeItems}
+          activeId={activeId}
+          onSelect={setActiveId}
+        />
+      </SectionSubnav>
+    </div>
+  )
+}
+
 const routeItems = [
   { id: 'overview', label: 'Overview', href: '#overview' },
   { id: 'collections', label: 'Collections', href: '#collections' },
@@ -551,6 +571,22 @@ export const navigationEntries: GalleryEntry[] = [
           />
         )
       }
+    ]
+  },
+  {
+    name: 'SectionSubnav',
+    group: 'Navigation',
+    summary:
+      "A section's sub nav under the Sites top bar, shared by the Shop and Create, over the section's violet field.",
+    components: ['SectionSubnav'],
+    examples: [
+      {
+        id: 'washed',
+        title: 'Washed, at rest',
+        note: 'The wash deepens once the page scrolls past 24px. On a page, pageField paints the field behind the whole layout.',
+        render: () => <SectionSubnavDemo washed />
+      },
+      { id: 'plain', title: 'Without the wash', render: () => <SectionSubnavDemo washed={false} /> }
     ]
   },
   {
@@ -806,8 +842,9 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'appearances',
-        title: 'The two appearances, on the second of four pages',
-        note: 'Press a dot to move the current page. The plain look is the one decentraland.org draws under its carousels.',
+        title:
+          'The default and plain appearances, and the yellow tone, on the second of four pages',
+        note: "Press a dot to move the current page. The plain look is the one decentraland.org draws under its carousels. The yellow tone is the Explorer loading screen's.",
         render: () => <PaginationDotsExample />
       }
     ]
@@ -836,6 +873,16 @@ function PaginationDotsExample() {
           current={page}
           onSelect={setPage}
           label="Plain pages"
+        />
+      </div>
+      <div className={layout.strip}>
+        <PaginationDots
+          appearance="lobby"
+          tone="yellow"
+          count={4}
+          current={page}
+          onSelect={setPage}
+          label="Yellow pages"
         />
       </div>
     </div>

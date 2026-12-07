@@ -132,6 +132,12 @@ pub struct LiveFailedDeploymentsStore {
     pool: PgPool,
 }
 
+pub struct FailureCounts {
+    pub total: u64,
+    pub undecided: u64,
+    pub waiting: u64,
+}
+
 impl LiveFailedDeploymentsStore {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -302,29 +308,21 @@ impl LiveFailedDeploymentsStore {
         Ok(count_u64(count))
     }
 
-    /// Records waiting for a verdict.
-    pub async fn count_undecided(&self) -> Result<u64, SyncError> {
-        let (count,): (i64,) = sqlx::query_as(
-            "SELECT count(*) FROM content.failed_deployments WHERE reason = 'Validation undecided'",
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
-        Ok(count_u64(count))
-    }
-
-    /// Records whose deadline is still ahead of `now_ms`: the backlog gauge of the cycle report.
-    /// An index-only range over `failed_deployments_due_idx`; it counts at-cap rows still inside
-    /// their last backoff too, since the cap lives in the heap.
-    pub async fn count_waiting(&self, now_ms: i64) -> Result<u64, SyncError> {
-        let (count,): (i64,) = sqlx::query_as(
-            "SELECT count(*) FROM content.failed_deployments WHERE next_retry_at > $1",
+    /// One statement samples all cycle counters from the same snapshot.
+    pub async fn cycle_counts(&self, now_ms: i64) -> Result<FailureCounts, SyncError> {
+        let (total, undecided, waiting): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE reason = 'Validation undecided'), \
+                    count(*) FILTER (WHERE next_retry_at > $1) FROM content.failed_deployments",
         )
         .bind(naive_utc(now_ms))
         .fetch_one(&self.pool)
         .await
         .map_err(|e| SyncError::Storage(e.to_string()))?;
-        Ok(count_u64(count))
+        Ok(FailureCounts {
+            total: count_u64(total),
+            undecided: count_u64(undecided),
+            waiting: count_u64(waiting),
+        })
     }
 
     /// Drops the entries that have burned through the retry cap, answering which ones actually

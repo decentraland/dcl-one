@@ -96,8 +96,8 @@ export type ShopCardProps = {
   selectTestId?: string
   selected?: boolean
   /**
-   * `shop` is the in-world Shop's card: one meta row, actions on hover or focus. `catalogue` is a web
-   * grid's: a long price wraps under the label, and on a touch screen the actions always show.
+   * `shop` is the in-world Shop's card, its actions on hover or focus. `catalogue` is a web grid's, whose
+   * actions a touch screen always shows. In both, a price too long to share the meta row wraps under the label.
    */
   variant?: 'shop' | 'catalogue'
   /** Renders the name as a heading of this level, so a grid of cards can be navigated by heading. */
@@ -243,12 +243,7 @@ export function ShopCard({
             <span className={styles.flapIcon}>{categoryIcon}</span>
           </span>
         )}
-        {discount != null && (
-          <span className={styles.discount}>
-            <span aria-hidden="true">🔥</span>
-            <span>{discount}</span>
-          </span>
-        )}
+        {discount != null && <ShopDiscountBadge label={discount} className={styles.discount} />}
       </span>
       <div className={styles.info}>
         {headingLevel ? (
@@ -334,6 +329,29 @@ function FlapGlyph() {
         d="M0 36.3979V44.4899C0.0196031 41.6005 1.17997 38.8328 3.23252 36.7844L29.7931 10.2773C29.8292 10.2412 29.8655 10.2055 29.9021 10.17L0 36.3979Z"
       />
     </svg>
+  )
+}
+
+/**
+ * The design system's discount-badge: a flame and a sale's cut, e.g. "-20%". `ShopCard` lays it over its
+ * thumbnail; `className` places it elsewhere, and `size="lg"` draws it 32px high, beside an item panel's rarity.
+ */
+export type ShopDiscountBadgeProps = {
+  /** The sale's cut, e.g. "-20%". */
+  label: string
+  /** `sm` (18px, a card's) or `lg` (32px, an item panel's). */
+  size?: 'sm' | 'lg'
+  className?: string
+}
+
+export function ShopDiscountBadge({ label, size = 'sm', className }: ShopDiscountBadgeProps) {
+  return (
+    <span className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge} data-size={size}>
+      <span className={styles.discountFlame} aria-hidden="true">
+        🔥
+      </span>
+      <span>{label}</span>
+    </span>
   )
 }
 

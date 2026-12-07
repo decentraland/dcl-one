@@ -253,7 +253,7 @@ pub fn index_for(indexer: &str, net: ChainNet) -> anyhow::Result<Box<dyn ChainIn
             chain_id: net.chain_id(),
         }),
         (chain_walk::INDEXER_COMMITTEE, ChainNet::Matic) => {
-            Box::new(super::committee_index::CommitteeIndex)
+            Box::new(super::committee_index::POLYGON)
         }
         (chain_walk::INDEXER_COLLECTIONS, ChainNet::Matic) => {
             Box::new(super::collections_index::CollectionsIndex::new())
@@ -262,7 +262,7 @@ pub fn index_for(indexer: &str, net: ChainNet) -> anyhow::Result<Box<dyn ChainIn
             Box::new(super::collections_v1::CollectionsV1Index::default())
         }
         (chain_walk::INDEXER_THIRD_PARTY_REGISTRY, ChainNet::Matic) => {
-            Box::new(super::third_party_registry::ThirdPartyRegistryIndex)
+            Box::new(super::third_party_registry::POLYGON)
         }
         (chain_walk::INDEXER_MANA, _) => {
             Box::new(super::mana_transfers::ManaTransfersIndex { net })

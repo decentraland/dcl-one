@@ -169,6 +169,16 @@ impl Config {
         }
     }
 
+    /// The chains the indexes walk, as [`index_chain_ids`] resolves them from
+    /// this node's `ETH_NETWORK` and chain-id settings.
+    pub fn index_chain_ids(&self) -> (i64, i64) {
+        index_chain_ids(
+            &self.node.eth_network,
+            self.marketplace.marketplace_index_chain_id_ethereum,
+            self.marketplace.marketplace_index_chain_id_matic,
+        )
+    }
+
     /// A mirror's `TRADE_RPC_URLS` is this node's own two endpoints,
     /// `1=<ETH_RPC_URL>,137=<RPC_ENDPOINT_POLYGON>`, derived once the secret
     /// files are read so an endpoint held in `RPC_ENDPOINT_POLYGON_FILE` still
@@ -638,19 +648,6 @@ impl Config {
         })
     }
 
-    /// The warning for escrow-lease opt-ins set apart: a node that accepts
-    /// a deploy wearing a leased item without listing that item in the
-    /// explorer backpack (or the reverse) shows its user two answers.
-    pub fn escrow_lease_flags_warning(&self) -> Option<String> {
-        let ownership = self.validator.content_escrow_lease_ownership_enabled;
-        let backpack = self.market_upstreams.explorer_escrow_grants_enabled;
-        (ownership != backpack).then(|| {
-            format!(
-                "CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED={ownership} but EXPLORER_ESCROW_GRANTS_ENABLED={backpack}: set both, or neither, so that leased items are both wearable and listed in the explorer backpack"
-            )
-        })
-    }
-
     /// How far CoinGecko's `source_updated_at` trails a poll (about 90 s
     /// measured on the 2026-09-25 review node), with margin.
     pub const PRICE_UPSTREAM_LAG_SECS: i64 = 120;
@@ -688,6 +685,25 @@ impl Config {
     pub fn commit_hash(&self) -> Option<String> {
         Self::non_empty(&self.node.commit_hash)
             .or_else(|| option_env!("CATALYST_COMMIT_HASH").map(str::to_string))
+    }
+
+    /// A single Serve process may use local messaging if its configured roles allow it.
+    pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        if Self::non_empty(&self.worlds.nats_url).is_none() {
+            anyhow::ensure!(
+                Self::non_empty(&self.worlds.archipelago_control_v4_audience).is_none(),
+                "ARCHIPELAGO_CONTROL_V4_AUDIENCE requires NATS_URL"
+            );
+            anyhow::ensure!(
+                !self.node.comms_cleanup_standby,
+                "COMMS_CLEANUP_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                self.worlds.serve_standalone,
+                "catalyst serve requires NATS_URL. For a single brokerless process, set SERVE_STANDALONE=true"
+            );
+        }
+        Ok(())
     }
 
     /// An optional secret or token as the old binaries read them: blank is unset.
@@ -822,6 +838,21 @@ impl Config {
     }
 }
 
+/// The chains the indexes walk, Ethereum then Polygon: the explicit
+/// `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and `MARKETPLACE_INDEX_CHAIN_ID_MATIC`,
+/// each falling back to the pair `eth_network` names (mainnet's for a network
+/// it does not name). Every reader of those settings, the server and the
+/// operator commands alike, resolves them here.
+pub fn index_chain_ids(eth_network: &str, ethereum: Option<i64>, matic: Option<i64>) -> (i64, i64) {
+    let (default_ethereum, default_matic) = ChainPair::from_eth_network(eth_network)
+        .unwrap_or(ChainPair::Mainnet)
+        .chain_ids();
+    (
+        ethereum.unwrap_or(default_ethereum),
+        matic.unwrap_or(default_matic),
+    )
+}
+
 fn on_a_wide_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -840,6 +871,33 @@ mod tests {
     }
 
     #[test]
+    fn standalone_requires_an_explicit_boolean_or_the_bare_flag() {
+        let database = ("DATABASE_URL", "postgres:///catalyst");
+        let with_env = |value| Config::parse_env_for_tests([database, ("SERVE_STANDALONE", value)]);
+        assert!(
+            !Config::parse_env_for_tests([database])
+                .unwrap()
+                .worlds
+                .serve_standalone
+        );
+        assert!(with_env("true").unwrap().worlds.serve_standalone);
+        assert!(!with_env("false").unwrap().worlds.serve_standalone);
+        for invalid in ["", "1", "TRUE", "typo"] {
+            assert!(with_env(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(
+            parse(&[
+                "x",
+                "--database-url=postgres:///catalyst",
+                "--serve-standalone"
+            ])
+            .unwrap()
+            .worlds
+            .serve_standalone
+        );
+    }
+
+    #[test]
     fn wert_sign_requests_per_minute_defaults_to_ten_and_must_be_positive() {
         let vars = [("DATABASE_URL", "postgres:///catalyst")];
         let default = Config::parse_env_for_tests(vars).unwrap();
@@ -854,6 +912,40 @@ mod tests {
         );
         for bad in ["0", "-1", "invalid", "4294967296"] {
             assert!(with_limit(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn relay_rate_limit_defaults_to_thirty_a_minute_and_must_be_positive() {
+        let vars = [("DATABASE_URL", "postgres:///catalyst")];
+        let default = Config::parse_env_for_tests(vars).unwrap();
+        assert_eq!(
+            (
+                default.economy.rate_limit_max_requests.get(),
+                default.economy.rate_limit_window_ms.get()
+            ),
+            (30, 60_000)
+        );
+        let configured = Config::parse_env_for_tests([
+            vars[0],
+            ("RATE_LIMIT_MAX_REQUESTS", "5"),
+            ("RATE_LIMIT_WINDOW_MS", "1500"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                configured.economy.rate_limit_max_requests.get(),
+                configured.economy.rate_limit_window_ms.get()
+            ),
+            (5, 1_500)
+        );
+        for name in ["RATE_LIMIT_MAX_REQUESTS", "RATE_LIMIT_WINDOW_MS"] {
+            for bad in ["0", "-1", "invalid", "1.5"] {
+                assert!(
+                    Config::parse_env_for_tests([vars[0], (name, bad)]).is_err(),
+                    "{name}={bad}"
+                );
+            }
         }
     }
 
@@ -1090,31 +1182,6 @@ mod tests {
             .price_staleness_warning()
             .expect("300 s is one poll interval");
         assert!(warning.contains("at least 420"), "{warning}");
-    }
-
-    #[test]
-    fn escrow_lease_opt_ins_set_apart_warn() {
-        let with = |flags: &[&str]| {
-            let mut args = vec!["catalyst", "--database-url", "postgres://x/y"];
-            args.extend_from_slice(flags);
-            parse(&args).unwrap().escrow_lease_flags_warning()
-        };
-        assert!(with(&[]).is_none());
-        let both = [
-            "--content-escrow-lease-ownership-enabled",
-            "true",
-            "--explorer-escrow-grants-enabled",
-            "true",
-        ];
-        assert!(with(&both).is_none());
-        for one in [&both[..2], &both[2..]] {
-            let warning = with(one).expect("one opt-in without the other");
-            assert!(
-                warning.contains("CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED")
-                    && warning.contains("EXPLORER_ESCROW_GRANTS_ENABLED"),
-                "{warning}"
-            );
-        }
     }
 
     #[test]

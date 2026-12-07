@@ -86,6 +86,17 @@ describe('the browser’s Invites & Requests', () => {
     expect(vi.mocked(c.loadInvites)).toHaveBeenCalledTimes(1)
   })
 
+  it('focuses Reject before Accept on an invitation card', async () => {
+    renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
+    await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))
+    screen.getByRole('button', { name: 'Open community: Invited' }).focus()
+
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Reject invite' })).toHaveFocus()
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Accept invite' })).toHaveFocus()
+  })
+
   it('accepts an invite, and rejects one only after asking', async () => {
     const c = renderPage({ invites: invites({ invites: [community({ id: 'c3', name: 'Invited', pendingInviteId: 'i3' })] }) })
     await userEvent.click(screen.getByRole('button', { name: /Invites & Requests/ }))

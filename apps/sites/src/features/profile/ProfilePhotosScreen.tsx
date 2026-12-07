@@ -11,7 +11,7 @@ import {
   type CollectiblesState,
   EmptyMessage,
   PhotoViewer,
-  PhotoTile,
+  Photo,
   PrivatePhotosNotice,
   GeneralGallery,
   GeneralImage,
@@ -222,10 +222,11 @@ export function ProfilePhotosScreen({ profile, own, tabs, onTab }: ProfilePhotos
       count: filtered ? photoCount(shown.length) : countLabel(shown.length, catalogueTotal(data)),
       children: shown.map((photo) => (
         <CollectiblesItem key={photo.id}>
-          <PhotoTile
-            image={photo.thumbnailUrl}
+          <Photo
+            src={photo.thumbnailUrl}
             label={photoLabel(photo)}
-            isPrivate={signed && !photo.isPublic}
+            loading="lazy"
+            privateLabel={signed && !photo.isPublic ? "private" : undefined}
             onOpen={() => setOpen(photo.id, { push: true })}
           />
         </CollectiblesItem>

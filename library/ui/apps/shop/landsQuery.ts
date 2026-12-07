@@ -1,0 +1,70 @@
+// The in-world Shop's Lands: the LAND on sale (parcels and estates), as the web Shop's LAND browse lists it
+// (shop/land/api, recently listed first), a page at a time. Each is bought on its page on the web Shop, in MANA.
+
+import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
+import { DEFAULT_LAND_FILTERS, fetchLandNfts, LAND_PAGE_SIZE, landData } from '@shop/land/api'
+import { parseManaWei, type ManaWei } from '@shop/model/money'
+import { shopClient } from '@shop-host'
+import { nodeMapImage } from '../../../web-core/thumbnail'
+
+/** A LAND on sale, as a Lands card shows it. */
+export interface ShopLand {
+  /** Its contract and token id, which also key its card. */
+  contract: string
+  tokenId: string
+  /** "Parcel x,y", or the estate's name (its size where it has none). */
+  name: string
+  /** Its map picture (the node's mirror of it where there is one), when the index has one. */
+  image: string | null
+  owner: string
+  /** Its open order's price, in MANA wei. */
+  priceWei: ManaWei | null
+  network: 'ethereum' | 'polygon'
+}
+
+/** The key every page of Lands is cached under. */
+export const LANDS_KEY = ['shop', 'lands'] as const
+
+const landQueries = {
+  /** A page of the LAND on sale, most recently listed first. */
+  page: (page: number) =>
+    queryOptions({
+      queryKey: [...LANDS_KEY, page] as const,
+      queryFn: async ({ signal }): Promise<{ lands: ShopLand[]; total: number }> => {
+        const { results, total } = await fetchLandNfts(
+          { ...DEFAULT_LAND_FILTERS, page: page + 1 },
+          { client: shopClient(), signal }
+        )
+        const lands = results.flatMap((r): ShopLand[] => {
+          const d = landData(r)
+          if (d.kind !== 'parcel' && d.kind !== 'estate') return []
+          return [
+            {
+              contract: r.nft.contractAddress.toLowerCase(),
+              tokenId: r.nft.tokenId,
+              name: d.kind === 'parcel' ? `Parcel ${d.x},${d.y}` : r.nft.name.trim() || estateBySize(d.size),
+              // Through the serving node's map mirror where it has one, as the web Shop's LAND cards draw it.
+              image: nodeMapImage(r.nft.image) ?? null,
+              owner: r.nft.owner,
+              priceWei: r.order?.status === 'open' ? parseManaWei(r.order.price) : null,
+              network: r.nft.network === 'MATIC' ? 'polygon' : 'ethereum'
+            }
+          ]
+        })
+        return { lands, total }
+      },
+      staleTime: 60_000
+    })
+}
+
+/** An unnamed estate's title, by its size: the web card has its coordinates badge to fall back on, the in-world card none. */
+const estateBySize = (size: number): string => (size >= 1 ? `Estate (${size} ${size === 1 ? 'parcel' : 'parcels'})` : 'Estate')
+
+/** How many pages `total` LAND take (one when there are none). */
+export const landPageCount = (total: number): number =>
+  Math.max(1, Math.ceil(total / LAND_PAGE_SIZE))
+
+/** A page of Lands, read while `enabled`; a new page keeps the last on screen, dimmed, until it answers. */
+export function useLands(page: number, enabled: boolean) {
+  return useQuery({ ...landQueries.page(page), enabled, placeholderData: keepPreviousData })
+}

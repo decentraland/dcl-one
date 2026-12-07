@@ -209,3 +209,24 @@ tests:
       - expr: 'ALERTS{alertname="CatalystIndexUnpublished"}'
         eval_time: 38m
         exp_samples: []
+
+  - name: the item offers' revisit thresholds
+    interval: 1m
+    input_series:
+      - series: 'catalyst_shop_item_offer_heap_pages{job="catalyst-index",instance="worker"}'
+        values: '2000x20 2001x30'
+      - series: 'catalyst_shop_item_offer_nft_offers{job="catalyst-index",instance="worker"}'
+        values: '16x20 17x20 3x10'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname=~"CatalystItemOffer.+"}'
+        eval_time: 20m
+        exp_samples: []
+      - expr: 'sum by (alertname, team) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 37m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge",team="operators"}', value: 1}
+          - {labels: '{alertname="CatalystItemOfferNftOffersHigh",team="operators"}', value: 1}
+      - expr: 'sum by (alertname) (ALERTS{alertname=~"CatalystItemOffer.+",alertstate="firing"})'
+        eval_time: 45m
+        exp_samples:
+          - {labels: '{alertname="CatalystItemOfferHeapLarge"}', value: 1}

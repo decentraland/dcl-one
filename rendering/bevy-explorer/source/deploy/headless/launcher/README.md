@@ -42,8 +42,8 @@ spawn(resolveBinary(), ['--orchestrated'], { stdio: ['pipe', 'pipe', 'inherit'] 
 
 ## How the binary is delivered
 
-The engine ships as four platform packages (`darwin-arm64`, `darwin-x64`, `linux-x64`,
-`win32-x64`) listed under `optionalDependencies`; your package manager installs only the one
+The engine ships as five platform packages (`darwin-arm64`, `darwin-x64`, `linux-arm64`,
+`linux-x64`, `win32-x64`) listed under `optionalDependencies`; your package manager installs only the one
 matching your machine. Each contains two files that **must stay in the same directory** —
 the engine execs its scene-runtime sidecar from its own location.
 
@@ -61,3 +61,7 @@ The engine links the graphics/audio stack even when running headless:
 ```bash
 sudo apt install libasound2 libudev1 libgl1 libx11-6 libxext6
 ```
+
+On Ubuntu 24.04 and later the ALSA package is `libasound2t64`. Both Linux engines are built on
+Ubuntu 22.04 and need glibc 2.35. A `linux-arm64` package is published only for builds whose
+ARM64 lane passed; a release without it exits with code `78` on that platform.

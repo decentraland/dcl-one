@@ -2,10 +2,12 @@
 // the new ones its poll pushes (`notificationsNew`). Title/body/image come from `summary.ts`.
 // Mark-all-read clears the badge and persists through the bridge's signed PUT.
 
+import { EventEntry, eventEntryBadge } from '@dcl/one-ui'
 import { ControlButton } from '../../design'
 import type { AppNotification } from '@explorer-core/engine/protocol'
-import type { ChatState, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
-import { ago, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
+import type { OpenExternalUrl } from '../gallery/reelActions'
+import { ago, banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationsPanel.module.css'
 
 // The kind badge on the thumbnail's corner, marking each notification: a
@@ -33,9 +35,27 @@ function KindBadge({ type }: { type: string }): React.JSX.Element {
   )
 }
 
-function NotificationRow({ n, friends, voiceChat, chat }: { n: AppNotification; friends?: FriendsState; voiceChat?: VoiceChatSession; chat?: ChatState }): React.JSX.Element {
+function NotificationRow({
+  n,
+  friends,
+  voiceChat,
+  chat,
+  platformBan,
+  openExternalUrl
+}: {
+  n: AppNotification
+  friends?: FriendsState
+  voiceChat?: VoiceChatSession
+  chat?: ChatState
+  platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
+  openExternalUrl?: OpenExternalUrl
+}): React.JSX.Element {
   const { title, body, image, fitImage } = summarize(n)
-  const onOpen = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
+  const eventBadge = eventEntryBadge(n.type)
+  if (eventBadge) {
+    return <EventEntry variant="explorer" badge={eventBadge} title={title} description={body} time={ago(n.timestamp)} image={image} unread={!n.read} />
+  }
+  const onOpen = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n) ?? banTarget(n, platformBan, openExternalUrl)
   return (
     <div
       className={`${styles.row} ${onOpen ? styles.clickable : ''}`.trim()}
@@ -63,6 +83,8 @@ export function NotificationsPanel({
   friends,
   voiceChat,
   chat,
+  platformBan,
+  openExternalUrl,
   anchor = 'rail'
 }: {
   notifications: NotificationsState
@@ -74,6 +96,10 @@ export function NotificationsPanel({
   voiceChat?: VoiceChatSession
   /** A stream notification opens the community's chat. */
   chat?: ChatState
+  /** Makes a platform ban notification check the ban again. */
+  platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
+  /** Opens a ban warning's Support page in the system browser on native. */
+  openExternalUrl?: OpenExternalUrl
 }): React.JSX.Element | null {
   if (!notifications.open) return null
   return (
@@ -93,7 +119,7 @@ export function NotificationsPanel({
         {notifications.list.length === 0 ? (
           <div className={styles.empty}>You’re all caught up.</div>
         ) : (
-          notifications.list.map((n) => <NotificationRow key={n.id} n={n} friends={friends} voiceChat={voiceChat} chat={chat} />)
+          notifications.list.map((n) => <NotificationRow key={n.id} n={n} friends={friends} voiceChat={voiceChat} chat={chat} platformBan={platformBan} openExternalUrl={openExternalUrl} />)
         )}
       </div>
     </div>

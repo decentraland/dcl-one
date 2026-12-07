@@ -436,11 +436,14 @@ type CreationCardItem = {
     | { kind: 'credits'; credits: string }
     | { kind: 'mana'; mana: string }
     | { kind: 'creditsUnavailable' | 'none' }
+    /** Off its primary sale, with its resales unknown: no price and no claim about whether it is for sale. */
+    | { kind: 'resalesUnknown' }
   traits: { category?: string; bodyShapes: readonly string[]; isSmart: boolean }
 }
 
 function creationPrice(item: CreationCardItem) {
   const payment = item.payment
+  if (payment.kind === 'resalesUnknown') return undefined
   if (payment.kind === 'credits') return <ShopCardPrice kind="credits" amount={payment.credits} />
   if (payment.kind === 'mana')
     return <ShopCardPrice kind="mana" amount={payment.mana} network={item.network} />
@@ -455,7 +458,7 @@ function creationPrice(item: CreationCardItem) {
 
 /**
  * A catalogue item as the public ShopCard: its price by the Shop's rule and, unless `actions` is
- * off, Buy when it is for sale or View in Shop when it is not.
+ * off, Buy when it is for sale, or View in Shop when it is not or its resales are unknown.
  */
 export function CreationCard({
   item,
@@ -486,7 +489,8 @@ export function CreationCard({
       variant="catalogue"
       headingLevel={3}
       actions={
-        !actions ? undefined : item.payment.kind !== 'none' ? (
+        !actions ? undefined : item.payment.kind !== 'none' &&
+          item.payment.kind !== 'resalesUnknown' ? (
           <Button href={href} onClick={onNavigate} size="md" aria-label={`Buy ${item.name}`}>
             Buy
           </Button>

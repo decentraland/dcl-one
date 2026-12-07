@@ -381,7 +381,7 @@ describe("the creators and collection pickers", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
-        String(input).includes("/lambdas/profiles")
+        String(input).includes("/shop-api/v1/profiles/faces")
           ? new Response(JSON.stringify([{ avatars: [{ ethAddress: CREATOR, userId: CREATOR, name: "Nacho", hasClaimedName: true, avatar: {} }] }]), { status: 200, headers: { "content-type": "application/json" } })
           : new Response("{}", { status: 200 }),
       ),
@@ -402,7 +402,7 @@ describe("the creators and collection pickers", () => {
     items("/shop/items", { client });
     await screen.findAllByTestId("card");
     fireEvent.focus(screen.getByRole("combobox", { name: "Creators" }));
-    // /lambdas/profiles answers nothing here: the name can only come from the ranking.
+    // /shop-api/v1/profiles/faces answers nothing here: the name can only come from the ranking.
     expect(await screen.findByRole("option", { name: "Nacho" })).toBeTruthy();
   });
 

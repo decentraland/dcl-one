@@ -248,8 +248,8 @@ impl ItemsComponent {
         &self,
         wallet: &Wallet,
     ) -> Result<Vec<CollectionListingOut>, ApiError> {
-        let mut conn = self.pool.acquire().await?;
-        let view = chain_state::for_read(&mut conn, &self.clock, self.network.chain_id).await?;
+        let (mut tx, view) =
+            chain_state::read_catalogue(&self.pool, &self.clock, self.network.chain_id).await?;
         let rows = sqlx::query_as::<_, CollectionListingRow>(sqlx::AssertSqlSafe(format!(
             "{} WHERE ((c.eth_address = $1 AND c.third_party_id IS NULL) OR c.third_party_id = ANY($2)) \
              AND {} ORDER BY c.updated_at DESC LIMIT $3",
@@ -259,8 +259,9 @@ impl ItemsComponent {
         .bind(wallet.address())
         .bind(wallet.provider_ids())
         .bind(DRAFTS_CAP)
-        .fetch_all(&mut *conn)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(listing_out(&rows))
     }
 
@@ -269,9 +270,9 @@ impl ItemsComponent {
     /// collections it owns (`collections_owner_idx`) and of the providers it
     /// manages.
     pub async fn item_drafts(&self, wallet: &Wallet) -> Result<Vec<Value>, ApiError> {
-        let mut conn = self.pool.acquire().await?;
-        let view = chain_state::for_read(&mut conn, &self.clock, self.network.chain_id).await?;
-        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let (mut tx, view) =
+            chain_state::read_catalogue(&self.pool, &self.clock, self.network.chain_id).await?;
+        let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "{ITEM_DRAFT_LISTING} WHERE NOT is_published AND {} \
              AND ((collection_id IS NULL AND eth_address = $1) OR collection_id IN (SELECT c.id \
                FROM builder.collections c WHERE (c.eth_address = $1 AND c.third_party_id IS NULL) \
@@ -281,8 +282,10 @@ impl ItemsComponent {
         .bind(wallet.address())
         .bind(wallet.provider_ids())
         .bind(DRAFTS_CAP)
-        .fetch_all(&mut *conn)
-        .await?)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows)
     }
 
     #[cfg(test)]

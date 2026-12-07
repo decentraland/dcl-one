@@ -96,7 +96,7 @@ pub async fn put_content(
         }
         Err(e) => return db_err(e),
     }
-    if CONTENT_LIMITER.check(signer.as_str()) == RateLimitDecision::Deny {
+    if !CONTENT_LIMITER.allow(&state.pool, signer.as_str()).await {
         return err_json(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
     }
     let (hash, size) = (content_hash(&body), body.len());

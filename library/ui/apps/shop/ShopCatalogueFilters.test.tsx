@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBrowseLayout } from './ShopBrowseLayout'
+import { ShopCatalogueFilters } from './ShopCatalogueFilters'
 import { ShopCategoryFilter as CategoryFilter } from './ShopCategoryFilter'
 
 function filter(category: string) {
@@ -71,5 +72,43 @@ describe('ShopBrowseLayout on a phone', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('ShopCatalogueFilters price slider', () => {
+  const noop = () => {}
+  const filters = (priceMin: string, priceMax: string, onPriceMin: (value: string) => void, onPriceMax: (value: string) => void) => (
+    <ShopCatalogueFilters
+      category="all"
+      subCategory={null}
+      onCategory={noop}
+      onSub={noop}
+      priceMin={priceMin}
+      priceMax={priceMax}
+      onPriceMin={onPriceMin}
+      onPriceMax={onPriceMax}
+      rarities={[]}
+      onToggleRarity={noop}
+      status="all"
+      onStatus={noop}
+      smart={false}
+      onSmart={noop}
+    />
+  )
+
+  describe('when a handle is pulled past a typed bound that falls between two steps', () => {
+    it.each([
+      ['the minimum, up to a typed maximum', '', '11100', 'Minimum price slider', '180', '11100'],
+      ['the minimum, up to a small typed maximum', '', '14', 'Minimum price slider', '180', '14'],
+      ['the maximum, down to a typed minimum', '16', '', 'Maximum price slider', '0', '16']
+    ] as const)('should commit %s exactly, not the nearest step', (_, priceMin, priceMax, slider, position, committed) => {
+      const onBound = vi.fn()
+      const minimum = slider.startsWith('Minimum')
+      render(filters(priceMin, priceMax, minimum ? onBound : noop, minimum ? noop : onBound))
+      const handle = screen.getByRole('slider', { name: slider })
+      fireEvent.change(handle, { target: { value: position } })
+      fireEvent.pointerUp(handle)
+      expect(onBound).toHaveBeenLastCalledWith(committed)
+    })
   })
 })

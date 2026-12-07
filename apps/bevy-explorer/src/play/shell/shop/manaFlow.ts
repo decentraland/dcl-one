@@ -120,7 +120,8 @@ export interface ManaFlow {
   showPending(op: Operation): void
   /** One look at an unsettled purchase paid in MANA: true once it settled. */
   checkMana(op: Operation & { buyer: string }, record: ManaAttemptRecord): Promise<boolean>
-  readManaInTime(buyer: string): Promise<bigint | null>
+  /** The buyer's MANA on `chainId` (by default the chain the page settles on), or null when it can't be read in time. */
+  readManaInTime(buyer: string, chainId?: number): Promise<bigint | null>
   quoteMana(
     cartLines: CartLine[],
     offers: Record<string, PurchaseOffer | null | undefined>,
@@ -267,10 +268,13 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     return false
   }
 
-  /** The buyer's MANA on the chain the page settles on, or null when it can't be read in time: then MANA isn't offered. */
-  const readManaInTime = (buyer: string): Promise<bigint | null> =>
+  /**
+   * The buyer's MANA on `chainId` (by default the chain the page settles on), or null when it can't be read in time:
+   * then MANA isn't offered, or the header shows none.
+   */
+  const readManaInTime = (buyer: string, chainId: number = settlementChainId()): Promise<bigint | null> =>
     deadline(
-      Promise.resolve().then(() => svc.manaBalance(buyer, settlementChainId())),
+      Promise.resolve().then(() => svc.manaBalance(buyer, chainId)),
       MANA_BALANCE_TIMEOUT_MS,
       'The MANA balance read'
     ).catch(() => null)

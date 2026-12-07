@@ -497,8 +497,7 @@ impl CoreState {
             .collect()
     }
 
-    /// Queues an access-log row for the batched drain (failures were only
-    /// ever logged).
+    /// Queues a best-effort access-log row for the batched drain.
     pub fn record_access(&self, world: &str, address: &str, action: &'static str, room: &str) {
         let entry = store::AccessLogEntry {
             world_name: world.to_lowercase(),
@@ -507,6 +506,7 @@ impl CoreState {
             room: room.to_string(),
         };
         if self.access_log_tx.send(entry).is_err() {
+            metrics::access_log_rows_dropped("queue_closed", 1);
             tracing::warn!("world access log drain is gone; row dropped");
         }
     }
@@ -523,8 +523,16 @@ impl CoreState {
                 }
             }
         }
-        store::insert_access_log(&self.pool, &batch).await?;
+        self.persist_access_log(&batch).await?;
         Ok(batch.len())
+    }
+
+    async fn persist_access_log(&self, batch: &[store::AccessLogEntry]) -> Result<(), sqlx::Error> {
+        store::insert_access_log(&self.pool, batch)
+            .await
+            .inspect_err(|_| {
+                metrics::access_log_rows_dropped("insert_error", batch.len());
+            })
     }
 
     /// The `worlds-access-log` job: drains the queue into `world_access_log`
@@ -600,6 +608,10 @@ impl CoreState {
         tokio::spawn(async move {
             catalyst_storage::upload_spool::sweep_stale(&spool_root, stale_after).await;
         });
+        self.spawn_access_log(jobs);
+    }
+
+    fn spawn_access_log(self: &Arc<Self>, jobs: &Jobs) {
         let Some(mut rx) = self.access_log_rx.lock().take() else {
             return;
         };
@@ -608,23 +620,20 @@ impl CoreState {
             let mut batch = Vec::with_capacity(ACCESS_LOG_BATCH);
             loop {
                 let received = tokio::select! {
-                    n = rx.recv_many(&mut batch, ACCESS_LOG_BATCH) => n,
-                    _ = ctx.cancel.cancelled() => {
-                        while let Ok(entry) = rx.try_recv() {
-                            batch.push(entry);
-                        }
-                        0
+                    biased;
+                    _ = ctx.cancel.cancelled(), if !rx.is_closed() => {
+                        rx.close();
+                        continue;
                     }
+                    n = rx.recv_many(&mut batch, ACCESS_LOG_BATCH) => n,
                 };
-                if !batch.is_empty()
-                    && let Err(e) = store::insert_access_log(&state.pool, &batch).await
-                {
-                    tracing::warn!(error = %e, rows = batch.len(), "failed to persist world access log rows");
-                }
-                batch.clear();
                 if received == 0 {
                     return Ok(());
                 }
+                if let Err(e) = state.persist_access_log(&batch).await {
+                    tracing::warn!(error = %e, rows = batch.len(), "failed to persist world access log rows");
+                }
+                batch.clear();
             }
         });
     }

@@ -345,6 +345,12 @@ impl IpfsIo {
         let mut no_cache = false;
         let client = &self.client;
         let request = client.get(&remote);
+        #[cfg(target_arch = "wasm32")]
+        let request = if skips_browser_cache(cache_key.as_ref()) {
+            request.fetch_cache_reload()
+        } else {
+            request
+        };
 
         let request = ipfs_io_read_state.send_failure(request.build().map_err(|e| {
             AssetReaderError::Io(Arc::new(std::io::Error::other(format!("[{token:?}]: {e}"))))
@@ -651,6 +657,23 @@ impl RequestMetrics {
         measurement.completed = true;
         result
     }
+}
+
+/// A stopgap for a defect of the profile image host, to remove once that host is fixed
+/// (decentraland/dcl-one#3483): whether the browser's own cache is left out of a download (the
+/// request is sent with the `reload` cache mode).
+///
+/// `profile-images.decentraland.org` redirects a face to a bucket that sends its CORS headers
+/// only to a request with an `Origin`, and `Vary: Origin` on no other answer. The page shows the
+/// player's own face in an `<img>`, a request without an `Origin`, so the browser holds a copy
+/// without the headers and answers the engine's request with it: that request fails. The browser
+/// is right to reuse the copy; the server owes the `Vary`.
+///
+/// Only a url download is sent this way. One named by a content hash, and one with no cache key
+/// (preview content, an inline entity's files), keep the browser's cache.
+#[cfg(any(target_arch = "wasm32", test))]
+fn skips_browser_cache(cache_key: Option<&CacheKey>) -> bool {
+    matches!(cache_key, Some(CacheKey::Url(_)))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

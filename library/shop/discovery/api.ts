@@ -321,6 +321,14 @@ export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<Cata
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
 }
 
+/**
+ * These items as the catalogue lists them, in this order, with the sale each one's creator is running on its listing
+ * (`withRunningSales`): the prices a grid of chosen items (the in-world Shop's favourites) shows, as its catalogue does.
+ */
+export async function fetchCatalogByIdsWithSales(ids: string[], opts: Opts): Promise<CatalogItem[]> {
+  return withRunningSales(await fetchCatalogByIds(ids, opts), {}, opts);
+}
+
 export type CatalogItemsFilters = {
   first?: number;
   skip?: number;

@@ -11,6 +11,7 @@
  * decentraland.org's event detail and place card (SceneJumpInModal). */
 @layer dcl.components {
   .root {
+    composes: nativeWeb from '../ScrollThumb/ScrollThumb.module.css';
     position: fixed;
     inset: 0;
     box-sizing: border-box;

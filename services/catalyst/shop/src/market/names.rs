@@ -163,14 +163,19 @@ pub(crate) async fn check(
 /// now (unix ms): minted spelling, the price of the token's open, unexpired
 /// legacy order when its seller still holds it, and the subgraph's order key
 /// (by NFT id, `<contract>-<token id>` as text). One statement for
-/// [`owned_on`], [`owned_of_on`] and [`read_owned_names_of`].
+/// [`owned_on`], [`owned_of_on`] and [`read_owned_names_of`]. It states
+/// `nft_owner_items_idx`'s predicate (`transferred_block >= 0`, which every
+/// row meets: the fold writes a block number), so each owner is probed by
+/// `(owner, 'ethereum', registrar)` on that index rather than through all its
+/// tokens on `nft_owner_idx`.
 const OWNED_NAMES_SQL: &str = "\
 SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
        o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
 FROM shop.nft n \
 LEFT JOIN shop.nft_order o ON o.network = n.network AND o.contract_address = n.contract_address \
     AND o.token_id = n.token_id AND o.status = 'open' AND o.expires_at > $3 AND o.seller = n.owner \
-WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.ens_subdomain IS NOT NULL";
+WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.transferred_block >= 0 \
+  AND n.ens_subdomain IS NOT NULL";
 
 fn owned_name(r: &PgRow) -> Option<OwnedName> {
     Some(OwnedName {
@@ -531,6 +536,96 @@ mod tests {
         publish(&db.pool, &[ChainNet::Ethereum], false, Duration::ZERO).await;
         let names = IndexNames::new(db.pool.clone());
         Some((db, names))
+    }
+
+    /// The statement before it stated `nft_owner_items_idx`'s predicate.
+    const OLD_OWNED_NAMES_SQL: &str = "\
+SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
+       o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
+FROM shop.nft n \
+LEFT JOIN shop.nft_order o ON o.network = n.network AND o.contract_address = n.contract_address \
+    AND o.token_id = n.token_id AND o.status = 'open' AND o.expires_at > $3 AND o.seller = n.owner \
+WHERE n.owner = ANY($1) AND n.network = 'ethereum' AND n.contract_address = $2 AND n.ens_subdomain IS NOT NULL";
+
+    /// With 20,000 NAMEs over 4,000 owners who also hold other tokens, the
+    /// many-owners NAME read of 100 owners probes `nft_owner_items_idx` by
+    /// owner, Ethereum and the registrar, and answers what the statement
+    /// without its predicate answered.
+    #[tokio::test]
+    async fn the_names_read_probes_the_owner_items_index() {
+        let Some(db) = OwnDb::create("namesplan").await else {
+            return;
+        };
+        let pool = &db.pool;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO shop.nft (network, contract_address, token_id, owner, item_id, minted_block, minted_at, \
+                 transferred_block, transferred_log, transferred_at) \
+             SELECT 'matic', '0x00000000000000000000000000000000000000c1', g, '0x' || lpad(to_hex(g % 4000), 40, '0'), g % 3, \
+                 1, 0, g, 0, 0 FROM generate_series(1, 40000) g; \
+             INSERT INTO shop.nft (network, contract_address, token_id, owner, ens_subdomain, minted_block, minted_at, \
+                 transferred_block, transferred_log, transferred_at) \
+             SELECT 'ethereum', '{DCL_REGISTRAR}', g, '0x' || lpad(to_hex(g % 4000), 40, '0'), 'name' || g, 1, 0, g, 0, 0 \
+             FROM generate_series(1, 20000) g; \
+             INSERT INTO shop.nft_order (network, contract_address, token_id, order_id, marketplace_address, status, seller, \
+                 price, expires_at, created_at, updated_at, updated_block, updated_log) \
+             SELECT 'ethereum', '{DCL_REGISTRAR}', g, 'o' || g, '0x00000000000000000000000000000000000000d1', 'open', \
+                 '0x' || lpad(to_hex(g % 4000), 40, '0'), 1000 + g, 9999999999999, 0, 0, 1, 0 \
+             FROM generate_series(1, 20000, 7) g; \
+             ANALYZE shop.nft, shop.nft_order;"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+        let owners: Vec<String> = (0..100).map(|k| format!("0x{:0>40x}", k * 3)).collect();
+        let now = Utc::now().timestamp_millis();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let read = |statement: &str| {
+            format!("SELECT x.* FROM ({statement}) x ORDER BY x.owner, x.sort_key")
+        };
+        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (COSTS OFF) {}",
+            read(OWNED_NAMES_SQL)
+        )))
+        .bind(&owners)
+        .bind(DCL_REGISTRAR)
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        let plan = plan.join("\n");
+        assert!(plan.contains("nft_owner_items_idx"), "{plan}");
+        assert!(!plan.contains("nft_owner_idx "), "{plan}");
+        let rows = |statement: String| {
+            let owners = owners.clone();
+            async move {
+                sqlx::query_as::<_, (String, Option<String>, String, Option<String>, String)>(
+                    sqlx::AssertSqlSafe(statement),
+                )
+                .bind(owners)
+                .bind(DCL_REGISTRAR)
+                .bind(now)
+                .fetch_all(pool)
+                .await
+                .unwrap()
+            }
+        };
+        let select = |statement: &str| {
+            format!(
+                "SELECT owner, name, name_token, price, sort_key FROM ({}) y",
+                read(statement)
+            )
+        };
+        let new = rows(select(OWNED_NAMES_SQL)).await;
+        assert_eq!(new, rows(select(OLD_OWNED_NAMES_SQL)).await);
+        // Each owner holds five NAMEs (g = o + 4000k).
+        assert_eq!(new.len(), 500);
+        assert!(new.iter().any(|r| r.3.is_some()), "an open order's price");
+        drop(tx);
+        db.drop().await;
     }
 
     /// A held publication holds back the walker: a cursor update (a fold's

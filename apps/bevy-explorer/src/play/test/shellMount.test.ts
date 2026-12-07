@@ -83,6 +83,15 @@ describe('the Credits balance before the Shop is loaded', () => {
     expect(await ask('shop.balance')).toMatchObject({ result: { v: 1, credits: 700 } })
     expect(shop.request).not.toHaveBeenCalled()
   })
+
+  // Last here: it loads the Shop's code.
+  it('loads the Shop’s code for the header’s ask, which wants the MANA too', async () => {
+    session.login = {}
+    shop.request.mockResolvedValue({ v: 1, credits: 700, mana: '1' })
+    expect(await ask('shop.balance', { mana: true })).toMatchObject({ result: { v: 1, credits: 700, mana: '1' } })
+    expect(shop.request).toHaveBeenCalledWith('shop.balance', { mana: true })
+    expect(light.readShellBalance).not.toHaveBeenCalled()
+  })
 })
 
 describe('the shell’s answers to the app', () => {

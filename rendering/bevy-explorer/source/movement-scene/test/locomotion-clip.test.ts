@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
+import { AnimationParameters, ENGINE_JOG_SPEED, ENGINE_RUN_SPEED, engineMoveGait, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
@@ -198,4 +198,28 @@ test('a scene\'s push against the jog leaves the jog\'s clip: the movement blend
   const wall = replyVelocity(8 * Math.SQRT1_2, 8 * Math.SQRT1_2, 0, 0, null, { x: 0, z: -1 })
   assert.ok(Math.abs(wall.moveSpeed - 8 * (1 - Math.SQRT1_2)) < 1e-9)
   assert.ok(Math.abs(wall.moveSpeed - Math.hypot(wall.x, wall.z)) < 1e-9)
+})
+
+test('a move the engine makes takes its gait from its horizontal speed', () => {
+  assert.equal(engineMoveGait(0.01), 'walk')
+  assert.equal(engineMoveGait(ENGINE_JOG_SPEED), 'walk')
+  assert.equal(engineMoveGait(ENGINE_JOG_SPEED + 0.01), 'jog')
+  assert.equal(engineMoveGait(ENGINE_RUN_SPEED), 'jog')
+  assert.equal(engineMoveGait(ENGINE_RUN_SPEED + 0.01), 'run')
+  assert.equal(engineMoveGait(50), 'run')
+  // a move straight up or down has no gait, nor has a speed that is no number
+  assert.equal(engineMoveGait(0), 'idle')
+  assert.equal(engineMoveGait(NaN), 'idle')
+})
+
+test('a move the engine makes plays the clip of its speed, with no key held', () => {
+  const clip = (speed: number) => held(engineMoveGait(speed), speed)[0]
+  assert.equal(clip(0), 'Idle')
+  assert.equal(clip(2), 'Walk')
+  // a jog short of 6 m/s shows the walk, the tree's dominant child there, as a jog under the keys does
+  assert.equal(clip(5), 'Walk')
+  assert.equal(clip(8), 'Jog')
+  assert.equal(clip(ENGINE_RUN_SPEED), 'Jog')
+  assert.equal(clip(ENGINE_RUN_SPEED + 0.1), 'Run')
+  assert.equal(clip(12), 'Run')
 })

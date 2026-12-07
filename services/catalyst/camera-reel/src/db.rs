@@ -350,31 +350,36 @@ impl Database {
                 .push_bind(cursor.id)
                 .push(")");
         }
+        let read_limit = if matches!(page, Page::After(_)) && limit > 0 {
+            limit.saturating_add(1)
+        } else {
+            limit
+        };
         qb.push(" ORDER BY created_at DESC, id DESC LIMIT ")
-            .push_bind(limit);
+            .push_bind(read_limit);
         if let Page::Offset(offset) = page {
             qb.push(" OFFSET ").push_bind(*offset);
         }
-        let rows = qb.build().fetch_all(&self.pool).await?;
+        let mut rows = qb.build().fetch_all(&self.pool).await?;
         let total = match rows.first() {
             Some(first) => count_u64(first.try_get::<i64, _>("total")?),
+            None if limit > 0 && matches!(page, Page::Offset(0) | Page::After(None)) => 0,
             None => self.get_images_count(&filter, public_only).await?,
         };
+        let has_more = len_i64(rows.len()) > limit;
+        if has_more {
+            rows.pop();
+        }
         let images = rows
             .iter()
             .map(|row| DbImage::from_row(row).map(|image| image.with_public_urls(&self.api_url)))
             .collect::<Result<Vec<_>, _>>()?;
         let next = match page {
             Page::Offset(_) => None,
-            Page::After(_) => Some(
-                images
-                    .last()
-                    .filter(|_| limit > 0 && len_i64(images.len()) >= limit)
-                    .map(|last| Cursor {
-                        created_at: last.created_at,
-                        id: last.id,
-                    }),
-            ),
+            Page::After(_) => Some(images.last().filter(|_| has_more).map(|last| Cursor {
+                created_at: last.created_at,
+                id: last.id,
+            })),
         };
         Ok(ImagePage {
             images,
@@ -490,13 +495,13 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         let count = sqlx::query_scalar::<_, i64>(
-            "WITH ins AS ( \
+            "WITH owned AS MATERIALIZED (SELECT COUNT(*) AS n FROM camera_reel.images WHERE user_address = $2), ins AS ( \
                  INSERT INTO camera_reel.images (id, user_address, image_hash, thumbnail_hash, is_public, metadata, ranking_published, original_filename, image_content_type) \
                  SELECT $1, $2, $3, $4, $5, $6, false, $8, $9 \
-                 WHERE (SELECT COUNT(*) FROM camera_reel.images WHERE user_address = $2) < $7 \
+                 FROM owned WHERE n < $7 \
                  RETURNING id \
              ) \
-             SELECT (SELECT COUNT(*) FROM camera_reel.images WHERE user_address = $2) + 1 FROM ins",
+             SELECT owned.n + 1 FROM owned CROSS JOIN ins",
         )
         .bind(image.id)
         .bind(&user)
