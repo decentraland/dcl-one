@@ -221,6 +221,26 @@ URL and body they supplied for signing.
 A service that relies on a signed body must require `hashPayload` and compare it
 with the SHA-256 of the bytes it receives before it processes the request.
 
+## Scene storage
+
+`~system/SceneStorage.request` takes a method, a storage route path (`/values...`,
+`/players...` or `/env...`), a query and a body, and no host. Only a server holding the scene's
+storage delegation answers it (`restricted_actions::scene_storage`): it sends the request to its
+configured storage service, prefixed by that service's base path, signed with the delegation over
+the exact path sent, with its own client. That client follows no redirects, stops after 15
+seconds and accepts at most 10 MiB of response. A scene has at most 16 storage requests in flight.
+Anywhere else the answer is `SSE_UNAVAILABLE`. The path is checked segment by segment and is sent
+exactly as the scene gave it, still percent-encoded.
+
+Compatibility for scenes built before `~system/SceneStorage`: on a server, a scene's
+`signedFetch` to exactly `https://storage.decentraland.org` or `https://storage.decentraland.zone`
+(default port, no credentials) goes through the same path, with its scheme and host dropped, and
+its response is the `signedFetch` result. A path outside the storage routes is answered 404. A
+signing request (`getHeaders`) to those hosts is signed with the engine wallet, never the storage
+delegation. Clients sign and send every signed fetch as before. The V8 debugging runtime signs
+through the signing request only, so a server run with `--v8` does not reach storage through those
+hosts. This path can be removed once those scenes are rebuilt.
+
 ## Reviewing the scene sandbox
 
 Apply the [security rules](#rules) and trace the changed path from scene code to its effect.
