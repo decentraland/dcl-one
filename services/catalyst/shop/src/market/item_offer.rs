@@ -37,7 +37,7 @@ use super::chain_walk::ChainNet;
 /// rebuilds offers another version built, and an older version's refresh
 /// stands down while this one runs. Bump it, and the fingerprint's pin,
 /// whenever the decision statement changes ([`decision_sha256`]).
-pub const VERSION: i32 = 1;
+pub const VERSION: i32 = 2;
 
 /// How far before the refresh's clock an offer must have expired to be left
 /// out (`cutoff`). A reader whose clock precedes the cutoff reads live, so
