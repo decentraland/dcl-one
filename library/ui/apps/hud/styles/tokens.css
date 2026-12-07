@@ -32,7 +32,6 @@
   --white-3: rgba(255, 255, 255, 0.03); /* the sign-in screens' Back */
   --white-30: rgba(255, 255, 255, 0.3); /* the name screen's focused field ring and its hint */
   --black-60: var(--dcl-transparencies-black-60); /* the sign-in screens' method buttons */
-  --black-70: rgba(0, 0, 0, 0.7);
   --signin-error-ring: #e00000; /* the name screen's field ring on a refused name */
   --signin-error-text: #ffcdcd; /* the name screen's error text */
   --signin-incorrect: #ff5757; /* "Incorrect code"'s icon */
@@ -63,7 +62,6 @@
   --black-50: rgba(0, 0, 0, 0.5);
   --black-90: rgba(0, 0, 0, 0.9); /* the Shop's dialog scrim */
   --black-60: var(--dcl-transparencies-black-60); /* the camera-reel options button */
-  --black-70: rgba(0, 0, 0, 0.7); /* ...pressed */
   --black-10: var(--dcl-transparencies-black-10); /* the Shop toast's shadow */
   --black-55: rgba(0, 0, 0, 0.55); /* the minimap's compass badges */
   --cart-badge-ring: #2b0044; /* the Shop cart badge's ring */
@@ -258,15 +256,13 @@
   --rail-bg: rgba(0, 0, 0, 0.7); /* a navigation button's circle */
   --rail-divider: var(--dcl-transparencies-white-20);
   --rail-tag: #727272; /* the #tag after the player's name in the Me panel */
-  --rail-rule: #7e7e7e; /* the hairline between the Me panel's groups; the shared MenuDivider copies this value */
+  --rail-rule: #7e7e7e; /* the minimap divider above the time row */
   --rail-panel-left: 66px; /* where a panel beside the navigation column starts */
-  --shadow-rail-panel: 0 6px 4px rgba(0, 0, 0, 0.25); /* the Nearby Voice and Volume popovers */
   --shadow-rail-panel-wide: 0 6px 8px rgba(0, 0, 0, 0.25); /* the Notifications panel */
   --notification-card: #222124; /* a notification that was read */
   /* compact switches / thick sliders / nearby voice (sRGB equivalents of linear blends) */
   --control-track: rgba(255, 255, 255, 0.42); /* a settings switch or slider while off or unfilled */
   --switch-off-rail: var(--dcl-neutrals-pale-black); /* a switch in a rail popover, off */
-  --voice-divider: rgba(255, 255, 255, 0.14);
   --voice-fill: rgba(255, 255, 255, 0.19);
   --voice-fill-hover: #696473;
   --voice-green: var(--dcl-system-green);
@@ -283,7 +279,7 @@
   --loading-key: #ffbe47; /* key names in tip actions */
   --loading-pill-edge: #ba67f1;
 
-  --r-minimap: 5px; /* the minimap's square */
+  --r-minimap: 18px; /* the minimap's map, as unity-explorer rounds it */
   --r-xs: var(--dcl-radius-xs);
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
   --r-shop-cart-action: 5.429px; /* the Shop cart card's favourite and remove */

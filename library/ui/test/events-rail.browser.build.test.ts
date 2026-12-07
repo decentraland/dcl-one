@@ -4,7 +4,7 @@ import { productionBrowser } from './production-browser.helpers'
 
 const browser = productionBrowser('test/consumer/events-rail-browser.tsx')
 
-type Arrow = 'Show previous live scenes' | 'Show next live scenes'
+type Arrow = 'Show previous live events' | 'Show next live events'
 
 /** Whether the pointer at the centre of the arrow hits the arrow itself, and where that centre is. */
 const arrow = (name: Arrow) =>
@@ -43,11 +43,11 @@ beforeEach(async () => {
 
 describe('when the Live Now rail overlays its arrows on the cards', () => {
   it('should let the pointer press the next and then the previous arrow above the cards', async () => {
-    const next = await arrow('Show next live scenes')
+    const next = await arrow('Show next live events')
     expect(next.hitsArrow).toBe(true)
     await click(next)
     expect(await currentPage()).toBe('Page 2 of 2')
-    const previous = await arrow('Show previous live scenes')
+    const previous = await arrow('Show previous live events')
     expect(previous.hitsArrow).toBe(true)
     await click(previous)
     expect(await currentPage()).toBe('Page 1 of 2')
