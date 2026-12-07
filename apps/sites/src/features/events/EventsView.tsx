@@ -235,11 +235,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     };
   });
 
-  // Genesis Plaza takes the rail only once the live read answered with nothing that qualifies; it is not a live item.
+  // Genesis Plaza takes the rail whenever the settled live read shows nothing: no qualifying event, or the
+  // read failed. It waits for the first read to settle, so it never flashes before live events; it is not a live item.
   const plazaTarget = placeTarget(GENESIS_PLAZA);
   const plazaHref = placeHref(plazaTarget, search);
   const fallbackCard: LivePlaceCardProps | undefined =
-    live.data && !liveItems.length
+    !live.isPending && !liveItems.length
       ? {
           id: GENESIS_PLAZA.id,
           title: GENESIS_PLAZA.title ?? text("Untitled place"),

@@ -181,7 +181,32 @@ describe("EventsView", () => {
       });
     });
 
-    it("should keep All Events and hide Live Now", async () => {
+    it("should keep All Events and show Genesis Plaza in Live Now once the read has failed", async () => {
+      setup("/events");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getAllByRole("article")).toHaveLength(1);
+      expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
+      expect(within(section).getByRole("link", { name: "Jump in: Genesis Plaza" }).getAttribute("href")).toMatch(/\/play\/\?position=0%2C0$/);
+      expect(screen.getByRole("heading", { name: "All Events" })).toBeTruthy();
+    });
+
+    it("should count nothing live", async () => {
+      setup("/events");
+      await waitFor(() =>
+        expect(vi.mocked(track)).toHaveBeenCalledWith("lp_whatson_viewed", expect.objectContaining({ live_count: 0 }), expect.anything()),
+      );
+    });
+  });
+
+  describe("when the live read has not settled", () => {
+    beforeEach(() => {
+      vi.mocked(fetchEvents).mockImplementation(async (params) => {
+        if (params?.list === "live") return new Promise<never>(() => {});
+        return { data: calendar, total: calendar.length };
+      });
+    });
+
+    it("should not show Genesis Plaza before the read answers", async () => {
       setup("/events");
       await screen.findByRole("heading", { name: "All Events" });
       await waitFor(() => expect(fetchEvents).toHaveBeenCalledWith(expect.objectContaining({ list: "live" }), expect.anything()));
