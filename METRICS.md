@@ -1,5 +1,33 @@
 # Measured query workloads
 
+## Community ranking event reads (2026-12-06)
+
+The `community-ranking-events` job, every minute.
+
+**Before**, the dev deployment's `pg_stat_statements` since 2026-10-19, read 2026-12-06. The scan walked every `explore.event` id in pages of 100. The catalogue had 9,460 events; 726 of them were local events of local communities, the only ones that can contribute.
+
+| Statement | Calls | Buffers/call | Mean | Rows/call |
+| --- | ---: | ---: | ---: | ---: |
+| Event page (ids and occurrence counts, which detoast `raw`) | 3,014,362 | 678.2 | 3.62 ms | 98.3 |
+| Occurrence expansion of the page | 2,979,663 | 619.7 | 1.23 ms | 0.0 |
+
+That is about 92 calls a minute each, roughly 120,000 buffers a minute, nearly all of them returning nothing.
+
+**After**, on a local PostgreSQL 17 database at those volumes, with 201,148 receipts retained. Each credit call is measured warm, as the second call in its session:
+
+| Credit call | Buffers |
+| --- | ---: |
+| Idle: nothing due, empty live set (the whole call) | 8 |
+| 15 due: selection, verification, 15 receipts, counters once per community, pending rows deleted | 1,424 (3.5 ms) |
+| A community holding 150,000 distinct live values locked, plus an independent pending event | 136 to 184 |
+
+- **Before that last change,** the held community cost 152,911 buffers, because the live page scanned for lockable rows.
+- **Batches** of 100 credits over 150,000 distinct live values took 24–25 ms each.
+- **Under a held xmin horizon** (an old snapshot open for the whole run), 5,050 credits of two communities, 100 a pass on one session: 4–5 ms a pass from first to last. With a counter write per credit, passes grew from 0.02 s to 0.90 s (100 versions of the busy community's row a pass). With the receipt check as an anti-join, a session's generic plan read the community's receipts for each key (127,453 index entries over the run, against none with the per-key probe) and passes grew to 0.81 s.
+- **The 15-due call** with a counter write per credit read 1,454 buffers on the same database.
+- **The drain** classifies a 1.2M-date series in windows under the 2 s statement timeout.
+- **To measure on the dev deployment after the deploy:** the drain and credit statements by queryid, the journal's length, and a pass's time.
+
 ## Marketplace account inventory by wallet
 
 A request names up to 50 wallets and one or both networks. Inventory includes former transfer holders and recipients of v1 Issues and NAME registrations through each network's published block. The unfiltered inventory also enumerates accounts with no economic totals.
@@ -523,6 +551,14 @@ From outside, uncached: 6.94 s first and 1.79 s on repeat for road, 3.17 s and 1
 | the refresh's staging statement (the index job, not a request) | 30,726 |
 
 The page's plan reads no `shop.land_proximity` cell. In the staging statement, each subplan that reads an estate's cells runs once for the estate, however many offers it has.
+
+### LAND on-sale newest (2026-12-06)
+
+The LAND page's on-sale read sorted by newest: `/v1/nfts?first=24&skip=0&sortBy=newest&isLand=true&isOnSale=true&minEstateSize=1`.
+
+**Before, on the dev database (c08a4708e).** The page guard measured 2,577 ms first and 422 ms on repeat. The route builder's statement as the dev database runs it (listing legs reads off), with its parameters inlined, read 96,162 buffers in 285 ms and 96,149 on repeat. That was with every page cached; on a cold cache those buffers are reads. It verified every open LAND listing: 5,520 probes each of `trades_pkey` and `trade_assets_erc20`.
+
+**After: the mint time stored with each offer**, measured by `the_offers_read_a_bounded_number_of_buffers` (1,003 offers over 1,000 parcels). The newest page and total read 404 buffers, like the cheapest page's 429.
 
 ### Trades mirror status counts (2026-12-06)
 

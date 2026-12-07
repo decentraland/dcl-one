@@ -17977,7 +17977,10 @@ CREATE TABLE shop.committee_event (
 
 -- Tip forwards (POST /events-notifier/forward-blockchain) waiting for the
 -- MANA transfer index to reach their transaction. Workload: one row per tip,
--- deleted once notified, rejected or an hour old; at most 20 per sender
+-- deleted once notified or rejected, or once the published index's head
+-- block is an hour past it with no transfer of the signer in it (never by
+-- the wall clock alone: an index outage keeps every row, and no forward is
+-- stored while the index does not serve); at most 20 per sender
 -- (under a per-sender advisory lock; past it the sender's oldest unmatched
 -- claim is evicted) and MARKETPLACE_TIP_MAX_PENDING in all (past it the
 -- oldest unmatched claim over 5 minutes old is evicted through
@@ -20221,6 +20224,10 @@ CREATE TABLE shop.land_listing (
     -- holds the same pair.
     distance_to_plaza smallint NOT NULL DEFAULT -1,
     adjacent_to_road boolean NOT NULL DEFAULT false,
+    -- The token's mint time as the live read takes it for `newest`: its first
+    -- `transfer`'s `block_time` in `land_authz.authz_event` (by block and log
+    -- index), 0 without one. Every row of a token holds the same value.
+    minted_at bigint NOT NULL DEFAULT 0,
     CONSTRAINT land_listing_kind_known CHECK (kind IN ('legacy', 'v3')),
     CONSTRAINT land_listing_category_known CHECK (category IN ('parcel', 'estate')),
     CONSTRAINT land_listing_legacy_columns CHECK ((kind = 'legacy') = (order_id IS NOT NULL AND legacy_expires_at IS NOT NULL)),
