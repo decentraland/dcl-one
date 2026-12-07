@@ -262,7 +262,7 @@ describe('createCollection encoding', () => {
         'createCollection(address,address,bytes32,string,string,string,address,(string,uint256,address,string)[])'
       )
     )
-    expect(call.expiresAt).toBe(now / 1000 + 4 * 60)
+    expect(call.expiresAt).toBe(now / 1000 + 15 * 60)
     const decoded = decodeAbiParameters(
       parseAbiParameters(
         'address, address, bytes32, string, string, string, address, (string,uint256,address,string)[]'
@@ -408,7 +408,7 @@ describe('publishCollection', () => {
         vi.useRealTimers()
         resetServerClock()
       }
-      expect(authorize.mock.calls[0][0].externalCall.expiresAt).toBe(1_700_000_090 + 4 * 60)
+      expect(authorize.mock.calls[0][0].externalCall.expiresAt).toBe(1_700_000_090 + 15 * 60)
     })
   })
 
@@ -470,7 +470,7 @@ describe('publishCollection', () => {
         '6c6567656e646172790000000000000000000000000000000000000000000000' +
         '000000000000000000000000000000000000000000000000000000000000001a' +
         '313a773a4974656d20623a3a6861743a4261736546656d616c65000000000000',
-      expiresAt: 1700000240,
+      expiresAt: 1700000900,
       salt: '0x2222222222222222222222222222222222222222222222222222222222222222'
     })
     expect(toTransaction(send.mock.calls[0][0])).toEqual({
@@ -497,7 +497,7 @@ describe('publishCollection', () => {
         '0000000000000000000000005309ae874fc4eb21adcd63f8b6c3f766cc3b1849' +
         '35a629c200000000000000000000000000000000000000000000000000000000' +
         '00000000000000000000000000000000000000000000000000000000000000a0' +
-        '000000000000000000000000000000000000000000000000000000006553f1f0' +
+        '000000000000000000000000000000000000000000000000000000006553f484' +
         '2222222222222222222222222222222222222222222222222222222222222222' +
         '0000000000000000000000000000000000000000000000000000000000000460' +
         '0000000000000000000000007b1fe9de545b22cb553766817b84d655ce8121c9' +
@@ -718,7 +718,7 @@ describe('publishCollection', () => {
         authorize.mockImplementation(async (request: { externalCall: { expiresAt: number } }) => {
           expiries.push(request.externalCall.expiresAt)
           // The first call is left with no window; the wallet gets the second.
-          if (expiries.length === 1) vi.setSystemTime(1_700_000_000_000 + 4 * 60 * 1000 - 30_000)
+          if (expiries.length === 1) vi.setSystemTime(1_700_000_000_000 + 15 * 60 * 1000 - 30_000)
           return authorization
         })
         await publishCollection(params, deps)
@@ -745,6 +745,44 @@ describe('publishCollection', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('when a node whose credits outlive no 15-minute call refuses the call', () => {
+    const outlives = () => new CreditsServerError('The external call outlives the credit it is co-signed with', 400)
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: 1_700_000_000_000, toFake: ['Date'] })
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('should ask once more with a 4-minute call and send that one', async () => {
+      const authorize = vi.fn().mockRejectedValueOnce(outlives()).mockResolvedValue(authorization)
+      const send = vi.fn().mockResolvedValue('0xtx')
+      const deps = makeDeps({ authorizePublication: authorize, sendTransaction: send })
+      await publishCollection(params, deps)
+      expect(authorize.mock.calls.map(([request]) => request.externalCall.expiresAt)).toEqual([
+        1_700_000_000 + 15 * 60,
+        1_700_000_000 + 4 * 60
+      ])
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it('should give up when the 4-minute call is refused too', async () => {
+      const authorize = vi.fn().mockRejectedValue(outlives())
+      const deps = makeDeps({ authorizePublication: authorize })
+      await expect(publishCollection(params, deps)).rejects.toMatchObject({ reason: 'generic' })
+      expect(authorize).toHaveBeenCalledTimes(2)
+    })
+
+    it('should not ask again for any other refusal', async () => {
+      const authorize = vi.fn().mockRejectedValue(new CreditsServerError('The external call has expired', 400))
+      const deps = makeDeps({ authorizePublication: authorize })
+      await expect(publishCollection(params, deps)).rejects.toThrow()
+      expect(authorize).toHaveBeenCalledTimes(1)
     })
   })
 
