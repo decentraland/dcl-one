@@ -342,15 +342,15 @@ export function resyncMove(actual: Vector3, sent: HorizontalVelocity): Horizonta
 }
 
 // The takeover's step (horizontalResync): the move goes on from what the avatar moved at, `actual`, less the slide the
-// last published reply sent (resyncMove, recordSentSlide), its axes from that move, and with no pushes. Returns the move
-// the model goes on from.
-export function horizontalResyncMove(actual: Vector3): { readonly vx: number, readonly vz: number } {
+// last published reply sent (resyncMove, recordSentSlide), its axes from that move, and with no pushes. Returns a copy of
+// the move the model goes on from.
+export function horizontalResyncMove(actual: Vector3): { vx: number, vz: number } {
   const move = resyncMove(actual, sentSlide);
   state.vx = move.x; state.vz = move.z;
   state.ax = state.vx * right.x + state.vz * right.z;
   state.az = state.vx * fwd.x + state.vz * fwd.z;
   state.adx = 0; state.adz = 0; state.ex = 0; state.ez = 0;
-  return state;
+  return { vx: state.vx, vz: state.vz };
 }
 
 function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallContact | null, face: Vector3 | null) {
