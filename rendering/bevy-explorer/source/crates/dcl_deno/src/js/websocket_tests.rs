@@ -404,7 +404,9 @@ impl Harness {
             let mut state = state.borrow_mut();
             let context = state.borrow_mut::<CrdtContext>();
             context.is_server = true;
-            context.storage_service = Some(storage.to_owned());
+            context.storage_route = Some(common::storage_route::StorageRoute {
+                service: Some(storage.to_owned()),
+            });
         }
         self
     }

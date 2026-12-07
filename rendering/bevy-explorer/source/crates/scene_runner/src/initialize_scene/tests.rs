@@ -1734,7 +1734,7 @@ fn a_system_scene_keeps_its_storage_by_realm_and_other_scenes_keep_theirs() {
     );
 }
 
-fn runtime_context(server: bool, storage_service: Option<&str>) -> CrdtContext {
+fn runtime_context() -> CrdtContext {
     let context = RendererSceneContext::new(
         SceneId::DUMMY,
         "hash".to_owned(),
@@ -1754,26 +1754,49 @@ fn runtime_context(server: bool, storage_service: Option<&str>) -> CrdtContext {
         false,
         false,
     );
-    scene_runtime_context(
-        &context,
-        false,
-        false,
-        server,
-        storage_service.map(str::to_owned),
-        false,
-    )
+    scene_runtime_context(&context, false, false, false)
 }
 
 #[test]
-fn a_server_hands_its_storage_service_to_the_scene_runtime() {
-    let context = runtime_context(true, Some("https://storage.example"));
+fn a_server_hands_its_storage_route_to_the_scene_runtime() {
+    const CHILD: &str = "SCENE_RUNNER_SERVER_CHILD";
+    let name = format!(
+        "{}::a_server_hands_its_storage_route_to_the_scene_runtime",
+        module_path!().split_once("::").unwrap().1
+    );
+    if std::env::var(CHILD).is_err() {
+        // a client routes nothing
+        let context = runtime_context();
+        assert!(!context.is_server);
+        assert_eq!(context.storage_route, None);
+        // server mode is process-wide and irreversible: the server case runs in a child
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("child-done"),
+            "child failed: {:?}\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    common::base_domain::set_services([(
+        common::base_domain::Service::Storage,
+        "https://storage.example",
+    )])
+    .unwrap();
+    common::structs::set_server_mode();
+    let context = runtime_context();
     assert!(context.is_server);
     assert_eq!(
-        context.storage_service.as_deref(),
-        Some("https://storage.example")
+        context.storage_route,
+        Some(common::storage_route::StorageRoute {
+            service: Some("https://storage.example".to_owned())
+        })
     );
-
-    let context = runtime_context(false, None);
-    assert!(!context.is_server);
-    assert_eq!(context.storage_service, None);
+    println!("child-done");
 }

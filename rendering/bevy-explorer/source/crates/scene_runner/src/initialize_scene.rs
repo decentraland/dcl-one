@@ -699,14 +699,12 @@ pub struct TestingData {
 #[derive(Component)]
 pub struct SuperUserScene;
 
-/// The context a scene's runtime starts with. `storage_service` is a native server's storage
-/// service, which the runtime routes the scene's requests with as the engine signs them.
+/// The context a scene's runtime starts with, with this engine's server mode and storage route,
+/// which the runtime routes the scene's requests with as the engine signs them.
 fn scene_runtime_context(
     context: &RendererSceneContext,
     test_mode: bool,
     preview: bool,
-    server: bool,
-    storage_service: Option<String>,
     mobile: bool,
 ) -> CrdtContext {
     let mut scene_context = CrdtContext::new(
@@ -715,12 +713,12 @@ fn scene_runtime_context(
         context.title.clone(),
         test_mode,
         preview,
-        server,
+        server_mode(),
     );
     if mobile {
         scene_context.platform = Some("mobile".to_owned());
     }
-    scene_context.storage_service = storage_service;
+    scene_context.storage_route = common::storage_route::scene_storage_route();
     scene_context
 }
 
@@ -801,8 +799,6 @@ pub(crate) fn initialize_scene(
             &context,
             testing_data.test_mode,
             preview_mode.is_preview,
-            server_mode(),
-            common::storage_route::scene_storage_service(),
             mobile_ui.0 && super_user.is_none(),
         );
 
