@@ -105,3 +105,5 @@ export {
   type StepRail,
   type StepRails
 } from './ShopPaymentMethodStep'
+// The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
+export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'

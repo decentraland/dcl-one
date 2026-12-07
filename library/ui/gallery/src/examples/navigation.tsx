@@ -10,7 +10,6 @@ import {
   MenusTranslate,
   NavBar,
   NavCreditsBalance,
-  NavManaBalance,
   NavMenuItem,
   NavArrow,
   NavMenuTab,
@@ -447,35 +446,6 @@ export const navigationEntries: GalleryEntry[] = [
             <NavCreditsBalance label="7.78" href="#credits" />
             <NavCreditsBalance label="0" href="#credits" />
             <NavCreditsBalance label="1,250" as="span" />
-          </div>
-        )
-      }
-    ]
-  },
-  {
-    name: 'NavManaBalance',
-    group: 'Navigation',
-    summary: 'A MANA balance shown in the header, with its network in a tooltip.',
-    components: ['NavManaBalance'],
-    examples: [
-      {
-        id: 'networks',
-        title: 'Ethereum and Polygon',
-        render: () => (
-          <div className={layout.row}>
-            <NavManaBalance
-              network="ethereum"
-              label="125.5"
-              href="#wallets"
-              tooltip="MANA on Ethereum"
-            />
-            <NavManaBalance
-              network="polygon"
-              label="42"
-              href="#wallets"
-              tooltip="MANA on Polygon"
-            />
-            <NavManaBalance network="polygon" label="0" as="span" />
           </div>
         )
       }

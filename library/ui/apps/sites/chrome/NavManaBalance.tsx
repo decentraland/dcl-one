@@ -1,7 +1,7 @@
 import type { ElementType, ReactNode } from 'react'
-import { GeneralMana, GeneralPolygonMana } from '../../foundations/icons/general'
-import type { PolymorphicLinkProps } from '../../link.helpers'
-import { Tooltip } from '../Tooltip/Tooltip'
+import { GeneralMana, GeneralPolygonMana } from '../../../foundations/icons/general'
+import type { PolymorphicLinkProps } from '../../../link.helpers'
+import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import styles from './NavManaBalance.module.css'
 
 export type NavManaBalanceProps<C extends ElementType = 'a'> = PolymorphicLinkProps<
@@ -15,7 +15,11 @@ export type NavManaBalanceProps<C extends ElementType = 'a'> = PolymorphicLinkPr
   }
 >
 
-/** A MANA balance in the header, beside the Credits': its network's mark and the amount, in the text colour. */
+/**
+ * The Sites header's MANA balance, beside the Credits': its network's mark and the amount, in the text colour, a link
+ * (the wallets page) with a tooltip naming the network. NavBar's own `balances` are plain figures, with Ethereum's
+ * mark in colour, so the Sites top bar draws these in its balance slot instead.
+ */
 export function NavManaBalance<C extends ElementType = 'a'>({
   as,
   network,
