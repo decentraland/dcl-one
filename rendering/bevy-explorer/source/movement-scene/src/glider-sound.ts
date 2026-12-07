@@ -2,11 +2,15 @@
 // loops fade in and the moving loop takes over from the idle one as the glide speeds up. Its opening and closing
 // sounds go out with the avatar's other sounds (sounds.ts).
 // No ECS writes here: the scene (index.ts) creates the loops' sources (gliderLoopSources) and writes their volumes.
-import { Entity, PBAudioSource, engine } from '@dcl/sdk/ecs'
+import { PBAudioSource, TransformType, engine } from '@dcl/sdk/ecs'
 import { GlideProp } from './glide-prop'
 import { moveTowards } from './math'
 
-export const GLIDER_LOOPS = {
+// The loops by name, in the order the scene creates and updates them
+export const GLIDER_LOOP_NAMES = ['idle', 'moving'] as const;
+export type GliderLoopName = (typeof GLIDER_LOOP_NAMES)[number];
+
+export const GLIDER_LOOPS: Record<GliderLoopName, string> = {
   idle: 'assets/sounds/glider/Gliding_Idle.mp3',
   moving: 'assets/sounds/glider/Gliding_Forward.mp3',
 };
@@ -15,24 +19,30 @@ export const GLIDER_LOOPS = {
 const GLIDER_FULL_SPEED = 6;
 // s for the engine level (0 idle, 1 full speed) to move all the way
 const GLIDER_LEVEL_TIME = 1;
-// s for the loops to fade all the way in once the glider glides, or out once it stops gliding
-const GLIDER_FADE_TIME = 0.25;
+// s for the loops to fade all the way in once the glider glides, or out once it stops gliding. The loops reach silence
+// before they stop, when the glider has closed, only while this is no longer than the closing (GLIDE_CLOSE_TIME in
+// constants.ts); a test pins that.
+export const GLIDER_FADE_TIME = 0.25;
 
 // m above the player's origin, at its feet, at which the loops play: around the glider over the avatar's head
 const GLIDER_LOOP_HEIGHT = 2;
 
 export type GliderLoop = { playing: boolean; volume: number };
-export type GliderLoopSource = { audioSource: PBAudioSource; transform: { parent: Entity; position: { x: number; y: number; z: number } } };
+export type GliderLoopSource = { audioSource: PBAudioSource; transform: Pick<TransformType, 'parent' | 'position'> };
 
-// The idle and moving loops' sources, stopped and silent: positional, on an entity the engine keeps on the local player
-// around the glider, so they fade with distance and pan with the camera as the one-shots at the avatar do.
-export function gliderLoopSources(): GliderLoopSource[] {
-  return [GLIDER_LOOPS.idle, GLIDER_LOOPS.moving].map((audioClipUrl) => ({
+// The idle and moving loops' sources, stopped and silent: positional, on two entities, one per loop, that the engine
+// keeps on the local player around the glider, so they fade with distance and pan with the camera as the one-shots at
+// the avatar do.
+export function gliderLoopSources(): Record<GliderLoopName, GliderLoopSource> {
+  return { idle: gliderLoopSource(GLIDER_LOOPS.idle), moving: gliderLoopSource(GLIDER_LOOPS.moving) };
+}
+function gliderLoopSource(audioClipUrl: string): GliderLoopSource {
+  return {
     audioSource: { audioClipUrl, loop: true, playing: false, volume: 0, global: false },
     transform: { parent: engine.PlayerEntity, position: { x: 0, y: GLIDER_LOOP_HEIGHT, z: 0 } },
-  }));
+  };
 }
-export type GliderSoundFrame = { idle: GliderLoop; moving: GliderLoop };
+export type GliderSoundFrame = Record<GliderLoopName, GliderLoop>;
 
 export class GliderSound {
   // engine level, eased toward the glide speed over full speed

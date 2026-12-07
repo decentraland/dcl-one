@@ -4,7 +4,8 @@ import { AnimationParameters } from '../src/animation-parameters'
 import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { engine } from '@dcl/sdk/ecs'
-import { GLIDER_LOOPS, GliderSound, GliderSoundFrame, gliderLoopSources } from '../src/glider-sound'
+import { GLIDE_CLOSE_TIME } from '../src/constants'
+import { GLIDER_FADE_TIME, GLIDER_LOOPS, GliderSound, GliderSoundFrame, gliderLoopSources } from '../src/glider-sound'
 import { AvatarSounds, GLIDER_CLOSE_SOUND, GLIDER_OPEN_SOUND } from '../src/sounds'
 import { GlideProp } from '../src/vertical'
 import { DT, Player } from './player'
@@ -174,25 +175,35 @@ test('the moving loop takes over from the idle loop as the glide speeds up, over
   assert.equal(frame.moving.volume, 1)
 })
 
+// The loops stop when the glider has closed; they are silent by then only while the fade is no longer than the close.
+test('the loops fade out no slower than the glider closes', () => {
+  assert.ok(GLIDER_FADE_TIME <= GLIDE_CLOSE_TIME, `fade ${GLIDER_FADE_TIME} s longer than the close ${GLIDE_CLOSE_TIME} s`)
+})
+
 test('the loops fade out while the glider closes and keep their level for the next opening', () => {
   const sound = new GliderSound()
   sound.update(GlideProp.GLIDING, 6, 0, 2)
   let frame = sound.update(GlideProp.CLOSING, 6, 0, 0.125)
   assert.ok(Math.abs(frame.moving.volume - 0.875 * 0.5) < 1e-9, `moving at ${frame.moving.volume} while closing`)
+  // the rest of the close: the loops are silent, still playing, before the glider has closed
+  frame = sound.update(GlideProp.CLOSING, 6, 0, GLIDE_CLOSE_TIME - 0.125)
+  assert.deepEqual(frame.idle, { playing: true, volume: 0 })
+  assert.deepEqual(frame.moving, { playing: true, volume: 0 })
   frame = sound.update(GlideProp.CLOSED, 6, 0, 0.15)
   assert.deepEqual(frame.moving, { playing: false, volume: 0 })
-  // the next opening starts from where the close left them, level 0.875 and fade 0.5, and both settle toward zero
-  // while the glider opens
+  // the next opening starts from the level the close left, 0.72, which settles toward zero while the glider opens,
+  // and fades in from silence
   frame = sound.update(GlideProp.OPENING, 0, 0, 0.36)
   assert.equal(frame.moving.volume, 0)
   frame = sound.update(GlideProp.GLIDING, 6, 0, 0.125)
-  assert.ok(Math.abs(frame.moving.volume - 0.64 * 0.5) < 1e-9, `moving at ${frame.moving.volume} on reopening`)
+  assert.ok(Math.abs(frame.moving.volume - 0.485 * 0.5) < 1e-9, `moving at ${frame.moving.volume} on reopening`)
 })
 
 test('the loops play at the player, around the glider over its head, not at constant volume across the scene', () => {
   const sources = gliderLoopSources()
-  assert.deepEqual(sources.map((s) => s.audioSource.audioClipUrl), [GLIDER_LOOPS.idle, GLIDER_LOOPS.moving])
-  for (const { audioSource, transform } of sources) {
+  assert.equal(sources.idle.audioSource.audioClipUrl, GLIDER_LOOPS.idle)
+  assert.equal(sources.moving.audioSource.audioClipUrl, GLIDER_LOOPS.moving)
+  for (const { audioSource, transform } of Object.values(sources)) {
     assert.deepEqual(audioSource, { audioClipUrl: audioSource.audioClipUrl, loop: true, playing: false, volume: 0, global: false })
     assert.equal(transform.parent, engine.PlayerEntity)
     assert.equal(transform.position.x, 0)
