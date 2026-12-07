@@ -6681,6 +6681,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopLandFilters.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopLandFilters.tsx",
           "kind": "regular"
         },
@@ -17631,11 +17635,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
-      "sha256": "2a32285b59ddaf19e539247ea977a94a91a84f3425bfef2c7d678dce61b58499"
+      "sha256": "47967d8ced2603b467951aaaa1b6e5a8f483734f9dd931177e4f2ee09e12db83"
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "sha256": "ba9e3097deb12c5e9a6956df2a37b7618d77a28d7963e82a6a4c212be4043f7a"
+      "sha256": "12ac9ca04b9c85b31d059cbf4dd85c2a2aa6b7993b03362aadec92575afabc75"
     },
     {
       "path": "library/ui/apps/shop/ShopLoadMore.module.css",
@@ -17739,11 +17743,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPriceRange.module.css",
-      "sha256": "be02765e085e200e710cdef74f11f33f4ec0504ca6048f656ade1184517d0c41"
+      "sha256": "b9487494a393fd803293f5bcd44054458791249c696d8ca7d6d241392b45a32f"
     },
     {
       "path": "library/ui/apps/shop/ShopPriceRange.tsx",
-      "sha256": "8dd1747e62fe2bb93e12deef8d004fa3e13f20df732cbb4229acebccefb39484"
+      "sha256": "dc47b50be455968af96346f8e19c3b5df1788a59f5040a2a38f7f4e795778f0e"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
@@ -61851,6 +61855,21 @@
     },
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/apps/shop/ShopPriceRange.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
       "kind": "native:runtime"
     },
@@ -61877,21 +61896,6 @@
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "test:runtime"
     },
     {

@@ -6,9 +6,13 @@
     gap: var(--dcl-space-4);
   }
 
-  /* Figma filter-estate-size: Min (parcels) and Max (parcels), 12px apart. */
+  /* Figma filter-estate-size: Min (parcels) and Max (parcels), 12px apart, each label 12px over its field. */
   .sizes {
     display: flex;
+    gap: var(--dcl-space-12);
+  }
+  .size {
+    flex: 1;
     gap: var(--dcl-space-12);
   }
 
@@ -37,7 +41,4 @@
     color: var(--dcl-text-secondary-on-brand);
   }
 
-  .distance > div {
-    padding-top: 0;
-  }
 }

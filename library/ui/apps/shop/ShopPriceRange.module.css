@@ -35,6 +35,10 @@
     gap: var(--dcl-space-4);
     padding: var(--dcl-space-12) 0;
   }
+  /* With no fields over it, the slider starts at its own top. */
+  .slider[data-alone] {
+    padding-top: 0;
+  }
   .ends {
     display: flex;
     align-items: center;
