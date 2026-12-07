@@ -3539,7 +3539,10 @@ mod tests {
         )
         .await
         .expect("server cancels before request deadline");
-        let Err(ApiError::Database(sqlx::Error::Database(error))) = result else {
+        let Err(ApiError::Database(error)) = result else {
+            panic!("expected a PostgreSQL statement timeout");
+        };
+        let sqlx::Error::Database(error) = &*error else {
             panic!("expected a PostgreSQL statement timeout");
         };
         assert_eq!(error.code().as_deref(), Some("57014"));
