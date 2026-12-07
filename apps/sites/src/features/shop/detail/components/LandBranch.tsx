@@ -383,6 +383,7 @@ function LandActivity({
             contractAddress={contractAddress}
             tokenId={tokenId}
             account={account}
+            locked={owner === "unknown"}
             empty={
               <ActivityEmpty
                 icon={<ShopOffer size={32} aria-hidden="true" />}
@@ -689,17 +690,18 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                       <span>Buy with MANA</span>
                     </button>
                   ) : null}
-                  <Link
-                    className="shop-landtoken__bid"
-                    to={shopPath("tokenBid", params)}
-                    data-testid="make-offer"
-                    aria-disabled={offersLocked || undefined}
-                    title={partOfEstate ? "This parcel is part of an Estate and can't receive offers on its own." : offersLocked ? HELD_OFFERS_LINE : undefined}
-                    onClick={offersLocked ? (e) => e.preventDefault() : undefined}
-                  >
-                    <img src={offerIcon} alt="" aria-hidden />
-                    Make an offer
-                  </Link>
+                  {offersLocked ? (
+                    // a disabled link keeps no destination, so no menu or new tab reaches the bid page either
+                    <a className="shop-landtoken__bid" role="link" aria-disabled="true" data-testid="make-offer" title={partOfEstate ? "This parcel is part of an Estate and can't receive offers on its own." : HELD_OFFERS_LINE}>
+                      <img src={offerIcon} alt="" aria-hidden />
+                      Make an offer
+                    </a>
+                  ) : (
+                    <Link className="shop-landtoken__bid" to={shopPath("tokenBid", params)} data-testid="make-offer">
+                      <img src={offerIcon} alt="" aria-hidden />
+                      Make an offer
+                    </Link>
+                  )}
                 </div>
               </>
             ) : null}
@@ -1034,12 +1036,15 @@ function BidList({
   contractAddress,
   tokenId,
   account,
+  locked = false,
   empty = null,
   failed,
 }: {
   contractAddress: string;
   tokenId: string;
   account: string | null;
+  /** Offers are locked (the Rentals contract holds the LAND): a bidder can still cancel, but not update or accept. */
+  locked?: boolean;
   /** Shown once a read answers with no open offers. */
   empty?: ReactNode;
   /** Shown when the read fails, given another try. */
@@ -1059,6 +1064,9 @@ function BidList({
         {rows.map((bid) => {
           const isBidder = !!account && sameAddress(account, bid.bidder);
           const isSeller = !!account && sameAddress(account, bid.seller);
+          // While offers are locked a bidder can still withdraw, but nobody updates or accepts.
+          const canUpdate = isBidder && !bid.tradeId && !locked;
+          const answer = isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">
@@ -1079,16 +1087,16 @@ function BidList({
                 <div className="shop-landtoken__stat-sub">Time Left</div>
                 <div className="shop-landtoken__stat-value">{relativeTime(epochMs(bid.expiresAt)).replace(/^in /, "")}</div>
               </div>
-              {isBidder || isSeller ? (
+              {canUpdate || answer ? (
                 <div className="shop-landtoken__bid-actions">
-                  {isBidder && !bid.tradeId ? (
+                  {canUpdate ? (
                     <Link className="shop-landtoken__small shop-landtoken__small--primary" to={shopPath("tokenBid", params)}>
                       Update
                     </Link>
                   ) : null}
-                  {isBidder || isSeller ? (
+                  {answer ? (
                     <Link className="shop-landtoken__small" to={`${shopPath("tokenBids", params)}?bid=${encodeURIComponent(bid.id)}`}>
-                      {isSeller ? "Accept" : "Cancel"}
+                      {answer}
                     </Link>
                   ) : null}
                 </div>

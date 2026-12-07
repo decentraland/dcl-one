@@ -244,6 +244,7 @@ describe("the LAND page", () => {
     renderLand({ nft: parcel({ owner: RENTALS }) });
     const offer = await screen.findByTestId("make-offer");
     expect(offer).toHaveAttribute("aria-disabled", "true");
+    expect(offer).not.toHaveAttribute("href");
     expect(offer).toHaveAttribute("title", "Offers open again once this LAND is back from its rental.");
     const activity = screen.getByTestId("land-activity");
     expect(await within(activity).findByText("Offers open again once this LAND is back from its rental.")).toBeInTheDocument();
@@ -304,6 +305,30 @@ describe("the LAND page", () => {
         fireEvent.click(button);
       });
       expect(writeText).toHaveBeenCalledWith(window.location.href);
+    });
+  });
+
+  describe("an open offer of the visitor's", () => {
+    const BIDDER = evmAddress("0x00000000000000000000000000000000000b1dde");
+    const bid = { id: "bid-1", bidder: BIDDER, seller: RESELLER, price: "1000000000000000000", network: "ETHEREUM", chainId: 1, contractAddress: BOOK.land, tokenId: "77", status: "open", createdAt: Date.now() - 60_000, expiresAt: Date.now() + 86_400_000, tradeId: null, fingerprint: "0x", blockchainId: "1", blockNumber: "1", updatedAt: Date.now() };
+    const withBid: CatalogAnswers = { ...NO_ACTIVITY, "/v1/bids": { results: [bid], total: 1 } };
+    const bidLinks = () => screen.queryAllByRole("link").filter((a) => a.getAttribute("href")?.endsWith("/77/bid"));
+
+    it("can only be cancelled while the Rentals contract holds the LAND, and nothing leads to the bid page", async () => {
+      renderLand({ nft: parcel({ owner: RENTALS }), answers: withBid, account: BIDDER });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByRole("link", { name: "Cancel" })).toBeInTheDocument();
+      expect(within(activity).queryByRole("link", { name: "Update" })).toBeNull();
+      expect(screen.getByTestId("make-offer")).not.toHaveAttribute("href");
+      expect(bidLinks()).toHaveLength(0);
+    });
+
+    it("can be updated, and offers made, once the LAND is out of the Rentals contract", async () => {
+      renderLand({ answers: withBid, account: BIDDER });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByRole("link", { name: "Update" })).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
+      expect(within(activity).getByRole("link", { name: "Cancel" })).toBeInTheDocument();
+      expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
     });
   });
 });
