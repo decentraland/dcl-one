@@ -33,4 +33,9 @@ describe('component number generator', () => {
       expect(componentNumberFromName(key)).toBeGreaterThan(MAX_STATIC_COMPONENT)
     }
   })
+  it('a name asked for again has the number it had', () => {
+    const first = componentNumberFromName('my-scene::AskedTwice')
+    expect(componentNumberFromName('my-scene::AskedTwice')).toBe(first)
+    expect(componentNumberFromName('my-scene::AskedTwice2')).not.toBe(first)
+  })
 })
