@@ -332,11 +332,16 @@
   cursor: default;
 }
 
-/* Explore Nearby LAND: Figma shop-carousel's header (heading, View all) over the cards. */
+/* Explore Nearby LAND: Figma shop-carousel's header (heading, View all) over the cards, both 64px in from the
+   section so the arrows sit in the margins, and its cards 305px wide (Figma's 305.8), five to a desktop row. */
 .shop-landpdp__nearby {
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-12);
+  padding-inline: var(--dcl-space-64);
+}
+.shop-landpdp__nearby [data-testid="land-card"] {
+  width: 305px;
 }
 .shop-landpdp__section-head {
   display: flex;
@@ -424,8 +429,24 @@
   background: none;
   box-shadow: none;
 }
+/* Figma pdp-activity is 547px tall whichever tab shows: a longer list scrolls inside, and an empty state sits centred
+   in the 423px under the tabs. */
+.shop-landpdp__activity {
+  height: 547px;
+}
 .shop-landpdp__activity-panel {
-  min-height: 160px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.shop-landpdp__activity-panel > [data-variant="inline"] {
+  margin-block: auto;
+}
+/* The parcel chips: the coordinates centred in their 110px box. */
+.shop-landpdp .shop-landtoken__coordinates .shop-landtoken__badge {
+  justify-content: center;
 }
 .shop-landpdp__activity-panel .shop-landtoken__table {
   padding: 0;
@@ -512,6 +533,9 @@
 
 /* A phone: Figma's mobile land-preview (358 × 300) and the uses in 2 × 2. */
 @media (max-width: 600px) {
+  .shop-landpdp__nearby {
+    padding-inline: 0;
+  }
   .shop-landtoken.shop-landpdp {
     padding: 16px var(--shop-gutter, 16px) 56px;
     gap: var(--dcl-space-32);

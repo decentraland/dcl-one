@@ -55,6 +55,7 @@ import LandAtlas from "./LandAtlas";
 import LandTradeBuy from "./LandTradeBuy";
 import LandNearby from "./LandNearby";
 import LandPreview from "./LandPreview";
+import LandTokenSkeleton from "./LandTokenSkeleton";
 import LandUses from "./LandUses";
 import { landFootprint, nearestPlaza, nearText, roadAccessText, roadSides } from "../../land/landFacts";
 import estateTagIcon from "./landbranch-assets/estate-tag.svg";
@@ -103,6 +104,7 @@ export default function LandBranch({ contractAddress: rawContract, tokenId, view
 
   const backTo = `${SHOP_BASE}/lands?section=${category === "estate" ? "estates" : "parcels"}`;
 
+  if (!result && nft.isLoading) return <LandTokenSkeleton />;
   if (!result) {
     const outage = nft.error ? indexOutage(nft.error) : null;
     return (
@@ -955,7 +957,24 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
     { keepPrevious: true },
   );
   const rows = sales.data?.data ?? [];
-  if (!rows.length) return null;
+  // Figma's pdp-sales-table stands under the activity for every LAND: once read, an empty history says so.
+  if (!rows.length) {
+    if (!sales.error && !sales.data) return null;
+    return (
+      <div className="shop-landtoken__history">
+        <div className="shop-landtoken__table" data-testid="land-sales">
+          <div className="shop-landtoken__table-tabs">
+            <div className="shop-landtoken__table-title">Latest Sales</div>
+          </div>
+          {sales.error ? (
+            <ActivityFailed what="sales" onRetry={sales.refetch} />
+          ) : (
+            <ActivityEmpty icon={<ShopManaMark size={32} network="ethereum" />} title="No sales yet" subtitle="This LAND's sales will show here." action={null} />
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="shop-landtoken__history">
       <HistoryTable
@@ -978,7 +997,8 @@ function TransactionHistory({ contractAddress, tokenId }: { contractAddress: str
   );
 }
 
-const RENTALS_PER_PAGE = 12;
+// Five rows, as Figma's tables hold, so a page fits the activity's fixed height.
+const RENTALS_PER_PAGE = 5;
 
 function RentalHistory({
   contractAddress,

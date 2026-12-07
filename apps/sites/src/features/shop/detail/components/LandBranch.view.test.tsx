@@ -148,7 +148,7 @@ describe("the LAND page", () => {
       renderLand({ answers: {} });
       expect(await screen.findByText("The offers could not be loaded")).toBeInTheDocument();
       expect(screen.queryByText("There are no offers yet")).toBeNull();
-      expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(within(screen.getByTestId("land-activity")).getByRole("button", { name: "Try again" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
       expect(await screen.findByText("The rentals could not be loaded")).toBeInTheDocument();
       expect(screen.queryByText("No rentals yet")).toBeNull();
@@ -200,20 +200,21 @@ describe("the LAND page", () => {
             // the service orders by creation, oldest first unless asked for `desc`
             const ordered = url.searchParams.get("sortDirection") === "desc" ? [...rentals].reverse() : rentals;
             const offset = Number(url.searchParams.get("offset") ?? 0);
-            return { ok: true, data: { results: ordered.slice(offset, offset + 12), total: rentals.length } };
+            return { ok: true, data: { results: ordered.slice(offset, offset + Number(url.searchParams.get("limit"))), total: rentals.length } };
           },
         },
       });
       await screen.findByText("There are no offers yet");
       fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
-      expect(await screen.findByText(/Showing 1-12\s+of 14/)).toBeInTheDocument();
+      // five a page, so a page fits the activity's fixed height
+      expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
       expect(tenantLink(13)).not.toBeNull();
       expect(tenantLink(0)).toBeNull();
-      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
-      expect(await screen.findByText(/Showing 13-14\s+of 14/)).toBeInTheDocument();
+      fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "3" }));
+      expect(await screen.findByText(/Showing 11-14\s+of 14/)).toBeInTheDocument();
       expect(tenantLink(0)).not.toBeNull();
       expect(tenantLink(13)).toBeNull();
-      expect(client.calls.some((c) => c.url.includes("rentals-listings") && c.url.includes("history=true") && c.url.includes("offset=12"))).toBe(true);
+      expect(client.calls.some((c) => c.url.includes("rentals-listings") && c.url.includes("history=true") && c.url.includes("limit=5") && c.url.includes("offset=10"))).toBe(true);
     });
 
     it("moves between Offers and Rentals with the arrow keys", async () => {
@@ -255,15 +256,15 @@ describe("the LAND page", () => {
     renderLand({
       answers: {
         ...NO_ACTIVITY,
-        "/v1/rentals-listings": (url: URL) => (url.searchParams.get("offset") === "12" ? Promise.reject(new Error("down")) : { ok: true, data: { results: rentals.slice(0, 12), total: 14 } }),
+        "/v1/rentals-listings": (url: URL) => (url.searchParams.get("offset") === "5" ? Promise.reject(new Error("down")) : { ok: true, data: { results: rentals.slice(0, 5), total: 14 } }),
       },
     });
     await screen.findByText("There are no offers yet");
     fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
-    expect(await screen.findByText(/Showing 1-12\s+of 14/)).toBeInTheDocument();
+    expect(await screen.findByText(/Showing 1-5\s+of 14/)).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
     expect(await screen.findByText("The rentals could not be loaded")).toBeInTheDocument();
-    expect(screen.queryByText(/Showing 1-12/)).toBeNull();
+    expect(screen.queryByText(/Showing 1-5/)).toBeNull();
   });
 
   describe("the share button", () => {
@@ -339,5 +340,29 @@ describe("the LAND page", () => {
       expect(within(activity).getByRole("link", { name: "Cancel" })).toBeInTheDocument();
       expect(screen.getByTestId("make-offer")).toHaveAttribute("href", `/shop/token/${BOOK.land}/77/bid`);
     });
+  });
+
+  describe("the latest sales", () => {
+    it("say there are none once the read answers with no sales", async () => {
+      renderLand({ answers: { ...NO_ACTIVITY, "/v1/sales": { data: [], total: 0 } } });
+      const sales = await screen.findByTestId("land-sales");
+      expect(within(sales).getByText("Latest Sales")).toBeInTheDocument();
+      expect(within(sales).getByText("No sales yet")).toBeInTheDocument();
+    });
+
+    it("say a failed read failed, with another try", async () => {
+      renderLand();
+      const sales = await screen.findByTestId("land-sales");
+      expect(await within(sales).findByText("The sales could not be loaded")).toBeInTheDocument();
+      expect(within(sales).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    });
+  });
+
+  it("loads in the page's own layout: the breadcrumb, the preview and land-info placeholders", async () => {
+    renderLand({ answers: { ...NO_ACTIVITY, "/v1/nfts": new Promise(() => {}) } });
+    const page = await screen.findByTestId("land-branch");
+    expect(page).toHaveAttribute("data-state", "loading");
+    expect(page).toHaveClass("shop-landpdp");
+    expect(within(page).getByTestId("land-preview-skeleton")).toBeInTheDocument();
   });
 });

@@ -13,6 +13,8 @@ import { tileHref } from "../../land/LandMap";
 type Coord = { x: number; y: number };
 
 const GAP = 16;
+/** Room inside the rail's clip for a card's hover ring, which stands 4px off the card and 4px wide (Shop home's rails). */
+const HOVER_ROOM = 12;
 
 /** Whole cards of `card` px, `gap` apart, that fit in `width` px; one at least. */
 export function cardsPerView(width: number, card: number, gap: number): number {
@@ -58,7 +60,7 @@ export default function LandNearby({ tiles, parcels, ownEstateId, chainId }: { t
         </Link>
       </header>
       <div ref={rail}>
-      <PagedRail perPage={perPage} gap={GAP} variant="shop" dots previousLabel="Previous LAND" nextLabel="Next LAND" dotsLabel="Nearby LAND pages">
+      <PagedRail perPage={perPage} gap={GAP} bleed={HOVER_ROOM} variant="shop" dots previousLabel="Previous LAND" nextLabel="Next LAND" dotsLabel="Nearby LAND pages">
         {nearby.map(({ tile, size }, i) => {
           const name = tile.name?.trim() || (tile.estateId ? "Estate" : "Parcel");
           const location = tile.estateId ? `${size.toLocaleString("en-US")} LAND` : `${tile.x},${tile.y}`;
