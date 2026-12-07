@@ -548,8 +548,7 @@ pub fn guarded_client() -> anyhow::Result<Outbound> {
 
 impl State {
     /// `blobs` is the node's blob store; the builder keeps its item files in
-    /// its [`Storage::item_files`] tree, which the content routes never read,
-    /// and reads a file the tree lacks from the content tree ([`items::files`]).
+    /// its [`Storage::item_files`] tree, which the content routes never read.
     /// `guarded` is the client that follows no redirect ([`guarded_client`]),
     /// `content_sync` the content sync's status.
     #[allow(
@@ -568,7 +567,6 @@ impl State {
         settings: Settings,
     ) -> anyhow::Result<Self> {
         let notices = curation::slack::Notices::new(settings.slack.clone(), settings.links.clone());
-        let content = blobs.clone();
         let blobs = blobs
             .item_files()
             .cloned()
@@ -586,7 +584,7 @@ impl State {
             );
         }
         Ok(Self {
-            items: ItemsComponent::new(pool.clone(), blobs, content)
+            items: ItemsComponent::new(pool.clone(), blobs)
                 .with_denylist(denylist.clone())
                 .with_network(settings.network),
             market,

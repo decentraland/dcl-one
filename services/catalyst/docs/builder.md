@@ -158,9 +158,7 @@ the curation queue from that copy and the collections index's curations.
   the builder's jobs (the terms forward to the warehouse and the
   validation-request sweep) change no row and call no outside service.
 - `STORAGE_ROOT_FOLDER/item-files` holds item files and videos, apart from
-  the content tree, so no content or worlds route serves them. A file that
-  tree lacks is read from the content tree, which holds the files of items
-  deployed on the catalyst. The next
+  the content tree, so no content or worlds route serves them. The next
   section bounds what each wallet, source address and the whole node may
   store and send there.
 - The `builder` flags document, which Explore's flags mirror stores, turns

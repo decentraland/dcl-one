@@ -211,12 +211,14 @@ and video in its bucket under `contents/<hash>`. The copy reads each hash the so
 s3://<bucket>/contents DIR`), checks the bytes hash to the name, and stores them in the
 item-files tree, `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<hash>`, where the node keeps
 item files apart from the content tree. Every item's files are copied, published ones
-too: the builder reads a file from that tree first, and from the content tree only when
-the tree lacks it. `blobs builder-server --verify` lists the imported items
+too: the builder reads item files from that tree only, and a published item's
+deployment brings its own copy into the content tree. `blobs builder-server --verify` lists the imported items
 whose files the tree lacks or holds with bytes that don't hash to their name, hashing
 each file once; `run builder-server` ends with the same check for presence only.
 `blobs builder-server --repair` also hashes the files already copied and copies again
-those whose bytes don't match.
+those whose bytes don't match. A damaged file upstream no longer holds intact is named
+and the copy fails; it stays recorded as copied, never as missing, so `--verify` keeps
+listing it until it is replaced by hand.
 
 An upstream object whose bytes don't hash to its name fails the copy: it names each such
 hash with the items naming it and records none of them missing. Repair the source and run

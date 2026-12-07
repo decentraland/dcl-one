@@ -2527,10 +2527,7 @@ reference data's size without secondary indexes and longer with them.
 The builder serves item files from the blob store's item-files tree
 (`<STORAGE_ROOT_FOLDER>/item-files`) at `GET` and `HEAD
 /v1/storage/contents/{hash}` and answers `GET .../exists`
-(`services/catalyst/builder/src/handlers/storage.rs`). A file that tree lacks
-is read from the content tree, where a deployed item's files arrive with its
-catalyst deployment; the publication checks look in both
-(`services/catalyst/builder/src/items/files.rs`). One statement,
+(`services/catalyst/builder/src/handlers/storage.rs`). One statement,
 `FILE_READ` in `services/catalyst/builder/src/access.rs`, decides each
 request before any byte is read.
 

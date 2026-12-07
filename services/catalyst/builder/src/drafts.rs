@@ -310,7 +310,7 @@ impl ItemsComponent {
     /// The file [`crate::access::read_file`] granted, opened once for its whole
     /// answer; `None` when the store holds no bytes for it.
     pub async fn open_file(&self, read: &FileRead) -> Result<Option<OpenedContent>, ApiError> {
-        self.open_held(read.hash()).await.map_err(ApiError::from)
+        self.blobs.open(read.hash()).await.map_err(ApiError::from)
     }
 }
 

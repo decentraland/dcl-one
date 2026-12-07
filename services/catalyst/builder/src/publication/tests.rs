@@ -194,24 +194,3 @@ fn beneficiary_defaults_follow_the_contract_price_rules() {
         format!("{:#x}", Address::ZERO)
     );
 }
-
-#[tokio::test]
-async fn a_file_only_the_content_tree_holds_is_not_missing() {
-    let Some(store) = crate::tests::support::scratch_component().await else {
-        return;
-    };
-    let deployed = hash_bytes_v1(b"deployed");
-    store
-        .content
-        .store(&deployed, bytes::Bytes::from_static(b"deployed"))
-        .await
-        .unwrap();
-    let absent = hash_bytes_v1(b"absent");
-    let mut snapshot = json!({"items": [
-        {"contents": {"model.glb": deployed}},
-        {"contents": {"model.glb": absent}},
-    ]});
-    mark_missing_bytes(&store, &mut snapshot).await.unwrap();
-    assert_eq!(snapshot["items"][0].get("missing_content"), None);
-    assert_eq!(snapshot["items"][1]["missing_content"], true);
-}

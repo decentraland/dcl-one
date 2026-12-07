@@ -76,7 +76,7 @@ impl ItemsComponent {
             .fetch_optional(&mut *conn)
             .await?
             .ok_or_else(|| ApiError::not_found("Collection not found"))?;
-        mark_missing_bytes(self, &mut snapshot).await?;
+        mark_missing_bytes(&self.blobs, &mut snapshot).await?;
         prepare(snapshot, signer, &self.network)
     }
 }
@@ -117,9 +117,9 @@ fn outside_item_range() -> ApiError {
 }
 
 /// Marks `missing_content` on each item of `snapshot` that names a hash
-/// neither tree holds bytes for ([`ItemsComponent::file_held`]).
+/// the store holds no bytes for.
 pub(super) async fn mark_missing_bytes(
-    store: &ItemsComponent,
+    blobs: &crate::storage::Storage,
     snapshot: &mut Value,
 ) -> Result<(), ApiError> {
     let mut held = std::collections::HashMap::new();
@@ -134,8 +134,8 @@ pub(super) async fn mark_missing_bytes(
             let stored = match held.get(&hash) {
                 Some(stored) => *stored,
                 None => {
-                    let stored = store
-                        .file_held(&hash)
+                    let stored = blobs
+                        .exist(&hash)
                         .await
                         .map_err(|e| ApiError::internal(e.to_string()))?;
                     held.insert(hash, stored);

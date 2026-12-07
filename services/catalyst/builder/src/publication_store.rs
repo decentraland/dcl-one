@@ -103,7 +103,7 @@ impl ItemsComponent {
             .bind(signer)
             .fetch_one(&mut *tx)
             .await?;
-        mark_missing_bytes(self, &mut snapshot).await?;
+        mark_missing_bytes(&self.blobs, &mut snapshot).await?;
         let preparation = prepare(snapshot, signer, &self.network)?;
         if preparation.revision != revision {
             return Err(ApiError::conflict(
