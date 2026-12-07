@@ -671,6 +671,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'EVENTS_FEATURE_FLAGS_URL': 'https://feature-flags.decentraland.org',
             'EXPLORER_REGISTRY_SOURCE_URL': 'https://asset-bundle-registry.decentraland.org',
             'ABGEN_UPSTREAM_AB_CDN': 'https://ab-cdn.decentraland.org',
+            # The satellite map's KTX2 tiles, served as JPEG at /satellite-maps (the web Shop's LAND map).
+            'SATELLITE_MAPS_UPSTREAM_URL': 'https://abgen-cdn.decentraland.org/SatelliteMaps',
             # Temporary: imposter tiles read through from the community CDN until the node bakes
             # its own (decentraland/dcl-one#1711).
             'BVIMPOSTERS_UPSTREAM_URL': 'https://bevy-imposters.dclregenesislabs.xyz',

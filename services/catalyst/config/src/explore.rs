@@ -396,12 +396,8 @@ pub struct AbCdnConfig {
     pub ab_cdn_enabled: bool,
 
     /// The satellite map's KTX2 tiles, which `/satellite-maps` serves as JPEG from the /ab-cdn file cache (off with
-    /// it); empty serves none.
-    #[arg(
-        long,
-        env = "SATELLITE_MAPS_UPSTREAM_URL",
-        default_value = "https://abgen-cdn.decentraland.org/SatelliteMaps"
-    )]
+    /// it); empty serves none. The mirror posture names Decentraland's (`NODE_POSTURE`).
+    #[arg(long, env = "SATELLITE_MAPS_UPSTREAM_URL", default_value = "")]
     pub satellite_maps_upstream_url: String,
 
     /// What the LAND/Estate metadata `image` points at; unset, `<PUBLIC_URL>/api/v1`.
