@@ -39,8 +39,8 @@ const listing = (status: string, lessor: string, id = `rental-${status}`) => ({
   rentedDays: status === "executed" ? 30 : null,
 });
 
-const parcel = ({ description = "A quiet corner.", owner = RESELLER, rental = null }: { description?: string | null; owner?: string; rental?: unknown } = {}) => ({
-  nft: { id: `${BOOK.land}-77`, activeOrderId: null, category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description, estate: null } }, image: "", issuedId: null, itemId: null, name: "Corner Lot", network: "ETHEREUM", openRentalId: null, owner, tokenId: "77", soldAt: 0, updatedAt: 0, url: "" },
+const parcel = ({ description = "A quiet corner.", owner = RESELLER, rental = null, estate = null }: { description?: string | null; owner?: string; rental?: unknown; estate?: { name: string; tokenId: string } | null } = {}) => ({
+  nft: { id: `${BOOK.land}-77`, activeOrderId: null, category: "parcel", chainId: 1, contractAddress: BOOK.land, createdAt: 0, data: { parcel: { x: "12", y: "-4", description, estate } }, image: "", issuedId: null, itemId: null, name: "Corner Lot", network: "ETHEREUM", openRentalId: null, owner, tokenId: "77", soldAt: 0, updatedAt: 0, url: "" },
   order: null,
   rental,
 });
@@ -316,6 +316,15 @@ describe("the LAND page", () => {
 
     it("can only be cancelled while the Rentals contract holds the LAND, and nothing leads to the bid page", async () => {
       renderLand({ nft: parcel({ owner: RENTALS }), answers: withBid, account: BIDDER });
+      const activity = await screen.findByTestId("land-activity");
+      expect(await within(activity).findByRole("link", { name: "Cancel" })).toBeInTheDocument();
+      expect(within(activity).queryByRole("link", { name: "Update" })).toBeNull();
+      expect(screen.getByTestId("make-offer")).not.toHaveAttribute("href");
+      expect(bidLinks()).toHaveLength(0);
+    });
+
+    it("can only be cancelled on a parcel inside an estate, and nothing leads to the bid page", async () => {
+      renderLand({ nft: parcel({ owner: landNetwork(1).estate, estate: { name: "Dragon City", tokenId: "6394" } }), answers: withBid, account: BIDDER });
       const activity = await screen.findByTestId("land-activity");
       expect(await within(activity).findByRole("link", { name: "Cancel" })).toBeInTheDocument();
       expect(within(activity).queryByRole("link", { name: "Update" })).toBeNull();

@@ -383,7 +383,7 @@ function LandActivity({
             contractAddress={contractAddress}
             tokenId={tokenId}
             account={account}
-            locked={owner === "unknown"}
+            locked={owner === "unknown" || partOfEstate}
             empty={
               <ActivityEmpty
                 icon={<ShopOffer size={32} aria-hidden="true" />}
@@ -1043,7 +1043,7 @@ function BidList({
   contractAddress: string;
   tokenId: string;
   account: string | null;
-  /** Offers are locked (the Rentals contract holds the LAND): a bidder can still cancel, but not update or accept. */
+  /** Offers are locked (the Rentals contract holds the LAND, or a parcel is inside an estate): a bidder can still cancel, but not update or accept. */
   locked?: boolean;
   /** Shown once a read answers with no open offers. */
   empty?: ReactNode;
