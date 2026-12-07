@@ -21,6 +21,7 @@ worlds = "worlds"
 social = ["content.deployments"]
 '''
 CARGO = '[package]\nname = "x"\n'
+LAYERS = '[layers]\ncontent = 6\nworlds = 9\nsocial = 10\n'
 
 
 def write(root, rel, text):
@@ -32,6 +33,7 @@ def write(root, rel, text):
 def tree(root, manifest=MANIFEST):
     write(root, 'schemas/00_all.sql', SCHEMA)
     write(root, 'docs/table-edges.toml', manifest)
+    write(root, 'docs/module-layers.toml', LAYERS)
     for crate in ('content', 'social', 'worlds'):
         write(root, f'services/catalyst/{crate}/Cargo.toml', CARGO)
         write(root, f'services/catalyst/{crate}/src/lib.rs', '')
@@ -40,8 +42,10 @@ def tree(root, manifest=MANIFEST):
           'fn f() { q("SELECT id FROM content.deployments WHERE id = $1"); q("SELECT 1 FROM social.communities"); }\n')
 
 
-def messages(root):
-    return check.problems(root)[0]
+def messages(root, layers=False):
+    """The check's messages; those of the layer rule only when `layers` is set."""
+    return [line for line in check.problems(root)[0]
+            if layers or ('[upward]' not in line and 'module-layers.toml' not in line)]
 
 
 class TableEdgeTest(unittest.TestCase):
@@ -234,6 +238,28 @@ $$;
                 'social.guard, owned by social; list it under [triggers] in docs/table-edges.toml',
                 'docs/table-edges.toml: no trigger on content.deployments runs social.gone any more; '
                 'remove it from [triggers]'])
+
+    def test_an_edge_against_the_layers_needs_a_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = MANIFEST + 'worlds = ["social.communities"]\ncontent = ["social.communities"]\n'
+            tree(root, manifest + '[upward]\n"worlds -> social" = "reads: membership"\n"social -> worlds" = "gone"\n')
+            for crate in ('worlds', 'content'):
+                write(root, f'services/catalyst/{crate}/src/policy.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
+            self.assertEqual(messages(root, layers=True), [
+                'docs/table-edges.toml: content -> social reaches tables of a module that is not below it in '
+                'docs/module-layers.toml; invert it through a trait the lower module owns, or give its reason '
+                'under [upward]',
+                'docs/table-edges.toml: [upward] social -> worlds is no edge against the layers any more; remove it'])
+
+    def test_the_root_crate_is_above_every_module_and_a_module_needs_a_layer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root, MANIFEST + 'root = ["social.communities"]\nbuilder = ["social.communities"]\n')
+            write(root, 'services/catalyst/src/serve.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
+            write(root, 'services/catalyst/builder/Cargo.toml', CARGO)
+            write(root, 'services/catalyst/builder/src/lib.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
+            self.assertEqual(messages(root, layers=True), ['docs/module-layers.toml: builder has no layer'])
 
 
 if __name__ == '__main__':
