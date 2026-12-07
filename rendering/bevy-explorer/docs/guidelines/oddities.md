@@ -79,6 +79,12 @@ than once. Check here before correcting something surprising.
 - **Scene UI pointer target survives a drag across other nodes.** A held node stays
   `Pressed` and never re-emits `HoverEnter`, so on exit of the current target the engine falls
   back to the highest-stamped node still hovered (`UiHoverTime`) rather than `None`.
+- **A billboard particle's spin is an Euler angle in [0, 360°).** Camera-facing particles roll
+  by the Euler Z angle of `initialRotation` and, per second, of `rotationOverTime`, read as Unity
+  reads them (`eulerAngles`). So `rotationOverTime: Quaternion.fromEulerDegrees(0, 0, -90)` spins
+  clockwise at 270°/s, not counter-clockwise at 90°/s, and no billboard spins a full turn per
+  second or faster. This is parity, not a bug: don't turn the rate into a signed angle without
+  deciding it for both clients.
 
 ## Unity, for comparison
 

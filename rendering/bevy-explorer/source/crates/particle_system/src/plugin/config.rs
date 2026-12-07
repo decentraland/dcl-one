@@ -617,6 +617,16 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_roll_rate_wraps_to_a_positive_one() {
+        // -90°/s reads as 270°/s clockwise, as the Euler angle in [0, 2π) gives it
+        let config = EmitterConfig::from_proto(&PbParticleSystem {
+            rotation_over_time: Some(euler_degrees(0., 0., -90.)),
+            ..Default::default()
+        });
+        assert_near(config.sim.roll_rate, 3. * FRAC_PI_2);
+    }
+
+    #[test]
     fn no_rotation_leaves_billboards_unturned() {
         for rotation in [None, Some(euler_degrees(0., 0., 0.))] {
             let config = EmitterConfig::from_proto(&PbParticleSystem {

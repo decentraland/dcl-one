@@ -429,3 +429,177 @@ fn tick_emitters(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bevy::render::{
+        render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor},
+        RenderApp,
+    };
+    use dcl_component::proto_components::{
+        common::Quaternion, sdk::components::pb_particle_system::SimulationSpace,
+    };
+    use pipeline_test::{
+        compile_pipelines, fragment_pipelines, headless_app, spawn_prepass_cameras, web_limited_app,
+    };
+
+    use super::{config::RenderParams, *};
+
+    const RENDER_SHADER: &str = "embedded://particle_system/shaders/render.wgsl";
+    const SIMULATE_SHADER: &str = "embedded://particle_system/shaders/simulate.wgsl";
+
+    /// A turn of `degrees` about the proto's Z axis.
+    fn turn_z(degrees: f32) -> Option<Quaternion> {
+        let half = degrees.to_radians() * 0.5;
+        Some(Quaternion {
+            x: 0.,
+            y: 0.,
+            z: half.sin(),
+            w: half.cos(),
+        })
+    }
+
+    /// How many compiled compute pipelines run the shader at `path`.
+    fn compute_pipelines(app: &App, path: &str) -> usize {
+        let shader = app
+            .world()
+            .resource::<AssetServer>()
+            .get_handle::<Shader>(path)
+            .unwrap_or_else(|| panic!("{path} never loaded"))
+            .id();
+        let cache = app.sub_app(RenderApp).world().resource::<PipelineCache>();
+        cache
+            .pipelines()
+            .filter(|pipeline| {
+                matches!(
+                    &pipeline.descriptor,
+                    PipelineDescriptor::ComputePipelineDescriptor(descriptor)
+                        if descriptor.shader.id() == shader
+                ) && matches!(pipeline.state, CachedPipelineState::Ok(_))
+            })
+            .count()
+    }
+
+    /// One emitter per orientation path, each with a live step, so its simulate and render
+    /// pipelines are queued.
+    fn compile_orientation_variants(mut app: App) {
+        crate::embed_shaders(&mut app);
+        app.add_plugins((
+            MaterialPlugin::<ParticleMaterial> {
+                prepass_enabled: false,
+                shadows_enabled: false,
+                ..default()
+            },
+            ParticleSimulatePlugin,
+        ));
+        app.finish();
+        app.cleanup();
+        spawn_prepass_cameras(&mut app, Vec3::new(0., 0., 5.), Vec3::ZERO);
+
+        let variants = [
+            // camera-facing, no rotation
+            PbParticleSystem::default(),
+            // camera-facing with a start roll and a roll rate (ROTATE_OVER_TIME)
+            PbParticleSystem {
+                initial_rotation: turn_z(45.),
+                rotation_over_time: turn_z(90.),
+                ..default()
+            },
+            // along the velocity, which ignores the roll
+            PbParticleSystem {
+                face_travel_direction: Some(true),
+                rotation_over_time: turn_z(90.),
+                ..default()
+            },
+            // oriented by the particle's own rotation, local and world space
+            PbParticleSystem {
+                billboard: Some(false),
+                rotation_over_time: turn_z(90.),
+                ..default()
+            },
+            PbParticleSystem {
+                billboard: Some(false),
+                rotation_over_time: turn_z(90.),
+                simulation_space: Some(SimulationSpace::PssWorld as i32),
+                ..default()
+            },
+        ];
+
+        let capacity = 4;
+        let mut quads = ParticleMeshes::default();
+        for proto in &variants {
+            let config = EmitterConfig::from_proto(proto);
+            let world = app.world_mut();
+            let buffer = world
+                .resource_mut::<Assets<ShaderStorageBuffer>>()
+                .add(particle_buffer(capacity));
+            let material = world
+                .resource_mut::<Assets<ParticleMaterial>>()
+                .add(ParticleMaterial {
+                    params: RenderParams {
+                        capacity,
+                        ..config.render
+                    },
+                    particles: buffer.clone(),
+                    texture: None,
+                    features: config.features,
+                    alpha_mode: config.alpha_mode,
+                });
+            let mesh = quads.get(capacity, &mut world.resource_mut::<Assets<Mesh>>());
+            let step = SimParams {
+                dt: 1. / 60.,
+                first_slot: 0,
+                slot_count: capacity,
+                spawn_count: capacity,
+                capacity,
+                ..config.sim
+            };
+            world.spawn((
+                Transform::default(),
+                Visibility::Visible,
+                NoFrustumCulling,
+                Mesh3d(mesh),
+                MeshMaterial3d(material.clone()),
+                MeshTag(capacity << 16),
+                ParticleEmitter {
+                    buffer,
+                    capacity,
+                    features: config.features,
+                    steps: vec![step],
+                    spawner: Spawner::new(&config),
+                    ring: ParticleRing::default(),
+                    scene_root: Entity::PLACEHOLDER,
+                    material,
+                    pending_prewarm: false,
+                    config,
+                },
+            ));
+        }
+
+        compile_pipelines(&mut app);
+        // render keys: BILLBOARD, BILLBOARD | FACE_TRAVEL, none, WORLD_SPACE
+        let render = fragment_pipelines(&app, RENDER_SHADER);
+        assert!(render >= 4, "{render} render pipelines");
+        // simulate keys: none, ROTATE_OVER_TIME, ROTATE_OVER_TIME | WORLD_SPACE
+        assert_eq!(compute_pipelines(&app, SIMULATE_SHADER), 3);
+    }
+
+    /// The simulate and render variants of every orientation path compile. Needs a GPU, so
+    /// `#[ignore]`d and skipped by CI:
+    ///
+    /// ```text
+    /// cargo test -p particle_system orientation_variants_compile -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn orientation_variants_compile() {
+        compile_orientation_variants(headless_app());
+    }
+
+    /// The same held to WebGPU's default limits, with meshes batched on the CPU as on the web.
+    #[test]
+    #[ignore = "needs a GPU; run with --ignored"]
+    fn orientation_variants_compile_on_web_limits() {
+        compile_orientation_variants(web_limited_app());
+    }
+}
