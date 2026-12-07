@@ -1,4 +1,6 @@
-# Catalyst index alerts
+# Catalyst alerts
+
+## Index alerts
 
 Every `catalyst index` process starts its lag monitor and binds
 `127.0.0.1:5008` by default. Before deploying a second index process in the
@@ -59,4 +61,42 @@ Run both checks from this directory.
 ```sh
 promtool check rules index.rules.yml
 promtool test rules index.test.yml
+```
+
+## Read route alerts
+
+Every `catalyst serve` process exposes `/metrics` on `SERVE_METRICS_BIND`,
+`127.0.0.1:5006` by default. Scrape it every minute with the Prometheus job
+name `catalyst-serve`, from a collector in the same network namespace or
+through a private scrape proxy, as for the index. Load `reads.rules.yml`
+through `rule_files` and add this child route beside the index one.
+
+```yaml
+- matchers: ['job="catalyst-serve"', 'team="operators"']
+  receiver: operators
+```
+
+Every market read route (GET, HEAD, and the POSTs that only read) runs its
+statements under a bound of min(10 s, the time the request has left).
+`dcl_read_requests_total{route}` counts the read requests.
+`dcl_read_statements_cancelled_total{route, statement, reason}` counts those
+with at least one statement cut at that bound, once each, under the first
+cut statement. `CatalystReadStatementsCut` warns when more than 5 % of a
+route's read requests in 5 minutes were cut, with at least 20 read requests
+in those 5 minutes, held for 5 minutes. Write POSTs are in neither count, so
+they neither dilute the ratio nor lift the floor. A route's first cut after a
+restart starts its series, and `increase` may not count it; sustained cuts
+are all counted.
+
+Without a scrape these rules alert nobody. Each cut request also logs one
+warn line with the fixed message `read statement cancelled` and the fields
+`route`, `statement`, `reason`, `elapsed_ms`, `bound_ms` and `request_id`.
+In Postgres, a read route's backends carry
+`application_name = 'read <route template>'`.
+
+Run both checks from this directory.
+
+```sh
+promtool check rules reads.rules.yml
+promtool test rules reads.test.yml
 ```
