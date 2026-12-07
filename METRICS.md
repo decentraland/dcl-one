@@ -2015,6 +2015,95 @@ These are single warm-cache samples on synthetic data during other load. They
 do not measure production row width, cold reads, the build time or lock wait
 on the production table, or a whole pass's total.
 
+## Snapshot outdated probe
+
+The snapshot generator asks, once per saved window at every pass, whether a
+window is outdated (`content/src/snapshot_gen.rs` `snapshot_is_outdated`). It
+checks two things:
+- **Leg 1:** an active deployment of the window landed after the window's
+  generation.
+- **Leg 2:** a scene this node tombstoned after the generation shares a pointer
+  with a deployment of the window.
+
+Leg 2 used to be one statement joining `content.local_entities` and its
+deployment to the window on `&&`.
+- **Why it was slow.** The planner drove it from the window.
+  `content.local_entities` is near empty and has no statistics: autovacuum's
+  analyze threshold of 50 rows plus 10 % is never reached. So the planner priced
+  it at hundreds of rows, and an `EXISTS` with no recent tombstone cannot stop
+  early.
+- **The fix.** The tombstones' pointers are now read first and bound to the
+  window probe as a `text[]` value. The probe is a `MATERIALIZED` CTE.
+
+On the development deployment (PostgreSQL 18.6, 2026-12-07; `content.deployments`
+1,228,060 rows in 294,640 pages; 19 saved windows; no local tombstone):
+
+| | Before (one statement) | After |
+| --- | --- | --- |
+| `pg_stat_statements`, per call | mean 3,090 ms, max 56 s; 29,315 buffers, 19,285 disk reads (10,660 calls) | — |
+| 28-day window, custom plan | 7,251 ms; leg 2 5,887 ms, 16,827 hit + 10,396 read, the window's 29,924 rows read | the tombstone read: 2 buffers, 0.07 ms; no `content.deployments` page |
+| 336-day window, custom plan | leg 2 a sequential scan of the table; `EXPLAIN ANALYZE` cancelled at 15 s | the same 2 buffers |
+
+The probe only runs with recent tombstones, and the development deployment had
+none. So it was measured with stand-in arrays: the pointers of the latest
+active scenes, and two pointers no deployment holds. `EXPLAIN (ANALYZE, BUFFERS)`,
+warm:
+
+| Window | Pointers | Plan | Buffers | Time |
+| --- | --- | --- | --- | --- |
+| 336 days | 1 (no deployment of the window holds it) | bitmap scan of `deployments_entity_pointers_index`, 102 rows of the pointer's history | 137 | 0.9 – 1.4 ms |
+| 28 days | 1 (held) | the same, stopped at the first match | 60 | 0.8 ms |
+| 336 days | 4 (held) | the same | 153 (4 read) | 4.7 ms |
+| 28 days | 4 (held) | the same | 72 | 2.0 ms |
+| 336 / 28 days | 2 that no deployment holds | the index alone | 62 / 62 | 1.1 – 1.8 ms |
+
+Each GIN scan of `deployments_entity_pointers_index` also reads the index's
+pending list.
+- The list is bounded by `gin_pending_list_limit`, the 4 MB default here (no
+  reloption on the index), so up to 512 pages per scan.
+- The last row of the table above (62 pages for two absent pointers) is mostly
+  that list on the day measured.
+- The cost does not depend on the window.
+
+With pointers, the probe reads the heap rows of every deployment that ever held
+one, with no `deleter_deployment` filter, and applies the window afterwards.
+
+For large arrays, only the plans were taken. Stand-ins of 502 pointers (one
+scene) and 708 (20 scenes):
+- A plain `EXISTS` is planned for its first row: a sequential scan of the table
+  for the 336-day window, and the window's index scan with `&&` as a filter for
+  the 28-day window.
+- The `MATERIALIZED` CTE, planned for all its rows, gets a bitmap AND of the
+  pointer index and the window's timestamp index: index pages, then the heap
+  rows of the intersection.
+- By the planner's estimate the probe stays within one window scan, the old
+  statement's cost; that bound is not structural.
+
+Test fixture (`tests/snapshot_generation.rs`
+`outdated_tombstone_leg_reads_the_pointer_index_not_the_window`, Postgres.app
+17.6, Apple M3 Pro):
+- 21,000 deployments, scenes on one or two parcels, ANALYZEd, pending list
+  flushed;
+- windows of 2,000 and 20,000 rows;
+- tombstoned scenes whose pointers no deployment of the window holds.
+
+| Recent tombstones (pointers) | Probe, 2,000-row window | Probe, 20,000-row window | One statement, `local_entities` never analyzed: 2,000 / 20,000 | One statement, analyzed: 2,000 / 20,000 |
+| --- | --- | --- | --- | --- |
+| 0 | not run: the tombstone read takes 1 – 2 buffers | not run | 3 / 21,354 | 3 / 3 |
+| 1 (1) | 4, pointer index | 4, pointer index | 10 / 21,700 | 10 / 10 |
+| 3 (12) | 26, pointer index | 26, pointer index | 42 / 21,700 | 42 / 42 |
+
+- Once `content.local_entities` is analyzed, the planner drives the old
+  statement from the tombstones as well. The table on the development
+  deployment never had statistics.
+- With twelve pointers, a plain `EXISTS` probe takes a sequential scan of the
+  fixture's table (345 buffers) for the 20,000-row window, where the CTE reads
+  26.
+- Under a generic plan the CTE is a bitmap AND of both indexes, 203 buffers.
+
+These are single warm samples. They do not measure a pass's total, a cold
+cache, or a node with many local tombstones.
+
 ## Wallet presence and world quota lookups
 
 On 100,000 synthetic memberships per table,
