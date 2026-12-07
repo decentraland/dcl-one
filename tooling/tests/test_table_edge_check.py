@@ -182,6 +182,59 @@ mod db_cases {
             write(root, 'services/catalyst/worlds/src/voice.rs', 'fn f() { q("SELECT 1 FROM social.voice_notices"); }\n')
             self.assertEqual([m.split(': ')[1].split(',')[0] for m in messages(root)], ['worlds reaches social.voice_notices'])
 
+    def test_a_schema_statement_reaches_for_the_module_that_owns_its_subject(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            write(root, 'schemas/10_worlds.sql', """CREATE TABLE worlds.scenes (id text);
+-- a comment naming social.communities
+CREATE FUNCTION worlds.note() RETURNS trigger AS $$
+BEGIN
+    INSERT INTO social.notifications (id) VALUES (NEW.id); -- the `;` above ends no statement
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+CREATE INDEX scenes_id ON worlds.scenes (id) WHERE id <> 'content.deployments;';
+CREATE VIEW social.deployed AS SELECT id FROM content.deployments;
+""")
+            self.assertEqual(messages(root), [
+                'schemas/10_worlds.sql:8: worlds reaches content.deployments, owned by content; '
+                "use its owner's interface or list the edge in docs/table-edges.toml",
+                'schemas/10_worlds.sql:5: worlds reaches social.notifications, owned by social; '
+                "use its owner's interface or list the edge in docs/table-edges.toml"])
+
+    def test_a_schema_statement_keeps_a_listed_edge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            write(root, 'services/catalyst/social/src/badges.rs', '')
+            write(root, 'schemas/40_social.sql',
+                  'CREATE FUNCTION social.seen() RETURNS bigint LANGUAGE sql AS '
+                  "'SELECT max(id) FROM content.deployments';\n")
+            self.assertEqual(messages(root), [])
+
+    def test_a_trigger_running_another_module_s_function_must_be_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root, MANIFEST + '[triggers]\n"content.deployments" = ["social.gone"]\n')
+            write(root, 'schemas/40_social.sql', """CREATE TRIGGER own AFTER INSERT ON social.communities
+    FOR EACH ROW EXECUTE FUNCTION social.note();
+CREATE TRIGGER badge AFTER INSERT OR UPDATE ON content.deployments
+    FOR EACH ROW EXECUTE FUNCTION social.note_deployment();
+CREATE FUNCTION social.installs() RETURNS text LANGUAGE sql AS $$
+    SELECT 'CREATE TRIGGER late BEFORE TRUNCATE ON worlds.scene_counts FOR EACH STATEMENT EXECUTE FUNCTION social.guard()'
+$$;
+""")
+            self.assertEqual(messages(root), [
+                # The DDL a function installs a trigger from is also that function's SQL.
+                'schemas/40_social.sql:6: social reaches worlds.scene_counts, owned by worlds; '
+                "use its owner's interface or list the edge in docs/table-edges.toml",
+                'schemas/40_social.sql:3: a trigger on content.deployments, owned by content, runs '
+                'social.note_deployment, owned by social; list it under [triggers] in docs/table-edges.toml',
+                'schemas/40_social.sql:6: a trigger on worlds.scene_counts, owned by worlds, runs '
+                'social.guard, owned by social; list it under [triggers] in docs/table-edges.toml',
+                'docs/table-edges.toml: no trigger on content.deployments runs social.gone any more; '
+                'remove it from [triggers]'])
+
 
 if __name__ == '__main__':
     unittest.main()

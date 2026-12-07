@@ -201,8 +201,8 @@ pub(super) struct Key {
 /// `now` the clock (a timestamp parameter), `seller` and `venue` the signers
 /// whose index bumps apply (text parameters). With `signers`, also each
 /// signer's own bumps per network (`s_<net>_callers`, `s_<net>_bits`, in
-/// caller order), for a page over every seller: `seller` NULL then leaves
-/// `b_<net>` the contract bumps alone.
+/// caller order, from one grouped read per network), for a page over every
+/// seller: `seller` NULL then leaves `b_<net>` the contract bumps alone.
 fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
     let (eth, matic) = super::catalog::served_chains();
     let published = published_sql_on("c", now, eth, matic);
@@ -219,30 +219,37 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
                           OR (e.kind = 'signer_index_increased' AND e.caller = {signer})))) END"
         )
     };
-    // A signer's bumps since the cursor, by caller: two arrays a row reads
-    // by its seller's position (parallel safe, unlike a per-row subquery).
-    let signer_bumps = |net: &str, cursor: &str, column: &str, alias: &str| {
+    // Each signer's bumps since the cursor, none once it is caught up: two
+    // arrays in caller order, from one grouped read of the network, that a
+    // row reads by its seller's position (parallel safe, unlike a per-row
+    // subquery).
+    let signer_bumps = |net: &str, cursor: &str, alias: &str| {
         format!(
-            "CASE WHEN {cursor}.caught_up THEN '{{}}' ELSE (
-               SELECT coalesce(array_agg(s.{column} ORDER BY s.caller), '{{}}') FROM (
+            " LEFT JOIN LATERAL (
+               SELECT coalesce(array_agg(s.caller ORDER BY s.caller), '{{}}') AS callers,
+                      coalesce(array_agg(s.bits ORDER BY s.caller), '{{}}') AS bits FROM (
                  SELECT shop.account_listing_address(e.caller) AS caller, bit_or(v.bit)::smallint AS bits
                  FROM shop.account_listing_venue v
                  JOIN shop.trade_event e ON e.network = v.network AND e.marketplace_address = v.address
-                 WHERE v.network = '{net}' AND e.block_number > {cursor}.folded_block
+                 WHERE v.network = '{net}' AND NOT coalesce({cursor}.caught_up, false)
+                   AND e.block_number > {cursor}.folded_block
                    AND e.new_index IS NOT NULL AND e.kind = 'signer_index_increased'
-                 GROUP BY 1) s) END AS {alias}"
+                 GROUP BY 1) s) {alias} ON true"
         )
     };
-    let signers = if signers {
-        format!(
-            ", {}, {}, {}, {}",
-            signer_bumps("ethereum", "te", "caller", "s_eth_callers"),
-            signer_bumps("ethereum", "te", "bits", "s_eth_bits"),
-            signer_bumps("matic", "tm", "caller", "s_matic_callers"),
-            signer_bumps("matic", "tm", "bits", "s_matic_bits"),
+    let (signers, signer_joins) = if signers {
+        (
+            ", se.callers AS s_eth_callers, se.bits AS s_eth_bits, \
+             sm.callers AS s_matic_callers, sm.bits AS s_matic_bits"
+                .to_owned(),
+            format!(
+                "{}{}",
+                signer_bumps("ethereum", "te", "se"),
+                signer_bumps("matic", "tm", "sm")
+            ),
         )
     } else {
-        String::new()
+        (String::new(), String::new())
     };
     format!(
         "SELECT ne.folded_block AS nft_eth, nm.folded_block AS nft_matic,
@@ -273,7 +280,7 @@ fn scalars_sql(now: &str, seller: &str, venue: &str, signers: bool) -> String {
                               AND c.estate_registry = '{estate}' AND c.full_replay_started
                               AND c.folded_block IS NOT NULL
                               AND c.folded_at BETWEEN {now} - interval '{window} seconds'
-                                                  AND {now} + interval '{skew} seconds') lf ON true",
+                                                  AND {now} + interval '{skew} seconds') lf ON true{signer_joins}",
         b_eth = bumps("ethereum", "te", seller),
         b_matic = bumps("matic", "tm", seller),
         b_eth_venue = bumps("ethereum", "te", venue),
@@ -427,7 +434,50 @@ fn bind_scalars(sql: &str, scalars: &[(&str, &str)], first: usize) -> String {
         out = out.replace(&format!("sc.{name}"), &format!("${}::{ty}", i + first));
     }
     debug_assert!(!out.contains("sc."), "{out}");
+    // [`bind_scalar_values`] binds every scalar, after the caller's
+    // `first - 1` parameters. The narrow statements leave `flagged` and
+    // `missing` unused, which Postgres accepts: every parameter is sent
+    // with its type.
+    debug_assert!(
+        highest_placeholder(&out) < first + scalars.len(),
+        "a parameter past the scalars: {out}"
+    );
     out
+}
+
+/// The highest `$n` of `sql`.
+fn highest_placeholder(sql: &str) -> usize {
+    sql.split('$')
+        .skip(1)
+        .filter_map(|tail| {
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            tail[..digits].parse().ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+type PgQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
+
+/// `q` with each of `scalars` bound from the scalars row `sc`, in their order
+/// and by their type: the parameters [`bind_scalars`] numbers.
+fn bind_scalar_values<'q>(
+    mut q: PgQuery<'q>,
+    sc: &sqlx::postgres::PgRow,
+    scalars: &[(&str, &str)],
+) -> PgQuery<'q> {
+    for &(name, ty) in scalars {
+        q = match ty {
+            "bigint" => q.bind(sc.get::<Option<i64>, _>(name)),
+            "boolean" => q.bind(sc.get::<bool, _>(name)),
+            "smallint" => q.bind(sc.get::<i16, _>(name)),
+            "text[]" => q.bind(sc.get::<Vec<String>, _>(name)),
+            "bytea[]" => q.bind(sc.get::<Vec<Vec<u8>>, _>(name)),
+            "smallint[]" => q.bind(sc.get::<Vec<i16>, _>(name)),
+            _ => unreachable!("scalar type {ty}"),
+        };
+    }
+    q
 }
 
 /// The page and capped total statement. Parameters: $1 seller, $2 page clock
@@ -509,8 +559,8 @@ fn page_sql(wide: bool) -> String {
 /// Parameters: $1 page clock (ms), $2 page clock, $3 mirrored-since, $4
 /// admitted kind codes, $5 `first`, $6 `skip`, then [`LISTED_SCALARS`].
 /// Each row is decided as on the Account page, its index bumps those of the
-/// contracts and of its own seller. There is no LAND custody: a lessor's
-/// listing is on sale only on that lessor's own page.
+/// contracts and of its own seller. There is no custody merge: LAND the
+/// rentals venue holds is not attributed to its lessor here.
 ///
 /// No index orders every seller's rows, so the statement reads the table
 /// once: `listed` keeps the rows on sale, and the page (a top-N) and the
@@ -521,7 +571,8 @@ fn page_sql(wide: bool) -> String {
 ///   offer probe applies above it. Costed inside the scan, the probe made a
 ///   bitmap scan of the whole page index look cheaper.
 ///
-/// The measurements are in METRICS.md, "On-sale page of every seller".
+/// `every_sellers_page_reads_the_table_by_one_sequential_scan` asserts the
+/// plan. The measurements are in METRICS.md, "On-sale page of every seller".
 fn listed_page_sql(wide: bool, cap: i64) -> String {
     let bumped = |net: &str| {
         format!(
@@ -540,6 +591,9 @@ fn listed_page_sql(wide: bool, cap: i64) -> String {
         ""
     };
     let rows = format!("q.owner_match AND q.kind_code = ANY ($4::smallint[]){missing}");
+    // `q.kind` is selected for the plan, not only for the output: no index
+    // covers it, which keeps a full index-only scan of a page index out (see
+    // above). Do not swap it for `kind_code`, or cover it in an index.
     bind_scalars(
         &format!(
             "WITH listed AS MATERIALIZED (
@@ -609,26 +663,15 @@ pub(super) async fn page_keys(
     sqlx::query("SELECT set_config('parallel_setup_cost', '0', true), set_config('parallel_tuple_cost', '0', true)")
         .execute(&mut *conn)
         .await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(page_sql(wide)))
+    let page = sqlx::query(sqlx::AssertSqlSafe(page_sql(wide)))
         .bind(seller)
         .bind(instant.timestamp_millis())
         .bind(now)
         .bind(since)
         .bind(rentals)
         .bind(custody)
-        .bind(&kinds)
-        .bind(sc.get::<Option<i64>, _>("nft_eth"))
-        .bind(sc.get::<Option<i64>, _>("nft_matic"))
-        .bind(sc.get::<Option<i64>, _>("t_eth"))
-        .bind(sc.get::<Option<i64>, _>("t_matic"))
-        .bind(sc.get::<bool, _>("c_eth"))
-        .bind(sc.get::<bool, _>("c_matic"))
-        .bind(sc.get::<Option<i64>, _>("land_fold"))
-        .bind(sc.get::<i16, _>("b_eth"))
-        .bind(sc.get::<i16, _>("b_matic"))
-        .bind(sc.get::<i16, _>("b_eth_venue"))
-        .bind(flagged)
-        .bind(missing)
+        .bind(&kinds);
+    let rows = bind_scalar_values(page, &sc, &PAGE_SCALARS)
         .fetch_all(&mut *conn)
         .await?;
     // (On an error the transaction is over, and its local settings with it.)
@@ -676,10 +719,18 @@ fn page_of(rows: &[sqlx::postgres::PgRow], cap: i64) -> (Vec<Key>, i64) {
     (keys, total)
 }
 
+/// The most signers with an index bump past their network's trade cursor
+/// that the every-seller page reads. Each row looks its seller up in that
+/// list, at a cost of rows times signers (about 2.7 ms a signer on 75,000
+/// rows): past the cap, the page is the exact reader's. The dev database's
+/// trade history holds no signer bump on either network.
+pub(super) const LISTED_SIGNER_CAP: usize = 16;
+
 /// The window `first`/`skip` of every seller's on-sale page at `instant`,
 /// and its total capped at `cap` (the route's is 100,000): the keys
 /// [`page_keys`] gives for one seller, over all of them. Two statements on
-/// the caller's snapshot: the scalars, then the page.
+/// the caller's snapshot: the scalars, then the page. `None`, with no page
+/// statement, past [`LISTED_SIGNER_CAP`] on either network.
 pub(super) async fn listed_page_keys(
     conn: &mut PgConnection,
     sources: super::nft_reads::Sources,
@@ -687,7 +738,7 @@ pub(super) async fn listed_page_keys(
     instant: DateTime<Utc>,
     since: Option<NaiveDateTime>,
     cap: i64,
-) -> sqlx::Result<(Vec<Key>, i64)> {
+) -> sqlx::Result<Option<(Vec<Key>, i64)>> {
     let now = page_clock(instant);
     let sc = sqlx::query(sqlx::AssertSqlSafe(scalars_sql(
         "$1",
@@ -698,34 +749,28 @@ pub(super) async fn listed_page_keys(
     .bind(now)
     .fetch_one(&mut *conn)
     .await?;
+    let signers = ["s_eth_callers", "s_matic_callers"]
+        .map(|name| sc.get::<Vec<Vec<u8>>, _>(name).len())
+        .into_iter()
+        .max()
+        .unwrap_or_default();
+    if signers > LISTED_SIGNER_CAP {
+        return Ok(None);
+    }
     let flagged: Vec<String> = sc.get("flagged");
     let missing: Vec<String> = sc.get("missing");
     let wide = !flagged.is_empty() || !missing.is_empty();
-    let rows = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(wide, cap)))
+    let page = sqlx::query(sqlx::AssertSqlSafe(listed_page_sql(wide, cap)))
         .bind(instant.timestamp_millis())
         .bind(now)
         .bind(since)
         .bind(kind_codes(sources))
         .bind(first)
-        .bind(skip)
-        .bind(sc.get::<Option<i64>, _>("nft_eth"))
-        .bind(sc.get::<Option<i64>, _>("nft_matic"))
-        .bind(sc.get::<Option<i64>, _>("t_eth"))
-        .bind(sc.get::<Option<i64>, _>("t_matic"))
-        .bind(sc.get::<bool, _>("c_eth"))
-        .bind(sc.get::<bool, _>("c_matic"))
-        .bind(sc.get::<Option<i64>, _>("land_fold"))
-        .bind(sc.get::<i16, _>("b_eth"))
-        .bind(sc.get::<i16, _>("b_matic"))
-        .bind(flagged)
-        .bind(missing)
-        .bind(sc.get::<Vec<Vec<u8>>, _>("s_eth_callers"))
-        .bind(sc.get::<Vec<i16>, _>("s_eth_bits"))
-        .bind(sc.get::<Vec<Vec<u8>>, _>("s_matic_callers"))
-        .bind(sc.get::<Vec<i16>, _>("s_matic_bits"))
+        .bind(skip);
+    let rows = bind_scalar_values(page, &sc, &LISTED_SCALARS)
         .fetch_all(&mut *conn)
         .await?;
-    Ok(page_of(&rows, cap))
+    Ok(Some(page_of(&rows, cap)))
 }
 
 /// The newest open v3 listing of each `(network, contract, token, owner)`,

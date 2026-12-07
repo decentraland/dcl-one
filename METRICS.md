@@ -572,6 +572,24 @@ index had moved past the trade cursors, so the signer arrays were empty.
 - **Cold.** With the table out of shared buffers, the statement took 188 ms. Its 2,904 reads took 60 ms, about 21 µs each, so the operating system's cache probably held them. From disk, at the 87 µs a page of the cold scan, it would be 252 ms of reads plus 130 ms of work: about 0.38 s. The hydration of 24 keys took 44.8 ms cold (72 reads) for the Account page. A cold Account call took 0.33 s end to end with its page statement at 1 ms.
 - **The revisit point** is about 5,000 table pages, at about 130 µs a page cold plus 0.33 s for the rest of the call. The arithmetic is in DATABASE.md, under the Account on-sale rows.
 
+**Signer bumps.** A row finds its seller's bumped venues with `array_position` over its network's list of signers whose index moved past the trade cursor, so each row walks the list. The statement was rendered with the trade cursors forced behind and N signers per network that match no seller (the worst case), on the same 75,826 rows:
+
+| Signers per network | Statement | Timed runs |
+| ---: | ---: | --- |
+| 0 | 137 ms | 203 / 619 / 212 ms |
+| 100 | 405 ms | 469–476 ms |
+| 1,000 | 2,785 ms | 2,788–2,858 ms |
+| 3,000 | 7,637 ms | 8.0–8.4 s |
+
+- About 2.7 ms a signer on this table. The trade events hold no signer index bump on either network, in all history, so the list has been empty.
+- Past 16 signers on either network (`LISTED_SIGNER_CAP`: at that rate, about 43 ms more), the page reads exactly instead, counted with reason `signers`.
+
+**Known limits.** These shapes still take the exact reader:
+- `first=0`, and any window with `first + skip` past 1,000. `first=24&skip=1000` took 5.6–6.7 s warm (24.3 s cold), and `skip=5000` 5.8–6.5 s. Ordering those pages like the projection (the chain and kind after the token) cost the same within noise.
+- Any explicit sort but the default. Through the route, one call each: `sortBy=cheapest` answered 503 at the 10 s bound (10.4 s), and `sortBy=recently_listed` answered 503 at 10.2 s (an earlier call: 200 in 9.9 s). `name` and `recently_sold` read exactly too. `sortBy=newest` is the default sort and reads the rows.
+
+No Shop page sends these unscoped shapes: each of its `/v1/nfts` reads is scoped by an owner or tenant, a category, a LAND filter or a contract.
+
 ### LAND "all" page (2026-12-04)
 
 The LAND page's default "all" read: `/v1/nfts?isLand=true&minEstateSize=1&sortBy=newest&first=24`.
