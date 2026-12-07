@@ -35,10 +35,6 @@ vi.mock("@/data/lib/catalyst/places/events", async (original) => ({
   fetchEvents: vi.fn(),
   fetchEvent: vi.fn(),
 }));
-vi.mock("@/data/lib/catalyst/places/index", async (original) => ({
-  ...(await original<typeof import("@/data/lib/catalyst/places/index")>()),
-  fetchMostActivePlaces: vi.fn(),
-}));
 vi.mock("@/data/lib/catalyst/jump/place-lookup", () => ({ loadJumpPlace: vi.fn() }));
 vi.mock("@/data/lib/catalyst/places/event-management", async (original) => ({
   ...(await original<typeof import("@/data/lib/catalyst/places/event-management")>()),
@@ -50,11 +46,10 @@ import { CatalystError } from "@/data/lib/catalyst/client";
 import { track } from "@/core/lib/telemetry/track";
 import { loadJumpPlace } from "@/data/lib/catalyst/jump/place-lookup";
 import { fetchEvent, fetchEvents, type Event } from "@/data/lib/catalyst/places/events";
-import { fetchMostActivePlaces } from "@/data/lib/catalyst/places/index";
 import { loadAllOwnedEvents, type ManagedEvent } from "@/data/lib/catalyst/places/event-management";
 import type { DetectedPlatform } from "../download/options";
 import { columnsFor, EventsView } from "./EventsView";
-import { eventRecord, placeRecord } from "./fixtures";
+import { eventRecord } from "./fixtures";
 
 const DESKTOP: DetectedPlatform = { kind: "desktop", os: "macos", arch: "arm64" } as DetectedPlatform;
 const HOUR = 3_600_000;
@@ -67,7 +62,7 @@ function soon(id: string, name: string, hours = 2): Event {
 
 let calendar: Event[];
 let upcoming: Event[];
-let live: { events: Event[]; places: ReturnType<typeof placeRecord>[] };
+let live: Event[];
 
 function setup(path: string, platform: DetectedPlatform = DESKTOP, pageOrigin = "https://example.org") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -97,13 +92,12 @@ beforeEach(() => {
   auth.identity = null;
   calendar = [soon("cal", "Poker Night")];
   upcoming = [soon("up", "Watch Party", 1)];
-  live = { events: [], places: [] };
+  live = [];
   vi.mocked(fetchEvents).mockImplementation(async (params) => {
-    if (params?.list === "live") return { data: live.events, total: live.events.length };
+    if (params?.list === "live") return { data: live, total: live.length };
     if (params?.list === "upcoming") return { data: upcoming, total: upcoming.length };
     return { data: calendar, total: calendar.length };
   });
-  vi.mocked(fetchMostActivePlaces).mockImplementation(async () => live.places);
   vi.mocked(fetchEvent).mockImplementation(async (id) => {
     const found = [...calendar, ...upcoming].find((event) => event.id === id);
     if (!found) throw new CatalystError("missing", "/events", 404);
@@ -136,38 +130,39 @@ const profilesReply = (address: string) =>
 
 describe("EventsView", () => {
   describe("when nothing is live", () => {
-    it("should open Live Now with the Foundation's Genesis Plaza at 0,0", async () => {
+    it("should show Genesis Plaza alone in Live Now even with the minimum set to zero", async () => {
+      setup("/events?minUsers=0");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).queryAllByRole("article")).toHaveLength(0);
+      expect(within(section).getByRole("link", { name: "Genesis Plaza" }).getAttribute("href")).toBe("/events?minUsers=0&position=0%2C0");
+      expect(within(section).getByText("Decentraland Foundation")).toBeTruthy();
+    });
+
+    it("should show the fallback without the LIVE badge or a player count", async () => {
       setup("/events");
       const section = await screen.findByRole("region", { name: "Live Now" });
-      expect(within(section).getByRole("link", { name: "Genesis Plaza" }).getAttribute("href")).toBe(
-        "/events?position=0%2C0",
+      expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
+      expect(within(section).queryByText("LIVE")).toBeNull();
+      expect(within(section).queryByText(/online$/)).toBeNull();
+    });
+
+    it("should let the visitor jump in to Genesis Plaza at 0,0", async () => {
+      setup("/events");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getByRole("link", { name: /Jump In/ }).getAttribute("href")).toMatch(/\/play\/\?position=0%2C0$/);
+    });
+
+    it("should count nothing live although Genesis Plaza opens the rail", async () => {
+      setup("/events");
+      await screen.findByRole("link", { name: "Genesis Plaza" });
+      await waitFor(() =>
+        expect(vi.mocked(track)).toHaveBeenCalledWith("lp_whatson_viewed", expect.objectContaining({ live_count: 0 }), expect.anything()),
       );
-      expect(
-        within(section)
-          .getByRole("link", { name: /Jump In/ })
-          .getAttribute("href"),
-      ).toMatch(/\/play\/\?position=0%2C0$/);
-      expect(within(section).getByText("Decentraland Foundation")).toBeTruthy();
-      expect(within(section).getByText("0 online")).toBeTruthy();
     });
 
     it("should mark empty days", async () => {
       setup("/events");
       expect(await screen.findAllByText("No events this day.")).not.toHaveLength(0);
-    });
-
-    describe("and the node's Genesis Plaza is quiet", () => {
-      beforeEach(() => {
-        live.places = [placeRecord({ id: "plaza", title: "Genesis Plaza", positions: ["0,0"], user_count: 0 })];
-      });
-
-      it("should count nothing live although Genesis Plaza opens the rail", async () => {
-        setup("/events");
-        expect(await screen.findByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
-        await waitFor(() =>
-          expect(vi.mocked(track)).toHaveBeenCalledWith("lp_whatson_viewed", expect.objectContaining({ live_count: 0 }), expect.anything()),
-        );
-      });
     });
 
     it("should link to the event hosting article on the site", async () => {
@@ -180,71 +175,102 @@ describe("EventsView", () => {
 
   describe("when the live feed is unavailable", () => {
     beforeEach(() => {
-      vi.mocked(fetchMostActivePlaces).mockRejectedValue(new CatalystError("down", "/places", 503));
+      vi.mocked(fetchEvents).mockImplementation(async (params) => {
+        if (params?.list === "live") throw new CatalystError("down", "/events", 503);
+        return { data: calendar, total: calendar.length };
+      });
     });
 
-    it("should render no Live Now section", async () => {
+    it("should keep All Events and hide Live Now", async () => {
       setup("/events");
       await screen.findByRole("heading", { name: "All Events" });
-      await waitFor(() => expect(fetchMostActivePlaces).toHaveBeenCalled());
-      expect(screen.queryByRole("heading", { name: "Live Now" })).toBeNull();
+      await waitFor(() => expect(fetchEvents).toHaveBeenCalledWith(expect.objectContaining({ list: "live" }), expect.anything()));
+      expect(screen.queryByRole("region", { name: "Live Now" })).toBeNull();
     });
   });
 
-  describe("when one scene is live", () => {
+  describe("when an active event has no connected players", () => {
     beforeEach(() => {
-      live.places = [placeRecord({ id: "busy", title: "Busy Club", positions: ["9,9"], user_count: 30 })];
+      live = [{ ...soon("quiet", "Quiet Concert", -1), live: true, connected_addresses: [], x: 1, y: 95 }];
     });
 
-    it("should count it as one live item", async () => {
+    it("should show Genesis Plaza instead of the event at the default minimum", async () => {
       setup("/events");
-      expect(await screen.findByRole("link", { name: "Busy Club" })).toBeTruthy();
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
+      expect(within(section).queryByRole("link", { name: "Quiet Concert" })).toBeNull();
+    });
+
+    it("should show just the live event and its zero count with a zero minimum", async () => {
+      setup("/events?minUsers=0");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getAllByRole("article")).toHaveLength(1);
+      expect(within(section).getByRole("link", { name: "Quiet Concert" }).getAttribute("href")).toContain("id=quiet");
+      expect(within(section).getByText("0 online")).toBeTruthy();
+      expect(within(section).getByRole("link", { name: "Jump in: Quiet Concert" }).getAttribute("href")).toMatch(/\/play\/\?position=1%2C95$/);
+    });
+
+    it("should keep the event's launch destination on Android", async () => {
+      setup("/events?minUsers=0", { kind: "mobile", os: "android" });
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getByRole("link", { name: "Jump in: Quiet Concert" }).getAttribute("href")).toMatch(/^intent:\/\/open\?position=1%2C95#Intent;/);
+    });
+
+    it("should tell how long ago the event started", async () => {
+      setup("/events?minUsers=0");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getByText("Started 1 hr. ago")).toBeTruthy();
+    });
+  });
+
+  describe("when live events sit below a raised minimum", () => {
+    beforeEach(() => {
+      live = [
+        { ...soon("busy", "Busy Party", -1), live: true, connected_addresses: ["0x1", "0x2", "0x3", "0x4", "0x5", "0x6"] },
+        { ...soon("quiet", "Quiet Concert", -1), live: true, connected_addresses: [] },
+      ];
+    });
+
+    it("should show Genesis Plaza alone at minUsers=10", async () => {
+      setup("/events?minUsers=10");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
+      expect(within(section).queryAllByRole("article")).toHaveLength(0);
+      expect(within(section).queryByRole("link", { name: "Busy Party" })).toBeNull();
+      await waitFor(() =>
+        expect(vi.mocked(track)).toHaveBeenCalledWith("lp_whatson_viewed", expect.objectContaining({ live_count: 0 }), expect.anything()),
+      );
+    });
+
+    it("should show only the qualifying event, live, without Genesis Plaza at the default minimum", async () => {
+      setup("/events");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      expect(within(section).getAllByRole("article")).toHaveLength(1);
+      expect(within(section).getByRole("link", { name: "Busy Party" })).toBeTruthy();
+      expect(within(section).getByText("LIVE")).toBeTruthy();
+      expect(within(section).queryByRole("link", { name: "Genesis Plaza" })).toBeNull();
       await waitFor(() =>
         expect(vi.mocked(track)).toHaveBeenCalledWith("lp_whatson_viewed", expect.objectContaining({ live_count: 1 }), expect.anything()),
       );
     });
   });
 
-  describe("when a place is busy", () => {
-    describe("and the visitor is on desktop", () => {
-      beforeEach(() => {
-        live = { events: [], places: [placeRecord({ title: "Meta GamiMall", base_position: "1,95", user_count: 6 })] };
-      });
-
-      it("should show the place in Live Now with a Jump In to the web explorer", async () => {
-        setup("/events");
-        const section = (await screen.findByRole("heading", { name: "Live Now" })).closest("section")!;
-        expect(within(section).getByRole("link", { name: "Meta GamiMall" }).getAttribute("href")).toBe(
-          "/events?position=1%2C95",
-        );
-        expect(
-          within(section)
-            .getByRole("link", { name: /Jump In/ })
-            .getAttribute("href"),
-        ).toMatch(/\/play\/\?position=1%2C95$/);
-      });
-
-      it("should name the presence count, not a registration count, for assistive technology", async () => {
-        setup("/events");
-        const section = (await screen.findByRole("heading", { name: "Live Now" })).closest("section")!;
-        expect(within(section).getByText("6 online")).toBeTruthy();
-      });
+  describe("when a live event's start is long past, ahead or missing", () => {
+    beforeEach(() => {
+      live = [
+        { ...soon("marathon", "Marathon", -72), live: true, connected_addresses: [] },
+        { ...soon("ahead", "Clock Ahead", 1), live: true, connected_addresses: [] },
+        { ...soon("unknown", "No Start", -1), start_at: null, next_start_at: null, live: true, connected_addresses: [] },
+      ];
     });
 
-    describe("and the visitor is on an Android phone", () => {
-      beforeEach(() => {
-        live = { events: [], places: [placeRecord({ base_position: "1,95", user_count: 6 })] };
-      });
-
-      it("should open the app instead of the web explorer", async () => {
-        setup("/events", { kind: "mobile", os: "android" });
-        const section = (await screen.findByRole("heading", { name: "Live Now" })).closest("section")!;
-        expect(
-          within(section)
-            .getByRole("link", { name: /Jump In/ })
-            .getAttribute("href"),
-        ).toMatch(/^intent:\/\/open\?position=1%2C95#Intent;/);
-      });
+    it("should count a long run in days and show no start time for a future or missing start", async () => {
+      setup("/events?minUsers=0");
+      const section = await screen.findByRole("region", { name: "Live Now" });
+      const card = (title: string) => within(section).getByRole("link", { name: title }).closest("article")!;
+      expect(within(card("Marathon")).getByText("Started 3 days ago")).toBeTruthy();
+      expect(within(card("Clock Ahead")).queryByText(/^Started|^Just started/)).toBeNull();
+      expect(within(card("No Start")).queryByText(/^Started|^Just started/)).toBeNull();
     });
   });
 

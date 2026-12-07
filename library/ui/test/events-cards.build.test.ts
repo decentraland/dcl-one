@@ -62,6 +62,8 @@ const hover = async (selector: string) => {
   })
   await evaluate(`new Promise(r=>setTimeout(r,350))`)
 }
+const LIVE_NOW = 'main > section[aria-labelledby]:first-of-type'
+const LIVE_NOW_CARD = LIVE_NOW + ' article[class*="isLive"]'
 const UPCOMING = 'article[class*="small"]:not([class*="isLive"])'
 
 describe('when Events cards reveal their controls', () => {
@@ -80,7 +82,7 @@ describe('when Events cards reveal their controls', () => {
     })
     await session.navigate(server.resolvedUrls!.local[0]!)
     await evaluate(
-      `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==13||document.querySelectorAll('[class*="liveCard"]').length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
+      `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==15||document.querySelectorAll(${JSON.stringify(LIVE_NOW_CARD)}).length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
     )
     await evaluate(`document.activeElement?.blur();scrollTo(0,0)`)
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
@@ -97,7 +99,7 @@ describe('when Events cards reveal their controls', () => {
       })
       await evaluate(`scrollTo(0,0);document.activeElement?.blur()`)
       await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
-      const selector = 'div[class*="liveCard"]'
+      const selector = LIVE_NOW_CARD
       const shadow = () =>
         evaluate<string>(
           `getComputedStyle(document.querySelector(${JSON.stringify(selector)})).boxShadow`
@@ -115,7 +117,6 @@ describe('when Events cards reveal their controls', () => {
     }
   )
   it('should open the actions under the time without resizing the day card on hover and focus', async () => {
-    const variant = 'day'
     await session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
       height: 1000,
@@ -125,7 +126,7 @@ describe('when Events cards reveal their controls', () => {
     await evaluate(`document.activeElement?.blur()`)
     expect(await evaluate(`matchMedia('(hover: hover)').matches`)).toBe(true)
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
-    const selector = `article[class*="${variant}"]`
+    const selector = '[data-day] article'
     const before = await rect(selector)
     await hover(selector)
     const after = await rect(selector)

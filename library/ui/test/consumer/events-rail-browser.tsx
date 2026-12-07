@@ -9,7 +9,6 @@ const cards = Array.from({ length: 8 }, (_, index) => ({
   image: null,
   href: `/events?id=live-${index}`,
   creator: { name: 'Creator', href: '/profile/creator' },
-  live: true,
   jumpIn: { href: '/play' }
 }))
 

@@ -22,7 +22,7 @@ import type {
   EventCardCreator,
   ExperienceCardProps,
   JumpIn,
-  LiveEventCardProps,
+  LivePlaceCardProps,
   MyEventCardProps,
   RemindControl
 } from './types'
@@ -38,8 +38,8 @@ export function hostOf(creator: EventCardCreator): PublicCreator {
 
 const creatorOf = (creator: EventCardCreator | undefined) => (creator ? hostOf(creator) : undefined)
 
-/** Live Now: a live event or a busy place, as the public PlaceCard's Live Now variant. */
-function LiveNowCard({
+/** Live Now's place when no event qualifies, as the public PlaceCard's Live Now variant without the LIVE badge. */
+function LiveNowPlaceCard({
   title,
   image,
   href,
@@ -47,10 +47,9 @@ function LiveNowCard({
   users,
   usersLabel,
   creator,
-  live,
   jumpIn,
   priority = false
-}: LiveEventCardProps & { priority?: boolean }) {
+}: LivePlaceCardProps & { priority?: boolean }) {
   const { text } = useEventsCopy()
   return (
     <PlaceCard
@@ -64,11 +63,10 @@ function LiveNowCard({
       players={users ?? 0}
       showPlayers={users !== undefined}
       playersLabel={usersLabel}
-      live={live}
+      live={false}
       creator={creatorOf(creator)}
       jumpHref={jumpIn?.href}
       jumpLabel={text('Jump In')}
-      liveLabel={text('LIVE')}
       byLabel={text('By')}
       onJumpIn={jumpIn?.onJumpIn}
     />
@@ -263,7 +261,7 @@ function UpcomingCard({
   )
 }
 
-/** A card in an All Events day column, with actions matched to the event state. */
+/** A large event card for Live Now or an All Events day column. */
 function DayCard({
   title,
   image,
@@ -276,8 +274,9 @@ function DayCard({
   time,
   remind,
   calendarHref,
-  jumpIn
-}: ExperienceCardProps) {
+  jumpIn,
+  priority = false
+}: Omit<ExperienceCardProps, 'time'> & { time?: ExperienceCardProps['time']; priority?: boolean }) {
   const { text } = useEventsCopy()
   const copyFeedback = useCopyLink(href)
   return (
@@ -287,6 +286,7 @@ function DayCard({
       href={href}
       onOpen={onOpen}
       image={image}
+      priority={priority}
       creator={creatorOf(creator)}
       byLabel={text('By')}
       liveLabel={text('LIVE')}
@@ -335,4 +335,4 @@ function MyEventCard({ title, image, href, creator, time, status }: MyEventCardP
   )
 }
 
-export { DayCard, LiveNowCard, MyEventCard, UpcomingCard }
+export { DayCard, LiveNowPlaceCard, MyEventCard, UpcomingCard }
