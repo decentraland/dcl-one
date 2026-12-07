@@ -7,7 +7,7 @@ import { Vector3 as DclVector3 } from '@dcl/ecs-math';
 import type { SceneContext } from '../../babylon/decentraland/SceneContext';
 import type { CameraManager } from '../../babylon/decentraland/camera';
 import type { Gizmos } from '../../babylon/decentraland/GizmoManager';
-import { getPointerCoords } from '../../babylon/decentraland/mouse-utils';
+import { getPointerCoords, getPointerRay } from '../../babylon/decentraland/mouse-utils';
 import { createBabylonToolSurface } from '../../babylon/decentraland/tool-surface';
 import { setupAxisHelper } from '../../babylon/setup/axisHelper';
 import { GROUND_MESH_PREFIX } from '../../utils/scene';
@@ -15,6 +15,7 @@ import type { GizmoType } from '../../utils/gizmo';
 import type {
   GroundPlane,
   IRenderer,
+  PointerRay,
   RendererActivityTracking,
   RendererAnimation,
   RendererCamera,
@@ -132,6 +133,16 @@ export class BabylonRenderer implements IRenderer {
   async getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null> {
     const point = getPointerCoords(this.context.scene, ndc);
     return point ? DclVector3.create(point.x, point.y, point.z) : null;
+  }
+
+  async getPointerRay(ndc?: { x: number; y: number }): Promise<PointerRay | null> {
+    const ray = getPointerRay(this.context.scene, ndc);
+    if (!ray) return null;
+    const { origin, direction } = ray;
+    return {
+      origin: { x: origin.x, y: origin.y, z: origin.z },
+      direction: { x: direction.x, y: direction.y, z: direction.z },
+    };
   }
 
   async getEntityAnimations(entity: Entity): Promise<RendererAnimation[]> {

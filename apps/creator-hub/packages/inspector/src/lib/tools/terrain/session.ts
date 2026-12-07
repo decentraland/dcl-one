@@ -3,7 +3,7 @@ import type { Entity } from '@dcl/ecs';
 import type { ToolPointerEvent } from '../../renderer/types';
 import type { EcsEdit, ToolContext, ToolSession } from '../types';
 import type { Coords, EdgeSettings } from './field';
-import { CELLS_PER_PARCEL, TerrainField, parcelKey } from './field';
+import { CELLS_PER_PARCEL, MAX_PAINT_LAYERS, TerrainField, parcelKey } from './field';
 import type { Brush, BrushKind } from './brush';
 import { applyBrush, applyPaint, fillHeight } from './brush';
 import { raycastTerrain } from './ray';
@@ -18,6 +18,17 @@ import {
 import { bakeChunk } from './bake';
 import type { PaintLayer, TerrainSettings } from './codec';
 import { STARTER_LAYERS, starterTextureBytes } from './layers';
+import { readImageInfo, textureProblem } from './image';
+import {
+  canAddLayer,
+  canRemoveLayer,
+  clampPaint,
+  cleanLayerName,
+  layerTexturePath,
+  newLayerId,
+  parcelsUsingLayer,
+  removePaintLayer,
+} from './layer-edits';
 import {
   CHUNK_DIR,
   SETTINGS_PATH,
@@ -25,6 +36,7 @@ import {
   decodeSettings,
   encodeParcel,
   encodeSettings,
+  isLayerTexturePath,
   parcelOfChunkPath,
   quantizeParcels,
   sourcePath,
@@ -70,6 +82,10 @@ export type TerrainState = {
   error: string | null;
   brush: TerrainBrushSettings;
   layers: TerrainLayerView[];
+  /** Most layers a terrain can have. */
+  maxLayers: number;
+  /** The scene's PNG and JPEG files a layer can take its texture from. */
+  sceneImages: string[];
   edges: EdgeSettings;
   /** False when the viewport can't host the brush (the terrain can still be created and baked). */
   canSculpt: boolean;
@@ -90,7 +106,17 @@ export type TerrainAction =
   | { type: 'setBrush'; brush: Partial<TerrainBrushSettings> }
   | { type: 'setEdges'; edges: EdgeSettings }
   | { type: 'fill'; height: number }
-  | { type: 'reload' };
+  | { type: 'reload' }
+  | { type: 'listImages' }
+  | { type: 'setLayerTexture'; index: number; image: LayerImage }
+  | { type: 'renameLayer'; index: number; name: string }
+  | { type: 'addLayer' }
+  | { type: 'removeLayer'; index: number };
+
+/** A new texture for a layer: one of the scene's images, or a file the creator picked. */
+export type LayerImage = { path: string } | { name: string; bytes: Uint8Array };
+
+const IMAGE_FILE = /\.(png|jpe?g)$/i;
 
 /** Every chunk a terrain saves points its GltfContainer at one of its baked files. */
 const chunkValue = (src: string): GltfValue => ({
@@ -126,6 +152,8 @@ export async function startTerrainSession(
     error: null,
     brush: { kind: 'raise', radius: 4, strength: 0.5, layer: 1 },
     layers: [],
+    maxLayers: MAX_PAINT_LAYERS,
+    sceneImages: [],
     edges: { lock: true, falloff: 2 },
     canSculpt: !!ctx.surface,
     hasGround: false,
@@ -307,6 +335,7 @@ export async function startTerrainSession(
     root = transform?.parent ?? null;
     const loaded = await loadField(layout);
     field = loaded.field;
+    clampPaint(field, settings.layers.length);
     setState({
       status: 'ready',
       edges: settings.edges,
@@ -667,6 +696,87 @@ export async function startTerrainSession(
       setState({ edges });
       await ctx.commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
     },
+    async listImages() {
+      const paths = await ctx.files.list('assets');
+      setState({ sceneImages: paths.filter(p => IMAGE_FILE.test(p)).sort() });
+    },
+    async setLayerTexture(index: number, image: LayerImage) {
+      const layer = settings.layers[index];
+      if (!field || !layer) return;
+      const name = 'path' in image ? image.path.split('/').pop()! : image.name;
+      const bytes = 'path' in image ? await ctx.files.read(image.path) : image.bytes;
+      if (!bytes) throw new Error(`${name} could not be read.`);
+      const problem = textureProblem(name, bytes);
+      if (problem) throw new Error(problem);
+      // A texture already in the layer folder is used as it is; any other image is copied in.
+      const inPlace = 'path' in image && isLayerTexturePath(image.path);
+      const texture = inPlace
+        ? image.path
+        : layerTexturePath(layer.id, bytes, readImageInfo(bytes)!);
+      if (texture === layer.texture) return;
+      settings = {
+        ...settings,
+        layers: settings.layers.map((l, i) => (i === index ? { ...l, texture } : l)),
+      };
+      const saved = await saveParcels(parcelsUsingLayer(field, index));
+      await ctx.commit({
+        files: {
+          ...saved.files,
+          ...(inPlace ? {} : { [texture]: bytes }),
+          [SETTINGS_PATH]: encodeSettings(settings),
+        },
+        ecs: saved.ecs,
+      });
+      await loadLayers();
+    },
+    async renameLayer(index: number, name: string) {
+      const clean = cleanLayerName(name);
+      const layer = settings.layers[index];
+      if (!layer || clean === null || clean === layer.name) return;
+      settings = {
+        ...settings,
+        layers: settings.layers.map((l, i) => (i === index ? { ...l, name: clean } : l)),
+      };
+      await ctx.commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
+      await loadLayers();
+    },
+    async addLayer() {
+      if (!canAddLayer(settings.layers)) return;
+      // A starter texture no layer shows yet, for the creator to replace.
+      const starter =
+        STARTER_LAYERS.find(s => !settings.layers.some(l => l.texture === s.texture)) ??
+        STARTER_LAYERS[0];
+      const added: PaintLayer = {
+        id: newLayerId(settings.layers),
+        name: `Layer ${settings.layers.length + 1}`,
+        texture: starter.texture,
+      };
+      settings = { ...settings, layers: [...settings.layers, added] };
+      const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
+      if (!(await ctx.files.read(starter.texture))) {
+        files[starter.texture] = await starterTextureBytes(starter);
+      }
+      await ctx.commit({ files });
+      await loadLayers();
+      setState({ brush: { ...state.brush, layer: settings.layers.length - 1 } });
+    },
+    async removeLayer(index: number) {
+      if (!field || !settings.layers[index] || !canRemoveLayer(settings.layers)) return;
+      settings = { ...settings, layers: settings.layers.filter((_, i) => i !== index) };
+      const saved = await saveParcels(removePaintLayer(field, index));
+      await ctx.commit({
+        files: { ...saved.files, [SETTINGS_PATH]: encodeSettings(settings) },
+        ecs: saved.ecs,
+      });
+      const layer = state.brush.layer;
+      await loadLayers();
+      setState({
+        brush: {
+          ...state.brush,
+          layer: layer > index ? layer - 1 : Math.min(layer, settings.layers.length - 1),
+        },
+      });
+    },
     async fill(height: number) {
       if (!field) return;
       const parcels = fillHeight(field, height).filter(p => chunks.has(parcelKey(p)));
@@ -674,6 +784,19 @@ export async function startTerrainSession(
       await ctx.commit(await saveParcels(parcels));
       if (!modelPreview) handOver(parcels);
     },
+  };
+
+  /**
+   * A layer edit changes the settings and paint in memory before it saves them; if it
+   * fails, read them back from the scene and keep the error for the panel.
+   */
+  const layerEdit = (edit: () => Promise<void>) => async () => {
+    try {
+      await edit();
+    } catch (e) {
+      await loadOrFail();
+      throw e;
+    }
   };
 
   const session: ToolSession<TerrainState, TerrainAction> = {
@@ -701,6 +824,16 @@ export async function startTerrainSession(
         case 'reload':
           setState({ status: 'loading', error: null });
           return enqueue(loadOrFail);
+        case 'listImages':
+          return enqueue(actions.listImages);
+        case 'setLayerTexture':
+          return enqueue(layerEdit(() => actions.setLayerTexture(action.index, action.image)));
+        case 'renameLayer':
+          return enqueue(layerEdit(() => actions.renameLayer(action.index, action.name)));
+        case 'addLayer':
+          return enqueue(layerEdit(actions.addLayer));
+        case 'removeLayer':
+          return enqueue(layerEdit(() => actions.removeLayer(action.index)));
       }
     },
     dispose() {

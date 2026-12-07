@@ -8,7 +8,14 @@ import { getLatestVersionName } from '../sdk/components/versioning/registry';
 import { resolveActiveSceneComponent } from '../sdk/components/scene-metadata-version';
 import type { RendererToolSurface } from '../renderer/types';
 import type { ToolManifest } from './manifest';
-import { assertComponentAllowed, assertFileAllowed, ToolPermissionError } from './manifest';
+import {
+  assertComponentAllowed,
+  assertFileAllowed,
+  assertFileReadable,
+  isFileReadable,
+  normalizeScenePath,
+  ToolPermissionError,
+} from './manifest';
 import type { EcsEdit, EntityRef, ToolCommit, ToolContext } from './types';
 
 /** The slice of the data layer a tool context needs; every host has these methods. */
@@ -199,7 +206,7 @@ export function createToolContext(options: {
     },
     files: {
       async read(path) {
-        const normalized = assertFileAllowed(manifest, path);
+        const normalized = assertFileReadable(manifest, path);
         try {
           return (await dataLayer.getFile({ path: normalized })).content;
         } catch {
@@ -207,13 +214,15 @@ export function createToolContext(options: {
         }
       },
       async list(folder) {
-        const normalized = assertFileAllowed(manifest, `${folder.replace(/\/$/, '')}/x`).replace(
-          /\/x$/,
-          '',
-        );
+        const normalized = normalizeScenePath(folder);
+        if (normalized === null)
+          throw new ToolPermissionError(manifest.id, `the folder "${folder}"`);
         try {
           const { files } = await dataLayer.getFilesSizes({ path: normalized, ignore: [] });
-          return files.map(f => f.path).filter(p => p.startsWith(`${normalized}/`));
+          // Only what the tool may read, so a listing names no other file.
+          return files
+            .map(f => f.path)
+            .filter(p => p.startsWith(`${normalized}/`) && isFileReadable(manifest, p));
         } catch {
           return [];
         }

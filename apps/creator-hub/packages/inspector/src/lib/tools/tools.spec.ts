@@ -9,12 +9,19 @@ import type { ToolManifest } from './manifest';
 import {
   EDITOR_TOOL_API_VERSION,
   isFileAllowed,
+  isFileReadable,
   normalizeScenePath,
   validateManifest,
+  ToolPermissionError,
 } from './manifest';
 import { createToolContext } from './context';
 import type { ToolDataLayer } from './context';
-import { clearEditorToolsForTests, getEditorTools, registerEditorTool } from './registry';
+import {
+  clearEditorToolsForTests,
+  getEditorTools,
+  getEnabledEditorTools,
+  registerEditorTool,
+} from './registry';
 import type { EditorTool } from './types';
 
 const manifest: ToolManifest = {
@@ -36,6 +43,20 @@ describe('manifest', () => {
     expect(isFileAllowed(manifest, 'assets/other/a.bin')).toBe(false);
     expect(isFileAllowed(manifest, 'assets/test/../../src/index.ts')).toBe(false);
     expect(isFileAllowed(manifest, '/etc/passwd')).toBe(false);
+  });
+
+  it('lets a tool read, but not write, the files granted for reading', () => {
+    const reader = {
+      ...manifest,
+      permissions: { ...manifest.permissions, readFiles: ['assets/**/*.png'] },
+    };
+    expect(isFileReadable(reader, 'assets/images/a.png')).toBe(true);
+    expect(isFileReadable(reader, 'assets/test/a.bin')).toBe(true);
+    expect(isFileReadable(reader, 'assets/images/a.jpg')).toBe(false);
+    expect(isFileAllowed(reader, 'assets/images/a.png')).toBe(false);
+    expect(
+      validateManifest({ ...reader, permissions: { ...reader.permissions, readFiles: ['**'] } }),
+    ).toHaveLength(1);
   });
 
   it('normalises paths and refuses ones that leave the scene', () => {
@@ -71,6 +92,14 @@ describe('registry', () => {
     expect(() =>
       registerEditorTool({ manifest: { ...manifest, apiVersion: 2 } } as EditorTool),
     ).toThrow('apiVersion');
+  });
+
+  it('lists an experimental tool only once it is turned on', () => {
+    const trial = { manifest: { ...manifest, id: 'dcl.trial' }, experimental: true } as EditorTool;
+    registerEditorTool(tool);
+    registerEditorTool(trial);
+    expect(getEnabledEditorTools([])).toEqual([tool]);
+    expect(getEnabledEditorTools(['dcl.trial'])).toEqual([tool, trial]);
   });
 });
 
@@ -169,6 +198,60 @@ describe('createToolContext', () => {
       'assets/test/a.bin',
       'assets/test/b/c.glb',
     ]);
+  });
+
+  describe('when a tool may read further files', () => {
+    const reader: ToolManifest = {
+      ...manifest,
+      permissions: { ...manifest.permissions, readFiles: ['assets/**/*.png'] },
+    };
+    const buildReader = () =>
+      createToolContext({
+        manifest: reader,
+        engine,
+        operations: {
+          addChild: addChild(engine),
+          removeEntity: removeEntity(engine),
+          dispatch,
+        } as any,
+        dataLayer: dataLayer as unknown as ToolDataLayer,
+        surface: null,
+      });
+
+    beforeEach(() => {
+      dataLayer.getFile.mockImplementation(async ({ path }: { path: string }) => {
+        if (path === 'assets/images/a.png') return { content: new Uint8Array([9]) };
+        throw new Error('ENOENT');
+      });
+      dataLayer.getFilesSizes.mockImplementation(async () => ({
+        files: [
+          { path: 'assets/images/a.png' },
+          { path: 'assets/images/secret.json' },
+          { path: 'assets/test/a.bin' },
+        ],
+      }));
+    });
+
+    it('should read them', async () => {
+      expect(await buildReader().files.read('assets/images/a.png')).toEqual(new Uint8Array([9]));
+    });
+
+    it('should list only what it may read', async () => {
+      expect(await buildReader().files.list('assets')).toEqual([
+        'assets/images/a.png',
+        'assets/test/a.bin',
+      ]);
+    });
+
+    it('should not write them', async () => {
+      const ctx = buildReader();
+      await expect(
+        ctx.commit({ files: { 'assets/images/a.png': new Uint8Array([1]) } }),
+      ).rejects.toThrow(ToolPermissionError);
+      await expect(
+        ctx.files.writeUntracked({ 'assets/images/a.png': new Uint8Array([1]) }),
+      ).rejects.toThrow(ToolPermissionError);
+    });
   });
 
   it('refuses files and components outside the manifest', async () => {

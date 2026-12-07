@@ -4,7 +4,8 @@ import '../../lib/tools/builtin';
 import { withSdk } from '../../hoc/withSdk';
 import { ESCAPE, useHotkey } from '../../hooks/useHotkey';
 import { getConfig } from '../../lib/logic/config';
-import { getEditorTools } from '../../lib/tools/registry';
+import { getEnabledEditorTools } from '../../lib/tools/registry';
+import { connectToolGrounds } from '../../lib/tools/ground';
 import { activateTool, deactivateTool, useActiveTool } from '../../lib/tools/active';
 import type { EditorTool } from '../../lib/tools/types';
 import { cx } from '../../lib/utils/cx';
@@ -13,8 +14,7 @@ import { ToolButton, ToolGroup } from '../Toolbar/ToolButton';
 
 /** The host fixes the experimental tools for the editor's lifetime (a change reloads it). */
 function availableTools(): EditorTool[] {
-  const enabled = new Set(getConfig().experimentalTools);
-  return getEditorTools().filter(tool => !tool.experimental || enabled.has(tool.manifest.id));
+  return getEnabledEditorTools(getConfig().experimentalTools);
 }
 
 type ButtonsProps = { variant: 'babylon' | 'bevy' };
@@ -29,6 +29,14 @@ export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
   const activeId = active?.tool.manifest.id;
 
   useEffect(() => deactivateTool, [sdk.renderer]);
+  // The tools' ground (a terrain) for drops and free drags, while the toolbar shows.
+  useEffect(() => {
+    try {
+      return connectToolGrounds(sdk);
+    } catch (e) {
+      console.error('Could not read the editor tools’ ground', e);
+    }
+  }, [sdk]);
   useHotkey([ESCAPE], () => deactivateTool(), undefined, { enabled: !!activeId });
 
   const toggle = useCallback(

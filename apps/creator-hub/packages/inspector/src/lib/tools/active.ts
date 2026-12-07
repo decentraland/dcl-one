@@ -53,7 +53,7 @@ export function deactivateTool(): void {
   }
 }
 
-function dataLayerFor(): ToolDataLayer {
+export function dataLayerFor(): ToolDataLayer {
   const dataLayer = getDataLayerInterface();
   if (!dataLayer) throw new Error('The data layer is not connected');
   const onWsHost = !!getConfig().dataLayerRpcWsUrl;

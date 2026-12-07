@@ -3,6 +3,7 @@ import type { Entity } from '@dcl/ecs';
 
 import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
 import type { AgentToPage, BusEnvelope } from '@dcl/inspector-bevy-protocol';
+import { groundHeightAt } from '../../logic/ground';
 import type { RendererEvents } from '../types';
 
 /**
@@ -83,6 +84,11 @@ export interface PickBridgeOptions {
  * Translate agent reverse-channel messages into renderer events. Returns a
  * disconnect fn that detaches the listener and closes the channel.
  */
+function onGroundPosition(p: { x: number; y: number; z: number }) {
+  const height = groundHeightAt(p.x, p.z);
+  return height === null ? p : { ...p, y: height };
+}
+
 export function createPickBridge(options: PickBridgeOptions): () => void {
   const { events } = options;
   const channel =
@@ -94,17 +100,21 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
   // Map an agent transform → a renderer transform, converting its WORLD position
   // (if any) into the entity's LOCAL frame so a nested child doesn't jump by its
   // parent's offset when written to Transform.position.
-  const toRendererTransform = (t: {
-    entity: number;
-    position?: { x: number; y: number; z: number };
-    rotation?: { x: number; y: number; z: number; w: number };
-    scale?: { x: number; y: number; z: number };
-  }) => {
+  // A free move (`onGround`) first takes the height of the editor tools' ground (a terrain)
+  // under its new world position, where there is one.
+  const toRendererTransform = (
+    t: {
+      entity: number;
+      position?: { x: number; y: number; z: number };
+      rotation?: { x: number; y: number; z: number; w: number };
+      scale?: { x: number; y: number; z: number };
+    },
+    onGround = false,
+  ) => {
     const entity = t.entity as Entity;
+    const world = t.position && onGround ? onGroundPosition(t.position) : t.position;
     const position =
-      t.position && options.worldToLocalPosition
-        ? options.worldToLocalPosition(entity, t.position)
-        : t.position;
+      world && options.worldToLocalPosition ? options.worldToLocalPosition(entity, world) : world;
     return { entity, position, rotation: t.rotation, scale: t.scale };
   };
 
@@ -133,13 +143,17 @@ export function createPickBridge(options: PickBridgeOptions): () => void {
         // reverse-channel handler merges them into the entity's existing
         // Transform, preserving the untouched fields + parent. Positions are
         // converted world → local (nested children).
-        events.emit('gizmoCommit', { transforms: msg.transforms.map(toRendererTransform) });
+        events.emit('gizmoCommit', {
+          transforms: msg.transforms.map(t => toRendererTransform(t, msg.onGround)),
+        });
         break;
       case 'gizmoPreview':
         // A live mid-drag update (same delta shape). The reverse-channel merges
         // it and re-emits `previewTransforms` for the renderer to show, without a
         // CRDT write / undo entry (the authoritative write is the drag-end commit).
-        events.emit('gizmoDrag', { transforms: msg.transforms.map(toRendererTransform) });
+        events.emit('gizmoDrag', {
+          transforms: msg.transforms.map(t => toRendererTransform(t, msg.onGround)),
+        });
         break;
       case 'gizmoCommitEnd':
         events.emit('gizmoCommitEnd', undefined);

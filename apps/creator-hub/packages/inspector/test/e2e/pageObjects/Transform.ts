@@ -6,14 +6,14 @@ declare const page: Page;
 
 class TransformPageObject {
   /**
-   * Returns a Playwright Locator for a specific rotation axis input.
-   * Uses text matching to find the Rotation block, then the axis field.
+   * Returns a Playwright Locator for one axis input of the Position, Rotation or Scale block.
+   * Uses text matching to find the block, then the axis field.
    */
-  private getRotationInput(axis: 'X' | 'Y' | 'Z') {
-    const rotationBlock = page
+  private getInput(block: 'Position' | 'Rotation', axis: 'X' | 'Y' | 'Z') {
+    const transformBlock = page
       .locator('.Container.Transform .Block')
-      .filter({ has: page.locator('.content > .Label', { hasText: /^Rotation$/ }) });
-    return rotationBlock
+      .filter({ has: page.locator('.content > .Label', { hasText: new RegExp(`^${block}$`) }) });
+    return transformBlock
       .locator('.Text.Field')
       .filter({
         has: page.locator('.LeftContent .InputLabel', { hasText: new RegExp(`^${axis}$`) }),
@@ -25,14 +25,21 @@ class TransformPageObject {
    * Gets the current value of a rotation axis input.
    */
   async getRotationValue(axis: 'X' | 'Y' | 'Z'): Promise<string> {
-    return this.getRotationInput(axis).inputValue();
+    return this.getInput('Rotation', axis).inputValue();
+  }
+
+  /**
+   * Gets the current value of a position axis input.
+   */
+  async getPositionValue(axis: 'X' | 'Y' | 'Z'): Promise<string> {
+    return this.getInput('Position', axis).inputValue();
   }
 
   /**
    * Sets a rotation axis value by clicking the input, selecting all, typing the value, then pressing Tab to blur.
    */
   async setRotationValue(axis: 'X' | 'Y' | 'Z', value: string) {
-    const input = this.getRotationInput(axis);
+    const input = this.getInput('Rotation', axis);
     await input.click();
     await page.keyboard.press('ControlOrMeta+a');
     // Locator-scoped typing: focuses the field before each keystroke, so the

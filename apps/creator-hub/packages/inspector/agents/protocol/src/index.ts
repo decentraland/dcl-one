@@ -139,6 +139,9 @@ export type AgentToPage =
   //  - scale:    a per-axis MULTIPLIER → newScale = current * factor.
   | {
       kind: 'gizmoCommit';
+      // A free move: the inspector sets each position's height to the editor tools'
+      // ground (a terrain) where there is one.
+      onGround?: boolean;
       transforms: {
         entity: number;
         position?: BusVec3;
@@ -154,6 +157,7 @@ export type AgentToPage =
   // the entity tracks the gizmo continuously but a whole drag stays one undo step.
   | {
       kind: 'gizmoPreview';
+      onGround?: boolean;
       transforms: {
         entity: number;
         position?: BusVec3;
@@ -163,8 +167,14 @@ export type AgentToPage =
     }
   // Reply to `query-drop-point`: the world point under the engine's current
   // pointer on the scene ground plane (null if the pointer ray misses / isn't
-  // available). `id` correlates the reply with its request.
-  | { kind: 'drop-point'; id: number; position: BusVec3 | null }
+  // available), and that pointer ray, scene-local, which the inspector meets with
+  // the editor tools' ground (a terrain). `id` correlates the reply with its request.
+  | {
+      kind: 'drop-point';
+      id: number;
+      position: BusVec3 | null;
+      ray?: { origin: BusVec3; direction: BusVec3 } | null;
+    }
   // A committed spawn-point handle drag (world position). The inspector routes it
   // to the active spawn point's onPositionChange (scene metadata, not a Transform).
   | { kind: 'spawn-gizmo-commit'; position: BusVec3 }

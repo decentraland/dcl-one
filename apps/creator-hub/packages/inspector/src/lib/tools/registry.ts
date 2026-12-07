@@ -26,6 +26,12 @@ export function getEditorTools(): EditorTool[] {
   return [...registry.values()];
 }
 
+/** The tools the editor shows: every tool that isn't experimental, and the experimental ones `enabled` names. */
+export function getEnabledEditorTools(enabled: string[]): EditorTool[] {
+  const ids = new Set(enabled);
+  return getEditorTools().filter(tool => !tool.experimental || ids.has(tool.manifest.id));
+}
+
 export function getEditorTool(id: string): EditorTool | undefined {
   return registry.get(id);
 }

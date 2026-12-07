@@ -421,7 +421,10 @@ export function registerBevyRenderer(): void {
       // Drag-drop placement: the agent raycasts the ground under the pointer and
       // replies over the bus; wire it into the renderer's getPointerWorldPoint.
       const dropPoint = createDropPointBridge();
-      bevy.setDropPointResolver(ndc => dropPoint.query(ndc));
+      bevy.setDropPointResolver(
+        ndc => dropPoint.query(ndc),
+        ndc => dropPoint.queryRay(ndc),
+      );
 
       // Editor tools (terrain): pointer rays and lines through the agent, preview
       // models and hiding through the forward bridge (tool-surface-bridge.ts).

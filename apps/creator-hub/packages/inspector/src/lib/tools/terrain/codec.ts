@@ -48,6 +48,9 @@ export const DEFAULT_SETTINGS: TerrainSettings = {
 const LAYER_ID = /^[a-z0-9][a-z0-9_-]*$/;
 const TEXTURE_PATH = new RegExp(`^${TEXTURE_DIR}/[a-z0-9][a-z0-9_-]*\\.(png|jpg)$`);
 
+/** Whether a path can be a layer's texture in `terrain.json`. */
+export const isLayerTexturePath = (path: string) => TEXTURE_PATH.test(path);
+
 /** A layer's texture as its models name it: relative to the chunk folder. */
 export const textureUri = (texturePath: string) => texturePath.slice(CHUNK_DIR.length + 1);
 

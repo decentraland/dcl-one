@@ -134,6 +134,25 @@
   background-size: cover;
 }
 
+.layerEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--r-control);
+  background: var(--white-10);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fileInput {
+  display: none;
+}
+
 .row {
   display: flex;
   align-items: flex-end;

@@ -1,6 +1,7 @@
 import type { Coords, TerrainField } from './field';
 import type { TerrainSettings } from './codec';
 import { chunkPath, textureUri } from './codec';
+import type { ChunkMesh } from './mesh';
 import { COLLIDER_STRIDE, VISIBLE_LIFT, buildChunkMesh, chunkUvs, splitByPaint } from './mesh';
 import type { GlbMaterial } from './glb';
 import { contentHash, writeGlb } from './glb';
@@ -34,9 +35,42 @@ export function bakeChunk(
     indices: part.indices,
     material: layerMaterial(settings.layers[part.layer]),
   }));
-  const bytes = writeGlb([
-    { name: 'terrain', mesh: visible, parts, uvs: chunkUvs(), vertexShade: true },
-    { name: 'terrain_collider', mesh: buildChunkMesh(field, parcel, COLLIDER_STRIDE) },
-  ]);
+  const collider = buildChunkMesh(field, parcel, COLLIDER_STRIDE);
+  const write = () =>
+    writeGlb([
+      { name: 'terrain', mesh: visible, parts, uvs: chunkUvs(), vertexShade: true },
+      { name: 'terrain_collider', mesh: collider },
+    ]);
+  const mark = chunkMark(parcel, write());
+  markMesh(visible, mark);
+  markMesh(collider, mark);
+  const bytes = write();
   return { parcel, path: chunkPath(parcel, contentHash(bytes)), bytes };
+}
+
+/**
+ * A number that differs between two chunk files, from the parcel and the unmarked bytes.
+ *
+ * Bevy shares a model's meshes with any other model holding the same mesh data. A chunk
+ * keeps a part's triangles and all of its vertices unchanged when only another part's paint
+ * changes, so two files of one parcel would share those meshes. When an undo swaps one file
+ * for the other, the outgoing model frees the shared meshes and the incoming one draws
+ * nothing in their place until the scene is opened again. A mark in the vertex data keeps
+ * every chunk file's meshes its own.
+ */
+function chunkMark(parcel: Coords, unmarked: Uint8Array): number {
+  return parseInt(
+    contentHash(new TextEncoder().encode(`${parcel.x},${parcel.y}:${contentHash(unmarked)}`)),
+    16,
+  );
+}
+
+/**
+ * Write `mark` into the normals of the first two vertices, 16 bits each, in steps of 2⁻²³:
+ * at most 0.008 off, too little to show in the lighting.
+ */
+function markMesh(mesh: ChunkMesh, mark: number): void {
+  const step = 2 ** -23;
+  mesh.normals[1] -= ((mark >>> 16) + 1) * step;
+  mesh.normals[4] -= ((mark & 0xffff) + 1) * step;
 }

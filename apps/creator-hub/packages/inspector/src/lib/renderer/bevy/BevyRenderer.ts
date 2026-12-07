@@ -24,6 +24,7 @@ import type {
   RendererViewport,
   SpawnPointController,
   SpawnPointTarget,
+  PointerRay,
   Unsubscribe,
 } from '../types';
 import type { GizmoType } from '../../utils/gizmo';
@@ -101,6 +102,7 @@ export class BevyRenderer implements IRenderer {
   // `register` wires this to the drop-point bridge. Null until wired (and in the
   // conformance path) → getPointerWorldPoint falls back to null like the stub.
   #resolveDropPoint: ((ndc?: { x: number; y: number }) => Promise<Vector3 | null>) | null = null;
+  #resolveDropRay: ((ndc?: { x: number; y: number }) => Promise<PointerRay | null>) | null = null;
   // GLTF animation clip names, parsed from the model file via the mount
   // context's asset loader (see gltf-animations.ts for why not the engine).
   // Without a loader (conformance path) it resolves none.
@@ -369,8 +371,12 @@ export class BevyRenderer implements IRenderer {
    * `register` calls this after mounting the engine; without it (conformance
    * path) getPointerWorldPoint stays a null stub.
    */
-  setDropPointResolver(resolve: (ndc?: { x: number; y: number }) => Promise<Vector3 | null>): void {
+  setDropPointResolver(
+    resolve: (ndc?: { x: number; y: number }) => Promise<Vector3 | null>,
+    resolveRay?: (ndc?: { x: number; y: number }) => Promise<PointerRay | null>,
+  ): void {
     this.#resolveDropPoint = resolve;
+    this.#resolveDropRay = resolveRay ?? null;
   }
 
   /**
@@ -579,6 +585,10 @@ export class BevyRenderer implements IRenderer {
     });
     // Apply the deferred Play now that the scene is pinned.
     if (run) this.sceneRun.setRunning(true);
+  }
+
+  async getPointerRay(ndc?: { x: number; y: number }): Promise<PointerRay | null> {
+    return this.#resolveDropRay ? this.#resolveDropRay(ndc) : null;
   }
 
   async getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null> {

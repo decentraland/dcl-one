@@ -40,6 +40,12 @@ import type { GizmoType } from '../utils/gizmo';
 /** Unsubscribe handle returned by every `on*` subscription. */
 export type Unsubscribe = () => void;
 
+/** A ray in scene coordinates: where it starts and which way it points. */
+export type PointerRay = {
+  origin: { x: number; y: number; z: number };
+  direction: { x: number; y: number; z: number };
+};
+
 /**
  * Read-only view of the reverse-channel event bus that the inspector exposes to
  * consumers: they may subscribe (`on`/`off`) but not `emit` or `clear`. Only the
@@ -586,6 +592,13 @@ export interface IRenderer {
    * pointer directly (Babylon) may ignore it.
    */
   getPointerWorldPoint(ndc?: { x: number; y: number }): Promise<Vector3 | null>;
+
+  /**
+   * The camera ray through the same viewport point as {@link getPointerWorldPoint}, in scene
+   * coordinates, or null when the renderer can't tell. A drop meets the editor tools' ground
+   * (a terrain) with it.
+   */
+  getPointerRay?(ndc?: { x: number; y: number }): Promise<PointerRay | null>;
 
   /**
    * Resolve the animation clips available on an entity's loaded GLTF. Used by

@@ -16,6 +16,7 @@ import {
 } from './camera';
 import {
   getGroundPointAtPointer,
+  getPointerRayAtPointer,
   getSceneOffset,
   setSpawnGizmo,
   setupGizmo,
@@ -126,6 +127,7 @@ export function main(): void {
         kind: 'drop-point',
         id: msg.id,
         position: getGroundPointAtPointer(msg.ndc),
+        ray: getPointerRayAtPointer(msg.ndc),
       });
       return;
     }

@@ -548,6 +548,16 @@ export function getSceneOffset(): Vector3 {
  * coordinate space the inspector operates in. Null if the pointer/ray isn't
  * available or the ray doesn't meet the ground (e.g. aimed at the sky).
  */
+/** The pointer ray (see {@link getGroundPointAtPointer}) in scene-local coordinates, or null. */
+export function getPointerRayAtPointer(ndc?: {
+  x: number;
+  y: number;
+}): { origin: Vector3; direction: Vector3 } | null {
+  const ray = ndc ? rayFromNdc(ndc.x, ndc.y) : pointerRay();
+  if (ray === null) return null;
+  return { origin: Vector3.subtract(ray.origin, sceneOffset), direction: ray.dir };
+}
+
 export function getGroundPointAtPointer(ndc?: {
   x: number;
   y: number;
@@ -1914,7 +1924,7 @@ function emitLiveDragCommit(): void {
     liveCommitted = true;
     return;
   }
-  bus.postToPage({ kind: 'gizmoPreview', transforms });
+  bus.postToPage({ kind: 'gizmoPreview', transforms, onGround: drag.axis === 'free' });
   liveCommitted = true;
 }
 
@@ -1986,6 +1996,6 @@ function endDrag(): void {
     if (hadLive) bus.postToPage({ kind: 'gizmoPreview', transforms: dragStartTransforms(d) });
     return;
   }
-  bus.postToPage({ kind: 'gizmoCommit', transforms });
+  bus.postToPage({ kind: 'gizmoCommit', transforms, onGround: d.axis === 'free' });
   bus.postToPage({ kind: 'gizmoCommitEnd' });
 }

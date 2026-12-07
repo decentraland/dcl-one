@@ -1,6 +1,7 @@
 import type React from 'react';
 import type { Entity } from '@dcl/ecs';
 
+import type { GroundProvider } from '../logic/ground';
 import type { RendererToolSurface, Unsubscribe } from '../renderer/types';
 import type { ToolManifest } from './manifest';
 
@@ -50,9 +51,9 @@ export interface ToolContext {
     onChange(components: string[], cb: () => void): Unsubscribe;
   };
   readonly files: {
-    /** A file's bytes, or null when it doesn't exist. */
+    /** A file's bytes, or null when it doesn't exist. Reads also `readFiles` paths. */
     read(path: string): Promise<Uint8Array | null>;
-    /** Paths of the files under a folder. */
+    /** Paths of the files under a folder that the tool may read. */
     list(folder: string): Promise<string[]>;
     /**
      * Write files outside the undo history: a live preview a viewport loads from the
@@ -79,6 +80,14 @@ export interface ToolSession<State = unknown, Action = unknown> {
   dispose(): void;
 }
 
+/**
+ * Ground a tool gives the editor to place items on: dropped items land on it, and a free
+ * drag carries them along it. It reads the tool's saved data, whether or not the tool is open.
+ */
+export interface ToolGround extends GroundProvider {
+  dispose(): void;
+}
+
 export type ToolPanelProps<State = any, Action = any> = {
   state: State;
   perform(action: Action): Promise<void>;
@@ -91,5 +100,7 @@ export interface EditorTool<State = any, Action = any> {
   /** Shown only when the host lists the tool in `experimentalTools` (Creator Hub's Experimental settings). */
   experimental?: boolean;
   activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
+  /** Ground for placing items, from a context with no viewport surface. */
+  ground?(ctx: ToolContext): ToolGround;
   Panel: React.ComponentType<ToolPanelProps<State, Action>>;
 }

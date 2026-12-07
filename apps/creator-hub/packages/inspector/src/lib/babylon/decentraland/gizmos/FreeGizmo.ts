@@ -12,6 +12,7 @@ import {
 import type { Entity } from '@dcl/ecs';
 import type { EcsEntity } from '../EcsEntity';
 import { LEFT_BUTTON } from '../mouse-utils';
+import { groundHeightAt } from '../../../logic/ground';
 import { snapVector } from '../snap-manager';
 import type { IGizmoTransformer } from './types';
 import { GizmoType } from './types';
@@ -214,6 +215,9 @@ export class FreeGizmo implements IGizmoTransformer {
       if (!offset) continue;
 
       const newWorldPosition = finalPivotPosition.add(offset);
+      // On ground an editor tool provides, such as a terrain, the item stands on it.
+      const ground = groundHeightAt(newWorldPosition.x, newWorldPosition.z);
+      if (ground !== null) newWorldPosition.y = ground;
       this.applyWorldPositionToEntity(entity, newWorldPosition);
     }
 

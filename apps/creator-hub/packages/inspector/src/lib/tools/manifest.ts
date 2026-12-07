@@ -10,6 +10,8 @@ export const EDITOR_TOOL_API_VERSION = 1;
 export type ToolPermissions = {
   /** Scene-relative path patterns the tool may read and write; `*` stays in one folder, `**` spans folders. */
   files: string[];
+  /** Further patterns the tool may only read and list, e.g. a scene's images to copy from. */
+  readFiles?: string[];
   /** Component names the tool may read and write, e.g. `core::GltfContainer`. */
   components: string[];
 };
@@ -66,6 +68,24 @@ export function isFileAllowed(manifest: ToolManifest, path: string): boolean {
   return manifest.permissions.files.some(pattern => globToRegExp(pattern).test(normalized));
 }
 
+/** Whether the tool may read a path: one it may write, or one only granted for reading. */
+export function isFileReadable(manifest: ToolManifest, path: string): boolean {
+  const normalized = normalizeScenePath(path);
+  if (normalized === null) return false;
+  if (isFileAllowed(manifest, normalized)) return true;
+  return (manifest.permissions.readFiles ?? []).some(pattern =>
+    globToRegExp(pattern).test(normalized),
+  );
+}
+
+export function assertFileReadable(manifest: ToolManifest, path: string): string {
+  const normalized = normalizeScenePath(path);
+  if (normalized === null || !isFileReadable(manifest, normalized)) {
+    throw new ToolPermissionError(manifest.id, `the file "${path}"`);
+  }
+  return normalized;
+}
+
 export function isComponentAllowed(manifest: ToolManifest, component: string): boolean {
   return manifest.permissions.components.includes(component);
 }
@@ -95,7 +115,10 @@ export function validateManifest(manifest: ToolManifest): string[] {
       `apiVersion ${manifest.apiVersion} is not supported (this editor has ${EDITOR_TOOL_API_VERSION})`,
     );
   }
-  for (const pattern of manifest.permissions.files) {
+  for (const pattern of [
+    ...manifest.permissions.files,
+    ...(manifest.permissions.readFiles ?? []),
+  ]) {
     if (normalizeScenePath(pattern.replace(/\*/g, 'x')) === null) {
       problems.push(`file pattern "${pattern}" leaves the scene folder`);
     }

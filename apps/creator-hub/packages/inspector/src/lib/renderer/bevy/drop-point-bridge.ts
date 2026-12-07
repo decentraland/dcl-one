@@ -4,6 +4,8 @@ import type { Vector3 } from '@dcl/ecs-math';
 import { EDITOR_BUS_CHANNEL } from '@dcl/inspector-bevy-protocol';
 import type { BusEnvelope, BusVec3, PageToScene } from '@dcl/inspector-bevy-protocol';
 
+import type { PointerRay } from '../types';
+
 /**
  * Drag-drop placement bridge. When an asset is dropped on the Bevy viewport the
  * inspector needs the world point under the pointer, but the raycast lives in the
@@ -33,6 +35,8 @@ export interface DropPointBridgeOptions {
 
 const DEFAULT_TIMEOUT_MS = 1000;
 
+type Reply = { point: Vector3 | null; ray: PointerRay | null };
+
 export interface DropPointBridge {
   /**
    * Ask the agent for the ground point (scene-local) under a viewport position.
@@ -41,6 +45,8 @@ export interface DropPointBridge {
    * drag). Omit to use the engine's current pointer.
    */
   query(ndc?: { x: number; y: number }): Promise<Vector3 | null>;
+  /** The pointer ray behind {@link query}, scene-local, or null (an older agent sends none). */
+  queryRay(ndc?: { x: number; y: number }): Promise<PointerRay | null>;
   /** Detach the listener and close the channel, settling any pending query null. */
   disconnect(): void;
 }
@@ -51,37 +57,45 @@ export function createDropPointBridge(options: DropPointBridgeOptions = {}): Dro
     options.channel ?? (new BroadcastChannel(EDITOR_BUS_CHANNEL) as unknown as Channel);
 
   // Pending requests keyed by id → resolver. A reply (or timeout) settles + clears.
-  const pending = new Map<number, (point: Vector3 | null) => void>();
+  const pending = new Map<number, (reply: Reply | null) => void>();
   let nextId = 1;
 
   channel.onmessage = ({ data }: { data: unknown }) => {
     if (!data || typeof data !== 'object') return;
     const env = data as Partial<BusEnvelope>;
     if (env.to !== 'page' || !env.msg || typeof env.msg !== 'object') return;
-    const msg = env.msg as { kind?: unknown; id?: unknown; position?: BusVec3 | null };
+    const msg = env.msg as {
+      kind?: unknown;
+      id?: unknown;
+      position?: BusVec3 | null;
+      ray?: { origin: BusVec3; direction: BusVec3 } | null;
+    };
     if (msg.kind !== 'drop-point' || typeof msg.id !== 'number') return;
     const resolve = pending.get(msg.id);
     if (!resolve) return;
     pending.delete(msg.id);
     const p = msg.position;
-    resolve(p ? DclVector3.create(p.x, p.y, p.z) : null);
+    resolve({ point: p ? DclVector3.create(p.x, p.y, p.z) : null, ray: msg.ray ?? null });
   };
 
-  const query = (ndc?: { x: number; y: number }): Promise<Vector3 | null> => {
+  const request = (ndc?: { x: number; y: number }): Promise<Reply | null> => {
     const id = nextId++;
     const msg: PageToScene = { kind: 'query-drop-point', id, ...(ndc ? { ndc } : {}) };
     const envelope: BusEnvelope = { to: 'scene', msg };
-    return new Promise<Vector3 | null>(resolve => {
+    return new Promise<Reply | null>(resolve => {
       const timer = setTimeout(() => {
         if (pending.delete(id)) resolve(null);
       }, timeoutMs);
-      pending.set(id, point => {
+      pending.set(id, reply => {
         clearTimeout(timer);
-        resolve(point);
+        resolve(reply);
       });
       channel.postMessage(envelope);
     });
   };
+
+  const query = async (ndc?: { x: number; y: number }) => (await request(ndc))?.point ?? null;
+  const queryRay = async (ndc?: { x: number; y: number }) => (await request(ndc))?.ray ?? null;
 
   const disconnect = () => {
     channel.onmessage = null;
@@ -90,5 +104,5 @@ export function createDropPointBridge(options: DropPointBridgeOptions = {}): Dro
     channel.close();
   };
 
-  return { query, disconnect };
+  return { query, queryRay, disconnect };
 }
