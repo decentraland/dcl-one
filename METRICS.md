@@ -2439,3 +2439,58 @@ The label probe's plan was a pass over the whole `nft_named_owner_idx` per creat
   - `sources_changed`, `unavailable` or `error`.
 
 A feed that needs a reader of its own shows a high `reader_wait` share for its `caller`.
+
+## LAND fold statistics (2026-12-07)
+
+The land-authz fold ran `ANALYZE land_authz.authz_event` on every pass. It now analyzes only when it rebuilds (`folded_block` NULL), and plans each of its statements for its own bound (`plan_cache_mode = force_custom_plan`).
+
+**Before, on the dev database.** PostgreSQL 18.6. `authz_event` held 498,165 rows in 16,925 heap pages (132 MB), so each ANALYZE read every page. Two `pg_stat_statements` snapshots, 11:05Z to 11:20Z with no deploy, showed the ANALYZE:
+- ran 6 times, about every 2.6 minutes, at 409 ms mean;
+- touched 17,294 buffers per call, 15,288 of them read from disk;
+- read 91,727 of the 93,389 blocks read from disk in that window (98%).
+
+Since its counters began it had run 17,133 times, at 1,512 ms mean, and read 132,039,899 blocks. The log had grown by 709 events in the previous 30 days.
+
+**Incremental folds without the ANALYZE, on the dev database.** These used the statistics in place, read-only: the fold's statements in their SELECT forms, with `EXPLAIN (ANALYZE, BUFFERS)`. Each cell is buffers, then execution time:
+
+| Events past `since` | Token leg | Account leg | Estate leg | Membership check |
+| ---: | --- | --- | --- | --- |
+| 0 (a pass with no new event) | 9, 0.29 ms | 3, 0.07 ms | 3, 0.10 ms | 3, 0.02 ms |
+| 10 | 430, 35 ms | 16, 4.2 ms | 8, 0.1 ms | 8, 0.04 ms |
+| 100 | 2,836, 139 ms | 89, 14 ms | 68, 8 ms | 6, 0.04 ms |
+| 1,000 | 17,541, 413 ms | 1,132, 339 ms | 1,573, 89 ms | 24, 0.05 ms |
+| 9,943 | 85,259 and 21,307 temp, 2,280 ms | 3,769, 17 ms | 13,045, 205 ms | 8,140, 30 ms |
+
+Each leg reads its keys through `authz_event_token_idx`, `authz_event_ownership_idx` or `authz_event_account_idx`. It switches to hash joins only around 10,000 events. For a bound past the histogram, the planner reads the log's real maximum from `authz_event_pkey`: at 10 events it estimated 8 rows and found 8.
+
+**Stale statistics.** These ran on a PostgreSQL 17.6 copy of the same four tables.
+1. Remove the newest events: 25,000 in one run (the dev database's autoanalyze threshold, 50 + 5% of the rows) and 50,000 in another (the default 10%).
+2. Analyze the log.
+3. Insert the removed events back.
+4. Run the fold statements as INSERTs, rolled back.
+
+The token leg's buffers and execution time:
+
+| Events past `since` | Analyzed 25,000 events ago | Analyzed 50,000 events ago | Analyzed just before |
+| ---: | --- | --- | --- |
+| 0 | 3, 0.07 ms | 3, 0.10 ms | 3, 0.04 ms |
+| 10 | 586, 4.6 ms | 586, 1.1 ms | 591, 0.8 ms |
+| 100 | 3,797, 19 ms | 3,830, 5.0 ms | 3,847, 3.3 ms |
+| 1,000 | 21,575, 49 ms | 21,893, 31 ms | 21,800, 16 ms |
+| 10,000 | 145,226, 307 ms | 146,806, 126 ms | 120,852 and 21,307 temp, 795 ms |
+
+Up to 1,000 events, the plans were those of fresh statistics. At 10,000, stale statistics kept the index nested loops and fresh ones switched to hash joins.
+
+**The rebuild still analyzes.** The copy also held the first 34,397 events of the log, never analyzed, and the token leg folded them from scratch.
+- Before analyzing, it nested loops over a 1-row estimate and was cancelled at 120 s.
+- After an 80 ms ANALYZE, it ran in 912 ms.
+
+Over all 498,165 events with no statistics, the planner chose merge joins (5.4 s, against 5.1 s once analyzed).
+
+**Generic plans.** On the dev database, the four statements were prepared in one session and each was run 11 times.
+- The membership check (`EXISTS ... block_number > $1 AND kind IN ('add_land', 'remove_land')`) switched to its generic plan after five custom runs.
+- The three legs stayed custom.
+
+The generic plan scans the whole log. On the copy, with no estate event past the bound, it read 15,688 buffers in 40 ms, against 3 planned for its value.
+
+**After.** To be measured after the deploy with `pg_stat_statements`: the ANALYZE's calls per hour and its disk reads.
