@@ -4,8 +4,8 @@ import { test } from 'node:test'
 import { ModelState } from '../src/animation-parameters'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { latestMarkCrossed } from '../src/sounds'
-import { DT, Player } from './player'
-import { Heard, hold, model, name, Scene, STEP } from './scene'
+import { DT, model, Player } from './player'
+import { Heard, hold, name, Scene, STEP } from './scene'
 
 const frames = (n: number) => n / 60
 

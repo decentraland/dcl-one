@@ -7,7 +7,7 @@ import { GaitKey, initParameters, jogSpeed, keyGait, sprintSpeed, walkSpeed } fr
 import { PBInputModifier_StandardInput } from '@dcl/sdk/ecs'
 import { replyVelocity } from '../src/horizontal'
 import { EXTERNAL_ENV_DRAG, EXTERNAL_GROUND_FRICTION } from '../src/constants'
-import { model } from './scene'
+import { model } from './player'
 
 const DT = 1 / 60
 const name = (src: string | undefined) => src?.replace(/^.*\//, '').replace(/\.glb$/, '')

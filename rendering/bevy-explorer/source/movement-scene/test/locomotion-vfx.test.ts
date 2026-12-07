@@ -16,9 +16,9 @@ import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
 import { initialVState } from '../src/vertical'
 import { DUST_TILES, LUMP_OPACITY, LUMP_SIZE, LUMP_WIDTH } from '../tools/textures'
-import { DT, Player } from './player'
+import { DT, model, Player } from './player'
 import { seeded } from './random'
-import { Heard, model, name, Scene, STEP } from './scene'
+import { Heard, name, Scene, STEP } from './scene'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
 const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
@@ -75,7 +75,7 @@ function airPressAfter(air: number, lag: number): { player: EventPlayer; reached
   const player = new EventPlayer()
   player.ticks(30, true)
   const ground = player.s.y
-  player.ground = ground
+  player.s.ground = ground
   player.press()
   player.tick(true)
   player.release()

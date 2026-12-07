@@ -6,16 +6,10 @@ import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
 import { LocomotionVfx, MovementEvents, soundsThenEffects } from '../src/locomotion-vfx'
 import { AvatarSounds, Footstep } from '../src/sounds'
-import { DT } from './player'
+import { DT, model } from './player'
 
 export const name = (src: string) => src.replace(/^.*\//, '')
 export const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
-
-// The model standing on the ground, unless `o` says otherwise.
-export const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
-})
 
 // `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
 // `start`: the playback time the tick published for its clip, when it started the clip part way.
@@ -61,6 +55,7 @@ export class Scene {
     const sounds = soundsThenEffects(this.sounds, this.effects, {
       time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
+      glideProp: m.glideProp,
     }, { gliding: m.glideProp === GlideProp.GLIDING, horizontalSpeed: m.horizontalSpeed })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
