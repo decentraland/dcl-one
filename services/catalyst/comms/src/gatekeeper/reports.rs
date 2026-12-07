@@ -1144,6 +1144,12 @@ mod tests {
     const PRESIGN: &str = "/api/reports/players/presign";
     const CREATE: &str = "/api/reports/players";
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-a-png-";
+    /// How long these tests' address budgets wait for the store, spends and
+    /// refunds alike: as long as a loaded runner needs. Under the production
+    /// deadline a slow charge leaves the process's own budget standing and a
+    /// slow refund leaves the charge in the shared row, so the tests would
+    /// count the runner's speed; the fleet limiter's own tests cover that.
+    const STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
     async fn app() -> Option<(Router, std::path::PathBuf)> {
         let (app, dir, _) = app_and_pool().await?;
@@ -1198,6 +1204,8 @@ mod tests {
             Arc::new(StubDirectory::default()),
         ));
         let mut state = ReportsState::new(comms, storage);
+        state.source_slots = state.source_slots.with_store_deadline(STORE_WAIT);
+        state.source_kib = state.source_kib.with_store_deadline(STORE_WAIT);
         if let Some(cap) = source_cap {
             state.source_slots = state.source_slots.with_max_buckets(cap);
         }
@@ -2024,7 +2032,12 @@ mod tests {
             eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
-        let budget = FleetLimiter::new(KIB_SCOPE, kib(2 * MAX_FILE_BYTES), SOURCE_WINDOW);
+        // Two files' bytes over a day would refill a KiB every 8.4 s, which a
+        // slow runner can reach between the spends below: over a month, not
+        // one KiB refills while the test runs.
+        let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+        let budget = FleetLimiter::new(KIB_SCOPE, kib(2 * MAX_FILE_BYTES), month)
+            .with_store_deadline(STORE_WAIT);
         assert_eq!(kib(1), 1);
         assert_eq!(kib(1024), 1);
         assert_eq!(kib(1025), 2);
@@ -2070,10 +2083,9 @@ mod tests {
             (SLOTS_SCOPE, SOURCE_SLOTS_PER_DAY, files),
             (KIB_SCOPE, SOURCE_KIB_PER_DAY, kib(MAX_FILE_BYTES)),
         ] {
-            let processes = [
-                FleetLimiter::new(scope, budget, SOURCE_WINDOW),
-                FleetLimiter::new(scope, budget, SOURCE_WINDOW),
-            ];
+            let process =
+                || FleetLimiter::new(scope, budget, SOURCE_WINDOW).with_store_deadline(STORE_WAIT);
+            let processes = [process(), process()];
             let mut admitted = 0;
             for attempt in 0..(2 * (budget / cost) as usize) {
                 if processes[attempt % 2]

@@ -23,6 +23,6 @@ fn op_crdt_send_to_renderer(op_state: Rc<RefCell<OpState>>, #[buffer] messages: 
 
 #[op2]
 #[serde]
-async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<OpState>>) -> Vec<super::Payload> {
-    super::payloads(dcl_js::engine::op_crdt_recv_from_renderer(op_state).await)
+async fn op_crdt_recv_from_renderer(op_state: Rc<RefCell<OpState>>) -> Vec<Vec<u8>> {
+    dcl_js::engine::op_crdt_recv_from_renderer(op_state).await
 }

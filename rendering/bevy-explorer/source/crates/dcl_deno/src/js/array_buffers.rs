@@ -10,8 +10,7 @@
 //!
 //! Not counted, because their memory never goes through the allocator: resizable and
 //! growable buffers, WebAssembly memory, Blob parts (copied into Rust memory), and results V8
-//! adopts from Rust memory (encoded text, request bodies, the payloads of
-//! `op_crdt_recv_from_renderer` and `op_comms_recv_binary`).
+//! adopts from Rust memory (encoded text, request bodies).
 
 use std::alloc::{alloc, alloc_zeroed, dealloc, Layout};
 use std::ffi::c_void;

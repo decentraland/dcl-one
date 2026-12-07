@@ -514,6 +514,32 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'dark-bold',
+        title: 'Dark bold surface with a rounded pointer, kept on the anchor near the window edge',
+        render: () => (
+          <div className={`${layout.row} ${layout.tooltipRoom}`}>
+            {(['top', 'right', 'bottom', 'left'] as const).map((side) => (
+              <Tooltip key={side} portal label={`On the ${side}`} side={side} surface="dark-bold">
+                <Button size="md" variant="secondary">
+                  {side}
+                </Button>
+              </Tooltip>
+            ))}
+            <Tooltip
+              keepInViewport
+              side="top"
+              maxWidth={240}
+              surface="dark-bold"
+              label="Shifted inside the window, its pointer stays on the anchor."
+            >
+              <Button size="md" variant="secondary">
+                edge
+              </Button>
+            </Tooltip>
+          </div>
+        )
+      },
+      {
         id: 'rich',
         title: 'Rich content in a portal',
         render: () => (

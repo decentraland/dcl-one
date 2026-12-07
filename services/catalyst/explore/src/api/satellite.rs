@@ -366,6 +366,10 @@ impl SatelliteState {
         }
     }
 
+    pub(super) async fn has_revision(&self, observed: i64) -> bool {
+        *self.reload.lock().await == Some(observed)
+    }
+
     /// The persisted index (at startup and after every pass).
     pub async fn load(&self, pool: &PgPool) -> anyhow::Result<()> {
         let mut installed = self.reload.lock().await;

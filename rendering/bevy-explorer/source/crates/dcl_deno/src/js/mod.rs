@@ -415,7 +415,7 @@ fn web_extensions() -> [Extension; 3] {
 }
 
 // main scene processing thread - constructs an isolate and runs the scene
-pub(crate) fn scene_thread(
+pub fn scene_thread(
     initial_crdt_store: CrdtStore,
     scene_context: CrdtContext,
     storage_root: String,
@@ -594,7 +594,7 @@ pub(crate) fn scene_thread(
             let array_buffer_bytes = guard
                 .try_borrow::<std::sync::Arc<array_buffers::ArrayBufferBudget>>()
                 .map_or(0, |budget| budget.used() as u64);
-            let outstanding = fetch::outstanding_calls(&guard);
+            let outstanding = fetch::outstanding_calls(&*guard);
             let open = websocket::open_sockets(&guard);
             let counters = guard.borrow_mut::<SceneResourceCounters>();
             counters.heap_used = heap.used_heap_size() as u64;
@@ -678,7 +678,7 @@ pub(crate) fn scene_thread(
 /// tick), so wall time would count idle waiting as script time; thread CPU time
 /// only advances while JS actually executes. Non-unix targets fall back to wall
 /// time.
-fn thread_cpu_us() -> u64 {
+pub(crate) fn thread_cpu_us() -> u64 {
     #[cfg(unix)]
     {
         let mut ts = libc::timespec {
@@ -1204,22 +1204,6 @@ mod tests {
         deno_core::scope!(scope, runtime);
         let ticks = deno_core::v8::Local::new(scope, ticks);
         assert_eq!(ticks.uint32_value(scope), Some(2));
-    }
-
-    // an op's byte payloads reach JS as Uint8Arrays through serde_v8, as a `#[serde]` result does
-    #[test]
-    fn byte_payloads_reach_js_as_uint8arrays() {
-        let (mut runtime, _) = create_runtime(false, false, "test-payloads", Default::default());
-        deno_core::scope!(scope, runtime);
-        let payloads = super::op_wrappers::payloads(vec![vec![1, 2, 255]]);
-        let value = deno_core::serde_v8::to_v8(scope, payloads).unwrap();
-        let array = deno_core::v8::Local::<deno_core::v8::Array>::try_from(value).unwrap();
-        assert_eq!(array.length(), 1);
-        let item = array.get_index(scope, 0).unwrap();
-        let bytes = deno_core::v8::Local::<deno_core::v8::Uint8Array>::try_from(item).unwrap();
-        let mut copy = [0; 3];
-        assert_eq!(bytes.copy_contents(&mut copy), 3);
-        assert_eq!(copy, [1, 2, 255]);
     }
 
     /// The seal is scoped to the authoritative server on purpose: the desktop client runs on
