@@ -125,7 +125,11 @@ Excluded from variants: source maps, audio, video and scene code.
 - The base is the launch option, web parameter or config field when one is
   set, else abgen's CDN for the base domain (`https://abgen-cdn.<base>/dcl-dev`, the
   `abgen_cdn` service, which a gateway can route like any other); `off` in any
-  of them turns variants off. Preview mode, local scenes (`b64-` ids) and entities served
+  of them turns variants off. The sub-path is part of the default on every base domain:
+  this Explorer is the client of the deployment whose converter publishes there, with
+  write access to that sub-path alone, so its output shares no key with another
+  converter's in the same bucket. The sub-path also holds a copy of the bucket root's
+  content. An Explorer that should read another converter's output sets `abgen_cdn`. Preview mode, local scenes (`b64-` ids) and entities served
   from a loopback or file content server never ask for a manifest; in preview
   mode that includes wearables and emotes, so a preview shows deployed files.
 - One manifest request per entity per session: each scene when it loads, and
