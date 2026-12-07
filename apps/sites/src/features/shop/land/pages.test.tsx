@@ -210,6 +210,8 @@ describe("/shop/lands", () => {
   it.each([
     ["the minimum onto a typed 2,400 maximum", "/shop/lands?maxPrice=2400", "Minimum price", "Maximum price", ["2400", "2400"]],
     ["the maximum onto a typed 2,600 minimum", "/shop/lands?minPrice=2600", "Maximum price", "Minimum price", ["2600", "2600"]],
+    ["the minimum onto an 18-decimal maximum", "/shop/lands?maxPrice=2400.999999999999999999", "Minimum price", "Maximum price", ["2400.999999999999999999", "2400.999999999999999999"]],
+    ["the maximum onto a long decimal minimum", "/shop/lands?minPrice=2600.0000000000001", "Maximum price", "Minimum price", ["2600.0000000000001", "2600.0000000000001"]],
   ])("sends the other bound's exact amount when dragging %s, never an empty range", async (_case, path, moved, still, expected) => {
     const client = renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) });
     await screen.findByText("No LAND matches these filters");

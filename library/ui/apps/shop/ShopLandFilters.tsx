@@ -226,17 +226,25 @@ function PriceRange({
   // A bound nobody moved shows its own amount, which may sit between two steps of the ladder.
   let low = drag.low !== undefined ? landSliderPosToPrice(drag.low) : (amount(min) ?? 0)
   let high = drag.high !== undefined ? landSliderPosToPrice(drag.high) : (amount(max) ?? LAND_PRICE_SLIDER_MAX)
+  // What a release sends: a moved handle's step, or a bound's own text (a decimal `Number` would round).
+  let lowText = drag.low !== undefined ? String(low) : min.trim()
+  let highText = drag.high !== undefined ? String(high) : max.trim()
   // Handles that meet share one step, which stands for both amounts: the one that moved takes the other's exact
-  // amount, so a typed 2,400 maximum and a minimum dragged onto it never send 2,500 to 2,400.
+  // amount, its typed text included, so a 2,400.5 maximum and a minimum dragged onto it never send 2,500 to 2,400.5.
   if (lowPos >= highPos) {
-    if (drag.high !== undefined && drag.low === undefined) high = low
-    else if (drag.low !== undefined) low = high
+    if (drag.high !== undefined && drag.low === undefined) {
+      high = low
+      highText = lowText || String(low)
+    } else if (drag.low !== undefined) {
+      low = high
+      lowText = highText || String(high)
+    }
   }
   const commit = () => {
     if (drag.low === undefined && drag.high === undefined) return
     const patch: { minPrice?: string; maxPrice?: string } = {}
-    if (drag.low !== undefined) patch.minPrice = low > 0 ? String(low) : ''
-    if (drag.high !== undefined) patch.maxPrice = high < LAND_PRICE_SLIDER_MAX ? String(high) : ''
+    if (drag.low !== undefined) patch.minPrice = low > 0 ? lowText : ''
+    if (drag.high !== undefined) patch.maxPrice = high < LAND_PRICE_SLIDER_MAX ? highText : ''
     setDrag({})
     onCommit(patch)
   }
