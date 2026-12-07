@@ -18,7 +18,6 @@ const tracker = vi.hoisted(() => ({
   loginClick: vi.fn(),
   loginSuccess: vi.fn(),
   loginError: vi.fn(),
-  checkpointReached: vi.fn(),
   otpVerified: vi.fn(),
   otpFailed: vi.fn(),
   otpResent: vi.fn(),
@@ -63,8 +62,7 @@ describe("returning from Magic", () => {
     expect(getIdentity()?.signer).toBe(SIGNER);
     expect(localStorage.getItem(`single-sign-on-${SIGNER}`)).not.toBeNull();
     expect(assign).toHaveBeenCalledWith("/shop/items?sortBy=newest");
-    // As upstream's callback: checkpoint 2 and the web2 success once the account is known.
-    expect(tracker.checkpointReached).toHaveBeenCalledWith(SIGNER, "social");
+    // Count the web2 success once the account is known.
     expect(tracker.loginSuccess).toHaveBeenCalledWith(SIGNER, "web2");
   });
 
@@ -188,7 +186,6 @@ describe("returning from Magic in the mobile app's sign-in", () => {
     );
     expect(screen.getByText("handing over")).toBeTruthy();
     // The success waits for the app to have the session, and names the social method picked.
-    expect(tracker.checkpointReached).toHaveBeenCalledWith(IDENTITY.signer, "social");
     expect(tracker.loginSuccess).not.toHaveBeenCalled();
     const onHandedOff = handoff.mock.lastCall![2];
     onHandedOff();

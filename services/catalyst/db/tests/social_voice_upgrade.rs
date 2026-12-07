@@ -823,6 +823,7 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0122_shop_nft_autovacuum",
             "0123_shop_land_listing_geography",
             "0125_shop_land_listing_minted_at",
+            "0126_onboarding_checkpoints_retired",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

@@ -268,13 +268,12 @@ export default function LoginPage({
   const [isNewUser, setIsNewUser] = useState(newUser);
   const auth = useAuth();
   const tracker = useAuthTracker();
-  // A session made: onboarding's checkpoint 2, and the funnel's success. For the app's handoff the success waits until
+  // A session made: count the funnel's success. For the app's handoff the success waits until
   // the app has the session, and carries the method, as upstream's mobile flow does (MobileHandoff); on the website the
   // click carries the method.
   const handedOver = useRef<{ type: LoginType; method: ConnectionOption } | null>(null);
   const signedIn = useCallback(
     (identity: AuthIdentity, type: LoginType, method: ConnectionOption) => {
-      tracker.checkpointReached(identity.signer, method);
       if (handoff) handedOver.current = { type, method };
       else tracker.loginSuccess(identity.signer, type);
     },

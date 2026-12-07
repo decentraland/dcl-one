@@ -101,14 +101,12 @@ export default function MagicCallback({ magicApiKey, mobileHandoff }: MagicCallb
         const signIn = mobile.current;
         if (signIn) {
           const identity = await finishMagicSignIn(magicApiKey, MOBILE_IDENTITY_MS, { requireRedirectResult: true });
-          tracker.checkpointReached(identity.signer, "social");
           // The success is counted once the app has the session, with the method picked, as upstream's mobile callback.
           setHandoff({ identity, signIn, method: socialMethodFromState(params.get("state")) });
           return;
         }
         const identity = await finishMagicSignIn(magicApiKey);
-        // As upstream's callback: checkpoint 2 and the success, once the provider's return made the account known.
-        tracker.checkpointReached(identity.signer, "social");
+        // Count success once the provider's return made the account known.
         tracker.loginSuccess(identity.signer, "web2");
         setIdentity(identity);
         setState("redirecting");

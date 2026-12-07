@@ -19,6 +19,8 @@ progress and a second consumer of login events without serving a deliverable.
   They record no onboarding progress. OTP verification is not a supported
   event type. Account sign-in and the new-account lobby are independent of
   checkpoint progress and remain supported.
+- Sign-in pages emit ordinary authentication analytics, including OTP success,
+  failure and resend events, without checkpoint progress or personal data.
 - Keep no onboarding state or API-key configuration in the application.
   Fresh databases contain no checkpoint relation or its indexes.
 - Preserve existing progress during additive schema migration. Delete it only
@@ -27,7 +29,10 @@ progress and a second consumer of login events without serving a deliverable.
   stopped, the retirement step is recorded, and a restorable backup exists.
   Require an explicit session acknowledgment; the step ledger cannot prove
   a complete rollout. The release locks and drops only the checkpoint table,
-  with no cascading deletion.
+  with no cascading deletion. Run that release when its prerequisites hold;
+  until then, operators must expire rows at `reached_at` plus 30 days under
+  the existing retention policy, including during rollout. Retirement grants
+  no new retention window and the additive step deletes no data.
 
 ## Consequences
 
