@@ -15,7 +15,7 @@ pub const SYNC: &[&str] = &[];
 // storage route to the requested URL, and one the route refuses is neither signed nor sent.
 pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
     let request = decode::<proto::SignedFetchRequest>(request)?;
-    request_policy::route_request(&*state.borrow(), &request.url)?;
+    request_policy::route_signed_fetch(&state, &request.url)?;
     let init = request.init.unwrap_or_default();
     // the scene may not supply the signature's own headers: the engine's are added below
     let mut headers = init

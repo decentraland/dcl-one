@@ -470,7 +470,10 @@ pub fn op_signed_fetch_headers(
     #[string] method: Option<String>,
     #[string] body: Option<String>,
 ) -> impl Future<Output = Result<Vec<(String, String)>, OpError>> {
-    let rx = dcl_js::fetch::start_signed_fetch_headers(state, uri, method, body);
+    // the engine routes and refuses the same way; this counts the refusal
+    let rx = dcl_js::request_policy::route_signed_fetch(&state, &uri)
+        .map_err(crate::js::errors::generic_error)
+        .and_then(|_| dcl_js::fetch::start_signed_fetch_headers(state, uri, method, body));
     async move { Ok(dcl_js::fetch::finish_signed_fetch_headers(rx?).await?) }
 }
 

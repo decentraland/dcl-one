@@ -21,9 +21,9 @@ pub struct CrdtContext {
     // the platform the scene is told it runs on, instead of this build's own (mobile UI emulation)
     #[serde(default)]
     pub platform: Option<String>,
-    // a server's storage service, so the scene runtime routes requests as the engine signs them
+    // the engine's storage route, so the scene runtime routes requests as the engine signs them
     #[serde(default)]
-    pub storage_service: Option<String>,
+    pub storage_route: Option<common::storage_route::StorageRoute>,
     #[serde(skip, default = "default_live_entities")]
     live_entities: LiveTable,
     #[serde(skip)]
@@ -63,7 +63,7 @@ impl CrdtContext {
             preview,
             is_server,
             platform: None,
-            storage_service: None,
+            storage_route: None,
             live_entities: default_live_entities(),
             nascent: Default::default(),
             death_row: Default::default(),

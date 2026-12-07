@@ -254,10 +254,19 @@ pub fn native_server() -> bool {
     crate::structs::server_mode() && !cfg!(target_arch = "wasm32")
 }
 
-/// The storage service this engine hands its scenes' runtime, so their requests route as its
-/// signed requests do. None outside a native server.
-pub fn scene_storage_service() -> Option<String> {
-    native_server().then(|| base_domain::service(Service::Storage))
+/// The engine's decision to route a scene's requests, handed to the scene runtime so it routes
+/// them as the engine signs them: present on a native server only, with its storage service. A
+/// route without a storage service refuses the hardcoded hosts.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StorageRoute {
+    pub service: Option<String>,
+}
+
+/// The route this engine hands its scenes' runtime. None outside a native server.
+pub fn scene_storage_route() -> Option<StorageRoute> {
+    native_server().then(|| StorageRoute {
+        service: Some(base_domain::service(Service::Storage)),
+    })
 }
 
 #[cfg(test)]

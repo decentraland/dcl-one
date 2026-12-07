@@ -109,17 +109,16 @@ pub struct RoutedRequest {
     pub is_storage: bool,
 }
 
-/// The storage service and whether the scene's requests are routed: on a native server only.
-/// The web scene server sends its scenes' requests from the browser and holds no delegations.
+/// The storage service and whether the scene's requests are routed, as the engine decided
+/// (`CrdtContext::storage_route`).
 pub(crate) fn storage_route_inputs(state: &impl State) -> (Option<String>, bool) {
-    state
+    match state
         .try_borrow::<CrdtContext>()
-        .map_or((None, false), |context| {
-            (
-                context.storage_service.clone(),
-                context.is_server && cfg!(not(target_arch = "wasm32")),
-            )
-        })
+        .and_then(|context| context.storage_route.as_ref())
+    {
+        Some(route) => (route.service.clone(), true),
+        None => (None, false),
+    }
 }
 
 /// Where a scene's request to `url` goes, as the engine signs it: on a native server whose
@@ -157,6 +156,19 @@ fn storage_network(state: &impl State) -> Option<HttpClient> {
     state
         .try_borrow::<StorageNetwork>()
         .map(|storage| storage.0.clone())
+}
+
+/// Routes a signed fetch's URL as the engine signs it. One the route refuses counts as a refused
+/// fetch does in the scene's client.
+pub fn route_signed_fetch(state: &RefCell<impl State>, url: &str) -> Result<RoutedRequest, String> {
+    let routed = route_request(&*state.borrow(), url);
+    if routed.is_err() {
+        let mut state = state.borrow_mut();
+        let counters = state.borrow_mut::<SceneResourceCounters>();
+        count_started(counters, true);
+        count_refused(counters);
+    }
+    routed
 }
 
 /// Counts a request the route refused, after [`count_started`] counted it as a storage request.

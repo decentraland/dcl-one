@@ -63,7 +63,10 @@ fn scene(is_server: bool, storage: Option<&str>) -> Scene {
         false,
         is_server,
     );
-    context.storage_service = storage.map(str::to_owned);
+    // a native server's engine routes, with its storage service if it knows one
+    context.storage_route = is_server.then(|| common::storage_route::StorageRoute {
+        service: storage.map(str::to_owned),
+    });
     state.put(context);
     state.put(SceneResourceCounters::default());
     state.put(RpcCalls::default());
@@ -358,8 +361,34 @@ fn a_signed_fetch_the_route_refuses_is_neither_signed_nor_sent() {
             );
             assert!(scene.seen.borrow().signed.is_empty(), "{url}");
             assert!(scene.sent().is_empty(), "{url}");
+            // counted as a refused fetch
+            let counters = scene.counters();
+            assert_eq!(
+                (
+                    counters.fetch_started,
+                    counters.fetch_failed,
+                    counters.storage_requests,
+                    counters.storage_failed,
+                ),
+                (1, 1, 1, 1),
+                "{method} {url}"
+            );
         }
     }
+}
+
+#[test]
+fn a_server_routes_only_when_its_engine_says_so() {
+    // a server context without the engine's route (the web scene server) keeps every request
+    let scene = scene(false, None);
+    scene
+        .state
+        .borrow_mut()
+        .borrow_mut::<CrdtContext>()
+        .is_server = true;
+    let url = "https://storage.decentraland.org/values/k";
+    scene.fetch(url).unwrap();
+    assert_eq!(scene.sent(), [url]);
 }
 
 #[test]

@@ -28,7 +28,10 @@ fn runtime(is_server: bool, preview: bool, storage: Option<&str>) -> JsRuntime {
             preview,
             is_server,
         );
-        context.storage_service = storage.map(str::to_owned);
+        // a native server's engine routes, with its storage service if it knows one
+        context.storage_route = is_server.then(|| common::storage_route::StorageRoute {
+            service: storage.map(str::to_owned),
+        });
         state.put(context);
         state.put(SceneResourceCounters::default());
         state.put(RpcCalls::default());
@@ -244,6 +247,50 @@ async fn client_and_hardcoded_storage_service_keep_todays_request() {
             assert_eq!(built.is_storage, is_storage, "{storage:?} {url}");
             assert_eq!(counters.storage_requests, u64::from(is_storage));
         }
+    }
+}
+
+#[tokio::test]
+async fn a_signed_fetch_the_route_refuses_counts_as_a_refused_fetch() {
+    for (storage, url) in [
+        (Some(STORAGE), "http://storage.decentraland.org/values/k"),
+        (None, "https://storage.decentraland.org/values/k"),
+    ] {
+        let mut runtime = runtime(true, false, storage);
+        runtime
+            .execute_script(
+                "<test>",
+                format!(
+                    r#"require("~system/SignedFetch").signedFetch({{ url: {url:?}, init: {{}} }})
+                    .then(() => "sent", (e) => `error ${{e}}`)
+                    .then((s) => globalThis.__outcome = s);"#
+                ),
+            )
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            runtime.run_event_loop(deno_core::PollEventLoopOptions::default()),
+        )
+        .await
+        .expect("signed fetch did not settle")
+        .unwrap();
+        let outcome = global_string(&mut runtime, "__outcome");
+        assert!(outcome.contains("storage request refused"), "{outcome}");
+        let state = runtime.op_state();
+        let state = state.borrow();
+        // never asked of the engine
+        assert!(state.borrow::<RpcCalls>().is_empty(), "{url}");
+        let counters = state.borrow::<SceneResourceCounters>();
+        assert_eq!(
+            (
+                counters.fetch_started,
+                counters.fetch_failed,
+                counters.storage_requests,
+                counters.storage_failed,
+            ),
+            (1, 1, 1, 1),
+            "{url}"
+        );
     }
 }
 
