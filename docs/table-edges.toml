@@ -9,9 +9,13 @@
 # the right tool, add the edge with the AGENTS.md and DATABASE.md text that states its
 # columns in the same change.
 #
-# What the check does not see: SQL assembled from parts that leave the schema or the
-# table out of one literal, trigger and function bodies in schemas/, and code outside
-# services/catalyst (the import tooling, the sites).
+# A table is any `schema.table` the files of schemas/ create (the fresh schema, its
+# releases and migrations), in any case, quoted or not, also before a column list or a
+# column. What the check does not see: SQL assembled from parts that leave the schema or
+# the table out of one literal, a dotted name that is the whole of its literal (an audit
+# action such as "builder.items.status"), trigger and function bodies in schemas/, and
+# code outside services/catalyst (the import tooling, the sites). It does not tell a read
+# from a write.
 
 # The module that owns each schema. `root` is the root crate (ops, presence, serve, main).
 [schemas]
@@ -174,6 +178,7 @@ root = [
   "shop.chain_cursor",
   "shop.mirror_state",
   "shop.trades_mirror",
+  "social.pulse_authority_generation",
   "worlds.mirror_passes",
   "worlds.partial_upload_cleanup",
   "worlds.world_scenes",

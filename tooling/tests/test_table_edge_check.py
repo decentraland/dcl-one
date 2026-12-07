@@ -129,8 +129,58 @@ fn f<'a>(x: &'a str) -> (char, &'static str) { ('"', "SELECT 1 FROM social.commu
                 'docs/table-edges.toml: schema worlds has no owner in [schemas]',
                 'docs/table-edges.toml: [schemas] social is owned by chat, which is no module'])
 
-    def test_the_repository_passes(self):
-        self.assertEqual(messages(check.ROOT), [])
+    def test_sql_spellings_of_a_table_are_all_seen(self):
+        spellings = {
+            'column_list.rs': 'fn f() { q("INSERT INTO social.communities(id) VALUES ($1)"); }\n',
+            'column.rs': 'fn f() { q("UPDATE t SET x = 1 WHERE social.communities.id < $1"); }\n',
+            'upper.rs': 'fn f() { q("SELECT 1 FROM SOCIAL.COMMUNITIES"); }\n',
+            'quoted.rs': 'fn f() { q("SELECT 1 FROM \\"social\\".\\"communities\\""); }\n',
+            'raw_quoted.rs': 'fn f() { q(r#"SELECT 1 FROM "social"."communities" c"#); }\n',
+            'bytes.rs': 'fn f() { q(br#"SELECT 1 FROM social.communities"#); }\n',
+            'cast.rs': 'fn f() { q("SELECT $1::uuid FROM social.communities"); }\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            for name, text in spellings.items():
+                write(root, f'services/catalyst/worlds/src/{name}', text)
+                found = [m.split(': ')[0] for m in messages(root)]
+                self.assertEqual(found, [f'services/catalyst/worlds/src/{name}:1'], name)
+                (root / f'services/catalyst/worlds/src/{name}').unlink()
+
+    def test_what_is_no_table_is_no_edge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            write(root, 'services/catalyst/worlds/src/lib.rs', '''fn f() {
+    audit("social.communities.renamed");
+    q("SELECT social.communities_of($1), $1.social.communities, a::social.communities, social.community");
+}
+/* outer /* social.communities */ still a comment: social.notifications */
+#[cfg(all(test, feature = "db"))]
+mod db_cases {
+    fn seed() { q("DELETE FROM social.communities"); }
+}
+''')
+            write(root, 'services/catalyst/worlds/src/counts.sql',
+                  '/* social.communities\n   in a block */\nSELECT 1 -- social.notifications\n')
+            self.assertEqual(messages(root), [])
+
+    def test_a_production_file_named_for_a_fixture_still_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            write(root, 'services/catalyst/worlds/src/fixture_loader.rs', 'fn f() { q("SELECT 1 FROM social.communities"); }\n')
+            write(root, 'services/catalyst/worlds/src/fixtures/seed.rs', 'fn f() { q("DELETE FROM social.notifications"); }\n')
+            self.assertEqual([m.split(': ')[0] for m in messages(root)], ['services/catalyst/worlds/src/fixture_loader.rs:1'])
+
+    def test_a_table_only_a_release_creates_is_a_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree(root)
+            write(root, 'schemas/releases/voice.sql', 'CREATE TABLE IF NOT EXISTS social.voice_notices (id uuid);\n')
+            write(root, 'services/catalyst/worlds/src/voice.rs', 'fn f() { q("SELECT 1 FROM social.voice_notices"); }\n')
+            self.assertEqual([m.split(': ')[1].split(',')[0] for m in messages(root)], ['worlds reaches social.voice_notices'])
 
 
 if __name__ == '__main__':

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Hold the tables a backend module reaches in another area's schema to docs/table-edges.toml.
 
-An edge is a module of services/catalyst naming, outside its tests and comments, a table
-of a schema another module owns. The check fails on an edge the file does not list and on
-a listed edge the code no longer has.
+An edge is a module of services/catalyst naming, in its SQL outside its tests, a table of
+a schema another module owns. The check fails on an edge the file does not list and on a
+listed edge the code no longer has.
 
   tooling/table-edge-check.py            check
   tooling/table-edge-check.py --edges    print every edge with the first place that names it
@@ -16,80 +16,96 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = 'docs/table-edges.toml'
-SCHEMAS = 'schemas'
+# The fresh schema, and the releases and migrations that create a table before it is folded in.
+SCHEMA_GLOBS = ('schemas/[0-9]*.sql', 'schemas/releases/*.sql', 'schemas/migrations/*.sql')
 SERVICE = 'services/catalyst'
 # The module of the root crate; its src/ holds ops, presence, serve and main.
 ROOT_MODULE = 'root'
 # Crates the node never links: tools and fixtures that seed any table.
 SKIP_CRATES = {'comms-e2e', 'testing'}
 
+IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
+QUOTE = r'(?:\\?")?'  # an identifier's optional quote, escaped or not inside a Rust literal
 RELATION = re.compile(
     r'^\s*CREATE\s+(?:UNLOGGED\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?'
-    r'([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)', re.I | re.M)
+    rf'"?({IDENT})"?\."?({IDENT})"?', re.I | re.M)
+# A table named in SQL: `schema.table`, in any case, either part quoted, before a column
+# list or a column (`s.t(a)`, `s.t.a`). Not a bind (`$1.x`), a path (`a::s.t`) or a longer name.
+TABLE = re.compile(rf'(?<![A-Za-z0-9_.:$]){QUOTE}({IDENT}){QUOTE}\.{QUOTE}({IDENT}){QUOTE}(?![A-Za-z0-9_]|::)')
 TEST_MODULE = re.compile(
-    r'#\[cfg\((?:test|any\(\s*test\b[^\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+([a-z0-9_]+)\s*([;{])')
-RAW_STRING = re.compile(r'r(#*)"')
-TEST_NAME = re.compile(r'(?:^|_)tests?(?:_|$)|^test_support$|fixtures?')
+    r'#\[cfg\((?:test|(?:any|all)\(\s*test\b[^\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?mod\s+([a-z0-9_]+)\s*([;{])')
+# A path part that holds tests or their fixtures: `tests`, `store_tests`, `test_support`, `fixtures`.
+TEST_NAME = re.compile(r'(?:^|_)tests?(?:_|$)|^fixtures?$')
+# Where a Rust comment, string or char literal starts. A lifetime (`'a`) matches none.
+RUST_TOKEN = re.compile(
+    r'//[^\n]*'
+    r'|(?P<block>/\*)'
+    r'|(?<![A-Za-z0-9_])b?r(?P<hashes>#*)"'
+    r'|b?"(?P<text>(?:[^"\\]|\\.)*)"'
+    r"|b?'(?:\\(?:[^'\n])[^'\n]*|[^'\\\n])'", re.S)
+BLOCK_EDGE = re.compile(r'/\*|\*/')
+BRACE = re.compile(r'[{}]')
+NOT_NEWLINE = re.compile(r'[^\n]')
+# Stands for a literal's quotes in the text of a file's string literals.
+EDGE = '\x00'
+# The rest of a dotted name that is the whole of its literal, as an audit action is
+# (`"builder.items.status"`): no SQL, though its first two parts may spell a table.
+DOTTED_TO_EDGE = re.compile(rf'(?:\.{IDENT})+{EDGE}')
+SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?\*/', re.S)
 
 
 def relations(root):
-    """Every `schema.relation` the fresh schema creates."""
+    """Every `schema.relation` the schema files create, lowercased."""
     found = set()
-    for path in sorted((root / SCHEMAS).glob('[0-9]*.sql')):
-        for schema, name in RELATION.findall(path.read_text(encoding='utf-8')):
-            found.add(f'{schema.lower()}.{name.lower()}')
+    for pattern in SCHEMA_GLOBS:
+        for path in sorted(root.glob(pattern)):
+            for schema, name in RELATION.findall(path.read_text(encoding='utf-8')):
+                found.add(f'{schema.lower()}.{name.lower()}')
     return found
 
 
 def split_rust(text):
-    """`text` twice, each the length of the original: once with only its code (string
-    literals and comments blanked) and once with only the contents of its string literals."""
-    code, strings = list(text), [char if char == '\n' else ' ' for char in text]
+    """`text` twice, each the length of the original: once with its string literals and
+    comments blanked, and once with only the contents of its string literals, each between
+    two `EDGE`s where its quotes were."""
+    code, strings, at = [], [], 0
 
-    def blank(start, end, keep):
-        for at in range(start, end):
-            if text[at] != '\n':
-                if keep:
-                    strings[at] = text[at]
-                code[at] = ' '
-
-    i, size = 0, len(text)
-    while i < size:
-        char = text[i]
-        if text.startswith('//', i):
-            end = text.find('\n', i)
-            end = size if end < 0 else end
-            blank(i, end, False)
-            i = end
-        elif text.startswith('/*', i):
-            end = text.find('*/', i + 2)
-            end = size if end < 0 else end + 2
-            blank(i, end, False)
-            i = end
-        elif char == '"':
-            end = i + 1
-            while end < size and text[end] != '"':
-                end += 2 if text[end] == '\\' else 1
-            blank(i + 1, min(end, size), True)
-            i = end + 1
-        elif char == 'r' and (raw := RAW_STRING.match(text, i)) and not (i and (text[i - 1].isalnum() or text[i - 1] == '_')):
-            close = '"' + raw.group(1)
-            end = text.find(close, raw.end())
-            end = size if end < 0 else end
-            blank(raw.end(), end, True)
-            i = end + len(close)
-        elif char == "'":
-            # A char literal ('x', '\n', '"'); a lifetime has no closing quote two or three places on.
-            if text.startswith('\\', i + 1):
-                end = text.find("'", i + 2)
-                i = i + 1 if end < 0 else end + 1
-            elif text[i + 2:i + 3] == "'":
-                code[i + 1] = ' '
-                i += 3
-            else:
-                i += 1
+    def emit(end, literal, edge=None):
+        nonlocal at
+        chunk = text[at:end]
+        blank = NOT_NEWLINE.sub(' ', chunk) if '\n' in chunk else ' ' * len(chunk)
+        code.append(blank if literal is not None else chunk)
+        if edge == 'open':
+            strings.append(blank[:-1] + EDGE)
+        elif edge == 'close':
+            strings.append(EDGE + blank[1:] if chunk else '')
         else:
-            i += 1
+            strings.append(chunk if literal else blank)
+        at = end
+
+    size = len(text)
+    while match := RUST_TOKEN.search(text, at):
+        emit(match.start(), None)
+        if match.group('block'):
+            depth, end = 1, match.end()
+            while depth and (edge := BLOCK_EDGE.search(text, end)):
+                depth += 1 if edge.group() == '/*' else -1
+                end = edge.end()
+            emit(end if not depth else size, False)
+        elif match.group('hashes') is not None:
+            close = '"' + match.group('hashes')
+            emit(match.end(), False, 'open')
+            end = text.find(close, at)
+            end = size if end < 0 else end
+            emit(end, True)
+            emit(min(end + len(close), size), False, 'close')
+        elif match.group('text') is not None:
+            emit(match.start('text'), False, 'open')
+            emit(match.end('text'), True)
+            emit(match.end(), False, 'close')
+        else:
+            emit(match.end(), False)
+    emit(size, None)
     return ''.join(code), ''.join(strings)
 
 
@@ -104,10 +120,10 @@ def test_spans(code):
             declared.add(match.group(1))
             continue
         depth, end = 1, match.end()
-        while end < len(code) and depth:
-            depth += {'{': 1, '}': -1}.get(code[end], 0)
-            end += 1
-        spans.append((match.start(), end))
+        while depth and (brace := BRACE.search(code, end)):
+            depth += 1 if brace.group() == '{' else -1
+            end = brace.end()
+        spans.append((match.start(), end if not depth else len(code)))
         at = end
     return spans, declared
 
@@ -120,13 +136,14 @@ def sources(src):
         code, strings = split_rust(path.read_text(encoding='utf-8'))
         spans, declared = test_spans(code)
         for start, end in spans:
-            strings = strings[:start] + re.sub(r'[^\n]', ' ', strings[start:end]) + strings[end:]
+            strings = strings[:start] + NOT_NEWLINE.sub(' ', strings[start:end]) + strings[end:]
         kept.append((path, strings))
         home = path.parent if path.name in ('mod.rs', 'lib.rs', 'main.rs') else path.with_suffix('')
         for name in declared:
             test_paths.update((home / f'{name}.rs', home / name))
     for path in sorted(src.rglob('*.sql')):
-        kept.append((path, re.sub(r'--[^\n]*', '', path.read_text(encoding='utf-8'))))
+        text = path.read_text(encoding='utf-8')
+        kept.append((path, SQL_COMMENT.sub(lambda m: NOT_NEWLINE.sub(' ', m.group()), text)))
     for path, text in kept:
         parts = path.relative_to(src).with_suffix('').parts
         if any(TEST_NAME.search(part) for part in parts) or 'bin' in parts[:-1]:
@@ -151,23 +168,21 @@ def edges(root, owners, spanning=()):
     """(module, table) -> the first `path:line` that names it, for tables of another module.
     A file in `spanning` names tables of every schema by its role and is left out."""
     names = relations(root)
-    by_schema = {}
-    for name in names:
-        by_schema.setdefault(name.split('.')[0], set()).add(name.split('.')[1])
-    token = re.compile(
-        r'(?<![A-Za-z0-9_.:$])(' + '|'.join(sorted(by_schema)) + r')\.([a-z_][a-z0-9_]*)(?![A-Za-z0-9_(]|::|\.[a-z_])')
     found = {}
     for module, src in modules(root).items():
         for path, text in sources(src):
             if path.relative_to(root).as_posix() in spanning:
                 continue
-            for match in token.finditer(text):
-                schema, table = match.groups()
-                if table not in by_schema[schema] or owners.get(schema) == module:
+            for match in TABLE.finditer(text):
+                schema, table = (part.lower() for part in match.groups())
+                name = f'{schema}.{table}'
+                if name not in names or owners.get(schema) == module:
+                    continue
+                if text[match.start() - 1:match.start()] == EDGE and DOTTED_TO_EDGE.match(text, match.end()):
                     continue
                 line = text.count('\n', 0, match.start()) + 1
-                found.setdefault((module, f'{schema}.{table}'), f'{path.relative_to(root).as_posix()}:{line}')
-    return found, by_schema
+                found.setdefault((module, name), f'{path.relative_to(root).as_posix()}:{line}')
+    return found, {name.split('.')[0] for name in names}
 
 
 def problems(root):
@@ -175,9 +190,9 @@ def problems(root):
     owners = manifest.get('schemas', {})
     listed = {(module, table) for module, tables in manifest.get('edges', {}).items() for table in tables}
     spanning = manifest.get('spanning', {})
-    found, by_schema = edges(root, owners, spanning)
+    found, schemas = edges(root, owners, spanning)
     known = set(modules(root))
-    out = [f'{MANIFEST}: schema {schema} has no owner in [schemas]' for schema in sorted(set(by_schema) - set(owners))]
+    out = [f'{MANIFEST}: schema {schema} has no owner in [schemas]' for schema in sorted(schemas - set(owners))]
     out += [f'{MANIFEST}: [schemas] {schema} is owned by {owner}, which is no module'
             for schema, owner in sorted(owners.items()) if owner not in known]
     out += [f'{MANIFEST}: [spanning] {path} does not exist' for path in sorted(spanning) if not (root / path).is_file()]
