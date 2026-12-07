@@ -2167,9 +2167,11 @@ table and inserts it again in one transaction.
   published nft index yet, or another replica rebuilding) tries again after
   10 min. A build that left a network out, whether found at a restart or just
   made, is looked at again after at most 10 min, with no jitter. A network
-  counts as published by its publish marker alone, as for the owned-items
-  reads of the nft index, so one that is serving is not left out while its
-  walk is ahead of its last fold. A pass that fails waits the interval, doubled for
+  counts as published by its publish marker alone, on the chain the
+  catalogue serves on that network (mainnet or testnet), as for the
+  owned-items reads of the nft index, so one that is serving is not left out
+  while its walk is ahead of its last fold. A pass that fails, a failed read
+  of the cursors included, builds nothing and waits the interval, doubled for
   each failure in a row and capped at 6 h (6 h at the default).
 
 One rebuild on the development deployment, as a `pg_stat_statements` delta over
