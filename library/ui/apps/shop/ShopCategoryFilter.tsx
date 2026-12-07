@@ -14,7 +14,8 @@ import styles from './ShopCatalogueFilters.module.css'
 /**
  * The design system's shop-filters categories, for the content of a ShopFilterSection: filter-wearables and
  * filter-emotes (Head and Accessories inside Wearables are filter-sections of their own), then the NAMEs and Lands
- * menu items. The browsed category pressed again goes back to every category (`onCategory('all')`).
+ * menu items. The browsed category pressed again drops its sub-category (`onSub(null)`) if one is picked, and
+ * otherwise goes back to every category (`onCategory('all')`).
  */
 export function ShopCategoryFilter({
   category,
@@ -78,7 +79,8 @@ export function ShopCategoryFilter({
             label={t(top.labelKey)}
             open={open}
             selected={browsing && !subCategory}
-            onClick={() => onCategory(browsing ? 'all' : top.key)}
+            // The browsed category with a sub-category picked: all of it again, keeping the category.
+            onClick={() => (browsing && subCategory ? onSub(null) : onCategory(browsing ? 'all' : top.key))}
           >
             {top.subs.map((sub) =>
               sub.subs ? (

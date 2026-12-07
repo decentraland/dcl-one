@@ -124,10 +124,10 @@ function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<
   return {
     queryKey: manaBalanceKey(account, chainId),
     enabled: account !== null,
-    // The header reads it on every page. What moves MANA in the app (a Shop purchase, a creator publish, an accepted
-    // bid) invalidates the key, so a focus need not ask the chain again.
+    // The header reads it on every page, so a read stays fresh for five minutes, a focus included. A Shop purchase, a
+    // creator publish and an accepted bid invalidate the key at once; MANA that moves anywhere else (a NAME claim, a
+    // rental, a transfer from outside the app) shows on the first focus after those five minutes.
     staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
     queryFn: () => readManaBalanceWei(account!, chainId, reader),
   };
 }
