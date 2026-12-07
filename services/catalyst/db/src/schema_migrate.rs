@@ -1319,25 +1319,35 @@ const TRIGGER_LOCK_PAUSE: std::time::Duration = if cfg!(test) {
 /// After [`TRIGGER_LOCK_ATTEMPTS`] the run fails and applies nothing; the
 /// next activation tries again. A write is thus held at most one attempt's
 /// wait, never the whole of a long writer (an anti-wraparound vacuum, a bulk
-/// load).
+/// load). The statements after it wait with the session's own
+/// `lock_timeout` again, as after [`run_exclusive`].
 async fn create_trigger_bounded(
     conn: &mut sqlx::PgConnection,
     name: &str,
     table: &str,
     sql: &str,
 ) -> Result<(), MigrateError> {
-    for attempt in 1..=TRIGGER_LOCK_ATTEMPTS {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "SAVEPOINT trigger_lock; SET LOCAL lock_timeout = '{TRIGGER_LOCK_TIMEOUT}'"
-        )))
-        .execute(&mut *conn)
+    let own: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *conn)
         .await?;
+    for attempt in 1..=TRIGGER_LOCK_ATTEMPTS {
+        sqlx::raw_sql("SAVEPOINT trigger_lock")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(TRIGGER_LOCK_TIMEOUT)
+            .execute(&mut *conn)
+            .await?;
         match sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&mut *conn)
             .await
         {
             Ok(_) => {
-                sqlx::raw_sql("SET LOCAL lock_timeout TO DEFAULT; RELEASE SAVEPOINT trigger_lock")
+                sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                    .bind(&own)
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::raw_sql("RELEASE SAVEPOINT trigger_lock")
                     .execute(&mut *conn)
                     .await?;
                 tracing::info!(trigger = %name, %table, attempt,
@@ -1345,7 +1355,8 @@ async fn create_trigger_bounded(
                 return Ok(());
             }
             Err(e) if is_lock_timeout(&e) => {
-                // Also undoes the SET LOCAL: the next statement waits as the run's default.
+                // Also undoes the attempt's set_config: the next statement
+                // waits with the session's own value.
                 sqlx::raw_sql("ROLLBACK TO SAVEPOINT trigger_lock")
                     .execute(&mut *conn)
                     .await?;
@@ -3583,7 +3594,8 @@ mod tests {
     /// The bounded statements put back the session's own `lock_timeout` for
     /// the statements after them, not the database's default: a session that
     /// set `0` against a database default of 7 s reads `0` after a `SET
-    /// UNLOGGED` and after an `ADD COLUMN`.
+    /// UNLOGGED`, after an `ADD COLUMN` and after a trigger the object pass
+    /// creates on a table that was there before the run.
     #[tokio::test]
     async fn a_bounded_step_puts_back_the_sessions_own_lock_timeout() {
         let Some(db) =
@@ -3595,7 +3607,8 @@ mod tests {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER DATABASE \"{}\" SET lock_timeout = '7s'; \
              ALTER TABLE ops.rate_limit_buckets SET LOGGED; \
-             CREATE SCHEMA lt; CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text); \
+             CREATE SCHEMA lt; \
+             CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_trigger text); \
              INSERT INTO lt.t VALUES (1)",
             db.name()
         )))
@@ -3619,8 +3632,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(own, "0", "the session's own value differs from the default");
+        // The trigger is on a table that was there before the run, so the
+        // object pass creates it through `create_trigger_bounded`; the
+        // layout's DO block after it runs in the same transaction.
         let layout = format!(
-            "{}\nCREATE SCHEMA lt;\nCREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_add text);",
+            "{}\nCREATE SCHEMA lt;\n\
+             CREATE TABLE lt.t (id int PRIMARY KEY, after_unlogged text, after_trigger text, after_add text);\n\
+             CREATE FUNCTION lt.noop() RETURNS trigger AS $$ BEGIN RETURN NULL; END; $$ LANGUAGE plpgsql;\n\
+             CREATE TRIGGER lt_noop AFTER INSERT ON lt.t FOR EACH STATEMENT EXECUTE FUNCTION lt.noop();\n\
+             DO $$ BEGIN UPDATE lt.t SET after_trigger = current_setting('lock_timeout'); END $$;",
             crate::SCHEMA_SQL
         );
         let migrations = "-- ════ step 9201_bounded ════\n\n\
@@ -3630,15 +3650,19 @@ mod tests {
              UPDATE lt.t SET after_add = current_setting('lock_timeout');\n";
         let done = migrate(&session, &layout, migrations).await.unwrap();
         assert_eq!(done.steps, ["9201_bounded"]);
-        let read: (String, String, String) = sqlx::query_as(
-            "SELECT after_unlogged, after_add,
+        assert!(
+            done.trigger_lock_since.is_some(),
+            "the trigger went through create_trigger_bounded"
+        );
+        let read: (String, String, String, String) = sqlx::query_as(
+            "SELECT after_unlogged, after_add, after_trigger,
                     (SELECT relpersistence::text FROM pg_class WHERE oid = 'ops.rate_limit_buckets'::regclass)
              FROM lt.t",
         )
         .fetch_one(&session)
         .await
         .unwrap();
-        assert_eq!(read, ("0".into(), "0".into(), "u".into()));
+        assert_eq!(read, ("0".into(), "0".into(), "0".into(), "u".into()));
         session.close().await;
         db.drop().await;
     }

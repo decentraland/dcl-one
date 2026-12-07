@@ -97,7 +97,8 @@ the data and its operations.
      is held for the commit alone.
    - each attempt waits at most 5 s for the lock (`lock_timeout`, rolled back
      to a savepoint), 6 attempts 5 s apart. The log names the sessions
-     holding the table.
+     holding the table. The statements after the trigger wait with the
+     session's own `lock_timeout` again.
    - a run that never gets the lock fails and applies nothing, and the next
      run tries again. A write waits one attempt at most, never the whole of a
      long writer (an anti-wraparound vacuum, a bulk load).
