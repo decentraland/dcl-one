@@ -49,6 +49,7 @@ class Scene {
     const sounds = this.sounds.update({
       time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
+      glideProp: m.glideProp,
     })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,

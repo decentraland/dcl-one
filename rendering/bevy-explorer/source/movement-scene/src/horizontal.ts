@@ -8,6 +8,7 @@ import {
 } from './constants';
 import { horizontalResync, playerRotation, prevActualVelocity, prevExternalVelocity, tickTime, velocity } from '.';
 import { grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayNormal } from './ground';
+import { moveTowards } from './math';
 import { disableOrientation, GaitKey, glidingSpeed, jogSpeed, keyGait, sprintSpeed, walkSpeed } from './parameters';
 import type { Gait } from './animation-parameters';
 import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
@@ -115,10 +116,6 @@ var launchTime = -1e9;
 // Steps starting before this time are stunned, read once per tick.
 var stunEnd = -1e9;
 const EPS = 1e-6;
-
-function moveTowards(current: number, target: number, maxDelta: number): number {
-  return Math.abs(target - current) <= maxDelta ? target : current + Math.sign(target - current) * maxDelta;
-}
 
 function accelCurve(w: number): number {
   if (w <= ACCEL_CURVE_START) return 0;

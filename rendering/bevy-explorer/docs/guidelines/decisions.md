@@ -53,14 +53,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   glows without its prop.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
-  and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
-  why. The "Allow overriding scene controls" setting (off by default) unlocks it: the scene's
+  and show once no scene sets the time. The minimap's Night/Day controls are locked
+  meanwhile. The "Allow overriding scene controls" setting (off by default) unlocks it: the scene's
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
-  when the scene changes it) or when the clock runs again, the menu's Auto included. No
+  when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
   override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
   time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
-  that the menu and a scene that shows the time of day read one source. Two exceptions.
+  that the minimap and a scene that shows the time of day read one source. Two exceptions.
   `/time --force` beats a
   scene's time whatever the setting, until the next `/time` that sets a time or a speed: the
   scene editor lights a stopped scene with it. A portable's time comes after the scene's, wins
@@ -991,10 +991,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `requiredPermissions` declares, and refuses what it did not declare. Here a smart wearable is a
   portable like any other: each restricted action goes through the stored rules and the per-use
   prompt, which shows what is being done (the URL to open, the realm to change to). So
-  `requiredPermissions` is ignored, and nothing is asked before the scene starts. On native,
-  `fetch` and WebSocket are asked per use like the rest (`dcl_deno`); on web they are not
-  permission-gated for any scene. WebSocket handshakes use the browser's WebSocket transport.
-  The sandbox's Content Security Policy blocks module loads.
+  `requiredPermissions` is ignored, and nothing is asked before the scene starts. `fetch`
+  and WebSocket go through the same path per use on both platforms, and are allowed unless
+  the player has stored another rule. The exception is a web page opened with `sceneJs`,
+  which runs scenes in the worker's own engine and asks for neither. On web, WebSocket
+  handshakes use the browser's WebSocket transport. The sandbox's Content Security Policy
+  blocks module loads.
 - **`portableExperiences: disabled` pauses every listed portable.** unity-explorer unloads smart
   wearables while the player stands in a scene that disables portable experiences and loads them
   again on leaving. Here every portable the player can see (not startup ones, not the HUD's scene)
@@ -1592,6 +1594,53 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The lobby backgrounds are listed Game World first.** Unity lists Halloween 2026 first, and
+  the first entry is the default whenever the `alfa-lobby-backgrounds` feature flag names none.
+  Here Game World is first (`LOBBY_STAGE_PRESETS` in `library/explorer-core/engine/lobbyStage.ts`),
+  so a session without the flag, or whose flag gives no default on offer, opens on Game World
+  instead of Halloween. The `config` variant must also be enabled for its payload to count, as
+  for every flag payload this client reads (`FeatureFlags::payload`); Unity asks only for the
+  variant's name. The flag's rule is otherwise Unity's: the `config` variant's JSON payload,
+  `available` kept in the client's own order, `default` moved first, names matched exactly. See the
+  [decision record](../../../../docs/adr/2026-12-02-lobby-backgrounds-flag.md).
+- **The lobby stage waits for the feature flags.** Unity has its flags before its lobby is
+  built. Here the flags are read without holding the start up, so the system scene draws no
+  stage until the engine has answered with the flag that names the looks on offer (a 5 second
+  read at most), and the HUD's stand-in shows the look remembered from the session before, or
+  no backdrop picture on a first start.
+- **The Holidays props are placed again on a wide frame.** The stage's backdrop is fitted to the
+  frame's width while its props keep their size in the frame's height, so on a frame wider than
+  about 1.89:1 the props slide over the backdrop's picture: on a maximised browser window the
+  Holidays fireplace stood on the painted curtains. Unity fits the same way and has no limit.
+  A look with `seat_props` (`lobby_stage::presets`; Holidays alone) has each prop moved along
+  the floor and resized past that shape (`lobby_stage::seat`), so it stands as far from the
+  frame's centre line and below its top edge, and looks as large, as in a 1.89:1 frame of the
+  same width. A prop is not brought nearer than 0.8 m behind the avatar, past the podium's back
+  edge: the presents stop there at the size they would have had nearer, a little higher and
+  smaller than in that frame. The camera, the avatar and the podium are untouched, and the other
+  looks keep their props where they are.
+- **The Holidays props take 30% of the lobby view's ambient light.** The lobby camera's flat
+  ambient is set for the avatar. Under all of it the Christmas tree's shaded boughs and the
+  fireplace's bricks came out pale next to Unity's, whose stage shows little ambient on them. The
+  look's `prop_ambient` (`lobby_stage::presets`) scales the ambient its props take, through the
+  stage's own prop material (`lobby_prop.wgsl`); 0.3 brings the bricks and the darker leaves to
+  Unity's values. The avatar, the podium and the floor keep the whole ambient, and the other looks
+  keep theirs at 1.
+- **The lobby vignette's oval is measured from the top of the frame.** Unity's vignette shader
+  writes frame positions as they are, and its stage is drawn into a texture, which turns the
+  frame upside down for that pass: the protected oval sits near the top of what the player sees,
+  so the sky above the avatar stays bright and the bottom darkens across its width.
+  `lobby_vignette.wgsl` measures the oval's centre and reaches from the top for the same picture.
+- **The Holidays fire is drawn by one shader, not by the engine's particle systems.** Unity runs
+  nine particle systems for the hearth's glow, flames and sparks and the six candle flames. The
+  engine's own (`crates/particle_system`) belong to scenes: an emitter needs a scene entity
+  (`ContainerEntity`) under a scene's `RendererSceneContext`, and only the scenes the player
+  stands in are simulated. The stage's entities belong to no scene, so they cannot hold one.
+  Here each is a mesh of one quad per particle moved by the frame's time (`lobby_fire.wgsl`),
+  with Unity's rate, lifetime, speed, size, lift and its size, colour and opacity over life. The
+  turbulence
+  is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
+  over its path, and the particles do not spin, so the flames' motion differs in detail.
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
@@ -1771,6 +1820,31 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
   and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
   (`MaxExternalVelocity`).
+- **The glider's opening and closing sounds go out with the avatar's animation.** The movement
+  scene (`movement-scene/src/sounds.ts`) lists them in `MovementAnimation.sounds`, the
+  route the footsteps, jump and landing sounds take, so they play on the avatar's audio with the
+  clips that open and close the glider, and other clients that play the animation hear them too.
+  unity-explorer plays them for the local player only. The idle and moving loops are the scene's
+  own audio sources, kept on the player around the glider: they fade with distance and pan with
+  the camera, as the one-shots at the avatar do. unity-explorer plays them at the glider of every
+  avatar on the avatar mixer; here they play for the local player only, on purpose: other players
+  hear the opening and closing sounds, and their gliders need no loops.
+  - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
+    four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
+    plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
+  - The loops' level follows the player's published horizontal velocity, scene pushes included;
+    unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
+    scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
+    world axis raises the moving loop to full volume here.
+  - The loops' level is the larger of that velocity's two horizontal axes divided by 6 m/s, not the
+    speed, as unity-explorer computes it, so the mix depends on the heading: at the glide's default
+    top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
+    about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
+  - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
+    one-shots keep playing under an area: the movement scene can't tell that an area hides the
+    avatar. Blocking and banning don't reach the loops either way: they play for the local player
+    only, whom neither hides.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
@@ -2027,6 +2101,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   conversation rail is on screen for as long as the chat is open, with Nearby's tab on it even
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
+- **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
+  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
+  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
+  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
+  engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
+  SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
+  minimap's online count is the engine's list of players nearby, without the player, where
+  unity-explorer counts the remote participants of its island and scene rooms.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -2037,14 +2120,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   from the bindings relay, not engine settings, so they get a card of their own below the
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
-- **The rail's order is fixed.** From the top: Sidebar settings, Me, Map, Discover, Shop, System,
-  Notifications; Scene permissions, Skybox, Volume, Emotes, Friends, Camera, Nearby Voice, Chat.
-  Me, Discover and System open a panel of rows beside the rail: Me has Backpack, Profile
-  and Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
-  close); Discover has Events, Places and Communities; System has Settings, Create, Report Bug
-  and the help links. Shop opens its panel where the Shop runs in world, and the web Shop in
-  a new tab elsewhere. Volume opens a panel of controls; Camera opens the rows Take A Shot and
-  Gallery.
+- **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
+  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
+  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
+  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
+  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
+  Events, Places and Communities, Events and Communities with their counts; System has Settings,
+  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
+  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
+  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
+  minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the

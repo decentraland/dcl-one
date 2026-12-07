@@ -3,6 +3,7 @@
 import { Animator, dominant, Params, Tree, treeLength } from './animator';
 import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE, SLIDE, SLIDE_LEADS } from './character-animator';
 import { GlideProp } from './glide-prop';
+import { moveTowards } from './math';
 import { settings } from './settings';
 import { Slope } from './slope';
 
@@ -183,10 +184,6 @@ function gaitIndex(gait: Gait): number {
 // The ground speed at which the movement blend reaches the gait's index; 0 for idle.
 function gaitClipSpeed(gait: Gait): number {
   return [0, WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][gaitIndex(gait)];
-}
-
-function moveTowards(from: number, to: number, maxDelta: number): number {
-  return Math.abs(to - from) <= maxDelta ? to : from + Math.sign(to - from) * maxDelta;
 }
 
 // The clip the Movement state plays: the locomotion tree's dominant child at the movement blend, the same pick as the

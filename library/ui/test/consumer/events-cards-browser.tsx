@@ -57,8 +57,8 @@ createRoot(document.getElementById('root')!).render(
   <main>
     <LiveNow
       cards={[
-        { ...base, live: true, jumpIn: { href: '/play' } },
-        { ...base, id: 'other', live: false, jumpIn: { href: '/play' } }
+        { ...base, image: cover, users: 8, jumpIn: { href: '/play' } },
+        { ...base, id: 'other', image: cover, users: 0, jumpIn: { href: '/play' } }
       ]}
     />
     <Upcoming
@@ -104,6 +104,19 @@ createRoot(document.getElementById('root')!).render(
         canGoBack={false}
         onPrevious={() => {}}
         onNext={() => {}}
+      />
+    </div>
+    <div data-live-fallback>
+      <LiveNow
+        cards={[]}
+        fallback={{
+          id: 'genesis-plaza',
+          title: 'Genesis Plaza',
+          image: cover,
+          href: '/events?position=0%2C0',
+          creator: { name: 'Decentraland Foundation', foundation: true },
+          jumpIn: { href: '/play?position=0%2C0' }
+        }}
       />
     </div>
   </main>
