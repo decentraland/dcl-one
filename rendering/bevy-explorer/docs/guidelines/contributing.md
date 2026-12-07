@@ -35,8 +35,10 @@ understand the change in one sitting.
 - Comments explain current invariants and constraints. Keep implementation provenance and
   decision history out of them; apply the [public-prose rule](#public-prose).
 - Existing comments survive a refactor unless they became wrong.
-- Limit each `Drop` implementation to one blocking operation. Release a lock before taking
-  another or doing file I/O. Put multi-step cleanup in an explicit completion path.
+- A `Drop` only releases what the value owns and signals the work's owner (a flag, a channel, an
+  abort, a lock). No calls into other libraries, no IO, no spawning, at most one lock: it runs
+  wherever the last owner lets go. Cleanup that needs more happens in the task or system that
+  owns it, or in an explicit completion path.
 - Reuse what exists: protocol and SDK types, the existing scheduling, picking and loading
   paths, helpers such as `scene_runner::parcel_to_vec3` and `vec3_to_parcel`. Hand-rolled
   parallels are the main source of drift.
