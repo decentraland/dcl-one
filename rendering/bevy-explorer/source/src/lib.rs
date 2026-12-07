@@ -249,8 +249,13 @@ pub struct DecentralandArguments {
     /// Echo scene logs to the console
     #[arg(long = "scene_log_to_console", help_heading = DEBUG)]
     pub scene_log_to_console: bool,
+    /// Run every scene's javascript in V8 instead of the wasm container, where a debugger can
+    /// attach (`--inspect`). Needs a scene host built with `--features v8`
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long, help_heading = DEBUG)]
+    pub v8: bool,
     /// Pause that scene's js runtime until a debugger (e.g. chrome://inspect) attaches. Needs
-    /// `--features inspect`
+    /// `--v8`
     #[arg(long, value_name = "scene_hash", help_heading = DEBUG)]
     pub inspect: Option<String>,
     /// Target fps (default 60; 999 is Max; with vsync on, capped at the refresh rate). Also `/fps`
