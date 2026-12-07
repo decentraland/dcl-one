@@ -2753,3 +2753,136 @@ Before, the custom plan walked `nft_mint_order_idx` (or the name order) across a
 A bounded read for them needs an owner-ordered index and a total that doesn't read each token.
 
 **After the deploy:** the owner pages sorted by mint, name or latest sale contain `AND n.owner = $` followed by `OFFSET 0` in their `shop.nft` legs, and run unnamed, each request planned for its owner. Bracket "All" newest and name for an owner of about 400, 2,000, 10,000 and 100,000+ tokens. Report the first call after the deploy separately.
+
+## Deleter queue drain (2026-12-07)
+
+The rule of `deleter_deployment` and the queue are in
+[DATABASE.md](DATABASE.md#the-deleter-queue).
+
+**Before.** Every start ran the whole-table deleter pass in the sync bootstrap,
+after the catch-up. The dev deployment's apis pod, 2026-12-07:
+- the pass ran from 09:43:31Z to 09:44:29Z, 57,930 ms, and superseded 0 rows;
+- its plan (EXPLAIN without ANALYZE) reads the whole table twice: an index
+  scan over the 1.18M active rows, and a sequential scan of all 1,228,060 rows
+  (2.3 GB) for the hash side of a join;
+- it held the snapshot rows lock for the whole pass, while pages were already
+  being served;
+- steady-state sync and the snapshot generator waited for it.
+
+**After.** No start runs a whole-table pass. The drain reads chunks of the
+queue (at most 500 entries and 1,000 pointers) through the primary key and the
+GIN pointer index.
+
+Measured on dev, read-only, as EXPLAIN ANALYZE of the chain read, the same id
+sets for each column, execution ms custom / generic. The column "chain of
+active rows" is the first design. The chain now takes rows of any status, and
+leaves out the ones older than the oldest active row it found.
+
+| Chunk | Keys | Chain of active rows | The chain read as shipped |
+| --- | ---: | ---: | ---: |
+| 500 recent profiles | 500 | 428 / 414 | 471–480 / 474–485 |
+| Recent scenes up to the key cap | 996 | 541 / 537–543 | 625–629 / 623 |
+| 500 recent superseded scenes | 1,010 | 558–568 / 583–586 | 688–697 / 755–779 |
+| 500 recent active scenes (four chunks' worth of keys) | 3,999 | 2,287–2,290 / 2,342–2,407 | 2,549–2,662 / 2,611–2,679 |
+| 50 largest scenes (ten chunks' worth) | 10,013 | 6,298–6,530 / 6,203–6,225 | 6,586–7,009 / 6,640–6,947 |
+
+- Nearly all the time is the GIN scan of the chunk's pointers: about 0.55 ms
+  a key for scenes and 0.8 for profiles.
+- No plan reads `content.deployments` by a sequential scan.
+- No set found a row to supersede, so each chunk was the read alone,
+  without a lock.
+- The window over a pointer's superseded versions is what the shipped read
+  adds. Leaving out the rows older than the oldest active row cut a profile
+  chunk's window from 13,894 rows to 1,117.
+- History per (type, pointer) on dev:
+  - profiles: 1.02 rows on average, 806 at most;
+  - scenes: 1.33 on average, 21 at p99, 84 at most.
+
+The chain of active rows was dropped: it depends on the order chunks run in.
+Once the newer of two rows on a pointer is superseded on another
+pointer, the older one finds no active successor and stays active. A test
+pins the case. On dev, no active row has a newer row on a shared pointer
+under either rule, so the change supersedes nothing there today.
+
+**Catch-up.** The drain sleeps as long as each chunk took, so it works at
+most half the wall time. The 60 s tick applies once the queue is empty.
+- An ordinary day adds about 2,000 rows: 4 profile chunks, about 2 s of work.
+- The 12-02 burst added 17,778 rows: about 36 chunks. At the worst
+  cap-sized set's 0.78 s, that is about 28 s of work, under a minute at that
+  pace.
+- A node bootstrapping from empty queues every row it inserts active: about
+  1.18M at dev's size, about 2,400 chunks. That is about 20 min of work and
+  40 min at that pace.
+- The one-time repair of a database's older rows walks the same number of
+  chunks, starts 15 min after the drain loop starts, and runs after the queue
+  in every pass.
+
+The write side adds one queue insert per insert statement (a
+statement-level trigger over the inserted rows) and one queue row per row
+inserted active. That is about 2,000 rows a day, deleted by the drain.
+
+**Series** (`content/src/metrics.rs`, listed in
+[sync metrics](services/catalyst/docs/metrics/sync.md)):
+- `content_deleter_checked_total{source}`: queue rows (`queue`) and older
+  rows (`older_rows`) whose chains a chunk read;
+- `content_deleter_superseded_total{source}`: rows a chunk gave a deleter.
+  Under `queue` that means a writer skipped the pointer locks (DATABASE.md,
+  "The deleter queue"); under `older_rows`, a row the old whole-table pass
+  left active;
+- `content_deleter_pending_rows` and
+  `content_deleter_pending_oldest_age_seconds`: the queue, as read by the
+  process draining it before and after every pass. They are `NaN` in a
+  process that does not drain.
+
+**Job progress** (`deleter-drain`):
+- each chunk shows "queue: last chunk R rows, D dirty keys, E extra keys,
+  S superseded, T ms";
+- while the repair of older rows runs, the sync leader shows "repairing older
+  rows: through id N, last chunk …";
+- a process without a sync worker shows "skipped: a sync leader holds the
+  sync lease", or "drained while no sync leader held the sync lease".
+
+**Alert.** The queue's oldest entry is more than 10 minutes old, and no chunk
+was read for 10 minutes. The age alone would fire while a bootstrapping node
+works through its queue. The alert is silent while no process drains, because
+the gauges are `NaN` then: a leader that never finishes its bootstrap (the
+sync status stays `Bootstrapping`), or a rollback to a binary without the
+drain.
+
+```yaml
+- alert: ContentDeleterQueueStuck
+  expr: |
+    (content_deleter_pending_oldest_age_seconds{job="catalyst-serve"} > 600)
+    unless on(instance)
+    (sum by (instance) (increase(content_deleter_checked_total{job="catalyst-serve"}[10m])) > 0)
+  for: 10m
+  labels: {severity: warning}
+  annotations:
+    summary: 'The deleter queue on {{ $labels.instance }} has an entry over 10 minutes old and no chunk was read for 10 minutes'
+```
+
+**After the deploy, on dev:**
+- The migrate log creates both triggers (`trigger created`) and reports how
+  long their lock was held at the commit. No run fails on the trigger lock.
+- The first sync flush and the first local deploy after the migration
+  succeed: the triggers insert into `content.deleter_pending` as the writing
+  role.
+- The start's log no longer shows "Resolving deleter_deployment".
+  "Bootstrap complete" follows the catch-up directly, about 58 s earlier than
+  before measured from Phase 1.
+- After the bootstrap, `content_deleter_checked_total{source="queue"}` rises,
+  and `content_deleter_pending_rows` returns to near 0 within minutes.
+- `content_deleter_superseded_total{source="queue"}` stays 0: every writer
+  takes the pointer locks, so a non-zero value is a writer that skipped them.
+  `source="older_rows"` is the deployed node's own count of rows the old
+  whole-table pass left active; dev's 0 says nothing about another node.
+- The repair of older rows (dev's marker is 2) starts no earlier than
+  15 minutes after "Bootstrap complete":
+  - `deleter_repair_v3_w0` appears then, not before;
+  - the progress line advances, and `deleter_repair_version` becomes 3 at
+    the end;
+  - its superseded count is expected to be 0.
+- In `pg_stat_statements`, the chain read and its apply plan no sequential
+  scan on `content.deployments`, and the chain read's mean is under 0.8 s.
+- The slow first calls after a deploy no longer line up with a whole-table
+  pass.

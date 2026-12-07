@@ -8,7 +8,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -22,6 +21,7 @@ use crate::failed_deployments_store::LiveFailedDeploymentsStore;
 use crate::jobs::{JobContext, Jobs};
 use crate::storage::Storage;
 use crate::sync::dao::{self, DaoSource};
+use crate::sync::deleter_drain::{self, DeleterDrain};
 use crate::sync::orchestrator::{SyncControl, SyncDependencies, run_sync_job};
 use crate::sync::retry_failed::run_prune_loop;
 use crate::sync::snapshots::SnapshotScheduling;
@@ -335,84 +335,90 @@ pub async fn start(
     Ok(SyncHandles { control })
 }
 
-/// Without a sync worker in this process: the deleter repair the sync leader
-/// runs at its bootstrap, as job `deleter-repair`, once per database and repair
-/// version. It runs under the `sync` lease so it never overlaps a leader's
-/// flushes; while another process holds that lease the leader's own bootstrap
-/// repair covers the database. Losing the lease rolls the repair back.
-fn repair_outcome(result: Result<(), crate::sync::SyncError>) -> anyhow::Result<bool> {
-    result
-        .map(|()| true)
-        .map_err(|e| anyhow::anyhow!("deleter repair: {e}"))
+/// Without a sync worker in this process: the deleter drain a sync leader runs
+/// ([`deleter_drain`]), as job `deleter-drain`, for a fleet where no process
+/// syncs (local deploys alone, or every syncing process down). Each
+/// [`deleter_drain::TICK`] it takes the `sync` lease if it is free, works for
+/// at most [`UNSYNCED_PASS_BUDGET`] and lets the lease go, so a syncing
+/// process that starts waits at most one pass for it. While a sync leader
+/// holds the lease, it does nothing. Its first pass is one tick after start.
+pub fn spawn_deleter_drain(jobs: &Arc<Jobs>, pool: PgPool) {
+    spawn_deleter_drain_with(jobs, pool, deleter_drain::LoopSettings::default());
 }
 
-/// Cancels the statement the repair's backend runs, so its locks go with the rollback
-/// rather than when the statement would have finished.
-async fn cancel_backend(pool: &PgPool, pid: i32) {
-    if pid == 0 {
-        return;
-    }
-    if let Err(e) = sqlx::query("SELECT pg_cancel_backend($1)")
-        .bind(pid)
-        .execute(pool)
-        .await
-    {
-        tracing::warn!(error = %e, pid, "could not cancel the deleter repair's statement");
-    }
-}
-
-pub fn spawn_startup_repair(jobs: &Arc<Jobs>, pool: PgPool) {
+/// [`spawn_deleter_drain`] on its own schedule (the tests run it on a short tick).
+pub(crate) fn spawn_deleter_drain_with(
+    jobs: &Arc<Jobs>,
+    pool: PgPool,
+    settings: deleter_drain::LoopSettings,
+) {
     let leases = jobs.leases().cloned();
-    jobs.spawn_leased("deleter-repair", move |ctx| {
-        let (leases, pool) = (leases.clone(), pool.clone());
-        async move {
-            let repo = LiveDeploymentRepository::new(pool.clone(), Arc::new(SyncStatus::default()));
-            if repo.deleter_repair_done().await? {
-                ctx.progress("skipped: this database already had this repair");
-                return Ok(());
+    jobs.spawn("deleter-drain", move |ctx| async move {
+        let drain = DeleterDrain::new(pool);
+        let mut schedule = deleter_drain::Schedule::new(&settings);
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(settings.tick) => {}
+                () = ctx.cancel.cancelled() => break,
             }
             let guard = match &leases {
-                Some(leases) => match leases.try_acquire("sync").await? {
-                    Some(guard) => Some(guard),
-                    None => {
+                Some(leases) => match leases.try_acquire("sync").await {
+                    Ok(Some(guard)) => Some(guard),
+                    Ok(None) => {
+                        deleter_drain::forget_queue();
                         ctx.progress("skipped: a sync leader holds the sync lease");
-                        return Ok(());
+                        continue;
+                    }
+                    Err(e) => {
+                        ctx.error(format!("deleter drain: taking the sync lease: {e}"));
+                        continue;
                     }
                 },
                 None => None,
             };
-            let lost = guard
-                .as_ref()
-                .map(|g| g.lost().clone())
-                .unwrap_or_default();
-            let result = if repo.deleter_repair_done().await? {
-                Ok(false)
-            } else {
-                let backend = AtomicI32::new(0);
-                let repair = repo.resolve_deleter_deployments_reporting(Some(&backend));
-                tokio::pin!(repair);
-                // Stopped before the repair future drops, while its connection is still checked out.
-                let stopped = tokio::select! {
-                    result = &mut repair => repair_outcome(result),
-                    _ = lost.cancelled() => Err(anyhow::anyhow!("deleter repair: the sync lease was lost")),
-                    _ = ctx.cancel.cancelled() => Err(anyhow::anyhow!("deleter repair: cancelled")),
-                };
-                if stopped.is_err() {
-                    cancel_backend(&pool, backend.load(Ordering::SeqCst)).await;
-                }
-                stopped
-            };
+            deleter_drain::report_queue(&drain).await;
+            let pass =
+                deleter_drain::drain_pass(&ctx, &drain, &mut schedule, Some(UNSYNCED_PASS_BUDGET))
+                    .await;
+            deleter_drain::report_queue(&drain).await;
             if let Some(guard) = guard {
                 guard.release().await;
             }
-            let repaired = result?;
-            ctx.progress(if repaired {
-                "done"
-            } else {
-                "skipped: this database already had this repair"
-            });
-            Ok(())
+            match pass {
+                Ok(false) => break,
+                Ok(true) => {
+                    ctx.progress("drained while no sync leader held the sync lease");
+                    ctx.pass_done();
+                }
+                Err(e) => ctx.error(format!("deleter drain: {e}")),
+            }
         }
+        deleter_drain::forget_queue();
+        Ok(())
+    });
+}
+
+/// The most work one pass of [`spawn_deleter_drain`] does while it holds the
+/// `sync` lease.
+const UNSYNCED_PASS_BUDGET: Duration = Duration::from_secs(10);
+
+/// The sync leader's deleter drain, a helper of its leased job: from the end
+/// of the leader's bootstrap (the node `Syncing`), whatever that bootstrap
+/// inserted included, then every [`deleter_drain::TICK`]. Steady-state sync
+/// never waits for it: the drain is correct beside the flushes.
+pub(crate) fn spawn_leader_deleter_drain(
+    jobs: &Arc<Jobs>,
+    ctx: &JobContext,
+    pool: PgPool,
+    bootstrapped: watch::Receiver<bool>,
+    settings: deleter_drain::LoopSettings,
+) {
+    jobs.spawn_scoped(ctx, "deleter-drain", move |job| async move {
+        wait_to_start(&job, "deleter-drain", Some(bootstrapped), None).await;
+        if !job.is_cancelled() {
+            deleter_drain::run(&job, DeleterDrain::new(pool), settings).await;
+        }
+        Ok(())
     });
 }
 
@@ -531,6 +537,13 @@ impl Leader {
         }
         let retry_peers = Arc::new(RwLock::new(initial));
         let (bootstrapped_tx, bootstrapped) = watch::channel(false);
+        spawn_leader_deleter_drain(
+            &self.jobs,
+            &ctx,
+            self.pool.clone(),
+            bootstrapped.clone(),
+            deleter_drain::LoopSettings::default(),
+        );
         spawn_failed_deployment_jobs(
             &self.jobs,
             &ctx,
