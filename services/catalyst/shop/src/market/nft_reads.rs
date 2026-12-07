@@ -1325,15 +1325,26 @@ fn sort_sql(sort: Option<NftSortBy>) -> &'static str {
     }
 }
 
-/// The default Account on-sale page. Equality includes every filter, so a new
-/// filter cannot silently widen the projection's contract.
+/// The widest window (`first + skip`) of every seller's on-sale page the
+/// projection serves. Its scans cost the same up to here; its hydration
+/// grows with `first`, which every read caps at `READER_MAX_FIRST` (100).
+pub(super) const LISTED_PAGE_WINDOW: i64 = 1_000;
+
+/// The on-sale pages the projection serves: the default Account page (an
+/// owner's first 24) and every seller's page within [`LISTED_PAGE_WINDOW`].
+/// Equality includes every filter, so a new filter cannot silently widen the
+/// projection's contract.
 pub(super) fn account_on_sale_page(
     f: &NftFilters,
     first: i64,
     skip: i64,
     land: Option<LandNetwork>,
 ) -> bool {
-    if first != 24 || skip != 0 || f.owner.is_none() || f.include_social_emotes == Some(false) {
+    let window = match f.owner {
+        Some(_) => first == 24 && skip == 0,
+        None => first > 0 && first.saturating_add(skip) <= LISTED_PAGE_WINDOW,
+    };
+    if !window || f.include_social_emotes == Some(false) {
         return false;
     }
     let catalogue = land.map(Catalogue::from_land).unwrap_or(Catalogue::Mainnet);
@@ -1360,26 +1371,39 @@ const ACCOUNT_IDENTITY_SQL: &str =
 const ACCOUNT_PAGE_ORDER: &str = "ORDER BY c.created_at DESC, c.contract_address, c.token_id,
     c.account_chain_id, c.account_source_kind COLLATE \"C\"";
 
-/// Hydrate only the selected keys and retain their original positions.
+/// Hydrate only the selected keys and retain their original positions: an
+/// owner's Account page, or the window `first`/`skip` of every seller's.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the page's inputs, its window and its admitted latest sales"
+)]
 async fn account_page(
     conn: &mut PgConnection,
     f: &NftFilters,
     sources: Sources,
     land: Option<LandNetwork>,
+    window: (i64, i64),
     now: chrono::DateTime<Utc>,
     since: Option<chrono::NaiveDateTime>,
     last_sale: LastSale,
 ) -> sqlx::Result<(Vec<sqlx::postgres::PgRow>, i64)> {
-    let owner = f.owner.as_deref().expect("Account page has an owner");
-    let (keys, total) = super::account_listing::page_keys(
-        conn,
-        &owner.to_ascii_lowercase(),
-        sources,
-        &f.unclaimed_land,
-        now,
-        since,
-    )
-    .await?;
+    let (keys, total) = match f.owner.as_deref() {
+        Some(owner) => {
+            super::account_listing::page_keys(
+                conn,
+                &owner.to_ascii_lowercase(),
+                sources,
+                &f.unclaimed_land,
+                now,
+                since,
+            )
+            .await?
+        }
+        None => {
+            super::account_listing::listed_page_keys(conn, sources, window, now, since, MAX_WINDOW)
+                .await?
+        }
+    };
     #[derive(Default)]
     struct Group {
         positions: Vec<i32>,
@@ -1397,7 +1421,7 @@ async fn account_page(
             .or_insert_with(Group::default);
         group
             .positions
-            .push(i32::try_from(pos).expect("at most 24 candidates"));
+            .push(i32::try_from(pos).expect("at most READER_MAX_FIRST candidates"));
         group.contracts.push(key.contract);
         group.tokens.push(key.token_id);
         group.minted.push(key.minted_at);
@@ -3397,7 +3421,7 @@ pub(super) async fn list_page_at(
             None => None,
         };
     let (rows, total) = if f.account_generation.is_some() {
-        account_page(conn, f, sources, land, now, since, last_sale)
+        account_page(conn, f, sources, land, (first, skip), now, since, last_sale)
             .await
             .map_err(index_read_error)?
     } else if let Some(net) = offers {
@@ -5544,6 +5568,176 @@ mod tests {
         };
         parity(seller, 25, utc).await;
         parity(a, 5, utc).await;
+
+        // Every seller's on-sale page: each window, its total and its v3
+        // orders through both readers on one snapshot, as the route serves
+        // them (all three sources).
+        let sources = Sources {
+            collections: true,
+            names: true,
+            land: state.land_network().is_some(),
+        };
+        let listed = async |first: i64, skip: i64| {
+            let f = parse_filters(&pairs(&[("isOnSale", "true")])).unwrap();
+            let mut snapshot = pool.begin().await.unwrap();
+            let mut snapshots = Vec::new();
+            for published in [None, Some(generation)] {
+                let f = NftFilters {
+                    account_generation: published,
+                    ..f.clone()
+                };
+                let (mut page, total) = list_page_at(
+                    &state,
+                    &f,
+                    first,
+                    skip,
+                    sources,
+                    &mut snapshot,
+                    utc,
+                    LastSale::default(),
+                )
+                .await
+                .unwrap();
+                let wanted: Vec<_> = page
+                    .iter()
+                    .filter(|r| r.order.is_none())
+                    .map(|r| {
+                        (
+                            r.nft.network.db_name().to_owned(),
+                            r.nft.contract_address.clone(),
+                            r.nft.token_id.clone(),
+                            r.nft.owner.clone(),
+                        )
+                    })
+                    .collect();
+                let since = super::super::trades::mirrored_since(&state.settings, utc.naive_utc());
+                let mut orders = if published.is_some() {
+                    super::super::account_listing::trade_orders(
+                        &mut snapshot,
+                        utc.naive_utc(),
+                        since,
+                        &wanted,
+                    )
+                    .await
+                    .unwrap()
+                } else {
+                    super::super::orders::open_trade_orders_on(
+                        &state,
+                        &mut *snapshot,
+                        &wanted,
+                        utc.naive_utc(),
+                    )
+                    .await
+                    .unwrap()
+                };
+                for row in &mut page {
+                    if row.order.is_none() {
+                        row.order = orders.remove(&(
+                            row.nft.network.db_name().to_owned(),
+                            row.nft.contract_address.clone(),
+                            row.nft.token_id.clone(),
+                        ));
+                        row.nft.active_order_id = row.order.as_ref().map(|o| o.id.clone());
+                    }
+                }
+                snapshots.push(serde_json::to_value((&page, total)).unwrap());
+            }
+            snapshot.rollback().await.unwrap();
+            assert_eq!(snapshots[0], snapshots[1], "first {first}, skip {skip}");
+            let (page, total): (Vec<serde_json::Value>, i64) =
+                serde_json::from_value(snapshots.remove(0)).unwrap();
+            (page.len(), total)
+        };
+        // The window's edge is LISTED_PAGE_WINDOW (first + skip = 1,000).
+        let windows = [
+            (24, 0),
+            (1, 0),
+            (1, 1),
+            (5, 3),
+            (100, 0),
+            (24, 20),
+            (24, 976),
+        ];
+        let mut counted = Vec::new();
+        for (first, skip) in windows {
+            counted.push(listed(first, skip).await);
+        }
+        assert_eq!(
+            counted,
+            [
+                (24, 30),
+                (1, 30),
+                (1, 30),
+                (5, 30),
+                (30, 30),
+                (10, 30),
+                (0, 30)
+            ]
+        );
+        // The total is capped as the exact reader's: at most `cap`, with the
+        // page unchanged (the route's cap is MAX_WINDOW).
+        let mut snapshot = pool.begin().await.unwrap();
+        let since = super::super::trades::mirrored_since(&state.settings, utc.naive_utc());
+        let (uncapped, total) = super::super::account_listing::listed_page_keys(
+            &mut snapshot,
+            sources,
+            (5, 0),
+            utc,
+            since,
+            MAX_WINDOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(total, 30);
+        for (cap, capped) in [(29, 29), (30, 30), (31, 30), (3, 3)] {
+            let (keys, total) = super::super::account_listing::listed_page_keys(
+                &mut snapshot,
+                sources,
+                (5, 0),
+                utc,
+                since,
+                cap,
+            )
+            .await
+            .unwrap();
+            assert_eq!(total, capped, "cap {cap}");
+            let wire = |keys: &[super::super::account_listing::Key]| -> Vec<String> {
+                keys.iter()
+                    .map(|k| format!("{}-{}-{}", k.chain_id, k.contract, k.token_id))
+                    .collect()
+            };
+            assert_eq!(wire(&keys), wire(&uncapped), "cap {cap}");
+        }
+        snapshot.rollback().await.unwrap();
+        // A signer index raised past the trade fold voids that signer's v3
+        // listings on its network while the cursor catches up. Each row reads
+        // the bumps of its own seller: `b`'s bump leaves the page as it is,
+        // `a`'s voids `a`'s two Polygon listings (tokens 1 and 2).
+        let bump = async |block: i64, caller: &str| {
+            sqlx::query(
+                "INSERT INTO shop.trade_event (network, block_number, log_index, block_time, marketplace_address, kind, caller, new_index, tx_hash)
+                 VALUES ('matic', $1, 0, 1, $2, 'signer_index_increased', $3, 1, '0x1')",
+            )
+            .bind(block)
+            .bind(crate::market::trade_events::marketplaces(ChainNet::Matic)[0].0)
+            .bind(caller)
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        bump(11, b).await;
+        assert_eq!(listed(24, 0).await, (24, 30));
+        assert_eq!(listed(100, 0).await, (30, 30));
+        bump(12, a).await;
+        assert_eq!(listed(24, 0).await, (24, 28));
+        assert_eq!(listed(100, 0).await, (28, 28));
+        sqlx::query(
+            "DELETE FROM shop.trade_event WHERE network = 'matic' AND block_number IN (11, 12)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(listed(24, 0).await, (24, 30));
 
         // A mirrored copy is counted at equality. Its microsecond cutoff
         // changes a winning order even where another listing retains the NFT.

@@ -647,9 +647,10 @@ async fn the_off_switch_stops_capture_and_turning_it_on_rebuilds() {
     db.drop().await;
 }
 
-/// The fast reader takes only the default Account page: an owner, on sale,
-/// 24 from 0, social emotes not excluded, on a mainnet catalogue. Any other
-/// filter, page or catalogue goes to the exact reader.
+/// The fast reader takes the default Account page (an owner, on sale, 24
+/// from 0) and every seller's on-sale page up to `first + skip` = 1,000,
+/// social emotes not excluded, on a mainnet catalogue. Any other filter,
+/// page or catalogue goes to the exact reader.
 #[test]
 fn only_the_default_account_page_takes_the_rows() {
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
@@ -680,9 +681,31 @@ fn only_the_default_account_page_takes_the_rows() {
         format!("owner={SELLER}&isOnSale=true&first=24&skip=24"),
         format!("owner={SELLER}&isOnSale=false&first=24&skip=0"),
         format!("owner={SELLER}&first=24&skip=0"),
-        "isOnSale=true&first=24&skip=0".to_owned(),
     ] {
         assert!(!gate(&query, None), "{query}");
+    }
+    // Every seller's page: any window up to first + skip = 1,000, `first`
+    // capped at 100 as every read caps it.
+    for query in [
+        "isOnSale=true",
+        "isOnSale=true&first=24&skip=0",
+        "isOnSale=true&first=1&skip=999",
+        "isOnSale=true&first=100&skip=900",
+        "isOnSale=true&first=500&skip=900",
+        "isOnSale=true&first=24&skip=48&includeSocialEmotes=true",
+    ] {
+        assert!(gate(query, None), "{query}");
+        assert!(gate(query, Some(LAND_MAINNET)), "{query}");
+        assert!(!gate(query, Some(LAND_SEPOLIA)), "{query}");
+    }
+    for query in [
+        "isOnSale=true&first=0&skip=0",
+        "isOnSale=true&first=2&skip=999",
+        "isOnSale=true&first=100&skip=901",
+        "isOnSale=false&first=24&skip=0",
+        "first=24&skip=0",
+    ] {
+        assert!(!gate(query, None), "{query}");
     }
     for extra in [
         "includeSocialEmotes=false",
@@ -723,6 +746,10 @@ fn only_the_default_account_page_takes_the_rows() {
         "id=0x00000000000000000000000000000000000000c1-1",
     ] {
         assert!(!gate(&format!("{base}&{extra}"), None), "{extra}");
+        assert!(
+            !gate(&format!("isOnSale=true&first=24&skip=0&{extra}"), None),
+            "{extra}"
+        );
     }
 }
 

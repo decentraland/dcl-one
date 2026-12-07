@@ -636,6 +636,62 @@ describe('PagedRail', () => {
     })
   })
 
+  describe("when it is the Shop's rail", () => {
+    it('should name the dots, mark the current page and scroll to the page of a pressed dot', async () => {
+      layout(194, 600, 4032)
+      const calls = scrolling(3432)
+      await renderSettled(
+        <PagedRail
+          variant="shop"
+          perPage={3}
+          gap={8}
+          dotsLabel="Outfits pages"
+          pageLabel={(page) => `Outfits page ${page}`}
+        >
+          {cards(20)}
+        </PagedRail>
+      )
+      expect(screen.getByRole('group', { name: 'Outfits pages' })).toContainElement(button('Outfits page 7'))
+      expect(button('Outfits page 8')).toBeNull()
+      expect(current()).toEqual(['Outfits page 1'])
+      fireEvent.click(button('Outfits page 3')!)
+      expect(calls.at(-1)?.left).toBe(2 * 3 * (194 + 8))
+      expect(current()).toEqual(['Outfits page 3'])
+    })
+
+    it('should draw no dots when the cards fit one page', async () => {
+      layout(194, 600, 600)
+      await renderSettled(
+        <PagedRail variant="shop" perPage={3} gap={8} dotsLabel="Outfits pages">
+          {cards(2)}
+        </PagedRail>
+      )
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(paged()).toBe(false)
+    })
+  })
+
+  describe('when the default dots are given a name', () => {
+    it('should make them a group of that name, and leave them unnamed without one', async () => {
+      layout(194, 600, 4032)
+      const view = await renderSettled(
+        <PagedRail perPage={3} gap={8} dotsLabel="Places pages">
+          {cards(20)}
+        </PagedRail>
+      )
+      expect(screen.getByRole('group', { name: 'Places pages' })).toContainElement(button('Page 1'))
+      await act(async () => {
+        view.rerender(
+          <PagedRail perPage={3} gap={8}>
+            {cards(20)}
+          </PagedRail>
+        )
+      })
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(button('Page 1')).not.toBeNull()
+    })
+  })
+
   describe('when the caller places it', () => {
     it("should carry the caller's class, and the bleed and the gap as custom properties", async () => {
       layout(194, 600, 600)
