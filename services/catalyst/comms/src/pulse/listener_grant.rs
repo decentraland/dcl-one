@@ -2,7 +2,9 @@
 //! authoritative key for one session address. Contract:
 //! `docs/comms/multiplayer-channels.md`, "Pulse scene-listener grant".
 
-use std::collections::{BTreeSet, HashSet};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use crate::protocol::pulse::decentraland::pulse::{
     ParcelRect, SceneListenerAoi, SceneListenerGrant,
@@ -112,12 +114,15 @@ impl ListenerScope {
                 .all(|r| is_ordered(r) && self.covered(r) == area(r))
     }
 
-    /// The AoI cut down to this scope, as non-overlapping rects, and whether anything was cut.
-    /// Realms other than the grant's are dropped. Work is bounded by [`Self::overlap`]; callers
-    /// cap it first.
+    /// The AoI cut down to this scope, and whether anything was cut. Realms other than the
+    /// grant's are dropped, and each of its ordered rects is replaced by its intersections with
+    /// the grant's rects. Pieces of one AoI rect are disjoint, but AoI rects that overlap each
+    /// other still do, so the result is neither sorted nor disjoint; the listener's parcel and
+    /// cell sets dedupe. Work is bounded by [`Self::overlap`], which also bounds the total area
+    /// returned; callers cap it first.
     pub fn clip(&self, aoi: &[SceneListenerAoi]) -> (Vec<SceneListenerAoi>, bool) {
         let mut clipped = false;
-        let mut kept = BTreeSet::new();
+        let mut kept = Vec::new();
         for realm_aoi in aoi {
             if realm_aoi.realm != self.realm {
                 clipped = true;
@@ -131,22 +136,17 @@ impl ListenerScope {
                 let mut covered = 0;
                 for i in self.rects.iter().filter_map(|g| intersect(r, g)) {
                     covered += area(&i);
-                    for x in i.min_x..=i.max_x {
-                        for z in i.min_z..=i.max_z {
-                            kept.insert((x, z));
-                        }
-                    }
+                    kept.push(i);
                 }
                 clipped |= covered != area(r);
             }
         }
-        let rects = decompose(&kept);
-        let aoi = if rects.is_empty() {
+        let aoi = if kept.is_empty() {
             Vec::new()
         } else {
             vec![SceneListenerAoi {
                 realm: self.realm.clone(),
-                parcel_rects: rects,
+                parcel_rects: kept,
             }]
         };
         (aoi, clipped)
@@ -156,6 +156,8 @@ impl ListenerScope {
 /// `parcels` as inclusive, non-overlapping rects sorted by `(min_x, min_z)`: from each parcel not
 /// yet covered, in `(x, z)` order, grow along z while parcels remain, then along x a whole column
 /// at a time. The engine's scene-region split gives the same rects.
+/// Test-only: a granted AoI is clipped by rect, never re-tiled.
+#[cfg(test)]
 pub fn decompose(parcels: &BTreeSet<(i32, i32)>) -> Vec<ParcelRect> {
     let mut remaining: HashSet<(i32, i32)> = parcels.iter().copied().collect();
     let mut rects = Vec::new();
@@ -429,10 +431,15 @@ mod tests {
         assert!(!cut);
         assert_eq!(inside, aoi(vec![rect(0, 0, 1, 1)]));
 
-        // overlapping input comes out once
-        let (deduped, cut) = s.clip(&aoi(vec![rect(0, 0, 1, 1), rect(0, 0, 0, 1)]));
+        // overlapping input is not cut and stays within the grant; the listener dedupes it
+        let (overlapping, cut) = s.clip(&aoi(vec![rect(0, 0, 1, 1), rect(0, 0, 0, 1)]));
         assert!(!cut);
-        assert_eq!(deduped, aoi(vec![rect(0, 0, 1, 1)]));
+        assert_eq!(overlapping, aoi(vec![rect(0, 0, 1, 1), rect(0, 0, 0, 1)]));
+        assert_eq!(
+            parcels_of(&overlapping),
+            parcels_of(&aoi(vec![rect(0, 0, 1, 1)]))
+        );
+        assert_eq!(s.overlap(&aoi(vec![rect(0, 0, 1, 1), rect(0, 0, 0, 1)])), 6);
 
         // a rect across two grant rects and past them
         let (across, cut) = s.clip(&aoi(vec![rect(1, 0, 9, 9)]));
@@ -447,5 +454,43 @@ mod tests {
         other[0].realm = "other".into();
         let (none, cut) = s.clip(&other);
         assert!(cut && none.is_empty());
+    }
+
+    fn parcels_of(aoi: &[SceneListenerAoi]) -> BTreeSet<(i32, i32)> {
+        aoi.iter()
+            .flat_map(|a| &a.parcel_rects)
+            .flat_map(|r| {
+                (r.min_x..=r.max_x).flat_map(move |x| (r.min_z..=r.max_z).map(move |z| (x, z)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clip_keeps_exactly_the_granted_parcels_the_aoi_names() {
+        // an L of two grant rects and a far one
+        let s = scope(vec![
+            rect(0, 0, 4, 1),
+            rect(0, 2, 1, 6),
+            rect(10, 10, 12, 12),
+        ]);
+        let sent = aoi(vec![
+            rect(-3, -3, 20, 20), // spans every grant rect
+            rect(1, 1, 3, 4),     // overlaps the first two and the previous rect
+            rect(11, 11, 11, 11),
+            rect(2, 5, 3, 9), // misses every grant rect
+        ]);
+        let (clipped, cut) = s.clip(&sent);
+        assert!(cut);
+        let granted: BTreeSet<(i32, i32)> = parcels_of(&aoi(s.rects.clone()));
+        assert_eq!(parcels_of(&clipped), granted);
+        // area returned is what overlap priced, so the caller's bound holds
+        let returned: i64 = clipped[0].parcel_rects.iter().map(area).sum();
+        assert_eq!(returned, s.overlap(&sent));
+        assert!(clipped[0].parcel_rects.iter().all(is_ordered));
+
+        // inside one grant rect: returned as sent, not cut
+        let (inside, cut) = s.clip(&aoi(vec![rect(1, 3, 1, 5)]));
+        assert!(!cut);
+        assert_eq!(inside, aoi(vec![rect(1, 3, 1, 5)]));
     }
 }
