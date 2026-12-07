@@ -511,6 +511,64 @@ fn price_credits_expr(rate_p: &str) -> String {
     )
 }
 
+/// Item IDs on the wire concatenate the stored contract, a dash and the
+/// numeric column's canonical text. A dash may belong to the contract or
+/// to a signed numeric value. Only those two final separators can match.
+fn requested_items_cte(b: &mut Builder, ids: &[String], served: &ServedItems) -> String {
+    let mut contracts = Vec::new();
+    let mut numbers = Vec::new();
+    for id in ids {
+        for (split, _) in id.rmatch_indices('-').take(2) {
+            let number = &id[split + 1..];
+            let digits = number.strip_prefix('-').unwrap_or(number);
+            if number == "NaN"
+                || number == "0"
+                || (!digits.starts_with('0')
+                    && (1..=78).contains(&digits.len())
+                    && digits.bytes().all(|c| c.is_ascii_digit()))
+            {
+                contracts.push(id[..split].to_owned());
+                numbers.push(number.to_owned());
+            }
+        }
+    }
+    let contracts = b.bind_strings(&contracts);
+    let numbers = b.bind_strings(&numbers);
+    let networks = b.bind_strings(
+        &served
+            .nets
+            .iter()
+            .map(|n| n.db_name().to_owned())
+            .collect::<Vec<_>>(),
+    );
+    format!(
+        "requested_items AS MATERIALIZED (
+        SELECT DISTINCT n.network, k.contract_address, k.number::numeric AS item_id
+        FROM unnest({contracts}::text[], {numbers}::text[]) k(contract_address, number)
+        CROSS JOIN unnest({networks}::text[]) n(network))"
+    )
+}
+
+/// Primary orders must carry an item leg for the creator check. Find those
+/// legs by the page item's key, then apply the live listing predicates.
+fn keyed_item_offers(now: &str, since: &str) -> String {
+    let offers = super::catalog::unified_trades_live_sql(
+        super::catalog::TradeTime::Live { now, since },
+        None,
+        Some(super::shop::ShopListingType::Primary),
+        "matching_assets k CROSS JOIN shop.trades t",
+        "sent.id = k.asset_id",
+        None,
+    );
+    format!(
+        "WITH matching_assets AS MATERIALIZED (
+        SELECT a.asset_id FROM shop.trade_assets_item a
+        WHERE a.contract_address = items.contract_address AND a.item_id = items.item_id::text
+          AND a.item_id ~ '^(0|[1-9][0-9]{{0,77}})$')
+        SELECT * FROM ({offers}) u"
+    )
+}
+
 /// The page query over the `served` items, one open item trade per item;
 /// `rate` and `catalog` turn it into the `/v3/catalog/items` credit feed.
 pub fn build_items_query(
@@ -526,7 +584,17 @@ pub fn build_items_query(
     let now_p = b.bind_time(now);
     let since_p = b.bind_opt_time(since);
     b.push("WITH ");
-    b.push(&unified_trades_cte(&now_p, &since_p));
+    let keyed = catalog.is_some() && rate.is_some() && !f.ids.is_empty();
+    let item_source = if keyed {
+        b.push(&super::catalog::trade_cursors_cte_sql(&now_p));
+        b.push(", ");
+        let keys = requested_items_cte(&mut b, &f.ids, served);
+        b.push(&keys);
+        "requested_items k JOIN shop.items items USING (network, contract_address, item_id)"
+    } else {
+        b.push(&unified_trades_cte(&now_p, &since_p));
+        "shop.items items"
+    };
     let mut wheres: Vec<String> = vec![served.sql("items")];
     if catalog.is_some() {
         wheres.push("items.search_is_collection_approved = true".to_string());
@@ -637,7 +705,7 @@ pub fn build_items_query(
         let p = b.bind_string(it.clone());
         wheres.push(format!("items.item_id::text = {p}"));
     }
-    if !f.ids.is_empty() {
+    if !keyed && !f.ids.is_empty() {
         let p = b.bind_strings(&f.ids);
         wheres.push(format!(
             "(items.contract_address || '-' || items.item_id::text) = ANY({p})"
@@ -676,10 +744,12 @@ pub fn build_items_query(
             let rate_p = b.bind_string(rate.to_string());
             // The credit feed carries an item's cheapest open item order at the
             // value its credit price is computed from (`price_credits_expr`).
+            // Equal-price payments of one trade can name different beneficiaries.
             let offer_order = if catalog.is_some() {
                 format!(
                     "CASE WHEN u.received_asset_type = {usd} THEN u.amount_received \
-                          ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC",
+                          ELSE u.amount_received * {rate_p}::numeric END ASC, u.created_at DESC, u.id::text DESC, u.received_asset_type ASC, \
+                          u.amount_received ASC, u.beneficiary COLLATE \"C\" ASC NULLS LAST",
                     usd = ASSET_TYPE_USD_PEGGED_MANA,
                 )
             } else {
@@ -738,8 +808,13 @@ pub fn build_items_query(
     let where_clause = super::wire::where_from(&wheres);
     // An item's open listing is on the item's own network: the two networks'
     // contracts can share an address.
+    let offers = if keyed {
+        keyed_item_offers(&now_p, &since_p)
+    } else {
+        "SELECT * FROM unified_trades u".to_owned()
+    };
     let trade_lateral = format!(
-        "LEFT JOIN LATERAL (SELECT * FROM unified_trades u WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY {offer_order} LIMIT 1) ut ON TRUE"
+        "LEFT JOIN LATERAL ({offers} WHERE u.type = 'public_item_order' AND u.contract_address_sent = items.contract_address AND u.item_id = items.item_id AND lower(u.network) = items.network ORDER BY {offer_order} LIMIT 1) ut ON TRUE"
     );
     // An item's collection, for its name (the search) and its minters (the
     // open trade's price): the served one, on the item's chain and, on a
@@ -769,32 +844,59 @@ pub fn build_items_query(
         } else {
             ""
         };
-        b.push(&format!(" SELECT COUNT(*)::int8 AS count FROM shop.items items {collection} {lateral} {where_clause}"));
+        b.push(&format!(" SELECT COUNT(*)::int8 AS count FROM {item_source} {collection} {lateral} {where_clause}"));
         return (b.sql, b.args);
     }
     let limit_p = b.bind_i64(clamp_first(f.first, DEFAULT_LIMIT));
     let offset_p = b.bind_i64(clamp_skip(f.skip));
-    let (from, tail) = if catalog.is_none()
-        && rate.is_none()
-        && !reads_trade
-        && f.search.is_none()
-        && f.sort_by != Some(ItemSortBy::RecentlyListed)
+    let (from, tail, hydrate_offer) = if keyed
+        || (catalog.is_none()
+            && rate.is_none()
+            && !reads_trade
+            && f.search.is_none()
+            && f.sort_by != Some(ItemSortBy::RecentlyListed))
     {
-        // Membership and ordering depend only on items. Resolve the trade
-        // and collection for the page, including its network in tied keys.
+        // Run only the joins that determine membership or order before LIMIT.
+        // The network breaks ties between otherwise identical catalogue keys.
+        let price_sort = catalog.is_some_and(|c| {
+            matches!(
+                c.sort_by,
+                Some(ShopSortBy::Cheapest | ShopSortBy::MostExpensive)
+            )
+        });
+        let needs_offer = reads_trade || price_sort;
+        let collection = if needs_offer || f.search.is_some() {
+            collection_join.as_str()
+        } else {
+            ""
+        };
+        // Carry the winning offer through the page when it already decided
+        // membership or order. The outer projection reads those same columns.
+        let (trade, offer_columns, page_alias, hydrate_offer) = if needs_offer {
+            (
+                trade_lateral.as_str(),
+                ", ut.id, ut.received_asset_type, ut.amount_received, ut.created_at, ut.beneficiary, ut.expires_at, ut.trade_contract",
+                "ut",
+                "",
+            )
+        } else {
+            ("", "", "page", trade_lateral.as_str())
+        };
         let order = format!("{order_by}, items.network ASC");
         (
             format!(
-                "FROM (SELECT items.network, items.contract_address, items.item_id FROM shop.items items \
-                 {where_clause} {order} LIMIT {limit_p} OFFSET {offset_p}) page \
+                "FROM (SELECT items.network, items.contract_address, items.item_id{offer_columns} FROM {item_source} {collection} {trade} \
+                 {where_clause} {order} LIMIT {limit_p} OFFSET {offset_p}) {page_alias} \
                  JOIN shop.items items USING (network, contract_address, item_id)"
             ),
             order,
+            hydrate_offer,
         )
     } else {
         (
             "FROM shop.items items".to_string(),
             format!("{where_clause} {order_by} LIMIT {limit_p} OFFSET {offset_p}"),
+            trade_lateral.as_str(),
         )
     };
     // No `COUNT(*) OVER()`: the window made the planner materialize every
@@ -809,7 +911,7 @@ pub fn build_items_query(
                  COALESCE(to_timestamp(items.first_listed_at) AT TIME ZONE 'UTC', ut.created_at) AS first_listed_at, \
                  ut.beneficiary AS trade_beneficiary, ut.expires_at AS trade_expires_at, ut.trade_contract AS trade_contract, \
                  ut.amount_received::text AS trade_price{credits_column} \
-          {from} {collection_join} {trade_lateral} {tail}",
+          {from} {collection_join} {hydrate_offer} {tail}",
         v3 = v3_minter_expr()
     ));
     (b.sql, b.args)

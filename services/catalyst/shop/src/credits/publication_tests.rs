@@ -28,8 +28,8 @@ use super::errors::ApiError;
 use super::publication::{PublicationItem, PublicationQuote, Publications, createCollectionCall};
 use super::settlement::{FixedGate, IssuanceGate};
 use super::tests::{
-    FakeMarket, MockBroker, OwnDatabase, Wallet, app, available, call, scratch_wallet, seed_wallet,
-    send, signed_headers,
+    FakeMarket, MockPayments, OwnDatabase, Wallet, app, available, call, scratch_wallet,
+    seed_wallet, send, signed_headers,
 };
 use super::{RawSettings, Settings, SharedState, State};
 use crate::guards::relay::guard_meta_transaction;
@@ -190,7 +190,7 @@ async fn lane(without: Without) -> Option<Lane> {
             Outbound::for_tests(),
             settings,
             Arc::new(FakeMarket::default().with_mana_usd("0.5")),
-            Arc::new(MockBroker::configured()),
+            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(gate),
@@ -1148,7 +1148,7 @@ async fn a_request_the_rules_refuse_reserves_and_signs_nothing() {
             Outbound::for_tests(),
             lane.state.settings.clone(),
             Arc::new(FakeMarket::default().with_mana_usd("0.5")),
-            Arc::new(MockBroker::configured()),
+            Arc::new(MockPayments::default()),
             None,
         )
         .with_gate(Arc::new(FixedGate(Ok(())))),
@@ -1605,7 +1605,18 @@ async fn a_publication_credit_settles_and_expires_as_a_purchase_credit_does() {
         .await
         .unwrap();
     assert_eq!(
-        super::store::Credits::new(lane.pool.clone())
+        lane.state
+            .credits
+            .expire_stale_authorizations()
+            .await
+            .unwrap(),
+        0,
+        "held until the index has read past its expiry"
+    );
+    super::usage_tests::index_folded_past_now(&lane.pool).await;
+    assert_eq!(
+        lane.state
+            .credits
             .expire_stale_authorizations()
             .await
             .unwrap(),

@@ -1068,7 +1068,8 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
         })
         .set(
             bevy::gltf::GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .build()
         .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
@@ -1129,7 +1130,8 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         })
         .set(
             bevy::gltf::GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .disable::<LogPlugin>()
         // `engine_run` sets the console panic hook itself and, with a benchmark stream, chains the

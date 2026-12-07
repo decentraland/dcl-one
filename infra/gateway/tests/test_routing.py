@@ -70,9 +70,9 @@ class HostAliasTest(unittest.TestCase):
 
     def test_credits_host_serves_credits_servers_own_paths(self):
         # credits-server's /credits/... paths are served at the same subpaths
-        # of the node's /credits mount: the pack list, the pack purchase (not
-        # the merchandise checkout at the mount's /checkout), its orders and
-        # the credit authorizations, as the rest of credits-server's surface.
+        # of the node's /credits mount: the pack list, the pack purchase, its
+        # orders and the credit authorizations, as the rest of credits-server's
+        # surface.
         for path in ["/credits", "/credits/packs", "/credits/checkout", "/credits/orders/ord_1",
                      "/credits/orders/ord_1/cancel-return", "/credits/orders/ord_1/resume",
                      "/credits/authorize", "/credits/authorize/batch",
@@ -84,8 +84,9 @@ class HostAliasTest(unittest.TestCase):
     def test_credits_host_keeps_other_prefixed_paths(self):
         # Stripe's webhook for credits-server is /credits/webhook, the node's
         # mount's /webhook; a path already written for the node passes as sent.
-        # The node's own /packs/... and /checkout/{id} keep their prefixed form:
-        # credits-server's pack list and pack purchase are the bare paths alone.
+        # The node's own /packs/... keep their prefixed form: credits-server's
+        # pack list and pack purchase are the bare paths alone, so a deeper
+        # /checkout/... path passes as sent too.
         for path in ["/credits/webhook", "/credits/credits/packs", "/credits/users/0xab/credits",
                      "/credits/checkout-other", "/credits/packs/sku_1/intent",
                      "/credits/packs/sku_1/mock-purchase", "/credits/checkout/chk_1"]:
@@ -169,7 +170,23 @@ class HostAliasTest(unittest.TestCase):
                 uri, _ = nginx_map.route(config, host, path + "?EIO=4&transport=polling")
                 match = max((prefix for prefix in prefixes if uri.startswith(prefix)), key=len)
                 self.assertEqual(match, "/auth-api/socket.io/")
-                self.assertEqual(prefixes[match], "auth_socket")
+                self.assertEqual(prefixes[match], "apis_by_client")
+
+    def test_social_sockets_use_the_affinity_upstream_for_both_hosts(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
+        config = gateway.render(TABLE, cfg, "/mime.types")
+        targets = dict(re.findall(r"^location (?:= |\^~ )?(/\S*) \{\nproxy_pass http://(\w+);", config, re.M))
+        self.assertIn("location = /social-rpc {", config)
+        for host, path, location in [("example.test", "/social-rpc", "/social-rpc"),
+                                     ("example.test", "/social-rpc/v1/stream", "/social-rpc/"),
+                                     ("rpc-social-service-ea.example.test", "/", "/social-rpc/"),
+                                     ("rpc-social-service-ea.example.test", "/v1/stream", "/social-rpc/")]:
+            with self.subTest(host=host, path=path):
+                uri, _ = nginx_map.route(config, host, path)
+                match = uri if uri in targets else max(
+                    (prefix for prefix in targets if prefix.endswith("/") and uri.startswith(prefix)), key=len)
+                self.assertEqual(match, location)
+                self.assertEqual(targets[match], "apis_by_client")
 
 
 class AccountHostTest(unittest.TestCase):

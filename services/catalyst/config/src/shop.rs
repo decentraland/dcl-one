@@ -1,6 +1,10 @@
 //! The shop's settings: the marketplace, the economy, credits and the shop fold.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
+
+/// The relay's default burst limit: 30 requests per client per minute.
+pub const DEFAULT_RELAY_MAX_REQUESTS: NonZeroU32 = NonZeroU32::new(30).unwrap();
+pub const DEFAULT_RELAY_WINDOW_MS: NonZeroU64 = NonZeroU64::new(60_000).unwrap();
 
 use clap::Args;
 
@@ -11,9 +15,9 @@ use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQ
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
-    /// Builder's on-chain routes (Builder and the web Shop's Sell page).
-    /// `NODE_POSTURE=mirror` sets it on every chain pair; on mainnet the
-    /// Builder routes keep it until they read the collections index (#2806).
+    /// lambdas catalogue's fallback. `NODE_POSTURE=mirror` sets it on every
+    /// chain pair; on mainnet it stays set for that fallback even where the
+    /// collections index owns the network.
     #[arg(long, env = "ETH_COLLECTIONS_SUBGRAPH_URL")]
     pub eth_collections_subgraph_url: Option<String>,
 
@@ -84,16 +88,6 @@ pub struct MarketUpstreamsConfig {
     /// `NODE_POSTURE=mirror` refuses to start with it empty.
     #[arg(long, env = "NFT_WORKER_BASE_URL")]
     pub nft_worker_base_url: Option<String>,
-
-    /// Merge this node's active escrow grants (`shop.usage_grants`) into the
-    /// explorer backpack's on-chain items. lamb2 lists chain-owned tokens
-    /// only, so it is off by default and under every posture, island and
-    /// journey included; an operator opts in by setting it to `true`,
-    /// together with `CONTENT_ESCROW_LEASE_OWNERSHIP_ENABLED`, which
-    /// lets profile and outfits deploys wear the same leases; startup warns
-    /// when the two differ.
-    #[arg(long, env = "EXPLORER_ESCROW_GRANTS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
-    pub explorer_escrow_grants_enabled: bool,
 
     /// Take this node's extended filters on `/lambdas/collections/wearables`
     /// (`collectionType`, `category`, `rarity`, `name`, `orderBy`,
@@ -207,10 +201,6 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
     pub marketplace_catalog_cache_ttl_secs: u64,
 
-    /// Warm the default Shop feeds. When omitted, follows the catalog cache switch.
-    #[arg(long, env = "MARKETPLACE_FEED_WARMER_ENABLED", action = clap::ArgAction::Set)]
-    pub marketplace_feed_warmer_enabled: Option<bool>,
-
     // The marketplace chain indexes (src/marketplace/{chain_walk,nft_index,
     // trade_events}): eth_getLogs over the TRADE_RPC_URLS entry of each chain
     // (1=, 137=; ETH_RPC_URL for Ethereum when the list has none), the item
@@ -254,18 +244,25 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_SALES_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_sales_index_enabled: bool,
 
-    /// Walk the Polygon Committee contracts' MemberSet logs into `shop.committee_event`
-    /// over the `TRADE_RPC_URLS` 137 entry, else on mainnet `RPC_ENDPOINT_POLYGON`.
-    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    /// Walk the Committee contracts' MemberSet logs into `shop.committee_event` on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, over that chain's `TRADE_RPC_URLS` entry, else
+    /// `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs.
+    /// On unless turned off: the builder reads the curation committee from this index
+    /// alone, and answers 503 everywhere it needs one while no node publishes it. The
+    /// `island` and `journey` postures turn it off, so a node under one of them answers
+    /// 503 on every committee decision unless its operator turns it back on.
+    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
 
     /// Walk the Polygon Third Party Registry for approved providers and publishing slots.
     #[arg(long, env = "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_third_party_registry_index_enabled: bool,
 
-    /// Walk the Polygon collection factories and their collections' events, and on Ethereum
-    /// mainnet the collections-v1 contracts', into `shop.collection_event`, over each network's
-    /// `TRADE_RPC_URLS` entry (Ethereum's falls back to `ETH_RPC_URL`).
+    /// Walk the collection factories and their collections' events on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, and on Ethereum mainnet the collections-v1
+    /// contracts', into `shop.collection_event`. Polygon reads that chain's `TRADE_RPC_URLS`
+    /// entry, else `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs; Ethereum
+    /// reads its own `TRADE_RPC_URLS` entry, else `ETH_RPC_URL`.
     #[arg(long, env = "MARKETPLACE_COLLECTIONS_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_collections_index_enabled: bool,
 
@@ -326,11 +323,12 @@ pub struct MarketplaceConfig {
 
     /// The chains the NFT and trade-events walks read. A catalogue node serves
     /// Ethereum and Polygon mainnet (1/137) or Sepolia and Amoy (11155111/80002).
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-    pub marketplace_index_chain_id_ethereum: i64,
+    /// Unset: the pair `ETH_NETWORK` names.
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+    pub marketplace_index_chain_id_ethereum: Option<i64>,
 
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-    pub marketplace_index_chain_id_matic: i64,
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+    pub marketplace_index_chain_id_matic: Option<i64>,
 
     /// `rpc` (default), `shadow` or `portal`. In shadow, each window the RPC
     /// walk accepts is also read from the portal (`CHAIN_LOGS_PORTAL_URL`) in
@@ -381,6 +379,13 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "CHAIN_LOGS_PORTAL_ASSERT_FULL_HISTORY", default_value_t = false, action = clap::ArgAction::Set)]
     pub chain_logs_portal_assert_full_history: bool,
 
+    /// The Account on-sale rows on a mainnet catalogue: `serve` installs their
+    /// capture, builds them and serves the Account page from them; `build`
+    /// builds them and keeps the exact reader; `off` stops capture and serving
+    /// (turning it on again rebuilds them).
+    #[arg(long, env = "ACCOUNT_LISTINGS", default_value = "serve", value_parser = ["serve", "build", "off"])]
+    pub account_listings: String,
+
     /// Between two rebuilds of the co-ownership neighbours (min 600).
     #[arg(
         long,
@@ -398,13 +403,13 @@ pub struct MarketplaceConfig {
     pub marketplace_coupon_refresh_interval_secs: u64,
 }
 
-/// The economy (`shop::evm`): the meta-transaction relay, the broker and escrow signers and
-/// the NAME custody chain.
+/// The economy (`shop::evm`): the meta-transaction relay, its signers and the NAME custody
+/// chain.
 #[derive(Args, Clone, Debug)]
 pub struct EconomyConfig {
     // economy (src/shop/evm, the old catalyrst-economy env table): the
-    // meta-transaction relay policy, the broadcast paths, the broker and
-    // escrow signers and the NAME custody chain.
+    // meta-transaction relay policy, the broadcast paths, its signers and
+    // the NAME custody chain.
     #[arg(
         long,
         env = "MIN_SALE_VALUE_IN_WEI",
@@ -454,6 +459,15 @@ pub struct EconomyConfig {
     #[arg(long, env = "MAX_GAS_LIMIT", default_value_t = 1_500_000)]
     pub max_gas_limit: u64,
 
+    /// Relay requests per client in one fixed window (`RATE_LIMIT_WINDOW_MS`),
+    /// shared by every relay mount of this process.
+    #[arg(long, env = "RATE_LIMIT_MAX_REQUESTS", default_value_t = DEFAULT_RELAY_MAX_REQUESTS)]
+    pub rate_limit_max_requests: NonZeroU32,
+
+    /// The relay's fixed per-client window, in milliseconds.
+    #[arg(long, env = "RATE_LIMIT_WINDOW_MS", default_value_t = DEFAULT_RELAY_WINDOW_MS)]
+    pub rate_limit_window_ms: NonZeroU64,
+
     /// The highest fee per gas, in wei, the direct relay signer signs: EIP-1559
     /// `max_fee_per_gas`, a legacy `gas_price`. Unset, no cap; required under CREDITS_TRIAL_MODE.
     #[arg(long, env = "RELAYER_MAX_FEE_PER_GAS_WEI")]
@@ -497,12 +511,9 @@ pub struct EconomyConfig {
     )]
     pub transactions_upstream_timeout_ms: u64,
 
-    /// Bearer of the money routes (broker, escrow, admin, payments verify); unset refuses them.
+    /// Bearer of the money routes (NAME custody, admin, payments verify); unset refuses them.
     #[arg(long, env = "CATALYRST_ECONOMY_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_economy_admin_token: Option<String>,
-
-    #[arg(long, env = "LANDILER_ESCROW_ADDRESS")]
-    pub landiler_escrow_address: Option<String>,
 
     #[arg(long, env = "NAMES_CHAIN_ID", default_value_t = 1)]
     pub names_chain_id: u64,
@@ -535,12 +546,12 @@ pub struct EconomyConfig {
     pub usd_pegged_slippage_bps: u64,
 }
 
-/// The shop: credits (Stripe, hCaptcha, the checkout worker, the authorize signer), the
+/// The shop: credits (Stripe, hCaptcha, the maintenance tick, the authorize signer), the
 /// shop-server fold and the CreditUsed index.
 #[derive(Args, Clone, Debug)]
 pub struct ShopConfig {
     // credits (the old catalyrst-credits): the operator bearer, Stripe,
-    // hCaptcha, the checkout worker and the on-chain authorize signer.
+    // hCaptcha, the maintenance tick and the on-chain authorize signer.
     /// The credits operator bearer (or `_FILE`); unset refuses the admin routes.
     #[arg(long, env = "CATALYRST_CREDITS_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_credits_admin_token: Option<String>,
@@ -634,27 +645,16 @@ pub struct ShopConfig {
     #[arg(long, env = "CREDITS_DAILY_SUMMARY_HOUR_UTC", default_value_t = 9)]
     pub credits_daily_summary_hour_utc: u32,
 
-    /// primary (the legacy secondary | auto run as primary: credits pay for
-    /// CollectionStore mints only, SHOP.md).
+    /// The charge basis the credits quote prices: primary (the legacy
+    /// secondary | auto run as primary: credits pay for CollectionStore mints
+    /// only, SHOP.md).
     #[arg(long, env = "CHECKOUT_FULFILLMENT_MODE", default_value = "primary")]
     pub checkout_fulfillment_mode: String,
 
-    /// POST /checkout requires the EIP-712 purchase intent.
-    #[arg(long, env = "CREDITS_REQUIRE_PURCHASE_INTENT", default_value_t = true, action = clap::ArgAction::Set)]
-    pub credits_require_purchase_intent: bool,
-
+    /// The interval of the credits maintenance tick (authorization expiry, captcha cleanup) and
+    /// of the settlement job.
     #[arg(long, env = "CHECKOUT_WORKER_INTERVAL_SECS", default_value_t = 30)]
     pub checkout_worker_interval_secs: u64,
-
-    #[arg(long, env = "CHECKOUT_MAX_ATTEMPTS", default_value_t = 5)]
-    pub checkout_max_attempts: i32,
-
-    #[arg(long, env = "ESCROW_LOCK_DAYS", default_value_t = 15)]
-    pub escrow_lock_days: i32,
-
-    /// Deliver checkouts off-chain without the economy broker (development).
-    #[arg(long, env = "CREDITS_MOCK_FULFILLMENT", default_value_t = false, action = clap::ArgAction::Set)]
-    pub credits_mock_fulfillment: bool,
 
     /// The mock card purchase and top-up routes (development).
     #[arg(long, env = "CREDITS_MOCK_CARD", default_value_t = false, action = clap::ArgAction::Set)]
@@ -910,7 +910,6 @@ mod tests {
         assert_eq!(c.economy.transactions_upstream_timeout_ms, 30_000);
         assert!(
             c.economy.catalyrst_economy_admin_token.is_none()
-                && c.economy.landiler_escrow_address.is_none()
                 && c.economy.names_max_price_wei.is_none()
         );
         assert_eq!(
@@ -942,10 +941,13 @@ mod tests {
             !c.marketplace.marketplace_nft_index_enabled
                 && !c.marketplace.marketplace_trade_events_index_enabled
                 && !c.marketplace.marketplace_sales_index_enabled
-                && !c.marketplace.marketplace_committee_index_enabled
                 && !c.marketplace.marketplace_third_party_registry_index_enabled
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
+        );
+        assert!(
+            c.marketplace.marketplace_committee_index_enabled,
+            "the committee index is on unless turned off: the builder reads the curation committee from it alone"
         );
         assert_eq!(
             (
@@ -974,7 +976,7 @@ mod tests {
                 c.marketplace.marketplace_index_chain_id_ethereum,
                 c.marketplace.marketplace_index_chain_id_matic
             ),
-            (1, 137)
+            (None, None)
         );
         assert_eq!(
             (
@@ -1046,20 +1048,8 @@ mod tests {
             c.shop.checkout_fulfillment_mode,
             crate::config::DEFAULT_CHECKOUT_FULFILLMENT_MODE
         );
-        assert!(
-            c.shop.credits_require_purchase_intent
-                && !c.shop.credits_mock_fulfillment
-                && !c.shop.credits_mock_card
-                && !c.shop.credits_onchain_authorize_enabled
-        );
-        assert_eq!(
-            (
-                c.shop.checkout_worker_interval_secs,
-                c.shop.checkout_max_attempts,
-                c.shop.escrow_lock_days
-            ),
-            (30, 5, 15)
-        );
+        assert!(!c.shop.credits_mock_card && !c.shop.credits_onchain_authorize_enabled);
+        assert_eq!(c.shop.checkout_worker_interval_secs, 30);
         assert!(c.shop.credits_signer_key.is_none() && c.shop.credits_manager_contract.is_none());
         assert!(
             c.shop.credits_checkout_success_url.is_empty()
