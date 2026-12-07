@@ -29,13 +29,16 @@ export type EventCardCreator = {
 /** A start time already formatted for the viewer, and its machine-readable instant. */
 export type EventCardTime = { label: string; dateTime?: string }
 
-export type EventCardProps = {
-  /**
-   * `small` is the design system's `size=small` card (an Upcoming row, the phone's day list): the text
-   * on the left, a square cover on the right. `day` is its `size=large` card (a day column): a 16:9
-   * cover above, left out when there is no image and the event is not live.
-   */
-  variant?: 'small' | 'day'
+type EventCardPresentation =
+  | { variant?: 'small' | 'day'; appearance?: never }
+  | {
+      variant: 'day'
+      /** Use the Live Now surface without claiming that the card is an active event. */
+      appearance: 'live'
+      live?: false
+    }
+
+export type EventCardProps = EventCardPresentation & {
   title: string
   /** The event's page. The whole card is the title link's target. */
   href: string
@@ -97,6 +100,7 @@ function Anchor(props: EventCardLinkProps) {
  */
 export function EventCard({
   variant = 'small',
+  appearance,
   title,
   href,
   onOpen,
@@ -191,12 +195,13 @@ export function EventCard({
       </article>
     )
   const showMedia = Boolean(image) || hasBadges
+  const liveAppearance = live || appearance === 'live'
   return (
     <article
       className={[
         styles.card,
         styles[variant],
-        live ? styles.isLive : undefined,
+        liveAppearance ? styles.isLive : undefined,
         hasActions ? styles.hasActions : undefined
       ]
         .filter(Boolean)
@@ -243,9 +248,9 @@ export function EventCard({
         ) : null}
         {status}
       </div>
-      {live || hasActions ? (
+      {liveAppearance || hasActions ? (
         <span className={styles.decor} aria-hidden="true">
-          {live ? <GeneralLive size={80} /> : <GeneralReminderOn size={80} />}
+          {liveAppearance ? <GeneralLive size={80} /> : <GeneralReminderOn size={80} />}
         </span>
       ) : null}
     </article>

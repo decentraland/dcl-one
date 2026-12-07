@@ -53,14 +53,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   glows without its prop.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
-  and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
-  why. The "Allow overriding scene controls" setting (off by default) unlocks it: the scene's
+  and show once no scene sets the time. The minimap's Night/Day controls are locked
+  meanwhile. The "Allow overriding scene controls" setting (off by default) unlocks it: the scene's
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
-  when the scene changes it) or when the clock runs again, the menu's Auto included. No
+  when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
   override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
   time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
-  that the menu and a scene that shows the time of day read one source. Two exceptions.
+  that the minimap and a scene that shows the time of day read one source. Two exceptions.
   `/time --force` beats a
   scene's time whatever the setting, until the next `/time` that sets a time or a speed: the
   scene editor lights a stopped scene with it. A portable's time comes after the scene's, wins
@@ -1735,6 +1735,31 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
   and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
   (`MaxExternalVelocity`).
+- **The glider's opening and closing sounds go out with the avatar's animation.** The movement
+  scene (`movement-scene/src/sounds.ts`) lists them in `MovementAnimation.sounds`, the
+  route the footsteps, jump and landing sounds take, so they play on the avatar's audio with the
+  clips that open and close the glider, and other clients that play the animation hear them too.
+  unity-explorer plays them for the local player only. The idle and moving loops are the scene's
+  own audio sources, kept on the player around the glider: they fade with distance and pan with
+  the camera, as the one-shots at the avatar do. unity-explorer plays them at the glider of every
+  avatar on the avatar mixer; here they play for the local player only, on purpose: other players
+  hear the opening and closing sounds, and their gliders need no loops.
+  - The loops follow the Scene volume and the one-shots the Avatar volume; unity-explorer puts all
+    four on the avatar mixer. The loops' level changes every tick, and an emitter on the Avatar bus
+    plays at the Avatar volume whatever its own volume, so the loops stay scene audio sources.
+  - The loops' level follows the player's published horizontal velocity, scene pushes included;
+    unity-explorer takes the character's own move (`MoveVelocity`), without external velocity. A
+    scene's impulse or force (a wind area, say) that carries a hovering glider at 6 m/s along a
+    world axis raises the moving loop to full volume here.
+  - The loops' level is the larger of that velocity's two horizontal axes divided by 6 m/s, not the
+    speed, as unity-explorer computes it, so the mix depends on the heading: at the glide's default
+    top speed of 6 m/s along a world axis the moving loop plays alone, and on a diagonal it falls to
+    about 0.71 with the idle loop at 0.29. It is kept on purpose, to sound as unity-explorer does.
+  - unity-explorer silences the glider while an avatar modifier area hides the avatar, and on a
+    player it hides as blocked or banned (`HiddenPlayerComponent`). Here the loops and the
+    one-shots keep playing under an area: the movement scene can't tell that an area hides the
+    avatar. Blocking and banning don't reach the loops either way: they play for the local player
+    only, whom neither hides.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
@@ -1991,6 +2016,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   conversation rail is on screen for as long as the chat is open, with Nearby's tab on it even
   when there is no other conversation, so the chat's controls stay reachable without first
   waking the panel. Only the title bar and its navigation wait for hover or focus.
+- **The sidebar keeps two controls unity-explorer lacks, and differs from it in three details.**
+  The rail's Scene permissions button and the "..." menu's Debug row stay: they reach what
+  unity-explorer has no rail entry for. System's Mouse / Key Controls row draws no key, since the
+  engine binds no action to it, and opens Settings on its Controls tab, where the key bindings
+  are, in place of a controls panel. The AUDIO panel's In-World Music & SFX slider sets the
+  engine's Scene and Streaming volumes together, UI SFX its System volume and Avatar & Emotes
+  SFX its Avatar volume, which are the engine's names for unity-explorer's mixer groups. The
+  minimap's online count is the engine's list of players nearby, without the player, where
+  unity-explorer counts the remote participants of its island and scene rooms.
 - **Places is one grid.** The page has no separate Live Now or Featured sections: every
   destination appears once, in the order of the chosen sort, and a featured place carries a
   ribbon on its card. The layout is the Unity client's, so a place is found the same way in
@@ -2001,14 +2035,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   from the bindings relay, not engine settings, so they get a card of their own below the
   Controls rows instead of a tab, and the Controls tab is there even when the engine sends no
   Controls category.
-- **The rail's order is fixed.** From the top: Sidebar settings, Me, Map, Discover, Shop, System,
-  Notifications; Scene permissions, Skybox, Volume, Emotes, Friends, Camera, Nearby Voice, Chat.
-  Me, Discover and System open a panel of rows beside the rail: Me has Backpack, Profile
-  and Badges, then Sign Out (a sign-in on the web, a guest's included) and Exit (where the page can
-  close); Discover has Events, Places and Communities; System has Settings, Create, Report Bug
-  and the help links. Shop opens its panel where the Shop runs in world, and the web Shop in
-  a new tab elsewhere. Volume opens a panel of controls; Camera opens the rows Take A Shot and
-  Gallery.
+- **The rail's order is fixed.** From the top: Sidebar settings, Me, Backpack, Map, Discover,
+  Shop, System, Notifications; Scene permissions, Volume, Emotes, Friends, Camera, Nearby Voice,
+  Chat, as unity-explorer's after its Backpack button (unity-explorer #10750). Me, Discover and
+  System open a panel of rows beside the rail: Me has Profile and Badges, then Sign Out (a
+  sign-in on the web, a guest's included) and Exit (where the page can close); Discover has
+  Events, Places and Communities, Events and Communities with their counts; System has Settings,
+  Mouse / Key Controls, Create, Report Bug and the help links. Shop opens its panel where the
+  Shop runs in world, and the web Shop in a new tab elsewhere. Volume opens the AUDIO panel's
+  four sliders; Camera opens the rows Take A Shot and Gallery. The Night/Day controls are in the
+  minimap's footer, as unity-explorer's.
   The end-to-end suite reads these buttons by name
   (`apps/bevy-explorer/e2e/specs/navbar.test.ts`).
 - **A guest signs out as unity-explorer's does.** Sign Out ends a guest's session and keeps the

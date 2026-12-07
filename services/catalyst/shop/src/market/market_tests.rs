@@ -4505,10 +4505,6 @@ struct GridRun {
 
 /// Every request of `requests` answers on one snapshot as the per-item
 /// lateral does, for the items `served` admits at MANA's USD `rate`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the requests, the clock and floor, the legs, the served items and rate, the phase"
-)]
 async fn assert_grid_reads_its_winners(
     pool: &PgPool,
     requests: &[String],
