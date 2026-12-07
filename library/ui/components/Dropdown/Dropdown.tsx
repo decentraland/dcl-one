@@ -36,8 +36,10 @@ type DropdownCommon<T extends string> = Omit<
   /**
    * `light` (the default) is the Figma Dropdown. `dark` is not in Figma: a translucent black field and a
    * raised dark list that marks the chosen option with a ruby fill, as the Places filters draw it.
+   * `semiTransparent` is Figma's dropdown-trigger (theme Semi-transparent) as the Shop's results bar draws it: a
+   * 48px field of White 5% in a 2px White 40 border with a 24px chevron, over the dark variant's list.
    */
-  variant?: 'light' | 'dark'
+  variant?: 'light' | 'dark' | 'semiTransparent'
 }
 
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
@@ -347,6 +349,10 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         {variant === 'dark' ? (
           <svg className={styles.caret} viewBox="0 0 10 5" aria-hidden="true" focusable="false">
             <path d="M0 0h10L5 5z" />
+          </svg>
+        ) : variant === 'semiTransparent' ? (
+          <svg className={styles.chevron} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M6.16393 9.97507L7.03825 9.15396C7.25683 8.94868 7.60656 8.94868 7.82514 9.15396L11.6066 12.7053C11.8251 12.9106 12.1749 12.9106 12.3934 12.7053L16.1749 9.17449C16.3934 8.96921 16.7432 8.96921 16.9617 9.17449L17.8361 9.9956C18.0546 10.2009 18.0546 10.5293 17.8361 10.7346L12.3934 15.846C12.1749 16.0513 11.8251 16.0513 11.6066 15.846L6.16393 10.7346C5.94536 10.5293 5.94536 10.2009 6.16393 9.97507Z" />
           </svg>
         ) : (
           <svg className={styles.arrow} viewBox="0 0 12 6" aria-hidden="true" focusable="false">

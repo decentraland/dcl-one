@@ -113,6 +113,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
           onOpenFilters={() => setFiltersOpen(true)}
           chips={chips}
           onClearChips={() => update({ search: "", minPrice: "", maxPrice: "" })}
+          controls="semiTransparent"
           search={
             <form
               role="search"
@@ -131,7 +132,7 @@ export default function NamesBrowse({ client }: { client?: ShopClient }) {
                   setDraft("");
                   if (query.search) update({ search: "" });
                 }}
-                leading={<GeneralSearch size={24} />}
+                leading={<GeneralSearch size={30} />}
                 inputClassName="shop-names-browse__search-input"
               />
             </form>
