@@ -322,31 +322,35 @@ pub async fn cancel_order(
         .get_order_with_session(&order_id, signer.as_str())
         .await?
         .ok_or_else(|| ApiError::not_found(ORDER_NOT_FOUND))?;
-    if order.status == "pending" {
-        if let (Some(stripe), Some(session)) = (state.stripe.as_ref(), session.as_deref()) {
-            let key = format!("expire:{session}");
-            match stripe.expire_checkout_session(session, &key).await? {
-                Some(s) if s.is_paid() => {
-                    tracing::info!(order_id = %order_id, "cancel found a paid session; leaving the order to the webhook");
-                    return Ok(Json(
-                        order_status_out(&state, &order_id, signer.as_str()).await?,
-                    ));
-                }
-                _ => {}
-            }
-        }
+    if order.status == "pending"
+        && let (Some(stripe), Some(session)) = (state.stripe.as_ref(), session.as_deref())
+        && let Some(s) = expire_or_retrieve(stripe, session).await?
+        && s.is_expired_unpaid()
+    {
         state
             .credits
-            .mark_order_status_by_session(
-                session.as_deref().unwrap_or(""),
-                "abandoned",
-                Some("cancelled by the buyer"),
-            )
+            .mark_order_status_by_session(session, "abandoned", Some("cancelled by the buyer"))
             .await?;
     }
+
     Ok(Json(
         order_status_out(&state, &order_id, signer.as_str()).await?,
     ))
+}
+
+/// A rejected or failed expiry request supplies no evidence that the checkout
+/// cannot charge. Read its current state before deciding whether to retire it.
+async fn expire_or_retrieve(
+    stripe: &crate::credits::stripe::StripeClient,
+    session: &str,
+) -> Result<Option<crate::credits::orders::SessionState>, ApiError> {
+    match stripe
+        .expire_checkout_session(session, &format!("expire:{session}"))
+        .await
+    {
+        Ok(Some(state)) => Ok(Some(state)),
+        Ok(None) | Err(_) => stripe.retrieve_checkout_session(session).await,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -407,7 +411,7 @@ async fn resume(
     match stripe.retrieve_checkout_session(session).await? {
         Some(s) if s.is_payable() => Ok(Resume::Url(s.url.unwrap_or_default())),
         Some(s) if s.is_paid() => Ok(Resume::Paid("processing")),
-        _ => {
+        Some(s) if s.is_expired_unpaid() => {
             state
                 .credits
                 .mark_order_status_by_session(
@@ -418,6 +422,9 @@ async fn resume(
                 .await?;
             Ok(Resume::NoLongerPayable("abandoned"))
         }
+        _ => Err(ApiError::bad_gateway(
+            "unable to confirm checkout session state",
+        )),
     }
 }
 
@@ -427,8 +434,8 @@ async fn resume(
 /// first, as `cancel` does: leaving the hosted page through its cancel link
 /// ends that checkout, whoever follows the link (the order id is 128-bit
 /// random). The session is then read back (also when the expire fails), and
-/// the order retired only when Stripe says it is not paid and no longer
-/// open (Stripe leaves a paid or already closed session as it is). An order
+/// the order retired only when Stripe explicitly reports it expired and unpaid.
+/// A complete session may still be processing its payment. An order
 /// that is no longer pending costs no Stripe call. The buyer is then sent
 /// to the cancel page of the surface that opened the checkout with
 /// `order=<id>&canceled=1`, as credits-server sends it; an unknown order to
@@ -455,20 +462,8 @@ pub async fn cancel_return(
         && let Some(order) = order.as_ref()
         && order.status == "pending"
         && let Some(session) = order.session.as_deref()
-        && let Some(s) = match stripe
-            .expire_checkout_session(session, &format!("expire:{session}"))
-            .await
-        {
-            Ok(Some(s)) => Some(s),
-            // Already closed (400/404), or the expire failed: Stripe's current state decides.
-            Ok(None) | Err(_) => stripe
-                .retrieve_checkout_session(session)
-                .await
-                .ok()
-                .flatten(),
-        }
-        && !s.is_paid()
-        && !s.is_payable()
+        && let Some(s) = expire_or_retrieve(stripe, session).await.ok().flatten()
+        && s.is_expired_unpaid()
     {
         let _ = state
             .credits

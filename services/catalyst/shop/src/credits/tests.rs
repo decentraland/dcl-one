@@ -13277,6 +13277,203 @@ mod card_admission_tests {
     }
 
     #[tokio::test]
+    async fn card_cancellation_requires_confirmed_expiry_before_releasing_allowance() {
+        let Some(db) = crate::db::scratch::OwnedDatabase::new(
+            "card_cancel_proof",
+            crate::db::scratch::Schema::Full,
+            5,
+        )
+        .await
+        else {
+            return;
+        };
+        for route in ["cancel", "cancel-return", "resume"] {
+            for (case, expiry_status, session_state, retires) in [
+                (
+                    "processing",
+                    StatusCode::BAD_REQUEST,
+                    json!({"status":"complete","payment_status":"unpaid","payment_intent":"pi_processing"}),
+                    false,
+                ),
+                (
+                    "expiry_error",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"status":"complete","payment_status":"unpaid"}),
+                    false,
+                ),
+                (
+                    "missing_expiry",
+                    StatusCode::NOT_FOUND,
+                    json!({"status":"complete","payment_status":"unpaid"}),
+                    false,
+                ),
+                (
+                    "open_without_url",
+                    StatusCode::BAD_REQUEST,
+                    json!({"status":"open","payment_status":"unpaid"}),
+                    false,
+                ),
+                ("unknown", StatusCode::BAD_REQUEST, json!({}), false),
+                (
+                    "paid",
+                    StatusCode::BAD_REQUEST,
+                    json!({"status":"complete","payment_status":"paid"}),
+                    false,
+                ),
+                ("no_provider", StatusCode::BAD_REQUEST, json!({}), false),
+                (
+                    "expired",
+                    StatusCode::BAD_REQUEST,
+                    json!({"status":"expired","payment_status":"unpaid"}),
+                    true,
+                ),
+                (
+                    "fresh_expiry",
+                    StatusCode::OK,
+                    json!({"status":"expired","payment_status":"unpaid"}),
+                    true,
+                ),
+            ] {
+                let key = unique("cancel_proof");
+                let session = unique("cs_cancel_proof");
+                let mut session_state = session_state;
+                if case == "processing" {
+                    session_state["payment_intent"] = json!(format!("pi_{session}"));
+                }
+                let mut state = webhook_state(&db.pool);
+                let (url, expired, read) = stub_stripe(expiry_status, session_state).await;
+                Arc::get_mut(&mut state).unwrap().stripe = (case != "no_provider").then(|| {
+                    super::super::stripe::StripeClient::new(
+                        "test".into(),
+                        url,
+                        Outbound::for_tests(),
+                    )
+                });
+                let api = card_app(state.clone());
+                let wallet = scratch_wallet();
+                let r = reserve(
+                    &state.credits,
+                    &wallet.address,
+                    3000,
+                    &key,
+                    true,
+                    None,
+                    &settings(),
+                )
+                .await
+                .unwrap();
+                state
+                    .credits
+                    .attach_card_provider(r.id, &session, true)
+                    .await
+                    .unwrap();
+                assert!(
+                    session_order_row(&db.pool, &session).await.2.is_none(),
+                    "completion webhook has not arrived"
+                );
+                for attempt in 0..2 {
+                    let path = format!("/credits/credits/orders/{key}/{route}");
+                    if route == "cancel-return" {
+                        let out = api
+                            .clone()
+                            .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
+                            .await
+                            .unwrap();
+                        assert!(out.status().is_success() || out.status().is_redirection());
+                    } else {
+                        let (status, _) = call(&api, &wallet, "post", &path, &[], None).await;
+                        if route == "cancel" {
+                            assert_eq!(status, StatusCode::OK, "{case}");
+                        }
+                    }
+                    assert_eq!(
+                        session_order_row(&db.pool, &session).await.0,
+                        if retires { "abandoned" } else { "pending" },
+                        "{route} {case} attempt={attempt}"
+                    );
+                    if !retires {
+                        assert!(
+                            matches!(
+                                reserve(
+                                    &state.credits,
+                                    &wallet.address,
+                                    1,
+                                    &unique("excess_cancel"),
+                                    true,
+                                    None,
+                                    &settings()
+                                )
+                                .await,
+                                Err(ApiError::NewAccountCardLimit { remaining: 0, .. })
+                            ),
+                            "{route} {case}"
+                        );
+                    }
+                }
+                if retires {
+                    assert_eq!(
+                        read.load(Ordering::SeqCst),
+                        usize::from(route == "resume" || case == "expired")
+                    );
+                    assert_eq!(
+                        expired.load(Ordering::SeqCst),
+                        usize::from(route != "resume")
+                    );
+                    assert!(
+                        reserve(
+                            &state.credits,
+                            &wallet.address,
+                            3000,
+                            &unique("after_confirmed_expiry"),
+                            true,
+                            None,
+                            &settings()
+                        )
+                        .await
+                        .is_ok()
+                    );
+                } else {
+                    if case == "no_provider" {
+                        assert_eq!(
+                            (expired.load(Ordering::SeqCst), read.load(Ordering::SeqCst)),
+                            (0, 0)
+                        );
+                    } else if route == "cancel" {
+                        assert_eq!(
+                            read.load(Ordering::SeqCst),
+                            2,
+                            "inconclusive expiry must read back"
+                        );
+                    }
+                    let paid = session_event(
+                        &unique("evt_cancel_paid"),
+                        "checkout.session.async_payment_succeeded",
+                        &session,
+                        Some("paid"),
+                        3000,
+                        "usd",
+                    );
+                    for _ in 0..2 {
+                        assert_eq!(deliver(&api, &paid).await.0, StatusCode::OK);
+                    }
+                    let another = session_event(
+                        &unique("evt_cancel_paid_again"),
+                        "checkout.session.async_payment_succeeded",
+                        &session,
+                        Some("paid"),
+                        3000,
+                        "usd",
+                    );
+                    assert_eq!(deliver(&api, &another).await.0, StatusCode::OK);
+                    assert_eq!(available(&db.pool, &wallet.address).await, "100");
+                    assert_eq!(purchase_grants(&db.pool, &wallet.address).await, 1);
+                }
+            }
+        }
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn card_verified_legacy_wins_clear_only_the_matching_imported_identity() {
         let Some(db) = crate::db::scratch::OwnedDatabase::new(
             "card_legacy_win",

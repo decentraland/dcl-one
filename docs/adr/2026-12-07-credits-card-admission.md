@@ -22,6 +22,10 @@ uncertain outcomes retain it so a possibly chargeable payment stays counted.
 All pending payments consume both spending windows regardless of age, including
 hosted payments whose completion has not arrived. Retirement requires a confirmed
 terminal provider outcome; elapsed checkout time supplies no such proof.
+Cancellation and resume retire a hosted checkout only when Stripe explicitly
+reports it expired and unpaid. An inconclusive expiry response is followed by a
+session read; absent provider configuration or an unknown state retains the
+reservation, including a completed session awaiting delayed settlement.
 
 Account age uses the earliest available canonical peer first-profile deployment,
 the recorded first credits enrollment or first settled card payment time.

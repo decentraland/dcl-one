@@ -4795,8 +4795,14 @@ Checkout reservation is identifiable before its session exists. Existing rows
 with no discriminator infer it from their session id. Pending payments count in
 both windows until a provider-confirmed terminal outcome; age alone never
 abandons an order or releases spending. A settled row replaces its own pending
-reservation. The defaults are 3000 and
-10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
+reservation. Cancellation and resume require Stripe's explicit `expired` and
+`unpaid` session state before retirement. Cancellation reads the session after
+an inconclusive expiry response. Missing provider configuration, failed reads
+and unknown session states retain the reservation. All provider calls finish
+outside database transactions, and the existing guarded update preserves a
+concurrent settlement or recorded processing intent.
+
+The defaults are 3000 and 10000 cents (`NEW_ACCOUNT_CARD_DAILY_LIMIT_USD_CENTS` and
 `NEW_ACCOUNT_CARD_WEEKLY_LIMIT_USD_CENTS`); zero age days disables the cap.
 New-account non-USD purchases refuse because no USD conversion is authoritative.
 The 403 refusal carries `NEW_ACCOUNT_CARD_LIMIT`, both limits and the smaller

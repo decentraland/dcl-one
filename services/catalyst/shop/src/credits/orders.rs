@@ -55,6 +55,10 @@ impl SessionState {
         self.status == "open" && self.url.is_some()
     }
 
+    pub fn is_expired_unpaid(&self) -> bool {
+        self.status == "expired" && self.payment_status == "unpaid"
+    }
+
     pub fn is_paid(&self) -> bool {
         self.status == "complete" || self.payment_status == "paid"
     }
