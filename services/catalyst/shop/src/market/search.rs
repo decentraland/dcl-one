@@ -180,6 +180,9 @@ pub struct CreatorProfile {
     pub claimed: bool,
 }
 
+/// The bounded seek of a page's profiles ([`ranked_profiles`]).
+const RANKED_PROFILES_SQL: &str = include_str!("ranked_profiles.sql");
+
 /// How long a page's profile seek waits for its page ([`ranked_profiles`]).
 const DIRECTORY_WAIT: Duration = Duration::from_millis(500);
 /// How old a kept directory a page still serves when its profile seek fails.
@@ -527,7 +530,7 @@ async fn seek_ranked_page(
             let (sources, stamp) = catalogue::profile_preflight(&state, &mut tx, deadline).await?;
             anyhow::ensure!(sources == key.0, SourcesChanged);
             catalogue::limit_statement_to(&mut tx, deadline).await?;
-            let rows = sqlx::query_as(include_str!("ranked_profiles.sql"))
+            let rows = sqlx::query_as(RANKED_PROFILES_SQL)
                 .bind(&key.1)
                 .fetch_all(&mut *tx)
                 .await?;
@@ -1386,7 +1389,7 @@ mod tests {
             "{entry:?}"
         );
         let page_addresses = [creator.clone(), contract.clone()];
-        let page = sqlx::query(include_str!("ranked_profiles.sql"))
+        let page = sqlx::query(RANKED_PROFILES_SQL)
             .bind(&page_addresses[..])
             .fetch_all(&pool)
             .await
@@ -1435,7 +1438,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let withdrawn = sqlx::query(include_str!("ranked_profiles.sql"))
+        let withdrawn = sqlx::query(RANKED_PROFILES_SQL)
             .bind(std::slice::from_ref(&creator))
             .fetch_all(&pool)
             .await

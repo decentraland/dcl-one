@@ -8483,16 +8483,26 @@ every response.
 
 The top-creators rail enriches up to 60 ranked addresses. With no fresh
 directory it seeks active profile pointers, approved items through
-`items_creator_lower_idx`, and the profile NAME through `nft_ens_label_idx`.
-Waiting for the node's
-single profile reader, catalogue admission, profile SQL and transaction
-cleanup share a 500 ms budget. Callers waiting for the same page can use it
-as soon as it is ready. A node keeps successful raw rows for two seconds
-across up to 64 source-and-page keys and checks the denylist for each response.
-A stalled database exchange discards its connection and allows an immediate
-retry. For a 30-address page with 28 profiles, the owner-driven query used
-65,285 shared buffers in 2,753 ms. The label seek with the approval check
-used 875 buffers in 115 ms on first measurement and 848 in 6.8 ms on repeat.
+`items_creator_lower_idx`, and whether the creator holds its profile name's
+NAME, probed by owner on `nft_named_owner_idx` (the directory's own claim
+probe). Waiting for the node's single profile reader, catalogue admission,
+profile SQL and transaction cleanup share a 500 ms budget. Callers waiting for
+the same page can use it as soon as it is ready. A node keeps successful raw
+rows for two seconds across up to 64 source-and-page keys and checks the
+denylist for each response. A stalled database exchange discards its
+connection and allows an immediate retry.
+
+**Why the NAME is probed by owner.** Before `nft_named_owner_idx`, an owner
+probe read every NFT the creator holds: 65,285 shared buffers in 2,753 ms for a
+30-address page with 28 profiles. So the seek looked the label up, lowercased,
+through `nft_ens_label_idx` (875 buffers in 115 ms first, 848 in 6.8 ms on
+repeat). Once `nft_named_owner_idx` was valid, the planner gave that correlated
+label comparison its default estimate and passed over the whole NAME index once
+per creator instead, so every seek missed its 500 ms. That index holds NAMEs
+only, so the probe by owner reads just the creator's NAMEs. A plan that passes
+over it once per creator fails
+`a_page_seek_reads_the_name_index_at_most_once`. Until the index is built (its
+concurrent build, once), the owner probe falls back to the creator's NFTs.
 
 The NFT and Polygon sales walks take their collection addresses from the
 chain-bound rows in `shop.collections`. On a network the index owns, the

@@ -254,6 +254,10 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
         ("Spaced", false)
     );
     assert!(seek[HOARDER].claimed && seek[HOARDER].face.is_some());
+    assert!(
+        !seek[CASED].claimed,
+        "a NAME spelled in another case is not the profile name"
+    );
     // With the directory fresh, a page reads it.
     assert_eq!(
         ranked_profiles(&state, Caller::Unified, "mirror", &page).await,
@@ -289,5 +293,56 @@ async fn a_page_seek_names_its_creators_as_the_directory_does() {
             r#"catalyst_shop_ranked_profiles_total{caller="trending",answer="kept"} 1"#,
             r#"catalyst_shop_ranked_profiles_total{caller="trending",answer="none"} 1"#,
         ],
+    );
+}
+
+/// The entries `plan`'s nodes visit in `index`: rows returned plus rows its
+/// filter removed, over every loop.
+fn index_entries_visited(plan: &serde_json::Value, index: &str) -> f64 {
+    let own = if plan["Index Name"] == index {
+        let rows = plan["Actual Rows"].as_f64().unwrap_or(0.0)
+            + plan["Rows Removed by Filter"].as_f64().unwrap_or(0.0);
+        rows * plan["Actual Loops"].as_f64().unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    own + plan["Plans"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| index_entries_visited(p, index))
+        .sum::<f64>()
+}
+
+/// A page seek's claim probe reads `nft_named_owner_idx`, and the whole seek
+/// visits at most as many of its entries as the index holds: one probe per
+/// creator by owner, or a single pass, whichever the planner prefers. A
+/// probe by label, lowercased, passed over that whole index once per creator.
+#[tokio::test]
+async fn a_page_seek_reads_the_name_index_at_most_once() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    seed(&pool).await;
+    exec(&pool, "VACUUM (ANALYZE) shop.nft").await;
+    let names: f64 =
+        sqlx::query_scalar("SELECT count(*)::float8 FROM shop.nft WHERE ens_subdomain IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut page: Vec<String> = CREATORS.iter().map(|a| a.to_string()).collect();
+    page.sort();
+    let explained: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) {RANKED_PROFILES_SQL}"
+    )))
+    .bind(&page)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let plan = &explained[0]["Plan"];
+    let visited = index_entries_visited(plan, "nft_named_owner_idx");
+    assert!(
+        visited > 0.0 && visited <= names,
+        "{visited} entries of {names}: {explained:#}"
     );
 }
