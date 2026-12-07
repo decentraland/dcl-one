@@ -22,7 +22,7 @@ export function ConnectionModal({ open, onClose }: ConnectionModalProps) {
   const { checkNow, status } = useConnectionStatus();
   const [isChecking, setIsChecking] = useState(false);
   const [cooldown, setCooldown] = useState(0);
-  const cooldownIntervalRef = useRef<NodeJS.Timeout>();
+  const cooldownIntervalRef = useRef<NodeJS.Timeout>(undefined);
 
   const handleRetry = useCallback(async () => {
     if (isChecking || cooldown > 0) return;

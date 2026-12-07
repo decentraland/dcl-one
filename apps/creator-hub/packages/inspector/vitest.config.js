@@ -1,5 +1,8 @@
 import { resolve } from 'path';
+import { searchForWorkspaceRoot } from 'vite';
 import { defineConfig } from 'vitest/config';
+
+const UI_SRC = resolve(__dirname, '../../../../library/ui');
 
 export default defineConfig({
   assetsInclude: ['**/*.glb', '**/*.gltf'],
@@ -19,15 +22,34 @@ export default defineConfig({
     alias: [
       { find: '@', replacement: resolve(__dirname, './src') },
       { find: '@atoms', replacement: resolve(__dirname, '../creator-hub/renderer/src/atoms') },
-      // The inspector takes only the foundations from the `@dcl/one-ui` entry (see build.js).
+      {
+        find: '@dcl/one-ui/text-styles.module.css',
+        replacement: resolve(
+          __dirname,
+          '../../../../library/ui/foundations/typography/text-styles.module.css',
+        ),
+      },
+      {
+        find: '@dcl/one-ui/foundations.css',
+        replacement: resolve(UI_SRC, 'foundations/foundations.css'),
+      },
       {
         find: /^@dcl\/one-ui$/,
-        replacement: resolve(__dirname, '../../../../library/ui/foundations/index.ts'),
+        replacement: resolve(UI_SRC, 'index.ts'),
       },
-      { find: '@dcl/one-ui', replacement: resolve(__dirname, '../../../../library/ui') },
     ],
     // The atom and library sources sit outside this package and must use the React installed here.
     dedupe: ['react', 'react-dom'],
+  },
+  server: {
+    fs: {
+      allow: [
+        searchForWorkspaceRoot(__dirname),
+        UI_SRC,
+        resolve(UI_SRC, '../shop'),
+        resolve(UI_SRC, '../web-core'),
+      ],
+    },
   },
   optimizeDeps: {
     exclude: [

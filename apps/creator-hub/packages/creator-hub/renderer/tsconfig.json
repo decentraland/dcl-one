@@ -15,7 +15,7 @@
       "/@/*": ["./src/*"],
       "/shared/*": ["../shared/*"],
       "@shop/land/tiles": ["../../../../../library/shop/land/tiles"],
-      "@dcl/one-ui": ["../../../../../library/ui/apps/creatorHub.ts"]
+      "@dcl/one-ui": ["../../../../../library/ui/index.ts"]
     },
     "lib": ["ESNext", "dom", "dom.iterable"],
     "jsx": "react-jsx",

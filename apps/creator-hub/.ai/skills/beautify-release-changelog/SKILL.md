@@ -29,7 +29,7 @@ Apply this skill when the user:
 
 3. **If the release body is empty or has no PR list** — Build the list from dcl-one:
    - Take the range between dcl-one's release tags: `creator-hub@<this version>` and the highest `creator-hub@X.Y.Z` tag below it (`git tag -l 'creator-hub@*' --sort=-v:refname`). The release was built from the tagged commit, not from the commit at `published_at`, and a dropped pre-release still has its tag.
-   - List the PRs: `git -C <dcl-one checkout> log creator-hub@<prev>..creator-hub@<this> --format='%h %s' -- apps/creator-hub library/ui/apps/creatorHub.ts library/ui/components/ParcelAtlas library/ui/components/Tooltip library/ui/package.json library/shop library/web-core` (run `git fetch origin --tags` first). Keep this path list in sync with `change_path` in `.github/workflows/creator-hub-desktop.yml`.
+   - Read the desktop workflow at the release tag with `git show creator-hub@<this>:.github/workflows/creator-hub-desktop.yml` after fetching the tags. List the PRs with `git log creator-hub@<prev>..creator-hub@<this> --format='%h %s' -- <paths>`, passing each path from the workflow's desktop version job's `change_path` as a separate argument. This uses the release inputs for that version even if the workflow's path list has since changed.
    - Fetch each PR from `https://api.github.com/repos/decentraland/dcl-one/pulls/<number>`. A PR belongs to the release only if its merge commit is in the tag range above. A PR merged after the tag goes in the next release, even when the user calls it a fix for this one.
 
 No token is required for reading. Fetching from GitHub uses curl; listing dcl-one PRs uses `git`.

@@ -1689,6 +1689,10 @@
           "kind": "regular"
         },
         {
+          "name": "vite-assets.ts",
+          "kind": "regular"
+        },
+        {
           "name": "vitest.config.ts",
           "kind": "regular"
         }
@@ -1697,10 +1701,6 @@
     {
       "path": "library/ui/apps",
       "entries": [
-        {
-          "name": "creatorHub.ts",
-          "kind": "regular"
-        },
         {
           "name": "hud",
           "kind": "directory"
@@ -12112,6 +12112,10 @@
       "sha256": "15597d3b37fc19ffc4376a874ed693a3d86c0370415a7a994a7281fffa2b2124"
     },
     {
+      "path": "library/ui/vite-assets.ts",
+      "sha256": "b3f74fa962625df2ab80ba6b784774019a35b5a80206a1695c0800052682f6bb"
+    },
+    {
       "path": "library/web-core/tsconfig.json",
       "sha256": "17d16cafc1011234e498ddb138e1e8e597440ee2e4e324fa969d5ee6a397cbdc"
     },
@@ -12821,7 +12825,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "sha256": "321f2e1534b1f400cd716782dc1f109ddda7969d0082e526a52b7ff80f6458e2"
+      "sha256": "b8ba546a5a64fb58b53b438bf737d9a9fd2c2c66c10f695fcf87a169df2cf2e1"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.shared.ts",
@@ -86583,6 +86587,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/vite-assets.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/web-core/flow-map/explorer.ts",
       "kind": "type"
     },
@@ -93800,6 +93809,11 @@
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/thumb-shadow.svg",
       "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/vite-assets.ts",
+      "kind": "test:runtime"
     }
   ]
 }
