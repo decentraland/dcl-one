@@ -79,9 +79,10 @@ fn trim_native_allocator() {
     let setting = std::env::var(SCENE_MALLOC_TRIM_SECS_ENV).ok();
     let interval = match malloc_trim_interval(setting.as_deref()) {
         Ok(interval) => interval,
-        Err(_) => {
+        Err(e) => {
+            let value = setting.as_deref().unwrap_or_default();
             bevy::log::warn!(
-                "{SCENE_MALLOC_TRIM_SECS_ENV} is not a whole number of seconds: {setting:?}; no trim"
+                "{SCENE_MALLOC_TRIM_SECS_ENV} is not a whole number of seconds: {value:?} ({e}); no trim"
             );
             None
         }
