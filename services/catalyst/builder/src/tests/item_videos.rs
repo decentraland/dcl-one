@@ -127,15 +127,18 @@ fn untouchable() -> (Body, Arc<AtomicU64>) {
     (Body::from_stream(stream), polled)
 }
 
-/// Waits until `ready` holds, failing the test after 30 seconds.
+/// Waits until `ready` holds, failing the test after 30 seconds of real
+/// time. It sets no timer, so it holds under a paused clock too, and never
+/// lets the runtime idle into moving it.
 async fn until(what: &str, ready: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while !ready() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{what} never happened"));
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{what} never happened"
+        );
+        tokio::task::yield_now().await;
+    }
 }
 
 struct Node {
@@ -1092,16 +1095,24 @@ async fn a_sender_that_stalls_is_cut_at_the_idle_bound_and_leaves_nothing() {
     );
     let video = mp4("stalled");
     let (_, item) = smart_wearable(&node, &video).await;
-    let (body, tx, pulled) = fed();
+    let (body, tx, _) = fed();
+    // The clock stops before the node sees a byte, so the idle bound runs
+    // from the instant it stopped at, however long the node takes to spool
+    // and count its first bytes: a spool file exists before the blocking
+    // open that made it hands it back, and a count taken after the test
+    // moved the clock would push the bound past the moves below.
+    tokio::time::pause();
     let uploading = tokio::spawn({
         let app = node.app.clone();
         async move { send_unbounded(&app, OWNER_KEY, &format!("/v1/items/{item}/videos"), body).await }
     });
     tx.send(Bytes::copy_from_slice(&video_form(&video)[..120]))
         .unwrap();
-    until("the upload's spool file", || spool_entries(&node) == 1).await;
-    pulled_to(&pulled, 120, || false).await;
-    tokio::time::pause();
+    until("the node counted the first bytes", || {
+        node.state.videos.places.receiving() == 1
+    })
+    .await;
+    assert_eq!(spool_entries(&node), 1);
     settle().await;
     tokio::time::advance(Duration::from_secs(29)).await;
     settle().await;
