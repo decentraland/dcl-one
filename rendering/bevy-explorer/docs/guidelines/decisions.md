@@ -1656,6 +1656,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
     (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
     0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
+  - No movement sound varies its pitch. unity-explorer plays each step, jump, landing and slide
+    sound up to 5 % higher or lower at random; `MovementAnimation.sounds` names only the file.
+- **The local player's slide sounds on Slide's four marks.** While a fall state plays Slide, the
+  movement scene (`movement-scene/src/sounds.ts`) plays one of the three slide sounds at random
+  on the clip's frames 0, 10, 20 and 30 (0, 1/6, 1/3 and 1/2 s of its 0.667 s loop), the times of
+  unity-explorer's slide events, with no least interval and off the ground. The marks count from
+  where the clip starts, as the steps' do: Slide takes over part way, from the fall loop's
+  normalized time, so its first sound is the next mark after that start, and the mark at frame 0
+  sounds as the clip loops. Kept difference: the sounds follow the one clip the fall state plays
+  (see "Sliding down a steep face plays one clip instead of weights" above), so they start once
+  the slide blend reaches 0.6 and stop below 0.4, where unity-explorer weighs Slide against the
+  fall loop.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1847,10 +1859,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one-shots keep playing under an area: the movement scene can't tell that an area hides the
     avatar. Blocking and banning don't reach the loops either way: they play for the local player
     only, whom neither hides.
-- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
-  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
-  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
-  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
+- **The glider's opening and closing sounds and the slide's play 8 dB under Unity's.** Every sound
+  a scene lists in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps
+  and landings; Unity plays the glider's and the slide's at 1.0. The engine knows a movement sound
+  only by its file, so it cannot tell a glider or slide sound from a step. This holds until the volume is a protocol field
   beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
   unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to

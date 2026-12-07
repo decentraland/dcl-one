@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs'
 import { test } from 'node:test'
 import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
-import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
-import { DT, model, Player } from './player'
+import { CHARACTER_ANIMATOR, LOCOMOTION, SLIDE } from '../src/character-animator'
+import { AvatarSounds, SLIDE_MARKS, sinceMarkCrossed } from '../src/sounds'
+import { DT, model, on, Player } from './player'
 
 const name = (src: string) => src.replace(/^.*\//, '')
 const frames = (n: number) => n / 60
@@ -21,10 +21,19 @@ const LIGHT = /^avatar_footstep_light0[1-4]\.wav$/
 const RUN = /^avatar_footstep_run0[1-8]\.wav$/
 const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 const DOUBLE_JUMP = 'avatar_double_jump.mp3'
+const SLIDE_SOUND = /^avatar_footstep_slide0[1-3]\.wav$/
 
 // `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
-// `start`: the playback time the tick published for its clip, when it started the clip part way.
-type Heard = { time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; start: number | undefined }
+// `clip`: the clip the tick published. `start`: the playback time it published for that clip, when it started the clip
+// part way.
+type Heard = {
+  time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; clip: string | undefined
+  start: number | undefined
+}
+const scrapes = (h: Heard) => h.sounds.filter((s) => SLIDE_SOUND.test(s))
+// Off the ground at `verticalSpeed` (m/s) on a face of 85 degrees: the slope slides the avatar down it.
+const sliding = (verticalSpeed: number) => model({ grounded: false, verticalSpeed, slope: on(85) })
+const SLIDE_LENGTH = CHARACTER_ANIMATOR.clips[SLIDE].length
 
 // The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
 // layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
@@ -41,25 +50,28 @@ class Scene {
     this.time += dt
     const tick = this.parameters.update(m, dt, this.played, dt)
     const pose = this.animator.update(tick.params, dt)
-    const src = pose.scene === 'locomotion' ? tick.locomotion.src : pose.clip
+    // the clip a fall state plays, its loop or the slide
+    const fall = pose.scene === 'fall' ? this.parameters.fallClip(pose.state, pose.entered, tick.params, this.played, dt) : undefined
+    const src = pose.scene === 'locomotion' ? tick.locomotion.src : fall?.src ?? pose.clip
     // the start the scene publishes for the clip, as index.ts does
     const start = src !== undefined && pose.entered && pose.seek !== undefined ? pose.seek * CHARACTER_ANIMATOR.clips[src].length
-      : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
+      : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : fall?.playbackTime
     // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick
     const sounds = this.sounds.update({
-      time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
+      time: this.time - dt, pose, locomotion: tick.locomotion, fall, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
       glideProp: m.glideProp,
     })
     this.heard.push({
-      time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
+      time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, clip: src,
+      start,
     })
     if (src === undefined) {
       this.played = undefined
       return
     }
     const clip = CHARACTER_ANIMATOR.clips[src]
-    const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : pose.speed
+    const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : (fall?.speed ?? 1) * pose.speed
     const from = start ?? (this.played?.src === src ? this.played.playbackTime : 0)
     const t = from + dt * speed
     this.played = { src, speed, playbackTime: clip.loop ? t % clip.length : Math.min(t, clip.length), duration: clip.length }
@@ -276,6 +288,102 @@ test('every sound the scene lists is a file of the scene', () => {
     for (const h of hold(gait, { walk: 1.5, jog: 8, run: 10 }[gait], 3)) for (const s of h.sounds) listed.add(s)
   }
   assert.ok(listed.size > 0)
+  const scene = new Scene()
+  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
+  for (let i = 0; i < 60; i++) scene.tick(sliding(-4))
+  for (const h of scene.heard) for (const s of h.sounds) listed.add(s)
+  assert.ok([...listed].some((s) => SLIDE_SOUND.test(s)), 'the slide sounds')
   for (const s of listed) assert.ok(existsSync(`assets/sounds/avatar/${s}`), `assets/sounds/avatar/${s}`)
   assert.ok(existsSync(`assets/sounds/avatar/${DOUBLE_JUMP}`))
+})
+
+// The slide's mark a heard tick's report is the first at or past: its index in SLIDE_MARKS, or -1 when it is none's.
+function slideMark(h: Heard): number {
+  const { playbackTime, speed } = h.played!
+  return SLIDE_MARKS.findIndex((m) => playbackTime >= m - 1e-6 && playbackTime < m + DT * speed - 1e-6)
+}
+
+test('the slide sounds on its four marks, at 0, 1/6, 1/3 and 1/2 s of its 0.667 s loop, four to every loop', () => {
+  assert.ok(Math.abs(SLIDE_LENGTH - 40 / 60) < 1e-9, `the slide is ${SLIDE_LENGTH} s`)
+  assert.deepEqual(SLIDE_MARKS.map((m) => Math.round(m * 60)), [0, 10, 20, 30])
+  // Down plays the slide over its fall loops, Long Fall's tree holds it
+  for (const [state, verticalSpeed, airTicks] of [['Down', -4, 30], ['Long Fall', -10, 60]] as const) {
+    const scene = new Scene()
+    for (let i = 0; i < 30; i++) scene.tick(model())
+    for (let i = 0; i < airTicks; i++) scene.tick(model({ grounded: false, verticalSpeed }))
+    scene.heard = []
+    for (let i = 0; i < 3 * 60; i++) scene.tick(sliding(verticalSpeed))
+    assert.equal(scene.animator.state, state)
+    const heard = scene.heard.filter((h) => scrapes(h).length > 0)
+    assert.ok(heard.every((h) => h.played?.src === SLIDE && scrapes(h).length === 1), `${state}: one sound a tick, as the slide plays`)
+    // each heard on the first report at or past its mark, the marks in turn
+    const hits = heard.map(slideMark)
+    assert.ok(hits.every((i) => i >= 0),
+      `${state}: heard at ${heard.map((h) => h.played!.playbackTime.toFixed(3))} s of the slide, marks ${SLIDE_MARKS}`)
+    assert.ok(hits.every((i, k) => k === 0 || i === (hits[k - 1] + 1) % 4), `${state}: marks ${hits}`)
+    // from the first loop that starts in the stretch, each loop sounds all four, one loop's length apart
+    const first = hits.indexOf(0)
+    const loops: Heard[][] = []
+    for (let k = first; k + 4 <= heard.length; k += 4) loops.push(heard.slice(k, k + 4))
+    assert.ok(loops.length >= 3, `${state}: ${loops.length} whole loops in 3 s`)
+    const loopTime = SLIDE_LENGTH / heard[0].played!.speed
+    for (let l = 1; l < loops.length; l++) {
+      const gap = loops[l][0].clock - loops[l - 1][0].clock
+      assert.ok(Math.abs(gap - loopTime) < DT + 1e-6, `${state}: loop ${l} starts ${gap.toFixed(3)} s after the last`)
+    }
+  }
+})
+
+test('no slide sound in a fall loop or any clip other than the slide', () => {
+  const scene = new Scene()
+  for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'jog', horizontalSpeed: 8 }))
+  // Down's fall loop, the slide, Long Fall's loop, the slide in Long Fall, and Long Fall's loop again
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
+  for (let i = 0; i < 60; i++) scene.tick(sliding(-4))
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
+  for (let i = 0; i < 60; i++) scene.tick(sliding(-10))
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: -10 }))
+  // stuck on the face, the avatar stands
+  for (let i = 0; i < 60; i++) scene.tick(model({ grounded: false, verticalSpeed: 0, slope: on(85, true) }))
+  for (let i = 0; i < 60; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 1.5 }))
+  const clips = [...new Set(scene.heard.map((h) => h.clip ?? ''))]
+  for (const clip of [SLIDE, LOCOMOTION.jog, LOCOMOTION.walk]) assert.ok(clips.includes(clip), `${name(clip)} plays`)
+  assert.ok(clips.filter((c) => /Fall_Loop/.test(c)).length >= 2, `the fall loops play: ${clips.map(name)}`)
+  const heard = scene.heard.filter((h) => scrapes(h).length > 0)
+  assert.ok(heard.length > 0, 'the slide sounds')
+  const elsewhere = heard.filter((h) => h.clip !== SLIDE || h.played?.src !== SLIDE)
+  assert.deepEqual(elsewhere.map((h) => `${h.state} ${name(h.clip ?? '')}`), [])
+})
+
+test('the slide counts its marks afresh each time it takes over: silent as it starts, then its first mark after the start', () => {
+  // Down: the fall loop, the slide, back to the loop, and the slide again. The second slide starts later in the clip than
+  // the first left it, so a count carried over from the first would sound the mark between the two.
+  const scene = new Scene()
+  for (let i = 0; i < 30; i++) scene.tick(model())
+  for (let i = 0; i < 30; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
+  for (let i = 0; i < 44; i++) scene.tick(sliding(-4))
+  for (let i = 0; i < 12; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
+  for (let i = 0; i < 40; i++) scene.tick(sliding(-4))
+  for (let i = 0; i < 20; i++) scene.tick(model({ grounded: false, verticalSpeed: -4 }))
+  assert.equal(scene.animator.state, 'Down')
+  const entries = scene.heard.filter((h, k) => h.clip === SLIDE && k > 0 && scene.heard[k - 1].clip !== SLIDE)
+  assert.equal(entries.length, 2, 'the slide takes over twice')
+  for (const entry of entries) {
+    assert.deepEqual(scrapes(entry), [], 'nothing sounds on the tick the slide starts')
+    const start = entry.start
+    assert.ok(start !== undefined && start > 0, `the slide starts part way, at ${start}`)
+    const after = scene.heard.slice(scene.heard.indexOf(entry) + 1)
+    const first = after.find((h) => scrapes(h).length > 0)
+    assert.ok(first !== undefined && first.played?.src === SLIDE)
+    // the first mark after the start, or the loop's first one past its end
+    const mark = SLIDE_MARKS.find((m) => m > start) ?? SLIDE_MARKS[0]
+    const t = first.played!.playbackTime
+    assert.ok(t >= mark - 1e-6 && t < mark + DT * first.played!.speed + 1e-6,
+      `from ${start.toFixed(3)} s the first sound is heard at ${t.toFixed(3)} s of the slide, the first mark after the start ` +
+      `${mark.toFixed(3)} s`)
+  }
+  // the fall loop the slide gives way to is silent
+  const back = scene.heard.filter((h, k) => h.clip !== SLIDE && k > 0 && scene.heard[k - 1].clip === SLIDE)
+  assert.equal(back.length, 2, 'the slide gives way twice')
+  for (const h of back) assert.deepEqual(scrapes(h), [])
 })
