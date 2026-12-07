@@ -40,10 +40,10 @@ that still honours every `before`, `after` and set chain (`run_small_schedules_i
 `src/lib.rs`). So does `StateTransition`, which bevy runs between `PreUpdate` and
 `RunFixedMainLoop`, and the fixed-timestep schedules (`FixedFirst` to `FixedLast`) that
 `RunFixedMainLoop` runs; the `OnEnter`, `OnExit` and `OnTransition` schedules keep the
-multi-threaded executor. Most of their systems take microseconds, and handing one to a compute
-thread and waiting for it costs more than running it. `PostUpdate` keeps the multi-threaded
-executor: its systems (transform propagation, visibility) are large enough to gain from the
-compute threads.
+multi-threaded executor. Most systems in the in-order schedules take microseconds, and handing
+one to a compute thread and waiting for it costs more than running it. `PostUpdate` keeps the
+multi-threaded executor: its systems (transform propagation, visibility) are large enough to
+gain from the compute threads.
 A system in one of the in-order schedules cannot rely on running beside another: order what
 must be ordered.
 
