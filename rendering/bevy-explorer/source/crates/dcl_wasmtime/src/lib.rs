@@ -36,6 +36,7 @@ pub fn terminate_scene(scene_id: SceneId) {
     }
 }
 
+/// Starts the scene on a thread of its own. An error is the system's, with no thread started.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_scene(
     initial_crdt_store: CrdtStore,
@@ -47,7 +48,7 @@ pub fn spawn_scene(
     storage_root: String,
     super_user: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
     scene_origin: bevy::prelude::Vec3,
-) -> UnboundedSender<RendererResponse> {
+) -> std::io::Result<UnboundedSender<RendererResponse>> {
     let id = scene_context.scene_id;
     let (main_sx, thread_rx) = tokio::sync::mpsc::unbounded_channel::<RendererResponse>();
 
@@ -98,10 +99,9 @@ pub fn spawn_scene(
             }
 
             KILL_FLAGS.lock().unwrap().remove(&id);
-        })
-        .unwrap();
+        })?;
 
-    main_sx
+    Ok(main_sx)
 }
 
 /// Microseconds of CPU time consumed by the calling thread. The scene loop runs lockstep with

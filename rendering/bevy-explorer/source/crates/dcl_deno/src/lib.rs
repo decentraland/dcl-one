@@ -60,6 +60,7 @@ pub fn test_platform() {
     });
 }
 
+/// Starts the scene on a thread of its own. An error is the system's, with no thread started.
 pub fn spawn_scene(
     initial_crdt_store: CrdtStore,
     scene_context: CrdtContext,
@@ -71,7 +72,7 @@ pub fn spawn_scene(
     inspect: bool,
     super_user: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
     scene_origin: bevy::prelude::Vec3,
-) -> UnboundedSender<RendererResponse> {
+) -> std::io::Result<UnboundedSender<RendererResponse>> {
     let id = scene_context.scene_id;
     let (main_sx, thread_rx) = tokio::sync::mpsc::unbounded_channel::<RendererResponse>();
 
@@ -100,8 +101,7 @@ pub fn spawn_scene(
             }
 
             VM_HANDLES.lock_ignore_poison().remove(&id);
-        })
-        .unwrap();
+        })?;
 
-    main_sx
+    Ok(main_sx)
 }

@@ -15,7 +15,7 @@ use common::{
 };
 use dcl_deno_ipc::{write_msg, EngineToScene, NewSceneInfo, SceneToEngine};
 use dcl_types::{
-    RendererResponse, SceneId, SceneResponseReceiver, SceneResponseSender,
+    RendererResponse, SceneId, SceneResponse, SceneResponseReceiver, SceneResponseSender,
     TaggedSceneResponseSender,
 };
 use interprocess::local_socket::{
@@ -139,7 +139,7 @@ fn spawn_scene(
     renderer_sender: SceneResponseSender,
     global_update_receiver: tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>,
     system_api_sx: &tokio::sync::mpsc::UnboundedSender<SystemApi>,
-) -> tokio::sync::mpsc::UnboundedSender<RendererResponse> {
+) -> std::io::Result<tokio::sync::mpsc::UnboundedSender<RendererResponse>> {
     let scene_js = SceneJsFile(Arc::new(info.scene_js));
     let super_user = info.is_super.then(|| system_api_sx.clone());
 
@@ -205,18 +205,28 @@ async fn scene_ipc_in(
                 let global_sx = global_senders
                     .entry(new_scene_info.presence_context)
                     .or_insert_with(|| tokio::sync::broadcast::channel(1000).0);
-                let response_sx = spawn_scene(
+                let renderer_sender = SceneResponseSender::new(
+                    SceneId(bevy::ecs::entity::Entity::from_bits(id)),
+                    scene_sx.clone(),
+                );
+                match spawn_scene(
                     in_v8,
                     *new_scene_info,
-                    SceneResponseSender::new(
-                        SceneId(bevy::ecs::entity::Entity::from_bits(id)),
-                        scene_sx.clone(),
-                    ),
+                    renderer_sender.clone(),
                     global_sx.subscribe(),
                     &system_api_sx,
-                );
-
-                renderer_senders.insert(id, response_sx);
+                ) {
+                    Ok(response_sx) => {
+                        renderer_senders.insert(id, response_sx);
+                    }
+                    // that scene ends; the others are still read for
+                    Err(e) => {
+                        error!("no thread for scene {id}: {e}");
+                        let _ = renderer_sender.try_send(SceneResponse::Error(format!(
+                            "the scene's thread could not be started: {e}"
+                        )));
+                    }
+                }
             }
             EngineToScene::KillScene(id) => {
                 renderer_senders.remove(&id);

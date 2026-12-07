@@ -2354,7 +2354,8 @@ mod tests {
             "test-wasm-scene".to_owned(),
             None,
             bevy::prelude::Vec3::ZERO,
-        );
+        )
+        .expect("a scene thread");
 
         let mut engine = Engine::with_files(&[]);
         let mut logs = Vec::new();
