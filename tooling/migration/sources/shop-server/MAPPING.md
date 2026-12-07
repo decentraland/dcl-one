@@ -24,11 +24,20 @@ instant as a `timestamptz`.
 
 - **Thumbnails are blobs.** The node serves a thumbnail from the ONE blob
   store under `blob_cid` (`hash_bytes_v1` of the bytes). Upstream keeps the
-  bytes in the row. The blob copy writes each one to the store and records
+  bytes in the row. `blobs shop-server` reads those bytes from
+  `SHOP_SERVER_DATABASE_URL`, writes each one to the store and records
   it in `dcl_migration.blob_inventory` (source `shop-server`, `object_key` =
   the sha256 hex, `hash` = the cid, `size`). A thumbnail that is missing
   there, or recorded with a different size, stops the batch. Conflicts are
-  no-ops because the rows are content-addressed.
+  no-ops because the rows are content-addressed. The copy walks the source's
+  hash primary key, reading one picture per query and transferring at most 1 MiB
+  of picture data. It verifies SHA-256 and declared size before writing; invalid
+  rows stop the copy without an inventory entry. Each durable file precedes its
+  inventory write, so an interrupted run can be repeated. Reruns compare the
+  stored bytes and repair missing or corrupt files. `blobs shop-server --verify`
+  hashes the inventory's and imported rows' files using only the target database.
+  Imports of either outfit step run the same check. Keep storage GC off between
+  copy and row import. Counts are reported; throughput has not been measured.
 - **Outfits.** Upstream ids are kept. Upstream validated outfits with the
   same rules the target declares. A row that breaks one is skipped and
   counted, never repaired. Gradient stops and the author are lowercased. A
@@ -64,7 +73,6 @@ instant as a `timestamptz`.
   proceeds-to-treasury flow, which the node does not run. There is no
   target table. Seller funds that flow still holds need reconciliation
   ([credits boundaries ADR](../../../../docs/adr/2026-12-05-credits-boundaries-at-cutover.md)).
-- `outfit_thumbnails.bytes`: blobs (see above).
 - `pgmigrations`.
 
 ## Left to the node
