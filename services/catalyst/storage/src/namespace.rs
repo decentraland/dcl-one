@@ -6,17 +6,44 @@ use std::path::{Path, PathBuf};
 
 use tracing::warn;
 
-/// A namespace and the name its directory had before the volume layout.
+/// A namespace, the name its directory had before the volume layout, how its files are kept and
+/// which root holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Namespace {
     pub path: &'static str,
     pub earlier: Option<&'static str>,
+    pub class: Class,
+    pub root: Root,
+}
+
+/// How a namespace's files are kept, the top-level directory of its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Hash-addressed files a database row names; backed up, removed when no row names them.
+    Blobs,
+}
+
+impl Class {
+    pub const fn dir(self) -> &'static str {
+        match self {
+            Self::Blobs => "blobs",
+        }
+    }
+}
+
+/// Which volume root holds a namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Root {
+    /// `STORAGE_ROOT_FOLDER`, which every replica of a deployment sees.
+    Shared,
 }
 
 /// Wearable and emote files, private until published.
 pub const ITEM_FILES: Namespace = Namespace {
     path: "blobs/item-files",
     earlier: Some("item-files"),
+    class: Class::Blobs,
+    root: Root::Shared,
 };
 
 pub const NAMESPACES: &[Namespace] = &[ITEM_FILES];
@@ -43,3 +70,6 @@ impl Namespace {
         Ok(current)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -516,9 +516,11 @@ class Cids(unittest.TestCase):
 class Namespaces(unittest.TestCase):
     def test_the_tooling_should_resolve_the_namespaces_the_node_declares(self):
         rust = (ROOT / 'services/catalyst/storage/src/namespace.rs').read_text()
-        declared = re.findall(r'path: "([^"]+)",\s*earlier: (?:Some\("([^"]+)"\)|None)', rust)
+        declared = re.findall(r'path: "([^"]+)",\s*earlier: (?:Some\("([^"]+)"\)|None),\s*class: Class::\w+,'
+                              r'\s*root: Root::(\w+),', rust)
         self.assertEqual(len(declared), len(re.findall(r'Namespace \{\s*path:', rust)))
-        self.assertEqual({path: earlier or None for path, earlier in declared}, blobs.NAMESPACES)
+        self.assertEqual({path: earlier or None for path, earlier, _ in declared}, blobs.NAMESPACES)
+        self.assertEqual({root for _, _, root in declared}, {'Shared'})
 
     def test_a_volume_should_resolve_as_the_node_does(self):
         root = Path(tempfile.mkdtemp())
