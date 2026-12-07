@@ -630,7 +630,8 @@ def runtime_env(config, refuse_exposed_relayer=True):
             # serves the node under subdomains (a leading dot allows them all).
             'DEV_ALLOWED_HOSTS': host if ip_literal(host) else f'.{host}',
             # The API binds loopback, so its only peer is the front on this host: trusting it gives the
-            # `/contents` rate limit and the deploy and referral quotas each client's own address again.
+            # `/contents` rate limit, the transaction relay's burst limit and the deploy and referral quotas
+            # each client's own address again.
             'HTTP_TRUSTED_PROXY_CIDRS': '127.0.0.1/32,::1/128',
         })
         # Cast client composition: clients fetch the slide pictures at the presenter's host label, which the
@@ -759,8 +760,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         'MARKETPLACE_NFT_INDEX_ENABLED': 'false',
         # This non-walking dev profile uses the graph for rental assets.
         'SHOP_RENTALS_INDEX_ENABLED': 'false',
-        # The Committee contracts are Polygon mainnet's; RPC_ENDPOINT_POLYGON is Amoy here.
-        'MARKETPLACE_COMMITTEE_INDEX_ENABLED': 'false',
         'VITE_SHOP_CHAIN_ID': '80002',
         # The catalogue's chainId for MATIC items, and the chain the Shop's coupons pair with: the pages ask the
         # node to settle on it, and the node refuses a catalogue chain that differs from COLLECTIONS_CHAIN_ID.
@@ -827,9 +826,7 @@ def relayer_env(config, refuse_exposed_relayer=True):
 
     The key is then the stack's direct signer elsewhere too, though little of it acts on Amoy, where the node knows
     no Decentraland MANA or store contracts (DclContracts::for_chain is Polygon's alone): /v1/payments/config names
-    its address as `payTo` but answers disabled, with no MANA token; the broker buy refuses the chain before it
-    signs; the escrow release and reclaim also need the admin token and LANDILER_ESCROW_ADDRESS, which this profile
-    doesn't set. The broker reconciler starts, with no broker buys to reconcile.
+    its address as `payTo` but answers disabled, with no MANA token.
 
     Its spend is bounded per transaction by the fee cap, and per day by TESTNET_RELAYER_FREE_CALLS_PER_DAY for free
     calls but only by the per-address quota for sales and credits purchases, and addresses cost nothing to make.

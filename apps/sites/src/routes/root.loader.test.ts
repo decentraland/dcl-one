@@ -33,6 +33,16 @@ it("hands the page no Pulse host when the deployment sets none", async () => {
   expect((await load()).pulseServer).toBe("");
 });
 
+it("hands the page the Intercom workspace the deployment sets, for the Create pages' help chat", async () => {
+  vi.stubEnv("INTERCOM_APP_ID", "app-example123");
+  expect((await load()).intercomAppId).toBe("app-example123");
+});
+
+it("hands the page no Intercom workspace when the deployment turned the chat off", async () => {
+  vi.stubEnv("INTERCOM_APP_ID", "");
+  expect((await load()).intercomAppId).toBe("");
+});
+
 describe("when the root loader reads the node's network", () => {
   const loadFrom = (url: string) => {
     const context = new RouterContextProvider();
