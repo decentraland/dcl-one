@@ -213,16 +213,23 @@ MLS payload with its owner before assigning it to a restricted tree.
   keeps one row per namespace and key with the body's SHA-256, its size, a
   generation that every placement, quarantine and retirement increments, and,
   for a rewritten key, the producer's revision.
-  - A writer stages and syncs its bytes, reads the key's row, and hashes any
-    file already on the mount at that key, outside a transaction; a missing
-    file is a hash value of its own. In one short transaction it reserves the
-    row and locks it `FOR UPDATE`. A generation that changed since its read
-    means another writer acted, and the writer restarts, at most a few times
-    before it reports the key as busy. With the generation unchanged, a hash
-    equal to the recorded digest keeps the file, or reports a conflict for
-    other bytes, and a different hash means the file differs from its record
-    and is replaced. Attribute caching on the mount makes size and
-    modification time no proof that a file is unchanged.
+  - A writer stages and syncs its bytes first. Outside a transaction it reads
+    the key's row and hashes any file already on the mount at that key,
+    noting the file's inode, size and modification time; a missing file is a
+    hash value of its own. In one short transaction it reserves the row,
+    locks it `FOR UPDATE`, and compares the recorded digest with the hash it
+    took, without reading the file again.
+  - A change since the hash restarts the publication, at most a few times
+    before the key is reported as busy. The generation detects it: a
+    generation that differs from the one read means another writer acted.
+    The file is also reopened and checked for the inode, size and
+    modification time noted with the hash, and any difference restarts too.
+    That check only adds a cheap early signal: attribute caching on the
+    mount can hide another pod's rename from it, so it never proves the file
+    unchanged.
+  - With the generation unchanged, a hash equal to the recorded digest keeps
+    the file, or reports a conflict for other bytes, and a different hash
+    means the file differs from its record and is replaced.
   - When it places the file, the writer writes the new digest and generation
     into the row before it renames, syncs the directory and commits. When a
     rename reports failure, the writer checks the target before it rolls
