@@ -856,6 +856,10 @@
           "kind": "regular"
         },
         {
+          "name": "cefNativeBridge.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "commerceAnalytics.test.ts",
           "kind": "regular"
         },
@@ -13216,7 +13220,7 @@
     },
     {
       "path": "library/explorer-core/lib/cefNativeBridge.ts",
-      "sha256": "e70b6a5c87803a9c91c027f7a67a45d8abc0fe62e41e50bdb193f17ece39b7a0"
+      "sha256": "0e00dd8e7d6e0b540718bb4576169e92a57b326091b16294cc164d69c3df70d1"
     },
     {
       "path": "library/explorer-core/lib/coiServiceWorker.ts",
@@ -13375,6 +13379,10 @@
       "sha256": "f4c584203d049e36917180a532aaaef6501d80dfe6a82d70224045239564d7d0"
     },
     {
+      "path": "library/explorer-core/test/cefNativeBridge.test.ts",
+      "sha256": "e9a305f3684f015ba44e3c3abfd0b5b2c0a27226ea0b3923b14ef65862c6de48"
+    },
+    {
       "path": "library/explorer-core/test/commerceAnalytics.test.ts",
       "sha256": "9a65d6e5726517c0a7c6a864093a668beeb1df72f553e0d25b8a2a025faa3b4c"
     },
@@ -13444,7 +13452,7 @@
     },
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
-      "sha256": "563915913305a645de635883a24b1fb59e9ddc4200c082ffd1dc9d7010f5204f"
+      "sha256": "773c348181ec1a049f827e805ebb4a82cc016dc1b00a3cef9af73fbaab65a637"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -22641,6 +22649,21 @@
       "from": "library/explorer-core/test/bridgeClient.test.ts",
       "to": "library/explorer-core/engine/bridge.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/cefNativeBridge.test.ts",
+      "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/cefNativeBridge.test.ts",
+      "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/cefNativeBridge.test.ts",
+      "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "test:dynamic"
     },
     {
       "from": "library/explorer-core/test/commerceAnalytics.test.ts",
@@ -81235,6 +81258,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/bridgeClient.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/cefNativeBridge.test.ts",
       "kind": "type"
     },
     {
