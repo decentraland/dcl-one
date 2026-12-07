@@ -396,6 +396,7 @@ pub(super) async fn audit_rows(pool: &PgPool, actor: &str) -> Vec<audit::Row> {
     )
     .await
     .unwrap()
+    .expect("an unpaginated audit request always has a valid cursor")
     .0
 }
 
@@ -725,6 +726,10 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
     );
 
     assert_eq!(job["processId"], process_id.to_string());
+    assert!(job["heartbeatAt"].is_string());
+    assert_eq!(job["heartbeatAt"], job["sampledAt"]);
+    assert_eq!(job["detailSampledAt"], job["heartbeatAt"]);
+    assert_eq!(job["detailStale"], false);
     assert_eq!(job["leaseObservation"], "not-leased");
     sqlx::query("UPDATE ops.process_jobs SET sampled_at=timezone('UTC', clock_timestamp())-interval '31 seconds' WHERE process_id=$1")
         .bind(process_id).execute(&pool).await.unwrap();
@@ -874,6 +879,17 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
     .await;
     assert_eq!(body["body"]["rows"].as_array().unwrap().len(), 0);
 
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        &format!("/admin/api/audit?actor={actor}&action=two&before={before}"),
+        &h,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["body"]["rows"], json!([]));
+    assert!(body["body"]["nextBefore"].is_null());
     sqlx::query("DELETE FROM ops.admin_audit WHERE id = $1 AND actor = $2")
         .bind(before)
         .bind(&actor)
@@ -888,11 +904,8 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let rows = body["body"]["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["action"], "one");
-    assert!(body["body"]["nextBefore"].is_null());
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["body"]["error"], "invalid-audit-cursor");
 
     let err = audit::record(&pool, &audit::Entry::new(&actor, "nope", "x"))
         .await

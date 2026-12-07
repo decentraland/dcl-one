@@ -30,9 +30,10 @@ suite drives these pages with every service faked; see its README.
   object URLs of those reads (`hooks/useItemFileSrc.ts`, at most four at a time, revoked once off screen); the
   editor's preview takes the selected draft's model files from memory (`hooks/useDraftPreviewFiles.ts`). A published
   item's files keep their plain storage URLs.
-- **Subgraph lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and ownership
-  from the collections subgraph, minutes behind a mined transaction. After an on-chain write the page patches the
-  cached collection (and remembers roles and "sales enabled" for the session) instead of refetching.
+- **Chain-copy lag is patched in the query cache.** builder-api reads minters, managers, `total_supply` and
+  ownership from the node's Polygon catalogue, minutes behind a mined transaction. After an on-chain write the
+  page patches the cached collection (and remembers roles and "sales enabled" for the session) instead of
+  refetching.
 - **Transactions go through `data/lib/creators/auth`.** A browser wallet on the contract's chain sends them itself;
   otherwise they go through the relayer as a gasless meta-transaction signed by the session's account. A wallet on
   another account is refused before anything is signed. A dismissed wallet prompt returns to the form, and a wallet
@@ -165,7 +166,7 @@ suite drives these pages with every service faked; see its README.
   retries instead of waiting a day. The retry is read-only and safe: the address is CREATE2-derived from the frozen
   salt, so once one `createCollection` lands any other reverts, and a retry reverted that way counts as published.
 - **The sync after publishing is recoverable.** The page waits for the receipt and calls `POST /collections/:id/publish`,
-  retrying for up to an hour while the subgraph catches up: on the node's 409 "The collection is not published." and
+  retrying for up to an hour while the chain copy catches up: on the node's 409 "The collection is not published." and
   its 503 "The collection's chain state is not available.", and on the 401 upstream builder-server answers for that
   same wait on a Decentraland host. Any other refusal, a node with its creator writes off among them, stops the poll.
   The detail page runs it again whenever the collection reads published with an item still lacking a token id.
@@ -221,7 +222,7 @@ suite drives these pages with every service faked; see its README.
   every item, afterwards only items whose hash differs on chain, in chunks of 50), upload (entities signed with the
   curator's identity), enable (waits for builder-api to read `is_approved`, up to 2 minutes). Every step is idempotent.
 - **Catalyst entity metadata key order is part of the content hash** (`data/lib/creators/catalystEntity.ts`). Do not reorder keys.
-- **A blank subgraph answer means nothing on chain yet**: the plan is built from the reviewed items.
+- **A blank chain answer means nothing on chain yet**: the plan is built from the reviewed items.
 - **Deploying missing entities skips edited, unsynced items**: their new hash is not on chain, and deploying them would
   ship unreviewed changes.
 - **Enable only flips `setApproved(true)`**, leaving the review request alone.
