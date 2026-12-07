@@ -19,12 +19,30 @@ use crate::{
 
 const STORAGE: &str = "https://storage.example";
 
+/// The URI the engine signs for a scene's signed fetch to `uri`, as `restricted_actions` does:
+/// https only, then the storage route of the scene's server; or why it refuses.
+pub(crate) fn engine_signs(context: &CrdtContext, uri: &str) -> Result<String, String> {
+    use common::storage_route::{route_with, Route};
+    let mut url = url::Url::parse(uri).map_err(|e| e.to_string())?;
+    if url.scheme() != "https" {
+        return Err("signed fetch URL must use HTTPS".to_owned());
+    }
+    url.set_fragment(None);
+    match route_with(context.storage_service.as_deref(), context.is_server, &url) {
+        Route::Unchanged => Ok(url.to_string()),
+        Route::Rewritten(target) => Ok(target.to_string()),
+        Route::Refused(why) => Err(format!("storage request refused: {why}")),
+    }
+}
+
 /// What reached the engine and the network.
 #[derive(Default)]
 struct Seen {
     /// Origins the Fetch permission was asked for.
     permissions: Vec<String>,
-    /// URIs the engine signed.
+    /// URIs the engine was asked to sign.
+    asked: Vec<String>,
+    /// URIs the engine signed, after its storage route.
     signed: Vec<String>,
     /// Requests the network received: URL and headers.
     sent: Vec<(String, Vec<(String, String)>)>,
@@ -99,11 +117,15 @@ impl Scene {
                         response.send(true);
                     }
                     RpcCall::SignRequest(request) => {
-                        self.seen.borrow_mut().signed.push(request.uri.clone());
-                        request.response.send(Ok(vec![(
-                            "x-identity-auth-chain-0".to_owned(),
-                            "signer".to_owned(),
-                        )]));
+                        self.seen.borrow_mut().asked.push(request.uri.clone());
+                        let signed =
+                            engine_signs(self.state.borrow().borrow::<CrdtContext>(), &request.uri);
+                        if let Ok(uri) = &signed {
+                            self.seen.borrow_mut().signed.push(uri.clone());
+                        }
+                        request.response.send(signed.map(|_| {
+                            vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())]
+                        }));
                     }
                     _ => {}
                 }
@@ -289,6 +311,11 @@ fn a_signed_fetch_sends_the_url_the_engine_signed() {
             .unwrap();
     assert_eq!(reply.status, 200);
     let routed = "https://storage.example/values/k?x=1";
+    // the engine is asked for the requested URL, routes it the same way, and signs what is sent
+    assert_eq!(
+        scene.seen.borrow().asked,
+        ["https://storage.decentraland.org/values/k?x=1#f"]
+    );
     assert_eq!(scene.seen.borrow().signed, [routed]);
     assert_eq!(scene.sent(), [routed]);
     // with the engine's signature

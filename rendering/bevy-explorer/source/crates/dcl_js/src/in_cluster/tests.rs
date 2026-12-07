@@ -226,12 +226,17 @@ impl Scene {
                         tokio::task::spawn_blocking(move || response.send(true));
                     }
                     RpcCall::SignRequest(request) => {
-                        self.signed.borrow_mut().push(request.uri.clone());
+                        let signed = crate::request_policy::storage_route_tests::engine_signs(
+                            self.state.borrow().borrow::<CrdtContext>(),
+                            &request.uri,
+                        );
+                        if let Ok(uri) = &signed {
+                            self.signed.borrow_mut().push(uri.clone());
+                        }
                         tokio::task::spawn_blocking(move || {
-                            request.response.send(Ok(vec![(
-                                "x-identity-auth-chain-0".to_owned(),
-                                "signer".to_owned(),
-                            )]))
+                            request.response.send(signed.map(|_| {
+                                vec![("x-identity-auth-chain-0".to_owned(), "signer".to_owned())]
+                            }))
                         });
                     }
                     _ => {}
@@ -329,8 +334,16 @@ async fn off_the_cluster_network_nothing_reaches_the_in_cluster_service() {
         assert!(!error.contains("svc.cluster.local"), "{error}");
         assert!(scene.public.borrow().is_empty());
     }
+    // a signed fetch to the internal URL itself is not signed
+    let direct_scene = self::scene(port, &["10.0.0.5"]);
+    let error = direct_scene
+        .signed_fetch(&format!("http://{HOST}:{port}/values/k"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("HTTPS"), "{error}");
+    assert!(direct_scene.signed.borrow().is_empty());
     // the internal URL asked for directly takes the public-only client
-    let scene = scene(port, &["10.0.0.5"]);
+    let scene = self::scene(port, &["10.0.0.5"]);
     let direct = format!("http://{HOST}:{port}/values/k");
     assert!(scene.fetch(&direct).await.is_err());
     assert_eq!(*scene.public.borrow(), [direct]);

@@ -11,11 +11,11 @@ pub const METHODS: &[&str] = &["SignedFetch", "GetHeaders"];
 pub const SYNC: &[&str] = &[];
 
 // What `modules/SignedFetch.js` does around its op, with the request taken whole from the
-// message: what is signed is what is sent. The engine signs the URL the storage route gives, and
-// the scene's client sends the requested one through the same route.
+// message: what is signed is what is sent. The engine and the scene's client each apply the
+// storage route to the requested URL, and one the route refuses is neither signed nor sent.
 pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) -> Reply {
     let request = decode::<proto::SignedFetchRequest>(request)?;
-    let signed_url = request_policy::route_request(&*state.borrow(), &request.url)?.url;
+    request_policy::route_request(&*state.borrow(), &request.url)?;
     let init = request.init.unwrap_or_default();
     // the scene may not supply the signature's own headers: the engine's are added below
     let mut headers = init
@@ -28,7 +28,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
         .collect::<Vec<_>>();
     let signing = fetch::start_signed_fetch_headers(
         state.clone(),
-        signed_url,
+        request.url.clone(),
         init.method.clone(),
         init.body.clone(),
     )

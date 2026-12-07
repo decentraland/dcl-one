@@ -223,10 +223,10 @@ engine and the scene runtime apply one route (`common::storage_route`) to a scen
 those hosts. The scene runtime applies it in `dcl_js::request_policy` for fetch and signed fetch,
 and in `dcl_js::socket_policy` for WebSockets, so the scene container and the V8 runtime route the
 same way. A fetch goes to the storage service's origin with its path and query, or is refused,
-and a WebSocket is refused. A signed fetch is routed before it is signed, and the routed URL is
-the one sent. The signature covers the final path, the address checks and the Fetch permission
-see the final URL, and a storage delegation is attached only at exactly the storage service's
-scheme, host and port. The scene's `Response.url` stays the URL it requested. The web scene
+and a WebSocket is refused. The engine and the scene runtime each route a signed fetch's URL the
+same way, so the URL signed is the URL sent. The signature covers the final path, the address
+checks and the Fetch permission see the final URL, and a storage delegation is attached only at
+exactly the storage service's scheme, host and port. The scene's `Response.url` stays the URL it requested. The web scene
 server sends its scenes' requests from the browser and routes none of them.
 
 The storage service may be an in-cluster service over plain HTTP

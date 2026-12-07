@@ -341,7 +341,7 @@ pub fn client<S: State + 'static>(state: Weak<RefCell<S>>, network: HttpClient) 
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod storage_route_tests;
+pub(crate) mod storage_route_tests;
 
 #[cfg(test)]
 mod tests {
