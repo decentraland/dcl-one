@@ -10,9 +10,9 @@
 // components/Table/{TableContainer,TableContent}/*.tsx; icons vendored from webapp/src/images into landbranch-assets/.
 // Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
 
-import { GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, ShopManaMark, ShopOffer, Tabs, TabsBar, useShopQuery } from "@dcl/one-ui";
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Button, CopyFeedback, EmptyState, GeneralCalendar, GeneralEthereum, GeneralInfoButton, GeneralMapPin, MenusShare, ShopManaMark, ShopOffer, Tabs, TabsBar, useShopQuery } from "@dcl/one-ui";
+import { useContext, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router";
 import { QueryClientContext } from "@tanstack/react-query";
 
 import type { NftResult } from "@catalyst-api/market/NftResult";
@@ -60,7 +60,6 @@ import { landFootprint, nearestPlaza, nearText, roadAccessText, roadSides } from
 import estateTagIcon from "./landbranch-assets/estate-tag.svg";
 import plazaPinIcon from "./landbranch-assets/plaza-pin.svg";
 import roadLanesIcon from "./landbranch-assets/road-lanes.svg";
-import shareIcon from "./landbranch-assets/share-outline.svg";
 import userIcon from "./landbranch-assets/user.svg";
 import { useReadOnClose } from "../lib/useReadOnClose";
 import backIcon from "./landbranch-assets/onBack.png";
@@ -235,39 +234,30 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
       <LandNearby tiles={tiles} parcels={footprint} ownEstateId={ownEstateId} chainId={nft.chainId} />
       <LandUses />
       {land.kind === "estate" && land.size > 0 ? <ParcelCoordinates parcels={land.parcels} total={land.size} /> : null}
-      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={land.kind === "parcel" && !!land.estate} />
+      <LandActivity contractAddress={nft.contractAddress} tokenId={nft.tokenId} account={account} owner={isOwner ? "you" : heldByRentals ? "unknown" : "someone-else"} partOfEstate={partOfEstateOf(land)} />
       <TransactionHistory contractAddress={nft.contractAddress} tokenId={nft.tokenId} />
     </div>
   );
 }
 
-/** Figma land-info's share button: the system share sheet where there is one, else the link copied. */
+/** Figma land-info's share button: the system share sheet where there is one, else (or when it refuses) the link copied. */
 function ShareButton({ name }: { name: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(t);
-  }, [copied]);
-  const share = () => {
-    const url = window.location.href;
-    if (typeof navigator.share === "function") {
-      navigator.share({ title: name, url }).catch(() => undefined);
-      return;
-    }
-    void navigator.clipboard?.writeText(url).then(() => setCopied(true), () => undefined);
+  const url = typeof window === "undefined" ? "" : window.location.href;
+  const share = (copy: () => void) => {
+    if (typeof navigator.share !== "function") return copy();
+    // closing the sheet (AbortError) is the visitor's answer; any other refusal falls back to the copy
+    navigator.share({ title: name, url }).catch((error: unknown) => {
+      if ((error as { name?: string } | null)?.name !== "AbortError") copy();
+    });
   };
   return (
-    <span className="shop-landpdp__share">
-      <button type="button" className="shop-landpdp__icon-button" aria-label={`Share ${name}`} title="Share" onClick={share}>
-        <img src={shareIcon} alt="" width={20} height={20} />
-      </button>
-      {copied ? (
-        <span className="shop-landpdp__copied" role="status">
-          Link copied
-        </span>
-      ) : null}
-    </span>
+    <CopyFeedback value={url} copiedLabel="Link copied" successAnnouncement="Link copied" errorAnnouncement="Could not copy the link">
+      {(copy) => (
+        <Button variant="text" iconOnly round={34} iconSize={20} aria-label={`Share ${name}`} title="Share" onClick={() => share(copy)}>
+          <MenusShare aria-hidden="true" />
+        </Button>
+      )}
+    </CopyFeedback>
   );
 }
 
@@ -379,7 +369,7 @@ function LandActivity({
     : owner === "you"
       ? "Offers made for your LAND will show here."
       : owner === "unknown"
-        ? "Offers made for this LAND will show here."
+        ? HELD_OFFERS_LINE
         : "Be the first one to make an offer for this LAND.";
   return (
     <section className="shop-landpdp__activity" aria-label="Activity" data-testid="land-activity">
@@ -398,13 +388,7 @@ function LandActivity({
                 icon={<ShopOffer size={32} aria-hidden="true" />}
                 title="There are no offers yet"
                 subtitle={offersLine}
-                action={
-                  !invite ? null : (
-                    <Link className="shop-landpdp__empty-action" to={shopPath("tokenBid", params)}>
-                      Make an offer
-                    </Link>
-                  )
-                }
+                action={!invite ? null : <SpaButtonLink to={shopPath("tokenBid", params)}>Make an offer</SpaButtonLink>}
               />
             }
             failed={(retry) => <ActivityFailed what="offers" onRetry={retry} />}
@@ -422,27 +406,40 @@ function LandActivity({
   );
 }
 
-/** A list that could not be read: said so, with another try, never shown as an empty history. */
-function ActivityFailed({ what, onRetry }: { what: string; onRetry(): void }) {
-  return (
-    <div className="shop-landpdp__empty" role="alert">
-      <p className="shop-landpdp__empty-title">{`The ${what} could not be loaded`}</p>
-      <button type="button" className="shop-landpdp__empty-action" onClick={onRetry}>
-        Try again
-      </button>
-    </div>
-  );
+/** Why a LAND the Rentals contract holds takes no offers, in the sale box and the activity alike. */
+const HELD_OFFERS_LINE = "Offers open again once this LAND is back from its rental.";
+
+/** A parcel inside an estate takes no offers or rentals on its own. */
+function partOfEstateOf(land: LandNftData): boolean {
+  return land.kind === "parcel" && !!land.estate;
 }
 
-/** Figma empty-state inside pdp-activity: a round icon, a title, a line and an action. */
+/** A list that could not be read: said so, with another try, never shown as an empty history. */
+function ActivityFailed({ what, onRetry }: { what: string; onRetry(): void }) {
+  return <EmptyState appearance="shop" variant="inline" tone="error" role="alert" title={`The ${what} could not be loaded`} actions={[{ label: "Try again", onClick: onRetry, variant: "outline" }]} />;
+}
+
+/** Figma empty-state inside pdp-activity: the icon in its wash, a title, a line and an action. */
 function ActivityEmpty({ icon, title, subtitle, action }: { icon: ReactNode; title: string; subtitle: string; action: ReactNode }) {
+  return <EmptyState appearance="shop" variant="inline" icon={icon} iconWash title={title} subtitle={subtitle} actions={action ?? undefined} />;
+}
+
+/** The design system's button as a link, followed in the app (a modified or middle click opens it as a link does). */
+function SpaButtonLink({ to, children }: { to: string; children: string }) {
+  const navigate = useNavigate();
   return (
-    <div className="shop-landpdp__empty">
-      <span className="shop-landpdp__empty-icon">{icon}</span>
-      <p className="shop-landpdp__empty-title">{title}</p>
-      <p className="shop-landpdp__empty-subtitle">{subtitle}</p>
-      {action}
-    </div>
+    <Button
+      size="md"
+      variant="secondary"
+      href={to}
+      onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate(to);
+      }}
+    >
+      {children}
+    </Button>
   );
 }
 
@@ -578,6 +575,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   const rentalOpen = isRentalOpen(rental);
   const isOwner = isOwnedBy(asset, account, rental);
+  // Offers are locked while the Rentals contract holds the LAND (rented, or waiting to be claimed back): the activity's
+  // empty state says the same.
+  const offersLocked = partOfEstateOf(land) || isHeldByRentals(asset);
   const isTenant = !!rental?.tenant && !!account && sameAddress(rental.tenant, account);
   const brokenListing = isEstateListingAffectedByUpgrade(land.kind === "estate" ? land.size : 0, order?.createdAt);
   const maxPrice = rental ? maxPriceOfPeriods(rental) : null;
@@ -594,7 +594,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
     readIfBought();
   };
   const [period, setPeriod] = useState<number | null>(null);
-  const partOfEstate = land.kind === "parcel" && !!land.estate;
+  const partOfEstate = partOfEstateOf(land);
   const executed = isRentalExecuted(rental);
   const endDate = executed && rental ? rentalEndDate(rental) : null;
   const ended = executed && rental ? hasRentalEnded(rental) : false;
@@ -693,9 +693,9 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                     className="shop-landtoken__bid"
                     to={shopPath("tokenBid", params)}
                     data-testid="make-offer"
-                    aria-disabled={partOfEstate || undefined}
-                    title={partOfEstate ? "This parcel is part of an Estate and can't receive offers on its own." : undefined}
-                    onClick={partOfEstate ? (e) => e.preventDefault() : undefined}
+                    aria-disabled={offersLocked || undefined}
+                    title={partOfEstate ? "This parcel is part of an Estate and can't receive offers on its own." : offersLocked ? HELD_OFFERS_LINE : undefined}
+                    onClick={offersLocked ? (e) => e.preventDefault() : undefined}
                   >
                     <img src={offerIcon} alt="" aria-hidden />
                     Make an offer

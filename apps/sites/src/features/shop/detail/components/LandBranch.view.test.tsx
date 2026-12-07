@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BOOK } from "@shop/payment/fixtures";
@@ -53,9 +53,30 @@ beforeEach(() => {
   invalidateShopQueries();
 });
 
+const restore: (() => void)[] = [];
+/** Replaces a property for one test. */
+function stub<T extends object>(target: T, key: string, value: unknown) {
+  const had = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, { value, configurable: true, writable: true });
+  restore.push(() => (had ? Object.defineProperty(target, key, had) : delete (target as Record<string, unknown>)[key]));
+}
+
 afterEach(() => {
+  while (restore.length) restore.pop()!();
   vi.unstubAllGlobals();
 });
+
+/** The map service's atlas: the page's parcel at 12,-4, a road north of it and Genesis Plaza two parcels east. */
+function atlasFetch() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.includes("/v1/tiles") ? { data: { "12,-4": { type: 9 }, "12,-3": { type: 7 }, "14,-4": { type: 8, name: "Genesis Plaza" } } } : [];
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }),
+  );
+}
 
 function renderLand({ nft = parcel(), answers = NO_ACTIVITY, account }: { nft?: ReturnType<typeof parcel>; answers?: CatalogAnswers; account?: EvmAddress } = {}) {
   const client = catalogClient("ok", { "/v1/nfts": { data: [nft], total: 1 }, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, ...answers });
@@ -161,7 +182,7 @@ describe("the LAND page", () => {
       renderLand({ nft: parcel({ owner: RENTALS, rental: listing("open", LESSOR) }), account: LESSOR });
       expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
       const activity = screen.getByTestId("land-activity");
-      expect(within(activity).getByText("Offers made for this LAND will show here.")).toBeInTheDocument();
+      expect(within(activity).getByText("Offers open again once this LAND is back from its rental.")).toBeInTheDocument();
       expect(within(activity).queryByRole("link", { name: "Make an offer" })).toBeNull();
     });
 
@@ -208,6 +229,81 @@ describe("the LAND page", () => {
       fireEvent.keyDown(rentals, { key: "ArrowLeft" });
       expect(screen.getByRole("tab", { name: "Offers" })).toHaveFocus();
       expect(await screen.findByText("There are no offers yet")).toBeInTheDocument();
+    });
+  });
+
+  it("reads Near and Road access from the atlas", async () => {
+    atlasFetch();
+    renderLand();
+    const rows = await screen.findByTestId("land-attributes");
+    expect(await within(rows).findByText("Genesis Plaza (≈ 1 parcel)")).toBeInTheDocument();
+    expect(within(rows).getByText("Yes (North)")).toBeInTheDocument();
+  });
+
+  it("locks the sale box's offer while the Rentals contract holds the LAND, as the activity says", async () => {
+    renderLand({ nft: parcel({ owner: RENTALS }) });
+    const offer = await screen.findByTestId("make-offer");
+    expect(offer).toHaveAttribute("aria-disabled", "true");
+    expect(offer).toHaveAttribute("title", "Offers open again once this LAND is back from its rental.");
+    const activity = screen.getByTestId("land-activity");
+    expect(await within(activity).findByText("Offers open again once this LAND is back from its rental.")).toBeInTheDocument();
+  });
+
+  it("says a later rentals page failed instead of keeping the first page's rows under it", async () => {
+    const rentals = Array.from({ length: 14 }, (_, i) => listing("executed", LESSOR, `rental-${i}`));
+    renderLand({
+      answers: {
+        ...NO_ACTIVITY,
+        "/v1/rentals-listings": (url: URL) => (url.searchParams.get("offset") === "12" ? Promise.reject(new Error("down")) : { ok: true, data: { results: rentals.slice(0, 12), total: 14 } }),
+      },
+    });
+    await screen.findByText("There are no offers yet");
+    fireEvent.click(screen.getByRole("tab", { name: "Rentals" }));
+    expect(await screen.findByText(/Showing 1-12\s+of 14/)).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Latest rentals pages" })).getByRole("button", { name: "2" }));
+    expect(await screen.findByText("The rentals could not be loaded")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing 1-12/)).toBeNull();
+  });
+
+  describe("the share button", () => {
+    const shareButton = () => screen.findByRole("button", { name: "Share Corner Lot" });
+
+    it("opens the system share sheet with the LAND's name and address", async () => {
+      const share = vi.fn(() => Promise.resolve());
+      stub(navigator, "share", share);
+      renderLand();
+      fireEvent.click(await shareButton());
+      expect(share).toHaveBeenCalledWith({ title: "Corner Lot", url: window.location.href });
+    });
+
+    it("copies the link when the share sheet is refused, but not when the visitor closes it", async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      stub(navigator, "clipboard", { writeText });
+      const share = vi.fn().mockRejectedValueOnce(Object.assign(new Error("closed"), { name: "AbortError" })).mockRejectedValueOnce(Object.assign(new Error("denied"), { name: "NotAllowedError" }));
+      stub(navigator, "share", share);
+      renderLand();
+      const button = await shareButton();
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(writeText).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(writeText).toHaveBeenCalledWith(window.location.href);
+      expect(await screen.findByText("Link copied", { selector: "[role=status] *" })).toBeInTheDocument();
+    });
+
+    it("copies the link where there is no share sheet", async () => {
+      const writeText = vi.fn(() => Promise.resolve());
+      stub(navigator, "clipboard", { writeText });
+      stub(navigator, "share", undefined);
+      renderLand();
+      const button = await shareButton();
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(writeText).toHaveBeenCalledWith(window.location.href);
     });
   });
 });

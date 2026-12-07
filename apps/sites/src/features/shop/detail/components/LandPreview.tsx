@@ -2,7 +2,7 @@
 // the LAND), its coordinates with a copy button, and Jump In. The Map View / Scene View switch comes with Scene View.
 import { useEffect, useRef, useState } from "react";
 
-import { GeneralCopy, GeneralExpand, GeneralMapPin, GeneralNavigation, GeneralZoomIn, GeneralZoomOut, JumpInCTA } from "@dcl/one-ui";
+import { Button, CopyFeedback, GeneralCopy, GeneralExpand, GeneralNavigation, GeneralZoomIn, GeneralZoomOut, JumpInCTA, Tag } from "@dcl/one-ui";
 import type { Tiles } from "@shop/land/tiles";
 import LandAtlas from "./LandAtlas";
 
@@ -29,23 +29,18 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
   const [zoom, setZoom] = useState(0);
   // A new key draws the map again on the LAND: "back to the LAND" after a drag.
   const [home, setHome] = useState(0);
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(t);
-  }, [copied]);
+  // Known after hydration: a browser without element full screen (iPhone Safari), or a frame that forbids it, gets no
+  // full-screen button.
+  const [canFullScreen, setCanFullScreen] = useState(false);
+  useEffect(() => setCanFullScreen(!!document.fullscreenEnabled && typeof frame.current?.requestFullscreen === "function"), []);
 
   const coordsText = coordinates ? `${coordinates.x}, ${coordinates.y}` : null;
-  const copy = () => {
-    if (!coordinates) return;
-    void navigator.clipboard?.writeText(`${coordinates.x},${coordinates.y}`).then(() => setCopied(true), () => undefined);
-  };
   const fullScreen = () => {
     const el = frame.current;
     if (!el) return;
-    if (document.fullscreenElement) void document.exitFullscreen?.();
-    else void el.requestFullscreen?.();
+    // a refusal (NotAllowedError) leaves the map as it was
+    const request = document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen();
+    request.catch(() => undefined);
   };
 
   return (
@@ -61,33 +56,33 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
         </div>
       ) : null}
       <div className="shop-landpdp__controls" role="group" aria-label="Map controls">
-        <button type="button" className="shop-landpdp__control" aria-label="Full screen" title="Full screen" onClick={fullScreen}>
-          <GeneralExpand size={20} aria-hidden="true" />
-        </button>
-        <button type="button" className="shop-landpdp__control" aria-label="Zoom in" title="Zoom in" disabled={zoom >= ZOOMS.length - 1} onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))}>
-          <GeneralZoomIn size={20} aria-hidden="true" />
-        </button>
-        <button type="button" className="shop-landpdp__control" aria-label="Zoom out" title="Zoom out" disabled={zoom === 0} onClick={() => setZoom((z) => Math.max(0, z - 1))}>
-          <GeneralZoomOut size={20} aria-hidden="true" />
-        </button>
-        <button type="button" className="shop-landpdp__control" aria-label="Back to this LAND" title="Back to this LAND" onClick={() => setHome((h) => h + 1)}>
-          <GeneralNavigation size={20} aria-hidden="true" />
-        </button>
+        {canFullScreen ? (
+          <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Full screen" title="Full screen" onClick={fullScreen}>
+            <GeneralExpand aria-hidden="true" />
+          </Button>
+        ) : null}
+        <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom in" title="Zoom in" disabled={zoom >= ZOOMS.length - 1} onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))}>
+          <GeneralZoomIn aria-hidden="true" />
+        </Button>
+        <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Zoom out" title="Zoom out" disabled={zoom === 0} onClick={() => setZoom((z) => Math.max(0, z - 1))}>
+          <GeneralZoomOut aria-hidden="true" />
+        </Button>
+        <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Back to this LAND" title="Back to this LAND" onClick={() => setHome((h) => h + 1)}>
+          <GeneralNavigation aria-hidden="true" />
+        </Button>
       </div>
-      {coordsText ? (
+      {coordsText && coordinates ? (
         <div className="shop-landpdp__coords">
-          <span className="shop-landpdp__coords-tag" data-testid="land-coordinates">
-            <GeneralMapPin size={18} aria-hidden="true" />
+          <Tag variant="location" appearance="overlay" data-testid="land-coordinates">
             {coordsText}
-          </span>
-          <button type="button" className="shop-landpdp__control" aria-label="Copy coordinates" title="Copy coordinates" onClick={copy}>
-            <GeneralCopy size={20} aria-hidden="true" />
-          </button>
-          {copied ? (
-            <span className="shop-landpdp__copied" role="status">
-              Copied
-            </span>
-          ) : null}
+          </Tag>
+          <CopyFeedback value={`${coordinates.x},${coordinates.y}`} successAnnouncement="Coordinates copied" errorAnnouncement="Could not copy the coordinates">
+            {(copy) => (
+              <Button variant="translucent" iconOnly round={32} iconSize={20} aria-label="Copy coordinates" title="Copy coordinates" onClick={copy}>
+                <GeneralCopy aria-hidden="true" />
+              </Button>
+            )}
+          </CopyFeedback>
         </div>
       ) : null}
       {jumpInHref ? <JumpInCTA className="shop-landpdp__jump" size="lg" label="Jump In" href={jumpInHref} target="_blank" rel="noopener noreferrer" data-testid="land-jump-in" /> : null}

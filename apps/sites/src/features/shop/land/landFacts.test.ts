@@ -79,4 +79,18 @@ describe("landFacts", () => {
     const footprint = landFootprint(tiles, [{ x: 5, y: 5 }, { x: 0, y: 0 }], "7");
     expect(footprint.map((p) => `${p.x},${p.y}`).sort()).toEqual(["0,0", "1,0", "5,5"]);
   });
+
+  it("names the nearest of several plazas", () => {
+    const tiles = grid(tile(0, 6, { kind: "plaza", name: "North Plaza" }), tile(4, 0, { kind: "plaza", name: "East Plaza" }), tile(0, -8, { kind: "plaza", name: "South Plaza" }));
+    expect(nearestPlaza(tiles, [{ x: 0, y: 0 }])).toEqual({ name: "East Plaza", distance: 3 });
+  });
+
+  it("keeps the ten nearest cards, a tie going to the southern one first, then the western", () => {
+    // twelve parcels on sale, two at each distance from 1 to 6: one north (y = d), one east (x = d)
+    const tiles = grid(...Array.from({ length: 6 }, (_, i) => [tile(0, i + 1, { price: 1 }), tile(i + 1, 0, { price: 1 })]).flat());
+    const nearby = nearbyOnSale(tiles, [{ x: 0, y: 0 }], null);
+    expect(nearby).toHaveLength(10);
+    expect(nearby.map((n) => n.tile.id)).toEqual(["1,0", "0,1", "2,0", "0,2", "3,0", "0,3", "4,0", "0,4", "5,0", "0,5"]);
+    expect(nearbyOnSale(tiles, [{ x: 0, y: 0 }], null, 3).map((n) => n.tile.id)).toEqual(["1,0", "0,1", "2,0"]);
+  });
 });
