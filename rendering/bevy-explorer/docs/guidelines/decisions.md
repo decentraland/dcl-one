@@ -1715,8 +1715,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
   the glider stays closed. On the face the ground for the air jump is the walkable floor under
   the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
-  Faces that hold it still, such as a groove, leave it stuck, which counts as ground: no fall
-  speed builds up, and a press jumps from the ground. Kept differences:
+  Faces that hold it still, such as a groove, leave it stuck, which counts as ground for the
+  jump, the fall and the pose, not for the horizontal move, which keeps the air's acceleration:
+  no fall speed builds up, and a press jumps from the ground. Kept differences:
   - unity-explorer counts the corner of a ledge or a step under the capsule's rim as a steep
     face, so its avatar can hang on an edge, stuck. Here an edge with walkable ground under the
     centre (the tread below a step), or with nothing under the centre where a face would be, is
@@ -1724,7 +1725,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     face to slide down, and the capsule's hit on its corner takes the normal of the capsule's
     own surface there. A face steeper than about 85.5° passes under the centre beyond the ray's
     reach (3.6 m below the feet), so the corner of a ledge over a deeper drop, touched that
-    steeply, reads as such a face while the capsule touches it. A hit on a face with the same
+    steeply, reads as such a face while the capsule touches it: meanwhile a fall gathers no
+    height toward a hard landing and the glider does not open. A hit on a face with the same
     normal, within 1°, as the face the capsule rested on the tick before stays that face
     whatever the ray finds, so the slide holds down to the foot (within about 3.4 m of it at
     85°), where the ray finds the floor in front of the face; `steepContactAngle` in `ground.ts`

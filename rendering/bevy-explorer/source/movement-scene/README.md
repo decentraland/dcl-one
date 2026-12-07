@@ -65,7 +65,8 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   face, over 0.1s;
 - steep face: off walkable ground, on a face steeper than 46.5 degrees, the avatar slides down
   at g along the face, less a scene's steady force up (`src/slope.ts`); faces that hold it still
-  leave it stuck, which counts as ground. The rules and their numbers are in the
+  leave it stuck, which counts as ground for the jump, the fall and the pose, not for the
+  horizontal move. The rules and their numbers are in the
   [decisions guide](../../docs/guidelines/decisions.md#deliberate-divergences-from-unity), under
   "The local player slides down a face too steep to stand on".
 
