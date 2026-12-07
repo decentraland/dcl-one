@@ -790,6 +790,14 @@
           "kind": "regular"
         },
         {
+          "name": "trustedRealm.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "trustedRealmCases.json",
+          "kind": "regular"
+        },
+        {
           "name": "utm.ts",
           "kind": "regular"
         },
@@ -985,6 +993,10 @@
         },
         {
           "name": "storedLogin.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "trustedRealm.test.ts",
           "kind": "regular"
         },
         {
@@ -11940,7 +11952,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/host.ts",
-      "sha256": "67863ab7b853c97a6d5beeedd79472e25e3a58a0572b85a2a1141b19b0e212de"
+      "sha256": "6bff37401129bbfe8b1e5342ec1f42208454ae34f5889c0e32c50a4c5374db8d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/baseDomain.ts",
@@ -11956,7 +11968,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
-      "sha256": "50c0d29fad71406aed9690c15af727200cc9ca64eb36ca67529faf3ec577068d"
+      "sha256": "b21a993072cf51782e305bff7126b600d47af8037570fca9112b9a71ba00fc67"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/hudMainThreadCost.ts",
@@ -11964,7 +11976,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
-      "sha256": "3f28f5204be4b2c03bd691ea568f650ee2279edf5815e10088d57f444e26989b"
+      "sha256": "e182082eaac24e1613ec9650314c611fe66051616aed691c4251380e053ac778"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/loopbackHost.ts",
@@ -12227,6 +12239,10 @@
       "sha256": "0595a9c3782283a37b80132ed2a26e6c21dbab70ee700484ebdba214cbe6708b"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/launchGateRealm.test.ts",
+      "sha256": "0cb7fd0a2ca53070b5eda95460f0ba525439c0e18a65b7c9360f4900987f9f20"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/lobbySession.test.tsx",
       "sha256": "406a6ef914e598ff4b40dbbbb5c72eabbd5089584cfd59ec624220b65fbeed00"
     },
@@ -12421,6 +12437,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
     "rendering/bevy-explorer/source/react-web/src/test/hudMainThreadCost.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/launchGateRealm.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/lobbySession.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/localGuest.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/mockKeyForwarding.test.ts",
@@ -12450,7 +12467,7 @@
   "files": [
     {
       "path": "library/explorer-core/boundary.test.ts",
-      "sha256": "051bb00c6da192d8aaadb681ea405acab64924023c58dfbf42fac0a65089bbef"
+      "sha256": "f5c2be8403484cce4708c413579e82fac3b3e1ae171cfaa8472cb672b8ec9793"
     },
     {
       "path": "library/explorer-core/engine/EngineDriver.ts",
@@ -12866,7 +12883,7 @@
     },
     {
       "path": "library/explorer-core/hostContract.ts",
-      "sha256": "1da56d8cd37014b1844e82ac580f991eb653bfe836ebe2be99eeee71d43ce5b7"
+      "sha256": "b6731c2e7484dd6748813498b20c21d16c7cac94e5b9e7df52a84caa800b2255"
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
@@ -12886,7 +12903,7 @@
     },
     {
       "path": "library/explorer-core/lib/cefNativeBridge.ts",
-      "sha256": "e70b6a5c87803a9c91c027f7a67a45d8abc0fe62e41e50bdb193f17ece39b7a0"
+      "sha256": "c52d2651d765a24e010583ca6c4505df9e8aeffabd1edb4a1c7c019be8e20f1f"
     },
     {
       "path": "library/explorer-core/lib/coiServiceWorker.ts",
@@ -12991,6 +13008,14 @@
     {
       "path": "library/explorer-core/lib/startScreenUrl.ts",
       "sha256": "73853a6dfe741abc9dc8b5a87d6682d6029b87922c3720b05993c027c528e8a0"
+    },
+    {
+      "path": "library/explorer-core/lib/trustedRealm.ts",
+      "sha256": "1a26ea5a11bedb8928784335c73ad54064d122d209488f572ff96e77549bce27"
+    },
+    {
+      "path": "library/explorer-core/lib/trustedRealmCases.json",
+      "sha256": "a6d12eee86f134f68615a59d606e9944c222cba1d9e7773fd9f4b95995785d48"
     },
     {
       "path": "library/explorer-core/lib/utm.ts",
@@ -13181,6 +13206,10 @@
       "sha256": "39b4dfd2940c855fb2e375a441214089b249f621fd2fff7f00794338ef014661"
     },
     {
+      "path": "library/explorer-core/test/trustedRealm.test.ts",
+      "sha256": "c3206b361f39fd21cfabfdd528942960c9f1da869a8b8ffee1d4415d6f9a1694"
+    },
+    {
       "path": "library/explorer-core/test/utm.test.ts",
       "sha256": "ef127eabccc61e88b4dcb2bfcc60d89bca3709bec2f74c0fffdb5c15a492258f"
     },
@@ -13266,7 +13295,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "56e6ad1b293157aa7d1b55eda5a62038d4d4f1b20cf4d5d242195100d15c6d3c"
+      "sha256": "ab63dcae6305f1c47abfee8f6b3f4611c1898acee679799f1bf9e6f644e5cafc"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15582,7 +15611,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/gate/exitApplication.ts",
-      "sha256": "6d666ed887e860cb0e4108f5176fe4e9d3763a3293ca5eda20b1238077b36f3a"
+      "sha256": "a477d6e10cbe1fda385c5d301664a67695048fbb2aebb1c2168afef86c047da4"
     },
     {
       "path": "library/ui/apps/hud/features/gate/returnToLobby.ts",
@@ -16098,7 +16127,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "d534ff893823df2bffdafdc7f6d3fc6bca2083043210a9cc5f1d9d7028afa0f2"
+      "sha256": "b70176cd768ab74c34a430f813487fd11efe464101d68974d3655db6c3ee5889"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -16470,7 +16499,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/exitApplication.test.ts",
-      "sha256": "314eb25a02357ea7e6501f68a1fc29b42b787668016252fcb99c44aaf3fec0c6"
+      "sha256": "b1a7fae3554913ff50cf2fe34c0d748a905202c9f23c5441a860db57b3f812ea"
     },
     {
       "path": "library/ui/apps/hud/test/fpsMeter.test.tsx",
@@ -16494,7 +16523,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/host.ts",
-      "sha256": "f1b70c283f8d44083bb7b6247a006c9c54ce2e088be635713885585ff2cfc276"
+      "sha256": "5c15d4da8134964883d6070012f2f53c48b5bae6d2706ef34bdc75f8a508a79e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/analytics.session.test.tsx",
@@ -17026,7 +17055,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "9934912ba6c405128ca7e7ca5333f23bc6ef9ee6e14437f2fb21aca6bf6ff827"
+      "sha256": "d9246ed152661f764b4cf3f1712cd3a77477edf695b5ab2f88696d76abe62087"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -23107,6 +23136,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/test/trustedRealm.test.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/trustedRealm.test.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/trustedRealm.test.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/trustedRealm.test.ts",
+      "to": "library/explorer-core/lib/trustedRealmCases.json",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/trustedRealm.test.ts",
+      "to": "library/explorer-core/lib/trustedRealmCases.json",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/trustedRealm.test.ts",
+      "to": "library/explorer-core/lib/trustedRealmCases.json",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/utm.test.ts",
       "to": "library/explorer-core/lib/utm.ts",
       "kind": "native:runtime"
@@ -34463,6 +34522,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "to": "library/explorer-core/lib/cefNativeBridge.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/exitApplication.ts",
       "to": "library/explorer-core/lib/shell.ts",
       "kind": "native:runtime"
     },
@@ -45154,6 +45228,21 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/lib/shell.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
       "kind": "test:runtime"
     },
     {
@@ -77502,6 +77591,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
       "to": "library/explorer-core/lib/gateway.ts",
       "kind": "native:runtime"
@@ -77514,6 +77618,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
       "to": "library/explorer-core/lib/gateway.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
       "kind": "test:runtime"
     },
     {
@@ -78798,6 +78917,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/trustedRealm.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/trustedRealmCases.json",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/utm.ts",
       "kind": "type"
     },
@@ -79029,6 +79158,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/storedLogin.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/trustedRealm.test.ts",
       "kind": "type"
     },
     {

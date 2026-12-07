@@ -154,18 +154,17 @@ mod place {
         let Some(Ok(command)) = input.take() else {
             return;
         };
-        let destination = match destination(&command.url, common::base_domain::get()).and_then(
-            |destination| {
+        let destination =
+            match destination(&command.url, common::base_domain::get()).and_then(|destination| {
                 refuse_unasked_realm(&destination, common::trusted_realm::is_trusted_for_session)
                     .map(|()| destination)
-            },
-        ) {
-            Ok(destination) => destination,
-            Err(e) => {
-                input.reply_failed(e);
-                return;
-            }
-        };
+            }) {
+                Ok(destination) => destination,
+                Err(e) => {
+                    input.reply_failed(e);
+                    return;
+                }
+            };
         // the teleport scenes use, sent by the engine itself: with a realm it is a realm change (a
         // full reconnect) landing on the parcel, or on the realm's own spawn without one
         let (response, rx) = RpcResultSender::channel();
