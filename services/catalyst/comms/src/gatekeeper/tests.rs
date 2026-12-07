@@ -45,6 +45,9 @@ mod cast;
 #[path = "toolkit_moderation_tests.rs"]
 mod toolkit_moderation;
 
+#[path = "voice_seat_tests.rs"]
+mod voice_seats;
+
 fn wallet() -> Address {
     Address::parse(&format!("0x00000000{}", Uuid::new_v4().simple())).unwrap()
 }

@@ -3081,6 +3081,8 @@ historical duplicates.
 
 Gatekeeper reserves a row in `social.voice_rooms` for each media call. Its physical room name includes a fresh UUID. Retirement captures the original target, end time and community participant count in the same transaction that removes presence. An ending private call holds both participants busy. A community holds its logical ID until media closure commits. A later call can proceed while Social finishes ranking. The event key uses the incarnation UUID, so replay after a lost accounting acknowledgment applies the original count once.
 
+After provisioning a community room, grant issuance takes a shared lock on the community and reads the confirmed physical room and the wallet's current seat under shared row locks. A kick takes the community lock, locks the active room and removes the seat in one transaction. It then asks LiveKit to remove the wallet from that physical room. Provider requests run outside these transactions.
+
 The `comms-voice-expiration` lease owner drains retired rows, including on a sweep that finds no newly expired calls. To inspect pending work, run
 
 ```sql

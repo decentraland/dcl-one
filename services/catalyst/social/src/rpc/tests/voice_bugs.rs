@@ -187,6 +187,13 @@ impl Rig {
     async fn finish(self, wallets: &[&str]) {
         for w in wallets {
             sqlx::query(
+                "DELETE FROM social.voice_rooms WHERE kind='private' AND $1=ANY(participants)",
+            )
+            .bind(w)
+            .execute(self.db.pool())
+            .await
+            .unwrap();
+            sqlx::query(
                 "DELETE FROM social.private_voice_chats WHERE caller_address = $1 OR callee_address = $1",
             )
             .bind(w)
@@ -488,6 +495,11 @@ async fn community_end_announces_and_tracks_while_media_cleanup_is_pending() {
         start_community_voice_chat(&rig.ctx, &owner, &cid, false).await,
         Err(crate::rpc::service::Refusal::Conflict(_))
     ));
+    sqlx::query("DELETE FROM social.voice_rooms WHERE kind='community' AND logical_id=$1")
+        .bind(id)
+        .execute(rig.db.pool())
+        .await
+        .unwrap();
     drop_community(rig.db.pool(), id).await;
     rig.finish(&[]).await;
     server.abort();

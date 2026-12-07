@@ -553,14 +553,16 @@ impl VoiceRooms for CommsState {
         community_id: Uuid,
         address_raw: &str,
     ) -> Result<(), VoiceUnavailable> {
-        // Probed first, answered last: a presence row LiveKit no longer holds
-        // a participant for is still removed.
+        // Remove the seat before probing. Both provider calls must target the
+        // room captured with that deletion, even if a new room opens meanwhile.
         let id = CommunityId::from_uuid(community_id);
-        let room = super::current_community_room(self, id)
+        let target = address_raw.to_lowercase();
+        let room = super::community::take_community_seat(self, id, &target)
             .await
-            .map_err(unavailable)?;
-        let present = require_participant(self, &room, address_raw).await;
-        super::community::kick_community_participant(self, id, &room, &address_raw.to_lowercase())
+            .map_err(unavailable)?
+            .ok_or(VoiceUnavailable::NotFound)?;
+        let present = require_participant(self, &room, &target).await;
+        super::community::remove_media_participant(self, &room, &target)
             .await
             .map_err(unavailable)?;
         present

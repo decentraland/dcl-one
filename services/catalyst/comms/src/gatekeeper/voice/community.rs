@@ -129,7 +129,6 @@ pub(super) async fn community_voice_credentials(
         .await
         .into_result()?;
     let speaker_rights = claimed_role_grants_speaker_rights(&claimed_role);
-    let is_speaker = is_create && speaker_rights;
     let room_name = match state
         .voice_db
         .join_user_to_community_room_name(
@@ -155,6 +154,29 @@ pub(super) async fn community_voice_credentials(
         Err(CommunityJoinError::Db(e)) => return Err(e.into()),
     };
     let room_name = provision_voice_room(state, room_name).await?;
+    // Provisioning can wait on LiveKit while a kick, end or role change commits.
+    // Hold the current seat through local signing; no provider call holds these locks.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR SHARE")
+        .bind(community_id)
+        .execute(&mut *tx)
+        .await?;
+    let moderator: bool = sqlx::query_scalar(
+        "SELECT u.is_moderator FROM social.community_voice_chat_users u
+         JOIN social.voice_rooms r ON r.kind='community' AND r.logical_id=u.community_id
+         WHERE u.community_id=$1 AND u.address=$2 AND r.room_name=$3 AND r.room_sid IS NOT NULL
+         AND r.retired_at IS NULL AND NOT r.media_closed FOR SHARE OF r,u",
+    )
+    .bind(community_id)
+    .bind(&claimed_wallet)
+    .bind(&room_name)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::not_found("Community voice seat is no longer active"))?;
+    if speaker_rights && !moderator {
+        return Err(forbidden("Community voice role changed before admission"));
+    }
+    let is_speaker = is_create && speaker_rights;
     let metadata = community_join_metadata(&claimed_role, is_speaker, body.profile_data.as_ref());
     let mut grants = join_grants(&room_name);
     grants.can_publish = is_speaker;
@@ -165,6 +187,7 @@ pub(super) async fn community_voice_credentials(
         grants,
         Some(Value::Object(metadata).to_string()),
     )?;
+    tx.commit().await?;
     Ok(connection_url)
 }
 
@@ -516,45 +539,56 @@ pub async fn kick_from_community_room(
     community_id: CommunityId,
     target: &str,
 ) -> Result<(), ApiError> {
-    let Some((room_name, _)) = state
-        .voice_db
-        .current_room("community", community_id.as_uuid())
-        .await?
-    else {
-        return Ok(());
-    };
-    if !crate::rooms::is_voice_media_room(&room_name) {
-        return Err(super::super::errors::conflict(
-            "Legacy voice call is draining",
-        ));
+    if let Some(room) = take_community_seat(state, community_id, target).await? {
+        remove_media_participant(state, &room, target).await?;
     }
-    kick_community_participant(state, community_id, &room_name, target).await
+    Ok(())
 }
 
-pub(super) async fn kick_community_participant(
+pub(super) async fn take_community_seat(
     state: &CommsState,
     community_id: CommunityId,
-    room_name: &str,
+    target: &str,
+) -> Result<Option<String>, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM social.communities WHERE id=$1 FOR UPDATE")
+        .bind(community_id)
+        .execute(&mut *tx)
+        .await?;
+    let room: Option<String> = sqlx::query_scalar(
+        "SELECT room_name FROM social.voice_rooms WHERE kind='community' AND logical_id=$1
+         AND retired_at IS NULL AND NOT media_closed FOR UPDATE",
+    )
+    .bind(community_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(name) = &room {
+        if !crate::rooms::is_voice_media_room(name) {
+            return Err(super::super::errors::conflict(
+                "Legacy voice call is draining",
+            ));
+        }
+        sqlx::query(
+            "DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2",
+        )
+        .bind(community_id)
+        .bind(target)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(room)
+}
+
+pub(super) async fn remove_media_participant(
+    state: &CommsState,
+    room: &str,
     target: &str,
 ) -> Result<(), ApiError> {
-    let (removed, deleted) = tokio::join!(
-        async {
-            state.voice_room_service()?.remove_participant(room_name, target).await
-                .map_err(|e| ApiError::internal(format!("livekit remove participant: {e}")))
-        },
-        sqlx::query("DELETE FROM social.community_voice_chat_users WHERE community_id=$1 AND address=$2 AND EXISTS (
-            SELECT 1 FROM social.voice_rooms WHERE kind='community' AND logical_id=$1 AND room_name=$3 AND retired_at IS NULL)")
-            .bind(community_id).bind(target).bind(room_name).execute(&state.pool)
-    );
-    if let Err(e) = removed {
-        tracing::warn!(error = %e, room = %room_name, addr = %target, "failed to remove community voice participant");
-        if let Err(db) = deleted {
-            tracing::warn!(error = %db, room = %room_name, addr = %target, "failed to delete community voice presence row");
-        }
-        return Err(e);
-    }
-    deleted?;
-    Ok(())
+    state.voice_room_service()?.remove_participant(room, target).await.map_err(|error| {
+        tracing::warn!(%error, %room, addr=%target, "failed to remove community voice participant");
+        ApiError::internal(format!("livekit remove participant: {error}"))
+    })
 }
 
 #[derive(Debug, Deserialize)]
