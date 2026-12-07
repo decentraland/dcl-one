@@ -1715,9 +1715,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   would off the ground, and while an air jump holds the height a push keeps its speed, as in the
   air. A fall of more than 8 m stuns where it reaches the face; the slide adds nothing to the
   drop. Sliding, the avatar is in the air for the jump (the coyote time, then the air jump) and
-  the glider stays closed. Faces that hold it still, such as a groove, leave it stuck, which
-  counts as ground: no fall speed builds up, and a press jumps from the ground. Kept
-  differences:
+  the glider stays closed. On the face the ground for the air jump is the walkable floor under
+  the centre, and a press on the tick that reaches it is spent as a landing, as over the ground.
+  Faces that hold it still, such as a groove, leave it stuck, which counts as ground: no fall
+  speed builds up, and a press jumps from the ground. Kept differences:
   - unity-explorer counts the corner of a ledge or a step under the capsule's rim as a steep
     face, so its avatar can hang on an edge, stuck. Here an edge with walkable ground under the
     centre (the tread below a step), or with nothing under the centre where a face would be, is
@@ -1748,7 +1749,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     a frame of speed down the face. Here a slide the faces hold asks for a frame's gravity each
     frame, since the model takes what the avatar moved at, while the top of a jump against a face,
     or the start of a slide, asks for as little and the avatar makes it: it is no ground to jump
-    from again at any frame rate.
+    from again at any frame rate, so jumps into the face do not climb it.
   - A scene's steady force down stops on the face with a push's vertical speed: the engine
     reports a frame's impulses and forces as one push, and the model tells a force from an
     impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,
