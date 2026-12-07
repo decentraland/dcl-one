@@ -123,7 +123,7 @@ Excluded from variants: source maps, audio, video and scene code.
 ### Explorer rules
 
 - The base is the launch option, web parameter or config field when one is
-  set, else abgen's CDN for the base domain (`https://abgen-cdn.<base>`, the
+  set, else abgen's CDN for the base domain (`https://abgen-cdn.<base>/dcl-dev`, the
   `abgen_cdn` service, which a gateway can route like any other); `off` in any
   of them turns variants off. Preview mode, local scenes (`b64-` ids) and entities served
   from a loopback or file content server never ask for a manifest; in preview

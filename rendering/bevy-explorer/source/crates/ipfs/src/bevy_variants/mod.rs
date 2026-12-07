@@ -5,7 +5,7 @@
 //! override; either settles it at launch. Otherwise the feature flag [`ENDPOINT_FLAG`] settles it
 //! once the flags are read ([`flagged_base`]), falling back to the `bevy_variants_url` config
 //! field, else to the asset-bundle generator's CDN for the base domain
-//! (`https://abgen-cdn.<base>`). `off` turns the client off. The base is settled once per session
+//! (`https://abgen-cdn.<base>/dcl-dev`). `off` turns the client off. The base is settled once per session
 //! (`Base`); until then manifests are requested but wait for it, files wait for their manifest,
 //! and far LODs are not known yet. For each scene, wearable and emote entity it loads, the
 //! explorer fetches

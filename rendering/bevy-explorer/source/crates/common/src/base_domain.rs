@@ -318,6 +318,11 @@ mod tests {
             "https://decentraland.org/auth/requests"
         );
         assert_eq!(service(Service::Reels), "https://decentraland.org/reels");
+        // the asset-bundle generator's output for this deployment lives under a sub-path
+        assert_eq!(
+            url(Service::AbgenCdn, "/manifest/x.json"),
+            "https://abgen-cdn.decentraland.org/dcl-dev/manifest/x.json"
+        );
         assert_eq!(
             url(Service::SocialRpc, ""),
             "wss://rpc-social-service-ea.decentraland.org"

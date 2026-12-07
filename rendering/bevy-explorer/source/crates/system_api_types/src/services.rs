@@ -101,7 +101,7 @@ impl Service {
             Service::PreviewGatekeeper => ("https", "comms-gatekeeper-local", ""),
             Service::AuthApi => ("https", "auth-api", ""),
             Service::AuthPage => ("https", "", "/auth"),
-            Service::AbgenCdn => ("https", "abgen-cdn", ""),
+            Service::AbgenCdn => ("https", "abgen-cdn", "/dcl-dev"),
             Service::Storage => ("https", "storage", ""),
             Service::Credits => ("https", "credits", ""),
             Service::EthereumRpc => ("wss", "rpc", ""),
@@ -261,7 +261,7 @@ pub struct ServiceOverrides {
     pub auth_page: Option<String>,
 
     /// Asset-bundle generator CDN (Bevy variants, the scenes' near-LOD descriptors and far-LOD
-    /// meshes); absent = `https://abgen-cdn.<base>`
+    /// meshes); absent = `https://abgen-cdn.<base>/dcl-dev`
     #[arg(long, value_name = "url", help_heading = HELP_HEADING)]
     pub abgen_cdn: Option<String>,
 

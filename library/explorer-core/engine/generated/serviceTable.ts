@@ -61,7 +61,7 @@ export const SERVICES: ServiceDef[] = [
     "value": "http",
     "scheme": "https",
     "sub": "abgen-cdn",
-    "path": "",
+    "path": "/dcl-dev",
     "gatewayVirtualHost": null,
     "gatewayDirect": null
   },

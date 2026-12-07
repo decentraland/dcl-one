@@ -97,7 +97,7 @@ the GPU.
 - **Descriptor.** Where the models go comes from the asset pipeline's initial-scene-state
   descriptor, `{base}/LOD/lods-unity/manifests/{sceneId}_InitialSceneState.json`, under the
   Bevy variants base (`IpfsIo::bevy_lod_descriptor`; by default the asset-bundle generator CDN,
-  `abgen-cdn.<base>`). With variants off there is no descriptor and so no near LOD. It is an
+  `abgen-cdn.<base>/dcl-dev`). With variants off there is no descriptor and so no near LOD. It is an
   asset load under the scene's content path, so it goes through the
   ipfs cache and ranks with the stand-in's other downloads. It names each model by content hash
   and gives its transform. A descriptor that fails to load, most often because the pipeline has
