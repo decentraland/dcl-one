@@ -2570,7 +2570,12 @@ Over all 498,165 events with no statistics, the planner chose merge joins (5.4 s
 
 The generic plan scans the whole log. On the copy, with no estate event past the bound, it read 15,688 buffers in 40 ms, against 3 planned for its value.
 
-**After.** To be measured after the deploy with `pg_stat_statements`: the ANALYZE's calls per hour and its disk reads.
+**After, on the dev database.** Four `pg_stat_statements` snapshots after the deploy, from 13:56Z to 15:45Z (1 h 49 min). The window includes a later deploy of the service, which restarted it at 14:40:45Z:
+- The ANALYZE ran 0 times and read nothing (17,202 calls at both ends). Before, it ran about 24 times an hour and read 15,288 blocks each time.
+- `analyze_count` on `authz_event` stayed at 33,326, last at 13:54Z, before the window. `autoanalyze_count` stayed at 11.
+- The token and account legs ran 56 times each, about one pass every 1.9 minutes. Each call touched 3 buffers, all cached.
+- The membership check ran 56 times, 3 cached buffers a call.
+- No pass rebuilt, before or after the 14:40:45Z restart: the restarted service went on from the published fold. With no rebuild in the window, none of the states that keep a rebuild unpublished (a `LAND_AUTHZ_STOP_BLOCK` hold, the head moving more than `HEAD_LAG_BLOCKS` during the pass, a missing full replay) could cost an ANALYZE. These counters do not show whether an incremental pass met one: such a pass keeps the previous publication and does not analyze.
 
 ## Items grid winners (2026-12-07)
 
