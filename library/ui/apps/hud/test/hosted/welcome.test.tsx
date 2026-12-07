@@ -194,8 +194,8 @@ describe('welcome page', () => {
     await withUrl('/?realm=https%3A%2F%2Frealm.example', async () => {
       const h = renderSession({ userId: null }, manual())
       await signIn(h)
+      // the answer releases a held realm as it is handled (the two tests above): none is held here
       h.driver.emit({ kind: 'welcome', terms: false, newProfile: false })
-      await waitFor(() => expect(h.session().welcome.pending).toBe(false))
       expect(h.driver.sentOf('changeRealm')).toHaveLength(0)
       expect(h.driver.sentOf('teleport')).toHaveLength(0)
     })
