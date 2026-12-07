@@ -611,7 +611,8 @@ describe("/shop/lands", () => {
     ["the map", "/shop/lands?isMap=true"],
   ])("tells every visitor on %s that LAND is bought with MANA and leads Buy MANA to the account's wallets", async (_view, path) => {
     renderLands("web3", path, { "GET /shop-api/v1/nfts": nfts([]) }, () => new Promise(() => {}));
-    expect(await screen.findByText("LAND purchases require MANA. Don't have any? You can buy MANA with a credit or debit card.")).toBeInTheDocument();
+    const lead = await screen.findByText("LAND purchases require MANA.");
+    expect(lead.closest("p")).toHaveTextContent("LAND purchases require MANA. Don't have any? You can buy MANA with a credit or debit card.");
     fireEvent.click(screen.getByRole("button", { name: "Buy MANA" }));
     expect(await screen.findByTestId("elsewhere")).toBeInTheDocument();
   });

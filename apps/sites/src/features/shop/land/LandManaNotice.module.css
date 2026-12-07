@@ -1,44 +1,57 @@
-/* Figma `mana-notice` (viewport=desktop|mobile): a 20% yellow warning row, the alert icon in system orange,
- * body/xs text and a 32px Buy MANA button (button/xs) on the shadow neutral, translucent white on a phone. */
+/* Figma `banner` (3806:90068): a black-20 row with radius/lg, 16px in on the left and 8px elsewhere, 12px apart;
+ * a 32px white-10 chip holding the 16px MANA mark; body/sm text, its first sentence semibold in text/primary and the
+ * rest in text/secondary-on-brand; a secondary md Buy MANA button with the 20px MANA mark. */
 .root {
   display: flex;
   align-items: center;
-  gap: var(--dcl-space-8);
-  padding: var(--dcl-space-8);
-  border-radius: var(--dcl-radius-md);
-  background: color-mix(in srgb, var(--dcl-brand-yellow) 20%, transparent);
+  gap: var(--dcl-space-12);
+  padding: var(--dcl-space-8) var(--dcl-space-8) var(--dcl-space-8) var(--dcl-space-16);
+  border-radius: var(--dcl-radius-lg);
+  background: var(--dcl-transparencies-black-20);
 }
 
-.icon {
+.chip {
+  display: inline-flex;
   flex: none;
-  color: var(--dcl-system-orange);
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--dcl-radius-full);
+  background: var(--dcl-transparencies-white-10);
+  color: var(--dcl-text-primary);
 }
 
 .text {
   flex: 1 1 0;
   min-width: 0;
   margin: 0;
-  color: var(--dcl-text-primary);
-  font-size: var(--dcl-font-size-body-xs);
-  line-height: 1.5;
+  color: var(--dcl-text-secondary-on-brand);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
 }
 
-.buy {
-  --button-background: var(--dcl-neutrals-shadow);
-  --button-gap: calc(var(--dcl-space-12) / 2);
-  --button-icon-size: 16px;
-  flex: none;
-  font-size: var(--dcl-font-size-body-xs);
+.text strong {
+  color: var(--dcl-text-primary);
   font-weight: 600;
 }
 
-@media (max-width: 767px) {
+.buy {
+  flex: none;
+}
+
+/* A phone keeps the chip and the text on one row and the button under them, as wide as the banner. */
+@media (max-width: 600px) {
   .root {
-    padding: var(--dcl-space-12) var(--dcl-space-8);
-    border-radius: var(--dcl-radius-sm);
+    flex-wrap: wrap;
+    padding: var(--dcl-space-12);
+  }
+
+  .text {
+    flex-basis: calc(100% - 32px - var(--dcl-space-12));
   }
 
   .buy {
-    --button-background: var(--dcl-bg-hover);
+    flex-basis: 100%;
   }
 }
