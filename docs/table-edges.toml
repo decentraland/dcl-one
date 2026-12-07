@@ -249,7 +249,6 @@ worlds = [
   "social.community_members",
   "social.scene_admins",
   "social.scene_bans",
-  "social.world_access_rechecks",
 ]
 
 # table -> the functions of another module that its triggers run. The function's work is
