@@ -11,9 +11,11 @@
 //! log does not carry; this reads *current holdings* from `shop.nft`
 //! (a v2 token by its item id, a v1 token by its collection URN and
 //! wearable id). The band still drops the airdrop farms the paid filter was
-//! for. The table is rebuilt whole, in one transaction, every
-//! `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` once the nft index is published on
-//! a network, and `item_neighbors_meta` names the folds it was built from.
+//! for. The table is rebuilt whole, in one transaction, once the nft index is
+//! published on a network, and `item_neighbors_meta` names the folds it was
+//! built from. A rebuild is due `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` after
+//! the `built_at` of that row, not after the process started: a restart
+//! leaves a fresh table alone ([`rebuild_due_in`]).
 //! Until a build exists the rail answers the trending fallback
 //! (`personalized: false`), as the old rail did for a wallet it knew nothing
 //! about.
@@ -685,36 +687,111 @@ async fn rebuild_locked(
     })
 }
 
-/// Attaches `item-neighbours` with the nft index: a first run 5 min after
-/// start, then every `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS`.
+/// The floor of `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS`, and the wait after a
+/// pass that was due but could not rebuild (no network's nft index is
+/// published yet, or another replica holds the rebuild lock).
+const MIN_REBUILD_INTERVAL: Duration = Duration::from_secs(600);
+/// Upper bound of the random delay added to a rebuild that is not due yet,
+/// and of the first pass's delay after start or a lease handoff.
+const REBUILD_JITTER: Duration = Duration::from_secs(300);
+
+/// How long until a rebuild is due: `None` when one is due now, because no
+/// build exists, the last one was made by another [`ALGORITHM`], or
+/// `interval` has passed since its `built_at`. The age is taken on the
+/// database's clock, the one `built_at` was written with. One keyed read of
+/// the meta row.
+pub async fn rebuild_due_in(
+    pool: &PgPool,
+    interval: Duration,
+) -> Result<Option<Duration>, sqlx::Error> {
+    let meta: Option<(bool, f64)> = sqlx::query_as(
+        "SELECT algorithm = $1, EXTRACT(EPOCH FROM timezone('UTC', now()) - built_at)::float8 \
+         FROM shop.item_neighbors_meta WHERE id = 1",
+    )
+    .bind(ALGORITHM)
+    .fetch_optional(pool)
+    .await?;
+    Ok(due_in(meta, interval))
+}
+
+/// [`rebuild_due_in`]'s rule over the meta row's (current algorithm, age in
+/// seconds). A `built_at` ahead of the clock counts as built now.
+fn due_in(meta: Option<(bool, f64)>, interval: Duration) -> Option<Duration> {
+    let Some((true, age_secs)) = meta else {
+        return None;
+    };
+    let age = Duration::try_from_secs_f64(age_secs.max(0.0)).unwrap_or(Duration::MAX);
+    interval.checked_sub(age).filter(|left| !left.is_zero())
+}
+
+/// One pass of `item-neighbours`: calls `rebuild` only when
+/// [`rebuild_due_in`] finds a rebuild due. Returns the wait before the next
+/// pass and the rebuild's outcome (`None` when the last build is still
+/// fresh). A fresh build is checked again when it falls due, plus up to
+/// `jitter`; a rebuild that was skipped is retried after
+/// [`MIN_REBUILD_INTERVAL`]; a completed one waits `interval`.
+async fn scheduled_pass<F, Fut>(
+    pool: &PgPool,
+    interval: Duration,
+    jitter: Duration,
+    rebuild: F,
+) -> anyhow::Result<(Duration, Option<RebuildOutcome>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = anyhow::Result<RebuildOutcome>>,
+{
+    if let Some(left) = rebuild_due_in(pool, interval).await? {
+        let jittered = left.saturating_add(jitter.mul_f64(rand::random_range(0.0..1.0)));
+        return Ok((jittered, None));
+    }
+    let outcome = rebuild().await?;
+    let wait = match outcome.skipped {
+        Some(_) => MIN_REBUILD_INTERVAL.min(interval),
+        None => interval,
+    };
+    Ok((wait, Some(outcome)))
+}
+
+/// Attaches `item-neighbours` with the nft index. Its first pass runs within
+/// [`REBUILD_JITTER`] of start (or of taking the lease) and rebuilds only when
+/// [`rebuild_due_in`] says so; each pass names the wait before the next
+/// ([`scheduled_pass`]). The interval is `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS`,
+/// at least [`MIN_REBUILD_INTERVAL`].
 pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
     if !state.settings.market.indexes.nft_enabled {
         return;
     }
     let pool = state.pool.clone();
-    let mut cfg = PeriodicCfg::every(
-        state
-            .settings
-            .market
-            .indexes
-            .neighbours_interval
-            .max(Duration::from_secs(600)),
-    );
-    cfg = cfg
-        .with_jitter(Duration::from_secs(300))
+    let interval = state
+        .settings
+        .market
+        .indexes
+        .neighbours_interval
+        .max(MIN_REBUILD_INTERVAL);
+    let cfg = PeriodicCfg::every(interval)
+        .with_jitter(REBUILD_JITTER)
         .with_error_backoff(Duration::from_secs(6 * 3600));
-    jobs.spawn_periodic_leased("item-neighbours", cfg, move |ctx| {
+    jobs.spawn_periodic_leased_with_delay("item-neighbours", cfg, move |ctx| {
         let pool = pool.clone();
         async move {
-            let outcome = rebuild_fenced(&pool, ctx.fence()).await?;
-            ctx.progress(match &outcome.skipped {
-                Some(why) => format!("skipped: {why}"),
+            let (wait, outcome) = scheduled_pass(&pool, interval, REBUILD_JITTER, || {
+                rebuild_fenced(&pool, ctx.fence())
+            })
+            .await?;
+            ctx.progress(match &outcome {
                 None => format!(
+                    "the last build is fresh; next check in {} s",
+                    wait.as_secs()
+                ),
+                Some(RebuildOutcome {
+                    skipped: Some(why), ..
+                }) => format!("skipped: {why}"),
+                Some(outcome) => format!(
                     "{} neighbour rows over {} items from {} wallets",
                     outcome.rows, outcome.items, outcome.wallets
                 ),
             });
-            Ok(())
+            Ok(wait)
         }
     });
 }
@@ -1198,6 +1275,170 @@ mod tests {
             .unwrap();
         assert_eq!(out.skipped, None);
         assert_eq!(kept().await, (ALGORITHM.to_string(), Some(600), 0));
+        pool.close().await;
+    }
+
+    /// Leaves the meta row a build of `algorithm` wrote `age` ago.
+    async fn built(pool: &PgPool, algorithm: &str, age: Duration) {
+        sqlx::query(
+            "INSERT INTO shop.item_neighbors_meta (id, built_at, algorithm, wallets, items, rows_written) \
+             VALUES (1, timezone('UTC', now()) - make_interval(secs => $2), $1, 1, 1, 1) \
+             ON CONFLICT (id) DO UPDATE SET built_at = EXCLUDED.built_at, algorithm = EXCLUDED.algorithm",
+        )
+        .bind(algorithm)
+        .bind(age.as_secs_f64())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// One [`scheduled_pass`] whose rebuild only records that it ran and
+    /// answers `skipped`: the wait it returned and whether it rebuilt.
+    async fn pass(pool: &PgPool, jitter: Duration, skipped: Option<&str>) -> (Duration, bool) {
+        let called = std::cell::Cell::new(false);
+        let (wait, outcome) = scheduled_pass(pool, DAY, jitter, || async {
+            called.set(true);
+            Ok(RebuildOutcome {
+                skipped: skipped.map(str::to_string),
+                ..Default::default()
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome.is_some(), called.get());
+        (wait, called.get())
+    }
+
+    fn near(wait: Duration, expected: Duration, slack: Duration) -> bool {
+        wait + Duration::from_secs(60) >= expected
+            && wait <= expected + slack + Duration::from_secs(60)
+    }
+
+    /// A restart one hour after a build: the pass at start does not rebuild,
+    /// and waits for the rest of the interval (plus at most the jitter).
+    #[tokio::test]
+    async fn a_fresh_build_is_not_rebuilt_at_start() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        built(&pool, ALGORITHM, HOUR).await;
+        let (wait, rebuilt) = pass(&pool, Duration::ZERO, None).await;
+        assert!(!rebuilt);
+        assert!(near(wait, DAY - HOUR, Duration::ZERO), "{wait:?}");
+        let (wait, rebuilt) = pass(&pool, REBUILD_JITTER, None).await;
+        assert!(!rebuilt);
+        assert!(near(wait, DAY - HOUR, REBUILD_JITTER), "{wait:?}");
+        pool.close().await;
+    }
+
+    /// A build older than the interval, or none at all, is rebuilt by the
+    /// first pass, which then waits the whole interval.
+    #[tokio::test]
+    async fn a_stale_or_missing_build_is_rebuilt() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        assert_eq!(pass(&pool, REBUILD_JITTER, None).await, (DAY, true));
+        built(&pool, ALGORITHM, DAY + HOUR).await;
+        assert_eq!(pass(&pool, REBUILD_JITTER, None).await, (DAY, true));
+        pool.close().await;
+    }
+
+    /// A build by another algorithm is rebuilt however fresh it is.
+    #[tokio::test]
+    async fn a_build_by_another_algorithm_is_rebuilt() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        built(&pool, "co-ownership-holdings-v0", Duration::from_secs(60)).await;
+        assert_eq!(pass(&pool, REBUILD_JITTER, None).await, (DAY, true));
+        pool.close().await;
+    }
+
+    /// A due pass whose rebuild was skipped (no published nft index yet, or
+    /// another replica rebuilding) tries again after the floor, not a day.
+    #[tokio::test]
+    async fn a_skipped_rebuild_is_retried_after_the_floor() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        assert_eq!(
+            pass(&pool, REBUILD_JITTER, Some("another replica is rebuilding")).await,
+            (MIN_REBUILD_INTERVAL, true)
+        );
+        pool.close().await;
+    }
+
+    #[test]
+    fn a_build_is_due_once_the_interval_has_passed() {
+        assert_eq!(due_in(None, DAY), None);
+        assert_eq!(due_in(Some((false, 0.0)), DAY), None);
+        assert_eq!(due_in(Some((true, 0.0)), DAY), Some(DAY));
+        assert_eq!(
+            due_in(Some((true, -5.0)), DAY),
+            Some(DAY),
+            "ahead of the clock"
+        );
+        assert_eq!(due_in(Some((true, 3600.0)), DAY), Some(DAY - HOUR));
+        assert_eq!(due_in(Some((true, DAY.as_secs_f64())), DAY), None);
+        assert_eq!(due_in(Some((true, f64::MAX)), DAY), None);
+    }
+
+    /// The job as the process attaches it: with the first pass right away, a
+    /// fresh build is left alone and a stale one goes to the rebuild (which
+    /// skips here, no nft index being published).
+    #[tokio::test]
+    async fn the_job_checks_the_last_build_before_rebuilding() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let mut settings = crate::market::Settings::for_tests();
+        settings.market.indexes.nft_enabled = true;
+        let state = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings,
+        ));
+        for (age, expected) in [
+            (HOUR, "the last build is fresh"),
+            (DAY + HOUR, "skipped: no network's nft index is published"),
+        ] {
+            built(&pool, ALGORITHM, age).await;
+            let built_at = || async {
+                sqlx::query_scalar::<_, chrono::NaiveDateTime>(
+                    "SELECT built_at FROM shop.item_neighbors_meta WHERE id = 1",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            let before = built_at().await;
+            let jobs = crate::jobs::Jobs::with_leases(
+                pool.clone(),
+                crate::jobs::LeaseSettings {
+                    namespace: format!("test-{}", uuid::Uuid::new_v4().simple()),
+                    ..Default::default()
+                },
+            )
+            .with_first_pass_now(true);
+            spawn_job(&state, &jobs);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let progress = loop {
+                let report = jobs.report();
+                let job = report.iter().find(|j| j.name == "item-neighbours").unwrap();
+                if job.passes >= 1 {
+                    break job.progress.clone().unwrap_or_default();
+                }
+                assert!(tokio::time::Instant::now() < deadline, "no pass in 20 s");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            assert!(progress.contains(expected), "{progress}");
+            assert_eq!(built_at().await, before, "nothing was rebuilt");
+            jobs.shutdown(Duration::from_secs(5)).await;
+        }
         pool.close().await;
     }
 

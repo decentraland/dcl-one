@@ -321,7 +321,12 @@ Shop mirrors and the fence:
   meta row, so a rebuild from older holdings cannot replace a newer table.
   The swap also takes `pg_advisory_xact_lock(8421313)`: the session lock a
   rebuild holds while it computes is on another connection and can be lost
-  mid-rebuild, and two swaps never interleave.
+  mid-rebuild, and two swaps never interleave. Its schedule reads the same
+  meta row: a pass rebuilds only when no build exists, the last one was made
+  by another algorithm, or `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (24 h by
+  default) has passed since its `built_at`. Otherwise it waits until then,
+  plus up to 5 min, so a restart leaves a fresh table alone. That check is one
+  keyed read of `shop.item_neighbors_meta` per pass.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
 
